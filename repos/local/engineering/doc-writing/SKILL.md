@@ -54,15 +54,17 @@ description: 写或改造需求、方案、规格、评审类文档的通用方�
 
 完整骨架见 `references/doc-templates.md`。
 
-### 规格类（OpenSpec，5 步）
+### 规格类（5 步）
 
-1. 定 capability（kebab-case），`openspec/specs/<capability>/spec.md`。
-2. 写 `## Purpose`（这个领域做什么）。
-3. 每个可观察行为一条 `### Requirement:`，用 MUST/SHALL/SHOULD。
-4. 每个条件一条 `#### Scenario:`，GIVEN/WHEN/THEN，**可测试**。
-5. 改既有 spec 用 delta：`## ADDED / MODIFIED / REMOVED / RENAMED Requirements`，不重抄全文。
+**仅当项目已采用 OpenSpec 或用户明确要求时**；否则行为规格直接写进需求文档「业务口径」，不引入目录、不装工具。
 
-格式与命令见 `references/spec-format.md`。
+1. 每个能力（capability）一份 spec。
+2. 写领域职责一段。
+3. 每个可观察行为一条 Requirement，用 MUST/SHALL/SHOULD。
+4. 每个条件一条 Scenario，GIVEN/WHEN/THEN，**可测试**。
+5. 改既有规格用 delta（只写 ADDED/MODIFIED/REMOVED/RENAMED），不重抄全文。
+
+格式模板见 `references/spec-format.md`（只含格式，不含工具流程）。
 
 ### 方案类（8 节）
 

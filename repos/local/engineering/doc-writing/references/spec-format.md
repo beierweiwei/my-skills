@@ -1,6 +1,7 @@
 # OpenSpec 格式参考
 
-> 来源：Fission-AI/OpenSpec v1.3.x（MIT）。用于「行为规格」类文档：spec、change proposal、design、tasks。
+> 适用范围：**只在项目已采用 OpenSpec，或用户明确要求时使用**。项目没用时，行为规格直接写进需求文档的「业务口径」，不必建 `openspec/` 目录、不必装工具。
+> 下面是「怎么写」的格式规范，不含工具命令与归档流程。来源：Fission-AI/OpenSpec v1.3.x（MIT）。
 
 ## 目录结构
 
@@ -135,27 +136,6 @@ design 与「方案文档」同定位：写做法与取舍，**不写实现细�
 ```
 
 要求：分组、编号（1.1/1.2）、任务小到一次会话能完成、每组自带测试与文档、完成即勾选。
-
-## 工作流
-
-```
-proposal ──► specs（delta）──► design ──► tasks ──► implement
-   why            what            how        steps
-```
-
-- 顺序是「动作」不是「阶段」：可按需补、可回头改；产物依赖只是指路。
-- 默认 **lite**：短行为需求 + 明确范围与非目标 + 几条验收检查。高风险（跨团队、契约变更、迁移、安全隐私）才用 full。
-- 流程：`openspec init` → 创建 change 文件夹 → 写 proposal/specs/design/tasks → 实现 → `openspec validate` → `openspec archive`（归档到 `changes/archive/<date>-<id>/` 并合并 delta）。
-
-## 常用命令
-
-```bash
-openspec init            # 初始化 openspec/
-openspec list            # 列出 changes / specs
-openspec show <id>       # 查看变更
-openspec validate <id>   # 校验结构（Requirement/Scenario 格式）
-openspec archive <id>    # 归档并合并 delta
-```
 
 ## 与项目文档的配合
 
