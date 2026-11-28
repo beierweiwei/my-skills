@@ -240,7 +240,7 @@ class DispatchClaudeTest(unittest.TestCase):
         rc, report, _ = self.compose("builder")
         self.assertEqual(0, rc, report)
         self.assertEqual("claude", report["runtime"])
-        self.assertEqual("registry:proj-builder-c", report["runtimeResolvedFrom"])
+        self.assertEqual("registry", report["runtimeResolvedFrom"])
 
     def test_legacy_transition_record_reads_as_claude(self):
         """R7：旧过渡记录 runtime=qoder+actualRuntime=claude 在新版语义下读作 claude。"""
@@ -256,7 +256,7 @@ class DispatchClaudeTest(unittest.TestCase):
         rc, report, _ = self.compose("builder")
         self.assertEqual(0, rc, report)
         self.assertEqual("claude", report["runtime"])
-        self.assertEqual("registry:proj-builder-9", report["runtimeResolvedFrom"])
+        self.assertEqual("registry", report["runtimeResolvedFrom"])
 
     def test_legacy_resolution_without_claude_role_file_fails_cleanly(self):
         """backwards 解析到 claude 但项目无 claude 角色文件 → 干净拒绝（不 IndexError）。"""

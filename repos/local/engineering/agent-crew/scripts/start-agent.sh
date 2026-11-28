@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # 薄包装：所有 Agent 生命周期只走 scripts/dispatch.py（不要再直接拼 herdr/qodercli 参数）。
-# 用法: scripts/start-agent.sh <role> [pane-id] [--instance N] [--permission-mode ...]
+# 用法: scripts/start-agent.sh <role> [pane-id] [--instance N]
 # 例:   scripts/start-agent.sh builder wX:p40
 #       scripts/start-agent.sh reviewer wX:p41 --instance 2
+# runtime/权限模式由配置解析（agents.roles.<role>.backend > agents.default.backend）；
+# 2.2.34/S0 起不手传 --runtime/--permission-mode（后者会被 dispatch rc=2 拒绝）。
 # 边界: YOLO 仅限隔离 worktree 与明确任务边界；合并/推送/清理与数据安全门禁不因 YOLO 放宽。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,7 +17,7 @@ if [ "$#" -gt 0 ] && [[ "$1" != -* ]]; then
   shift
 fi
 
-ARGS=(start --role "$ROLE" --runtime qoder --permission-mode bypass_permissions)
+ARGS=(start --role "$ROLE")
 if [ -n "$PANE" ]; then
   ARGS+=(--pane "$PANE")
 fi

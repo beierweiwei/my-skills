@@ -462,7 +462,7 @@ def registry_runtime_resolution(root: Path, role_id: str) -> dict:
     """按托管注册表现役记录解析 role 的唯一 runtime。
 
     同 role 记录按 runtime 分组取各自最新 startedAt；整体最新唯一 → 解析，
-    返回 {"runtime", "source": "registry:<agent>"}；无记录、最新并列
+    返回 {"runtime", "source": "registry"}；无记录、最新并列
     （多 runtime 无更晚可判定记录）或注册表损坏/不可读 → 返回 {"error": <原因>}，
     由调用方统一包装 --runtime 指引。
     """
@@ -493,17 +493,43 @@ def registry_runtime_resolution(root: Path, role_id: str) -> dict:
     if len(winners) > 1:
         detail = "、".join(f"{item[0]}:{item[1]}" for item in winners)
         return {"error": f"同 role 多 runtime 最新记录并列，无法判定（{detail}）"}
-    resolved_runtime, agent = winners[0]
-    return {"runtime": resolved_runtime, "source": f"registry:{agent}"}
+    resolved_runtime, _agent = winners[0]
+    return {"runtime": resolved_runtime, "source": "registry"}
+
+
+def resolve_runtime_from_config(config: dict, role_id: str) -> tuple[str | None, str | None]:
+    """按 agents 配置解析 role 的 backend（2.2.34/S0）：roles.<role> > default。
+
+    返回 (runtime, source)；backend 缺失或不在 RUNTIMES 内视为无配置（返回
+    None, None，回落 registry/单栈）。source 形如 `config:roles.builder` /
+    `config:default`。
+    """
+    agents = config.get("agents")
+    if not isinstance(agents, dict):
+        return None, None
+    roles = agents.get("roles")
+    entry = roles.get(role_id) if isinstance(roles, dict) else None
+    if isinstance(entry, dict):
+        backend = entry.get("backend")
+        if isinstance(backend, str) and backend.strip().lower() in RUNTIMES:
+            return backend.strip().lower(), f"config:roles.{role_id}"
+    default = agents.get("default")
+    if isinstance(default, dict):
+        backend = default.get("backend")
+        if isinstance(backend, str) and backend.strip().lower() in RUNTIMES:
+            return backend.strip().lower(), "config:default"
+    return None, None
 
 
 def locate_role(root: Path, role_id: str,
-                runtime: str | None) -> tuple[str, bool, Path, str | None]:
+                runtime: str | None,
+                config: dict | None = None) -> tuple[str, bool, Path, str | None]:
     """定位项目角色文件；返回 (runtime, 是否自定义, 路径, runtimeResolvedFrom)。
 
-    多 runtime（qoder/opencode/claude）且未显式 --runtime 时按托管注册表最新
-    现役记录解析（旧过渡记录 actualRuntime 优先，见 effective_runtime）；无依据
-    或最新记录并列则拒绝并给出 --runtime 指引。显式 --runtime 不读注册表。
+    未显式 --runtime 时 runtime 解析顺序（2.2.34/S0）：配置
+    `agents.roles.<role>.backend` > `agents.default.backend` > 托管注册表最新
+    现役记录 > 单栈。registry 陈旧记录已不是第一依据；显式 --runtime 不读配置
+    与注册表。配置指向的 runtime 无角色文件时拒绝并给出指引。
     """
     if not ROLE_ID_RE.match(role_id):
         raise DispatchError(f"非法角色 id：{role_id!r}（要求 {ROLE_ID_RE.pattern}）")
@@ -530,12 +556,27 @@ def locate_role(root: Path, role_id: str,
     if not candidates:
         where = runtime or "/".join(RUNTIMES)
         raise DispatchError(f"角色文件不存在：{role_id}（runtime={where}）；先由 init 生成 stub")
+    if runtime is None:
+        cfg = config if isinstance(config, dict) else load_config(root)
+        configured_runtime, configured_source = resolve_runtime_from_config(cfg, role_id)
+        if configured_runtime is not None:
+            matched = [item for item in candidates
+                       if item[0] == configured_runtime]
+            if not matched:
+                raise DispatchError(
+                    f"配置指定角色 {role_id} 使用 runtime={configured_runtime}"
+                    f"（{configured_source}），但项目无该 runtime 的角色文件；"
+                    "先 init/迁移该 runtime 角色文件，或显式 --runtime 指定其他栈"
+                )
+            resolved_runtime, custom, path = matched[0]
+            return resolved_runtime, custom, path, configured_source
     if len({item[0] for item in candidates}) > 1:
         resolution = registry_runtime_resolution(root, role_id)
         if "error" in resolution:
             raise DispatchError(
-                f"角色 {role_id} 同时存在于多套 runtime；注册表无法唯一判定现役 runtime："
-                f"{resolution['error']}。先按现役总舵/该角色实际运行的 runtime 判定，"
+                f"角色 {role_id} 同时存在于多套 runtime；配置未指定 backend 且注册表"
+                f"无法唯一判定现役 runtime：{resolution['error']}。先按现役总舵/该角色"
+                "实际运行的 runtime 判定，或补配置 agents.roles.<role>.backend，"
                 "再显式指定：--runtime qoder、--runtime opencode 或 --runtime claude"
             )
         candidates = [item for item in candidates if item[0] == resolution["runtime"]]
@@ -544,7 +585,7 @@ def locate_role(root: Path, role_id: str,
                 f"注册表解析现役 runtime={resolution['runtime']}，但项目无该 runtime 的"
                 f"角色文件 {role_id}；先 init/迁移该 runtime 角色文件，或显式 --runtime 指定其他栈"
             )
-        resolved_from = resolution["source"]
+        resolved_from = "registry"
     else:
         resolved_from = "flag" if runtime else "single-runtime"
     resolved_runtime, custom, path = candidates[0]
@@ -780,7 +821,8 @@ def build_compose(root: Path, role_id: str, runtime: str | None,
 
     try:
         config = load_config(root)
-        resolved_runtime, custom, path, resolved_from = locate_role(root, role_id, runtime)
+        resolved_runtime, custom, path, resolved_from = locate_role(
+            root, role_id, runtime, config)
         outcome.runtime = resolved_runtime
         outcome.custom = custom
         outcome.role_path = path
@@ -1688,8 +1730,14 @@ def print_runtime_resolution_human(report: dict) -> None:
         print("runtime 来源：--runtime 显式指定")
     elif source == "single-runtime":
         print("runtime 来源：仅一套 runtime 存在该角色（未指定 --runtime）")
-    elif isinstance(source, str) and source.startswith("registry:"):
-        print(f"runtime 自动解析：{source}（未指定 --runtime，按注册表最新启动记录）")
+    elif source == "registry":
+        print("runtime 自动解析：registry（未指定 --runtime，配置未指定 backend，"
+              "按注册表最新启动记录）")
+    elif isinstance(source, str) and source.startswith("config:roles."):
+        print(f"runtime 自动解析：{source}（未指定 --runtime，按 agents.roles 配置 backend）")
+    elif source == "config:default":
+        print("runtime 自动解析：config:default（未指定 --runtime，"
+              "按 agents.default 配置 backend）")
 
 
 def print_compose_human(report: dict) -> None:

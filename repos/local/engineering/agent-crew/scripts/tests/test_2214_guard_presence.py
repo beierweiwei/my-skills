@@ -215,8 +215,9 @@ class ProjectChecklistTest(unittest.TestCase):
 
     def test_user_guide_mentions_guard_presence(self):
         text = self.read_project(PROJECT_GUIDE)
-        for phrase in (PHRASE, "runtime.guard", "crew-guard.py --helm"):
+        for phrase in (PHRASE, "runtime.guard", "python3 scripts/crew-guard.py"):
             self.assertIn(phrase, text, f"使用指南缺少：{phrase}")
+        self.assertNotIn("--helm <当前舵>", text)
         self.assertIn("值守叫醒", text)
         self.assertIn("release", text)
 
