@@ -80,7 +80,7 @@
 - **F3 plan 更新**：owner 收到回执后必须更新对应 plan 的阶段 Status、Next Step 与证据指针；回执不替代 plan，未更新视为未收口。写前记账：每批工具调用前先更新 Next Step 与在途，崩溃或换舵时以磁盘为准。
 - **F4 工位处置**：每段收口回执必须写明「工位处置：关闭 / 保留至 HH:MM」；不填视为未收口。
 - **F5 越界即 BLOCK**：reviewer 对超出工单目标的 diff 可直接 BLOCK；收口方只看结果与证据，不看实现细节。
-- **F6 prove-it-works**：结论只认真实运行证据（测试、复现、真实数据回放、可执行命令输出）；运行态证据分两类：行为/脚本改动必须驱动项目验证技能（`verify-<app>`）对应 feature 的真实驱动；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 安装后 1 个 smoke feature 为辅证。合并前执行对应测试/验证，回执写一行结果（命令 → 通过/失败）；失败时附输出摘要。证据默认不另存文件——改动看 commit/diff，问题/决策/遗留看 plan；不可复跑场景（真实数据、UI、人工确认、发布快照、blocked 复现）保留一个入口。diff、接口 200、自述完成只作旁证；无验证技能先按 create-verification-skill 生成（外部工程技能，需环境已安装；未安装则暂停该交付门并 ⏸ 上抛 Captain 记录缺口，不得跳过或用人肉清单替代），不以人工核对代替（pstack 原名 prove-it-works）。
+- **F6 prove-it-works**：结论只认真实运行证据（测试、复现、真实数据回放、可执行命令输出）；运行态证据分两类：行为/脚本改动必须驱动项目验证技能（`verify-<app>`）对应 feature 的真实驱动；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 安装后 1 个 smoke feature 为辅证。合并前执行对应测试/验证，回执写一行结果（命令 → 通过/失败）；失败时附输出摘要。证据默认不另存文件——改动看 commit/diff，问题/决策/遗留看 plan；不可复跑场景（真实数据、UI、人工确认、发布快照、blocked 复现）保留一个入口。diff、接口 200、自述完成只作旁证；无验证技能先按 create-verification-skill 生成（外部工程技能，需环境已安装；未安装则暂停该项检查并 ⏸ 上抛 Captain 记录缺口，不得跳过或用人肉清单替代），不以人工核对代替（pstack 原名 prove-it-works）。
   - 证据层级与顶层验证口径见 [verification-redlines.md](verification-redlines.md)（VR1/VR5）；本条目只定运行证据门槛，不重复层级判定。
 - **F7 sequence-verifiable-units**：工作切成可独立验证的最小单元，前一单元验证通过再开下一个，禁止最后批量补验（pstack 原名 sequence-verifiable-units）。
 - **F8 test-behavior-not-implementation**：测试断言对外行为与契约，不断言内部实现细节，重构不因实现变动而重写测试（pstack 原名 test-behavior-not-implementation）。

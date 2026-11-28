@@ -3,7 +3,7 @@
 
 覆盖：
 - 技能源活文档（md/py/json，排除 CHANGELOG 与 tests）与项目侧活文档 grep
-  门禁/需求门/验收门/基线门/方案门/三道门/人工门/过门 为零；
+  门禁/需求门/验收门/基线门/方案门/三道门/人工门/过门/交付门 为零；
 - 配置 captainDecisions 无门禁项；redLines 保留；验收.md 作为交付依据；
 - doctor 不再有 agents.gates 检查；组合产物重生成且无门表述。
 兼容 id `three-human-gates` / `gatePolicy` 不在断言范围（内部保留）。
@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GATE_RE = re.compile(r"门禁|需求门|验收门|基线门|方案门|三道门|人工门|过门")
+GATE_RE = re.compile(r"门禁|需求门|验收门|基线门|方案门|三道门|人工门|过门|交付门")
 SCAN_SUFFIXES = (".md", ".py", ".json")
 SKIP_PARTS = ("/CHANGELOG.md", "/scripts/tests/", "/__pycache__/", "/.git/",
               "/docs/历史/", "/_archive/")
@@ -83,6 +83,8 @@ class ProjectDegateTest(unittest.TestCase):
         ".qoder/agents/runner.md",
         ".opencode/agent/firstmate.md",
         ".qoder/skills/verify-crew/features/worker-ctx-gate.md",
+        ".qoder/skills/verify-crew/features/doctor-guard-presence.md",
+        ".qoder/skills/verify-crew/features/release-check.md",
     ]
 
     def test_project_active_docs_have_no_gate_wording(self):

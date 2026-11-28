@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""2.2.13 剧本 slice 防回退断言（C 维护循环 + release 交付门 + T27-S1/S2/S4）。
+"""2.2.13 剧本 slice 防回退断言（C 维护循环 + release 验证检查 + T27-S1/S2/S4）。
 
 覆盖：
 - `maintain-verification.md`：三 Outcome、Edit scope、Pass 0–6 关键词、经济档串行、
   运行记录落 `.scratch/` 不提交、角色能力对齐（可写阶段 owner ∈ {builder, runner}，
   只读阶段 owner ∈ {scout, firstmate}）。
 - `README.md` 登记新剧本与统一触发/下限口径。
-- `release.md`：交付门位于项目升级之后、维护 Phase 先于收口回执、Phase 6④
+- `release.md`：验证检查位于项目升级之后、维护 Phase 先于收口回执、Phase 6④
   证据清单含 `verify-skill.txt` 与维护 outcome、S1/S2/S4 口径；原有 7 Phase
   标题与关键步骤行不删不改写。
 - `plan-status.py --playbooks templates/playbooks` 全绿。
@@ -237,12 +237,12 @@ class PlaybookIndexTest(unittest.TestCase):
 
     def test_readme_release_row_mentions_gate_and_order(self):
         text = read(README)
-        self.assertIn("安装后验证技能交付门", text)
+        self.assertIn("安装后验证技能检查", text)
         self.assertIn("发布后维护循环先于收口回执", text)
 
 
 class ReleaseDeliveryGateTest(unittest.TestCase):
-    """release.md：交付门时序、维护/收口顺序与 T27-S1/S2/S4 口径。"""
+    """release.md：验证检查时序、维护/收口顺序与 T27-S1/S2/S4 口径。"""
 
     @classmethod
     def setUpClass(cls):
@@ -266,12 +266,12 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
         self.assertGreater(gate, upgrade)
         gate_chunk = phase_by_title(self.text, "升级后重启与可交接检查")
         for phrase in (
-            "验证技能交付门（安装后",
+            "验证技能检查（安装后",
             "项目升级/安装完成后必须重跑",
             "以新证据为准",
         ):
             self.assertIn(phrase, gate_chunk)
-        self.assertNotIn("验证技能交付门", self.phases["Phase 2"])
+        self.assertNotIn("验证技能检查", self.phases["Phase 2"])
 
     def test_delivery_gate_covers_two_change_classes(self):
         gate_chunk = phase_by_title(self.text, "升级后重启与可交接检查")
@@ -319,7 +319,7 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
         ):
             self.assertIn(phrase, maintenance_chunk)
         receipt_chunk = phase_by_title(self.text, "收口回执")
-        for phrase in ("Phase 6 验证技能交付门结果", "Phase 7 维护 outcome"):
+        for phrase in ("Phase 6 验证技能检查结果", "Phase 7 维护 outcome"):
             self.assertIn(phrase, receipt_chunk)
 
     def test_trigger_wording_matches_readme_and_maintain(self):

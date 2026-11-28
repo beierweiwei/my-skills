@@ -4,7 +4,7 @@
 
 ## 适用与退出条件
 
-- 适用：技能版本发布/升级——版本号与 CHANGELOG、全量测试与静态检查、同步与 push、用户目录刷新、项目 upgrade/init/doctor、升级后重启与可交接检查、安装后验证技能交付门与发布后维护循环。
+- 适用：技能版本发布/升级——版本号与 CHANGELOG、全量测试与静态检查、同步与 push、用户目录刷新、项目 upgrade/init/doctor、升级后重启与可交接检查、安装后验证技能检查与发布后维护循环。
 - 退出：五处版本一致且检查全绿；同步与 push 完成（默认口径：commit 后默认 push 技能源发布分支与 my-skills master，远端 HEAD 核对一致；local-only 仓例外只本地 commit）；用户目录与项目安装均为新版本；升级后 guard 重启验证通过、guard 存在核验（`python3 scripts/doctor.py --only runtime.guard` pass 且 detail 带 pid）通过、长驻角色处置与可交接性实测留证；收口回执发出；发布后维护循环结论（clean/changed/blocked）已落盘并写入发布回执；报告落盘合规：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测。
 
 ## Phases
@@ -58,7 +58,7 @@
 - [ ] **汇总门（发布后）复跑**：`python3 scripts/release-check.py --dry-run --snapshot-dir .planning/<task>/evidence/release/config-snapshot-post` 必须全 pass（skip 需注明原因），fail 清零才可继续；结果并入 `release-evidence.md`「发布后检查」段；配置快照目录（pre/post 各一份）与源配置逐字节一致纳入收口核对
 - [ ] ② 长驻角色处置：compose 在启动时快照，升级不热更新已运行会话——helm 换舵（新 tab 新舵、首报后关旧）、firstmate 重建/重派、one-shot worker 下次启动自动取新模板；处置写入发布回执
 - [ ] ③ 可交接性实测：`herdr pane read <helm pane> --lines 80` 可见 `ctx Nk/1M`、① 无锁窗口采集的 `--once --json` 非空 JSON、`python3 scripts/dispatch.py compose --role helm --json` rc=0。**双 runtime 判读**：项目同时装 qoder+opencode 时，compose 按 `<crew-dir>/dispatch-agents.json` 中同 role 最新 `startedAt` 记录自动解析现役 runtime（human/JSON 输出 `runtimeResolvedFrom=registry:<agent>`，无需手补 `--runtime`）；若拒绝（无现役记录或最新记录并列），按提示确认现役总舵/该角色实际运行的 runtime 并补 `--runtime qoder|opencode` 后重跑至 rc=0；解析来源（`runtimeResolvedFrom` 或显式 `--runtime`）记入 `release-evidence.md`「可交接性」段
-- [ ] **验证技能交付门（安装后，由 builder/runner 执行）**：项目升级/安装完成后必须重跑，并以新证据为准——行为/脚本改动真实驱动项目验证技能（`<skills>/verify-<app>/` 占位，项目层安装、不随技能分发）对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 安装后 1 个 smoke feature 为辅证。回执写 feature 名与命令 → 结果，对应关系不可省；细节并入 `release-evidence.md`「验证技能交付门」段；项目无验证技能时先按 create-verification-skill 生成并自证跑通一个 feature（外部工程技能，需环境已安装；未安装则暂停该交付门并 ⏸ 上抛 Captain 记录缺口，不得跳过或用人肉清单替代）
+- [ ] **验证技能检查（安装后，由 builder/runner 执行）**：项目升级/安装完成后必须重跑，并以新证据为准——行为/脚本改动真实驱动项目验证技能（`<skills>/verify-<app>/` 占位，项目层安装、不随技能分发）对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 安装后 1 个 smoke feature 为辅证。回执写 feature 名与命令 → 结果，对应关系不可省；细节并入 `release-evidence.md`「验证技能检查」段；项目无验证技能时先按 create-verification-skill 生成并自证跑通一个 feature（外部工程技能，需环境已安装；未安装则暂停该项检查并 ⏸ 上抛 Captain 记录缺口，不得跳过或用人肉清单替代）
 - [ ] ④ 证据落点：机器件保留在 `.planning/<task>/evidence/release/`（`doctor-after.json`、`guard-once.json`、`config-snapshot-pre/`、`config-snapshot-post/`、`upgrade-apply.txt`）；人读输出合并为单个 `release-evidence.md`（同步与 push / 用户目录 / 发布前检查 / init-check / guard 重启 / 可交接性 / 验证技能 / 维护 outcome）。机器件缺失或 release-evidence.md 未汇总不得报发布收口
 - [ ] **S1 外部只读快照**：对外部仓/环境采集只读状态快照时带 `date -Iseconds` 与 `git rev-parse HEAD`（同一证据写明采集时刻与 HEAD）；对比出现漂移先按「外部并发提交」归因（查 reflog/mtime/提交内容），全程只读、不写外部仓
 - **Status:** pending
@@ -77,12 +77,12 @@
 - [ ] 评审/终验报告必须与回执成对：报告路径/结论/工位处置随回执一并给出，缺回执不得报收口（交叉 FB-041）
 - [ ] 按 R2 写回执：版本/commit/push/用户目录/init/doctor/guard 新 pid/guard 存在核验（`doctor --only runtime.guard` 结果）/长驻角色处置/工位处置
 - [ ] 更新 plan 的 Status 与 Next Step，刷新看板（`python3 scripts/plan-status.py --write`）；交接前 `--check-fresh`
-- [ ] 回执包含 Phase 6 验证技能交付门结果（feature 名 / 命令 → 通过失败；细节在 `release-evidence.md`）与 Phase 7 维护 outcome（clean/changed/blocked）；两项缺失不得报发布收口
+- [ ] 回执包含 Phase 6 验证技能检查结果（feature 名 / 命令 → 通过失败；细节在 `release-evidence.md`）与 Phase 7 维护 outcome（clean/changed/blocked）；两项缺失不得报发布收口
 - [ ] 回执含 `python3 scripts/release-check.py --dry-run` 全 pass 结果与 pre/post 两份配置快照路径（fail/skip 清零或注明原因）
 - **Status:** pending
 
 ## 跳过规则
 
 - 跳过任何步骤必须留痕：`- [x] <步骤>（跳过：<原因>）`，禁止直接删行。
-- 可跳过：无发布动作的纯文档版本可跳过 push 以外的同步步骤（原因写清）；不可跳过：版本一致校验、全量测试与静态检查、验证技能交付门（安装后）、升级后重启与可交接检查、机器件与 `release-evidence.md` 落盘、发布后维护循环（完整执行 `maintain-verification.md` Phase 1–6；不替代该剧本的不可跳过项）。
+- 可跳过：无发布动作的纯文档版本可跳过 push 以外的同步步骤（原因写清）；不可跳过：版本一致校验、全量测试与静态检查、验证技能检查（安装后）、升级后重启与可交接检查、机器件与 `release-evidence.md` 落盘、发布后维护循环（完整执行 `maintain-verification.md` Phase 1–6；不替代该剧本的不可跳过项）。
 - 跳过与阶段顺序调整记入该流 plan 的 `## Decisions Made`。
