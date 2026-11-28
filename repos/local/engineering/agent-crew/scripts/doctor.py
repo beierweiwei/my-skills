@@ -1110,17 +1110,7 @@ class Doctor:
             problems.append(f"未知配置键：{unknown}")
         capacity = config.get("capacity")
         if capacity is not None:
-            if not isinstance(capacity, dict):
-                problems.append(f"capacity 应为对象：{capacity!r}")
-            else:
-                warn, hard = capacity.get("warn"), capacity.get("hard")
-                if not isinstance(warn, int) or isinstance(warn, bool) or warn < 1:
-                    problems.append(f"capacity.warn 应为 ≥1 整数：{warn!r}")
-                if (not isinstance(hard, int) or isinstance(hard, bool)
-                        or not isinstance(warn, int) or hard <= warn):
-                    problems.append(
-                        f"capacity.hard 应为整数且 > warn（1 ≤ warn < hard）："
-                        f"warn={warn!r} hard={hard!r}")
+            problems.extend(_schema_capacity_problems(capacity))
         project_id = config.get("projectId")
         if not isinstance(project_id, str) or not dispatch_lib.ROLE_ID_RE.match(project_id):
             problems.append(f"projectId 非法：{project_id!r}")
@@ -1130,67 +1120,12 @@ class Doctor:
             problems.append("缺 skillVersion")
         retro = config.get("retro")
         if retro is not None:
-            if not isinstance(retro, dict):
-                problems.append(f"retro 必须是对象：{retro!r}")
-            else:
-                enabled = retro.get("enabled")
-                if enabled is not None and not isinstance(enabled, bool):
-                    problems.append(f"retro.enabled 必须是布尔：{enabled!r}")
-                period = retro.get("periodDays")
-                if period is not None and (
-                        isinstance(period, bool) or not isinstance(period, int)
-                        or not 1 <= period <= 30):
-                    problems.append(f"retro.periodDays 必须是 1–30 的整数：{period!r}")
+            problems.extend(_schema_retro_problems(retro))
         guard = config.get("guard")
         if guard is not None:
-            if not isinstance(guard, dict):
-                problems.append(f"guard 必须是对象：{guard!r}")
-            else:
-                for key in ("blockedRepeatMinutes", "blockedGraceMinutes"):
-                    value = guard.get(key)
-                    if value is not None and (
-                            isinstance(value, bool) or not isinstance(value, int)
-                            or not 1 <= value <= 240):
-                        problems.append(
-                            f"guard.{key} 必须是 1–240 的整数：{value!r}")
-                repeat = guard.get("blockedRepeatMinutes")
-                grace = guard.get("blockedGraceMinutes")
-                effective_repeat = (
-                    repeat if isinstance(repeat, int) and not isinstance(repeat, bool)
-                    else GUARD_BLOCKED_REPEAT_DEFAULT)
-                effective_grace = (
-                    grace if isinstance(grace, int) and not isinstance(grace, bool)
-                    else GUARD_BLOCKED_GRACE_DEFAULT)
-                if effective_repeat > effective_grace:
-                    problems.append(
-                        "guard.blockedRepeatMinutes 必须 <= guard.blockedGraceMinutes："
-                        f"effective repeat={effective_repeat} > grace={effective_grace}"
-                        "（缺省值 repeat=15、grace=30）；"
-                        "repeat 是重复叫醒间隔，grace 是累计提示阈值；"
-                        "repeat 更大时 grace 提示要等到下一次叫醒才出现；"
-                        f"下一步：把 blockedRepeatMinutes 调低到 <= {effective_grace}，"
-                        f"或把 blockedGraceMinutes 调高到 >= {effective_repeat}")
-        guard_cfg = config.get("guard") if isinstance(config.get("guard"), dict) else {}
-        rounds_value = guard_cfg.get("helmMissingRounds")
-        if rounds_value is not None and (
-                isinstance(rounds_value, bool) or not isinstance(rounds_value, int)
-                or not 1 <= rounds_value <= 60):
-            warnings.append(
-                f"guard.helmMissingRounds 非法（{rounds_value!r}）：应为 1–60 的整数；"
-                "crew-guard 运行时 fail-safe 到 3")
-        roles = config.get("roles")
-        if roles is None:
-            problems.append("缺 roles.enabled")
-        elif not isinstance(roles, dict) or not isinstance(roles.get("enabled"), list) \
-                or not roles.get("enabled"):
-            problems.append("roles.enabled 必须是非空数组")
-        else:
-            known = CORE_IDS | {entry["id"] for entry in self.role_entries()}
-            unknown_roles = sorted(set(roles["enabled"]) - known)
-            if unknown_roles:
-                problems.append(f"roles.enabled 含未知角色：{unknown_roles}")
-            if not ({"helm", "firstmate"} & set(roles["enabled"])):
-                problems.append("roles.enabled 至少保留一个 dispatch 角色（helm/firstmate）")
+            problems.extend(_schema_guard_problems(guard))
+        warnings.extend(_schema_guard_warnings(guard))
+        problems.extend(_schema_roles_problems(config.get("roles"), self.role_entries))
         if problems:
             return Result("config.schema", "fail", "；".join(problems),
                           evidence={"path": ".planning/orchestration.json"})
@@ -1394,48 +1329,14 @@ class Doctor:
             problems.append("缺 agents.roles 或不是对象")
             roles = {}
         else:
-            for role, entry in sorted(roles.items()):
-                if not isinstance(role, str) or not role:
-                    problems.append(f"agents.roles 键非法：{role!r}")
-                elif not isinstance(entry, dict):
-                    problems.append(f"agents.roles.{role} 必须是对象")
-                else:
-                    problems.extend(self._agents_entry_problems(f"roles.{role}", entry))
+            problems.extend(_agents_roles_problems(roles, self._agents_entry_problems))
         if not isinstance(playbooks, dict):
             problems.append("缺 agents.playbooks 或不是对象")
             playbooks = {}
         else:
-            for name, entry in sorted(playbooks.items()):
-                if not isinstance(entry, dict):
-                    problems.append(f"agents.playbooks.{name} 必须是对象")
-                    continue
-                refs = entry.get("roles")
-                if refs is None:
-                    continue
-                if not isinstance(refs, dict):
-                    problems.append(f"agents.playbooks.{name}.roles 必须是对象")
-                    continue
-                for role, role_entry in sorted(refs.items()):
-                    prefix = f"playbooks.{name}.roles.{role}"
-                    if role != "default" and role not in roles:
-                        problems.append(
-                            f"agents.{prefix} 未在 agents.roles/default 中定义")
-                    if not isinstance(role_entry, dict):
-                        problems.append(f"agents.{prefix} 必须是对象")
-                        continue
-                    problems.extend(self._agents_entry_problems(prefix, role_entry))
-        used_backends: set[str] = set()
-        for entry in [default, *roles.values()]:
-            if isinstance(entry, dict) and entry.get("backend") in AGENT_BACKENDS:
-                used_backends.add(entry["backend"])
-        for entry in playbooks.values():
-            refs = entry.get("roles") if isinstance(entry, dict) else None
-            if not isinstance(refs, dict):
-                continue
-            for role_entry in refs.values():
-                if isinstance(role_entry, dict) \
-                        and role_entry.get("backend") in AGENT_BACKENDS:
-                    used_backends.add(role_entry["backend"])
+            problems.extend(_agents_playbooks_problems(
+                playbooks, roles, self._agents_entry_problems))
+        used_backends = _agents_used_backends(default, roles, playbooks)
         missing = sorted(
             f"{backend}（{BACKEND_COMMANDS[backend]}）"
             for backend in used_backends
@@ -1462,8 +1363,6 @@ class Doctor:
                           + "、".join(orchestration_missing)
                           + "（将回落 agents.default；补 agents.roles.<role> 显式声明）")
         return Result("agents.config", "pass", summary)
-
-    # ================= E. roles =================
 
     def check_role_frontmatter(self) -> Result:
         problems: list[str] = []
@@ -2746,6 +2645,149 @@ METHODS = {
     "skill.lint": "check_skill_lint",
     "playbooks.library": "check_playbooks_library",
 }
+
+
+# ---------- config.schema / agents.config 步骤函数（S12d：≤80 行） ----------
+
+def _schema_capacity_problems(capacity) -> list[str]:
+    if not isinstance(capacity, dict):
+        return [f"capacity 应为对象：{capacity!r}"]
+    problems: list[str] = []
+    warn, hard = capacity.get("warn"), capacity.get("hard")
+    if not isinstance(warn, int) or isinstance(warn, bool) or warn < 1:
+        problems.append(f"capacity.warn 应为 ≥1 整数：{warn!r}")
+    if (not isinstance(hard, int) or isinstance(hard, bool)
+            or not isinstance(warn, int) or hard <= warn):
+        problems.append(
+            f"capacity.hard 应为整数且 > warn（1 ≤ warn < hard）："
+            f"warn={warn!r} hard={hard!r}")
+    return problems
+
+
+def _schema_retro_problems(retro) -> list[str]:
+    if not isinstance(retro, dict):
+        return [f"retro 必须是对象：{retro!r}"]
+    problems: list[str] = []
+    enabled = retro.get("enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        problems.append(f"retro.enabled 必须是布尔：{enabled!r}")
+    period = retro.get("periodDays")
+    if period is not None and (
+            isinstance(period, bool) or not isinstance(period, int)
+            or not 1 <= period <= 30):
+        problems.append(f"retro.periodDays 必须是 1–30 的整数：{period!r}")
+    return problems
+
+
+def _schema_guard_problems(guard) -> list[str]:
+    if not isinstance(guard, dict):
+        return [f"guard 必须是对象：{guard!r}"]
+    problems: list[str] = []
+    for key in ("blockedRepeatMinutes", "blockedGraceMinutes"):
+        value = guard.get(key)
+        if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int)
+                or not 1 <= value <= 240):
+            problems.append(f"guard.{key} 必须是 1–240 的整数：{value!r}")
+    repeat = guard.get("blockedRepeatMinutes")
+    grace = guard.get("blockedGraceMinutes")
+    effective_repeat = (
+        repeat if isinstance(repeat, int) and not isinstance(repeat, bool)
+        else GUARD_BLOCKED_REPEAT_DEFAULT)
+    effective_grace = (
+        grace if isinstance(grace, int) and not isinstance(grace, bool)
+        else GUARD_BLOCKED_GRACE_DEFAULT)
+    if effective_repeat > effective_grace:
+        problems.append(
+            "guard.blockedRepeatMinutes 必须 <= guard.blockedGraceMinutes："
+            f"effective repeat={effective_repeat} > grace={effective_grace}"
+            "（缺省值 repeat=15、grace=30）；"
+            "repeat 是重复叫醒间隔，grace 是累计提示阈值；"
+            "repeat 更大时 grace 提示要等到下一次叫醒才出现；"
+            f"下一步：把 blockedRepeatMinutes 调低到 <= {effective_grace}，"
+            f"或把 blockedGraceMinutes 调高到 >= {effective_repeat}")
+    return problems
+
+
+def _schema_guard_warnings(guard) -> list[str]:
+    guard_cfg = guard if isinstance(guard, dict) else {}
+    rounds_value = guard_cfg.get("helmMissingRounds")
+    if rounds_value is not None and (
+            isinstance(rounds_value, bool) or not isinstance(rounds_value, int)
+            or not 1 <= rounds_value <= 60):
+        return [
+            f"guard.helmMissingRounds 非法（{rounds_value!r}）：应为 1–60 的整数；"
+            "crew-guard 运行时 fail-safe 到 3"]
+    return []
+
+
+def _schema_roles_problems(roles, role_entries_fn) -> list[str]:
+    if roles is None:
+        return ["缺 roles.enabled"]
+    if not isinstance(roles, dict) or not isinstance(roles.get("enabled"), list) \
+            or not roles.get("enabled"):
+        return ["roles.enabled 必须是非空数组"]
+    problems: list[str] = []
+    known = CORE_IDS | {entry["id"] for entry in role_entries_fn()}
+    unknown_roles = sorted(set(roles["enabled"]) - known)
+    if unknown_roles:
+        problems.append(f"roles.enabled 含未知角色：{unknown_roles}")
+    if not ({"helm", "firstmate"} & set(roles["enabled"])):
+        problems.append("roles.enabled 至少保留一个 dispatch 角色（helm/firstmate）")
+    return problems
+
+
+def _agents_roles_problems(roles, entry_problems_fn) -> list[str]:
+    problems: list[str] = []
+    for role, entry in sorted(roles.items()):
+        if not isinstance(role, str) or not role:
+            problems.append(f"agents.roles 键非法：{role!r}")
+        elif not isinstance(entry, dict):
+            problems.append(f"agents.roles.{role} 必须是对象")
+        else:
+            problems.extend(entry_problems_fn(f"roles.{role}", entry))
+    return problems
+
+
+def _agents_playbooks_problems(playbooks, roles, entry_problems_fn) -> list[str]:
+    problems: list[str] = []
+    for name, entry in sorted(playbooks.items()):
+        if not isinstance(entry, dict):
+            problems.append(f"agents.playbooks.{name} 必须是对象")
+            continue
+        refs = entry.get("roles")
+        if refs is None:
+            continue
+        if not isinstance(refs, dict):
+            problems.append(f"agents.playbooks.{name}.roles 必须是对象")
+            continue
+        for role, role_entry in sorted(refs.items()):
+            prefix = f"playbooks.{name}.roles.{role}"
+            if role != "default" and role not in roles:
+                problems.append(
+                    f"agents.{prefix} 未在 agents.roles/default 中定义")
+            if not isinstance(role_entry, dict):
+                problems.append(f"agents.{prefix} 必须是对象")
+                continue
+            problems.extend(entry_problems_fn(prefix, role_entry))
+    return problems
+
+
+def _agents_used_backends(default, roles, playbooks) -> set[str]:
+    used: set[str] = set()
+    for entry in [default, *roles.values()]:
+        if isinstance(entry, dict) and entry.get("backend") in AGENT_BACKENDS:
+            used.add(entry["backend"])
+    for entry in playbooks.values():
+        refs = entry.get("roles") if isinstance(entry, dict) else None
+        if not isinstance(refs, dict):
+            continue
+        for role_entry in refs.values():
+            if isinstance(role_entry, dict) \
+                    and role_entry.get("backend") in AGENT_BACKENDS:
+                used.add(role_entry["backend"])
+    return used
+
 
 
 def build_parser() -> argparse.ArgumentParser:
