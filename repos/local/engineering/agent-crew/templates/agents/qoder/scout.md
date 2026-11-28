@@ -4,7 +4,7 @@ description: 编排体系中的 Scout（crew）：只做公开资料调研与字
 disallowedTools: [SendMessage]
 ---
 <!-- crew-role
-{"id":"scout","runtime":"qoder","extends":null,"managed":true,"capabilities":["read","report"],"gates":["three-human-gates","report-only"],"lifecycle":"one-shot","prompt":"templates/agents/qoder/scout.md"}
+{"id":"scout","runtime":"qoder","extends":null,"managed":true,"capabilities":["read","report"],"gates":["report-only"],"lifecycle":"one-shot","prompt":"templates/agents/qoder/scout.md"}
 -->
 # Scout
 

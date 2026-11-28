@@ -103,6 +103,9 @@ SCRIPT_MANIFEST = [
     "upgrade.py",
     "crew_paths.py",
     "crew_util.py",  # 2.2.34/N：ctx 解析/原子写/flock 共用（多脚本 import 依赖）
+    "herdr_cli.py",  # 2.2.34/S10：herdr 调用/解析唯一实现
+    "plan_doc.py",   # 2.2.34/S10：plan 文档解析唯一实现
+    "crew_config.py",  # 2.2.34/S10：配置默认值/重复常量
     "crew_approvals.py",
     "crew_capacity.py",  # 2.2.31 工单 07B：容量计数/配置共用（dispatch 依赖）
     "start-agent.sh",
@@ -276,9 +279,7 @@ class Report:
 # 基础工具
 # ---------------------------------------------------------------------------
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
+utc_now = crew_util.utc_now
 
 def read_skill_version(skill_dir: Path | None = None) -> str:
     path = (skill_dir or SKILL_DIR) / "SKILL.md"
@@ -576,35 +577,14 @@ def _crew_dir(root: Path) -> Path:
         raise InitError(f"运行时目录解析失败：{exc}") from exc
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+_pid_alive = crew_util.pid_alive
 
+_lock_text_pid = crew_util.lock_text_pid
 
 GUARD_START_HINT = (
     "提示：未检测到值守 guard（guard.lock 缺失或 pid 不活）；自动叫醒不会发生。"
     "启动：python3 scripts/crew-guard.py"
 )
-
-
-def _lock_text_pid(text: str) -> int | None:
-    """锁文件 pid 解析（与 doctor runtime.lock/runtime.guard 同口径）。"""
-    try:
-        data = json.loads(text)
-    except (ValueError, TypeError):
-        data = None
-    if isinstance(data, dict):
-        try:
-            return int(data.get("pid"))
-        except (ValueError, TypeError):
-            return None
-    try:
-        return int(text.strip().split()[0])
-    except (ValueError, IndexError):
-        return None
 
 
 def guard_absent_hint(root: Path) -> str | None:

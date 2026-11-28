@@ -29,24 +29,17 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import git_common_dir  # noqa: E402  # common-dir 唯一实现
+import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 
 # --edge-only 的关注边沿：进入 working/done/blocked；新状态 None=消失。
 EDGE_STATUSES = frozenset({"working", "done", "blocked"})
 
 
 def herdr_agents() -> list[dict]:
-    env = {**os.environ, "HERDR_ENV": "1"}
-    proc = subprocess.run(
-        ["herdr", "agent", "list"],
-        text=True,
-        capture_output=True,
-        env=env,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip() or "herdr agent list failed")
-    payload = json.loads(proc.stdout)
-    return payload.get("result", {}).get("agents", [])
+    try:
+        return herdr_cli.agents()
+    except herdr_cli.HerdrError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def agent_key(agent: dict) -> str:

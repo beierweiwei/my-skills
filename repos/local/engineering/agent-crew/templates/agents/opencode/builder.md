@@ -12,7 +12,7 @@ permission:
   external_directory: ask
 ---
 <!-- crew-role
-{"id":"builder","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","write-code","run-commands"],"gates":["three-human-gates","review-required"],"lifecycle":"keep-until","prompt":"templates/agents/opencode/builder.md"}
+{"id":"builder","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","write-code","run-commands"],"gates":["review-required"],"lifecycle":"keep-until","prompt":"templates/agents/opencode/builder.md"}
 -->
 # Builder
 

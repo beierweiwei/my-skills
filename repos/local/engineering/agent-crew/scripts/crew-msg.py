@@ -144,9 +144,7 @@ class RegistryError(CrewMsgError):
     """注册表缺失必需路由或内容非法（退出码 1）。"""
 
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
+utc_now = crew_util.utc_now
 
 def make_receipt_id(from_: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(from_)).strip("-._")[:40] or "worker"

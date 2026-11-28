@@ -12,7 +12,7 @@ permission:
   external_directory: ask
 ---
 <!-- crew-role
-{"id":"helm","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","dispatch"],"gates":["three-human-gates","no-merge","no-push"],"lifecycle":"persistent","prompt":"templates/agents/opencode/helm.md"}
+{"id":"helm","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","dispatch"],"gates":["no-merge","no-push"],"lifecycle":"persistent","prompt":"templates/agents/opencode/helm.md"}
 -->
 # Helm（总舵 · opencode）
 

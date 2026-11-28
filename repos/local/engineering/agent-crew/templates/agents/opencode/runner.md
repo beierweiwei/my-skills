@@ -12,7 +12,7 @@ permission:
   external_directory: ask
 ---
 <!-- crew-role
-{"id":"runner","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","run-commands"],"gates":["three-human-gates","data-safety"],"lifecycle":"one-shot","prompt":"templates/agents/opencode/runner.md"}
+{"id":"runner","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","run-commands"],"gates":["data-safety"],"lifecycle":"one-shot","prompt":"templates/agents/opencode/runner.md"}
 -->
 # Runner
 

@@ -4,7 +4,7 @@ description: 需求正文船员：按 Captain 已确认的决定补写/修订需
 disallowedTools: [SendMessage]
 ---
 <!-- crew-role
-{"id":"planner","runtime":"claude","extends":null,"managed":true,"capabilities":["read","write-docs"],"gates":["three-human-gates"],"lifecycle":"one-shot","prompt":"templates/agents/claude/planner.md"}
+{"id":"planner","runtime":"claude","extends":null,"managed":true,"capabilities":["read","write-docs"],"gates":[],"lifecycle":"one-shot","prompt":"templates/agents/claude/planner.md"}
 -->
 # Planner
 

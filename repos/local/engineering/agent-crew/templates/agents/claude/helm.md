@@ -4,7 +4,7 @@ description: 总舵（Chief Helm）：Captain 唯一对话入口；只编排—�
 disallowedTools: [SendMessage]
 ---
 <!-- crew-role
-{"id":"helm","runtime":"claude","extends":null,"managed":true,"capabilities":["read","dispatch"],"gates":["three-human-gates","no-merge","no-push"],"lifecycle":"persistent","prompt":"templates/agents/claude/helm.md"}
+{"id":"helm","runtime":"claude","extends":null,"managed":true,"capabilities":["read","dispatch"],"gates":["no-merge","no-push"],"lifecycle":"persistent","prompt":"templates/agents/claude/helm.md"}
 -->
 # Helm（总舵）
 

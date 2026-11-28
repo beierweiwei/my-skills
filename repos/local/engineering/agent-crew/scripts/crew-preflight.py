@@ -63,10 +63,7 @@ TITLES = {
 }
 
 
-def utc_now() -> str:
-    return (datetime.now(timezone.utc).replace(microsecond=0)
-            .isoformat().replace("+00:00", "Z"))
-
+utc_now = crew_util.utc_now
 
 def parse_wake_generated_at(text: str) -> datetime | None:
     """解析 guard.wake 首行：`generated_at: <ISO>` 或旧格式裸 ISO；失败返回 None。"""
@@ -378,17 +375,7 @@ def check_board(root: Path, plan_status: Path = PLAN_STATUS) -> dict:
         "detail": output[:500]}
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OverflowError:
-        return False
-    return True
-
+_pid_alive = crew_util.pid_alive
 
 def _lock_held(path: Path) -> tuple[bool, str]:
     """flock 探测：guard 存活时持有 guard.lock；返回 (held, error)（共享实现）。"""
@@ -470,20 +457,26 @@ def collect_checks(root: Path, wake_ttl: int,
 
 def render_text(root: Path, crew: Path | None, crew_error: str,
                 checks: list[dict]) -> str:
-    marks = "①②③④⑤"
+    marks = "①②③④⑤⑥⑦⑧⑨"
     lines = [f"preflight root={root} time={utc_now()}"]
     if crew is not None:
         lines[0] += f" crew={crew}"
     else:
         lines[0] += f" crew=不可用（{crew_error or '未知原因'}）"
-    for mark, item in zip(marks, checks):
+    # A1：按实际项数渲染（第 6 项容量也要显示），不再 zip 固定五项。
+    for index, item in enumerate(checks, 1):
+        mark = marks[index - 1] if index <= len(marks) else f"{index}."
+        title = item.get("title") or item.get("label") or item.get("id", "?")
+        value = item.get("value") or item.get("detail") or "-"
+        source = item.get("source", "-")
         available = "可用=是" if item["available"] else "可用=否"
         health = "健康" if item["ok"] else ("未知" if not item["available"] else "需关注")
         lines.append(
-            f"{mark} {item['title']}：[{available}；{health}] "
-            f"值={item['value']}；来源={item['source']}")
-        if item["detail"]:
-            lines.extend(f"   {line}" for line in item["detail"].splitlines())
+            f"{mark} {title}：[{available}；{health}] "
+            f"值={value}；来源={source}")
+        detail = item.get("detail", "")
+        if detail and detail != value:
+            lines.extend(f"   {line}" for line in detail.splitlines())
     return "\n".join(lines) + "\n"
 
 

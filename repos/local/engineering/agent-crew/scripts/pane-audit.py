@@ -81,6 +81,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import herdr_cli  # noqa: E402  # herdr 解析唯一实现
 from crew_paths import crew_dir as resolve_crew_dir  # noqa: E402
 from crew_capacity import DEFAULT_WHITELIST_PREFIXES  # noqa: E402  # 工单 08 建议 7：白名单常量单源（crew_capacity 为唯一来源）
 
@@ -207,8 +208,8 @@ def load_live_snapshot() -> dict:
     except AuditError as snapshot_error:
         try:
             tabs = _result(herdr_json(["tab", "list"])).get("tabs")
-            panes = _result(herdr_json(["pane", "list"])).get("panes")
-            agents = _result(herdr_json(["agent", "list"])).get("agents")
+            panes = herdr_cli.entries(herdr_json(["pane", "list"]), "panes")
+            agents = herdr_cli.entries(herdr_json(["agent", "list"]), "agents")
             return normalize_snapshot({"tabs": tabs, "panes": panes, "agents": agents})
         except AuditError as list_error:
             raise AuditError(

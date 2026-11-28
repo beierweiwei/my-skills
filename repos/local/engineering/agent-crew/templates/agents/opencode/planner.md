@@ -12,7 +12,7 @@ permission:
   external_directory: ask
 ---
 <!-- crew-role
-{"id":"planner","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","write-docs"],"gates":["three-human-gates"],"lifecycle":"one-shot","prompt":"templates/agents/opencode/planner.md"}
+{"id":"planner","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","write-docs"],"gates":[],"lifecycle":"one-shot","prompt":"templates/agents/opencode/planner.md"}
 -->
 # Planner
 

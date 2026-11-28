@@ -27,6 +27,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+import crew_util  # noqa: E402  # pid/utc/锁解析唯一实现
 import dispatch as dispatch_lib  # noqa: E402
 import crew_capacity  # noqa: E402  # 工单 08 建议 2：运行时容量检查同口径计数
 
@@ -58,7 +59,6 @@ AGENTS_BUDGET_NEXT = (
 # 组合产物 21,640B、AGENTS 14,677B、CONTEXT 2,069B、交接必读 35,470B）：
 #   覆盖层 >8KB 或组合产物 >20KB → 提示外移业务规则到项目文档；
 #   角色组合 + AGENTS + CONTEXT + 交接必读估算 >60KB → 提示先摘要/清理交接必读。
-ROLE_OVERLAY_MAX_BYTES = 8 * 1024
 ROLE_COMPOSED_MAX_BYTES = 20 * 1024
 ROLE_OVERLAY_HELM_FIRSTMATE_MAX = 1536
 ROLE_OVERLAY_OTHER_MAX = 1024
@@ -121,8 +121,7 @@ ARCHIVED_DOCS_PREFIX = "docs/历史/"
 PLAYBOOK_SEEDS = ("autonomous-run.md", "babysit.md", "session-pickup.md", "investigation.md")
 
 
-def utc_now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+utc_now = crew_util.utc_now
 
 
 def parse_qoder_agent_list(stdout: str) -> set[str]:
@@ -2660,30 +2659,10 @@ class Doctor:
                       f"两层剧本库结构合法（{'；'.join(summary)}；README 齐全）")
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+_pid_alive = crew_util.pid_alive
 
 
-def _lock_text_pid(text: str) -> int | None:
-    """锁文件 pid 解析：JSON 对象取 pid 字段，否则取首行首列；失败返回 None。"""
-    try:
-        data = json.loads(text)
-    except (ValueError, TypeError):
-        data = None
-    if isinstance(data, dict):
-        try:
-            return int(data.get("pid"))
-        except (ValueError, TypeError):
-            return None
-    try:
-        return int(text.strip().split()[0])
-    except (ValueError, IndexError):
-        return None
-
+_lock_text_pid = crew_util.lock_text_pid
 
 CHECKS = [
     "manifest.schema", "manifest.hash.file", "manifest.hash.block", "manifest.config",

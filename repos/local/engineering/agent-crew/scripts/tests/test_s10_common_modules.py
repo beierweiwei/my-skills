@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""S10 公共模块单测 + A1–A8 关键断言。"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+SCRIPTS = REPO_ROOT / "scripts"
+
+
+def load(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+cu = load("crew_util_s10", "crew_util.py")
+hc = load("herdr_cli_s10", "herdr_cli.py")
+pd = load("plan_doc_s10", "plan_doc.py")
+cc = load("crew_config_s10", "crew_config.py")
+
+
+class CrewUtilTest(unittest.TestCase):
+    def test_pid_alive_semantics(self):
+        with mock.patch.object(cu.os, "kill", side_effect=PermissionError):
+            self.assertTrue(cu.pid_alive(1))
+        with mock.patch.object(cu.os, "kill", side_effect=ProcessLookupError):
+            self.assertFalse(cu.pid_alive(1))
+        with mock.patch.object(cu.os, "kill", side_effect=OverflowError):
+            self.assertFalse(cu.pid_alive(1))
+        with mock.patch.object(cu.os, "kill", side_effect=OSError("x")):
+            self.assertFalse(cu.pid_alive(1))
+        with mock.patch.object(cu.os, "kill", return_value=None):
+            self.assertTrue(cu.pid_alive(1))
+
+    def test_utc_and_lock_pid(self):
+        self.assertRegex(cu.utc_now(), r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertEqual(42, cu.lock_text_pid("42\n"))
+        self.assertEqual(7, cu.lock_text_pid('{"pid": 7}'))
+        self.assertIsNone(cu.lock_text_pid("bad"))
+
+
+class HerdrCliTest(unittest.TestCase):
+    def test_parse_with_and_without_result(self):
+        self.assertEqual([{"name": "a"}],
+                         hc.parse_list('{"result":{"agents":[{"name":"a"}]}}', "agents"))
+        self.assertEqual([{"name": "b"}],
+                         hc.parse_list('{"agents":[{"name":"b"}]}', "agents"))
+        self.assertEqual([], hc.parse_list('{"result":{}}', "agents"))
+
+    def test_run_nonzero_raises(self):
+        proc = mock.Mock(returncode=2, stdout="", stderr="boom")
+        with mock.patch.object(hc.subprocess, "run", return_value=proc):
+            with self.assertRaises(hc.HerdrError):
+                hc.run(["agent", "list"])
+
+
+class PlanDocTest(unittest.TestCase):
+    def test_phase_status_trailing_and_illegal(self):
+        lines = ["### Phase 1: 一", "- **Status:** complete（2026-11-28）",
+                 "### Phase 2: 二", "- **Status:** in progress",
+                 "### Phase 3: 三", "- **Status:** weird"]
+        phases, warnings = pd.parse_phases(lines)
+        self.assertEqual([("一", "complete"), ("二", "in_progress"), ("三", "pending")],
+                         phases)
+        self.assertEqual(1, len(warnings))
+
+    def test_tables_handoff_promise_prefix(self):
+        rows = pd.parse_tables(["| a | b |", "|---|---|", "| 1 | 2 |"])
+        self.assertEqual([["1", "2"]], rows)
+        self.assertEqual({"phase": "done", "new": "h"},
+                         pd.parse_handoff_text("phase=done\nnew=h\n"))
+        self.assertEqual({}, pd.parse_handoff_text("x=y\n"))
+        self.assertTrue(pd.promise_row_done(["T1", "已完成"]))
+        self.assertTrue(pd.promise_row_paused(["T1", "⏸ 下批"]))
+        self.assertEqual(".planning/score",
+                         pd.match_stream_prefix(".planning/score/x",
+                                                [".planning/sc", ".planning/score"]))
+
+
+class CrewConfigTest(unittest.TestCase):
+    def test_defaults_and_merge(self):
+        self.assertEqual(7, cc.CAPACITY_WARN_DEFAULT)
+        self.assertEqual(10, cc.CAPACITY_HARD_DEFAULT)
+        self.assertEqual(7200, cc.WAKE_TTL_SECONDS)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            (root / ".planning/orchestration.json").write_text(
+                json.dumps({"guard": {"wakeCooldownMinutes": 3}}), encoding="utf-8")
+            cfg = cc.load_config(root)
+            self.assertEqual(3, cfg["guard"]["wakeCooldownMinutes"])
+            self.assertEqual(15, cfg["guard"]["blockedRepeatMinutes"])
+
+
+class PreflightRenderTest(unittest.TestCase):
+    def test_six_items_render_capacity(self):
+        pf = load("preflight_s10", "crew-preflight.py")
+        checks = [
+            {"id": f"c{i}", "title": f"项{i}", "available": True, "ok": True,
+             "value": "v", "source": "s", "detail": ""}
+            for i in range(5)
+        ] + [{"id": "capacity", "label": "工位容量（附项）", "available": True,
+              "ok": True, "detail": "7 level=ok"}]
+        text = pf.render_text(Path("."), None, "", checks)
+        self.assertIn("⑥ 工位容量（附项）", text)
+        self.assertIn("7 level=ok", text)
+
+
+class TemplateResidualTest(unittest.TestCase):
+    def test_gates_and_opencode_residue(self):
+        for path in (SCRIPTS.parent / "templates/agents").glob("*/*.md"):
+            self.assertNotIn("three-human-gates", path.read_text(encoding="utf-8"),
+                             path)
+        text = (SCRIPTS.parent / "templates/agents/opencode/firstmate.md").read_text(
+            encoding="utf-8")
+        self.assertNotIn("Qoder 跨会话", text)
+        numbers = [int(line.split(".", 1)[0]) for line in text.splitlines()
+                   if line[:1].isdigit() and ". " in line]
+        self.assertEqual(list(range(1, len(numbers) + 1)), numbers)
+
+
+class ProjectDocsTest(unittest.TestCase):
+    def setUp(self):
+        self.root = REPO_ROOT.parents[4]
+        if not (self.root / ".planning").is_dir():
+            self.skipTest("独立分发布局")
+
+    def test_playbooks_and_guide(self):
+        pre = (self.root / ".planning/playbooks/dispatch-preflight.md").read_text(
+            encoding="utf-8")
+        self.assertNotIn('--message "/compact"', pre)
+        self.assertNotIn("30%", pre)
+        self.assertNotIn("50%", pre)
+        readme = (self.root / ".planning/playbooks/README.md").read_text(encoding="utf-8")
+        self.assertNotIn("/home/", readme)
+        claude = (self.root / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertNotIn("2.2.24", claude)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class InstallCompletenessTest(unittest.TestCase):
+    """发布阻断护栏：init→upgrade 安装新公共模块，入口逐个冒烟。"""
+
+    def setUp(self):
+        import subprocess
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "proj"
+        self.root.mkdir()
+        (self.root / ".planning/portfolio").mkdir(parents=True)
+        init = load("init_s10_install", "init.py")
+        cfg = {
+            "projectId": "s10proj", "projectName": "S10", "skillRoot": str(REPO_ROOT),
+            "skillVersion": "2.2.34", "portfolioDir": ".planning/portfolio",
+            "roles": {"enabled": ["helm", "firstmate", "builder", "planner",
+                                   "reviewer", "runner", "scout"]},
+            "hooks": {"gatePolicy": {"appendGates": []}, "customRoles": []},
+        }
+        (self.root / ".planning/orchestration.json").write_text(
+            json.dumps(cfg), encoding="utf-8")
+        self.subprocess = subprocess
+        self.assertEqual(0, init.run(["--root", str(self.root), "--yes"]))
+
+    def test_modules_installed_and_entries_smoke(self):
+        for name in ("herdr_cli.py", "plan_doc.py", "crew_config.py"):
+            self.assertTrue((self.root / "scripts" / name).is_file(), name)
+        smoke = [
+            ("dispatch.py", ["--help"]),
+            ("plan-status.py", ["--digest", "--root", str(self.root)]),
+            ("crew-reaper.py", ["--help"]),
+            ("crew-guard.py", ["--help"]),
+        ]
+        for script, args in smoke:
+            proc = self.subprocess.run(
+                [sys.executable, str(self.root / "scripts" / script), *args],
+                capture_output=True, text=True, cwd=str(self.root), timeout=60)
+            self.assertEqual(0, proc.returncode, f"{script}: {proc.stderr}")
+        # upgrade 后模块仍在（同一 SCRIPT_MANIFEST 口径）
+        upgrade = self.root / "scripts" / "upgrade.py"
+        proc = self.subprocess.run(
+            [sys.executable, str(upgrade), "--root", str(self.root),
+             "--apply", "--confirm"],
+            capture_output=True, text=True, cwd=str(self.root), timeout=120)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        for name in ("herdr_cli.py", "plan_doc.py", "crew_config.py"):
+            self.assertTrue((self.root / "scripts" / name).is_file(), name)

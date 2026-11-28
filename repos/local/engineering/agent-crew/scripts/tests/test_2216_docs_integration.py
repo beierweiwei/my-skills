@@ -86,7 +86,8 @@ class PreflightIntegrationTest(unittest.TestCase):
             text = read(rel)
             self.assertIn(PREFLIGHT_CMD, text, rel)
             startup = [
-                line for line in text.splitlines() if line.startswith("8. ")
+                line for line in text.splitlines()
+                if re.match(r"^\d+\. ", line) and "开工" in line
             ]
             self.assertTrue(startup, f"{rel} 缺少每轮开工动作")
             self.assertIn(PREFLIGHT_CMD, startup[0], f"{rel} 每轮开工未接预检")

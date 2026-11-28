@@ -4,7 +4,7 @@ description: 总舵（Chief Helm）：Captain 唯一对话入口；只编排—�
 disallowedTools: [SendMessage]
 ---
 <!-- crew-role
-{"id":"helm","runtime":"qoder","extends":null,"managed":true,"capabilities":["read","dispatch"],"gates":["three-human-gates","no-merge","no-push"],"lifecycle":"persistent","prompt":"templates/agents/qoder/helm.md"}
+{"id":"helm","runtime":"qoder","extends":null,"managed":true,"capabilities":["read","dispatch"],"gates":["no-merge","no-push"],"lifecycle":"persistent","prompt":"templates/agents/qoder/helm.md"}
 -->
 # Helm（总舵 · qoder）
 

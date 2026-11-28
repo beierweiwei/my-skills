@@ -110,6 +110,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
+import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -364,20 +365,7 @@ class Plan:
 
 
 def _tables(lines: list[str]) -> list[list[str]]:
-    """把一段 Markdown 里的数据行（跳过分隔行与表头）拆成单元格列表。"""
-    rows, seen_header = [], False
-    for line in lines:
-        text = line.strip()
-        if not (text.startswith("|") and text.endswith("|")):
-            continue
-        cells = [c.strip() for c in text.strip("|").split("|")]
-        if all(set(c) <= set("-: ") for c in cells):
-            continue
-        if not seen_header:
-            seen_header = True
-            continue
-        rows.append(cells)
-    return rows
+    return plan_doc.parse_tables(lines)
 
 
 def _row_resolved(row: list[str]) -> bool:
@@ -512,7 +500,6 @@ def _captain_lines(plans: list[Plan], portfolio: Plan, cap_prefix: str,
 # （done 回执且 evidence 非空）→ 在跑（活工位或相关 Phase in_progress）→ 已派
 # （ticket 工单文件或 T 行引用）→ 待派（兜底）。兼容 3–5 列：首列 ID、第二列目标、
 # 最后一列状态/阻塞；列数不足只告警不崩。
-PROMISE_STATES = ("已验收", "已实现", "在跑", "已派", "搁置", "待派")
 PROMISE_DONE_MARKS = ("已完成", "已验收", "✅")
 PROMISE_PAUSED_MARKS = ("⏸", "待 Captain", "待 C", "留 Captain")
 PROMISE_DONE_RE = re.compile(r"(?<![a-z])(?:complete|completed|done)(?![a-z])")
@@ -693,18 +680,9 @@ def _promise_receipt_text(receipt: dict) -> str:
     return "\n".join(parts)
 
 
-def _promise_done(cells: list[str]) -> bool:
-    text = " ".join(cells)
-    if any(mark in text for mark in PROMISE_DONE_MARKS):
-        return True
-    if any(re.search(r"\[[xX]\]", c) for c in cells):
-        return True
-    return bool(PROMISE_DONE_RE.search(text.lower()))
+_promise_done = plan_doc.promise_row_done
 
-
-def _promise_paused(cells: list[str]) -> bool:
-    return any(mark in " ".join(cells) for mark in PROMISE_PAUSED_MARKS)
-
+_promise_paused = plan_doc.promise_row_paused
 
 def _promise_signature(root: Path, cfg: dict, portfolio: Plan, ident: str,
                        receipts: list[dict]) -> str:
@@ -1683,16 +1661,7 @@ def handover(root: Path, cfg: dict, plans: list[Plan]) -> int:
     return 0
 
 
-def _pid_alive(pid: int) -> bool:
-    """pid 存活判定（与 doctor/preflight 同口径，坏 pid 不崩）。"""
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
+_pid_alive = crew_util.pid_alive
 
 def _unread_receipts(root: Path) -> tuple[list[dict], str, int]:
     """inbox 未读回执（inbox 文件为真源，已读游标只扣减）：返回（未读条目, 诊断, 全量数）。

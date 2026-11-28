@@ -4,7 +4,7 @@ description: 编排体系中的大副（First Mate）：总舵按需启动（≥
 disallowedTools: [SendMessage]
 ---
 <!-- crew-role
-{"id":"firstmate","runtime":"claude","extends":null,"managed":true,"capabilities":["read","write-docs","dispatch"],"gates":["three-human-gates","no-merge","no-push"],"lifecycle":"persistent","prompt":"templates/agents/claude/firstmate.md"}
+{"id":"firstmate","runtime":"claude","extends":null,"managed":true,"capabilities":["read","write-docs","dispatch"],"gates":["no-merge","no-push"],"lifecycle":"persistent","prompt":"templates/agents/claude/firstmate.md"}
 -->
 # First Mate（大副）
 

@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew_util  # noqa: E402  # pid/utc/锁解析唯一实现
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
 
 import init as init_lib  # noqa: E402
@@ -38,9 +39,7 @@ class UpgradeError(Exception):
     pass
 
 
-def utc_now() -> str:
-    return init_lib.utc_now()
-
+utc_now = crew_util.utc_now
 
 def source_root(root: Path) -> Path:
     return init_lib.resolve_source(root)

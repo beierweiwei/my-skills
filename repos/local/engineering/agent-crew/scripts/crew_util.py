@@ -14,8 +14,49 @@ import re
 import stat
 import tempfile
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Iterator
+
+# --- UTC 时间戳（各脚本唯一实现） ---
+def utc_now() -> str:
+    """UTC ISO 秒级时间戳（`YYYY-MM-DDTHH:MM:SSZ`）。"""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- pid 存活与锁 pid 解析（唯一实现） ---
+def pid_alive(pid: int) -> bool:
+    """pid 存活：ProcessLookupError/OverflowError=死；PermissionError=活；
+    其余 OSError 按死处理（值守/体检不因坏 pid 崩溃）。"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OverflowError:
+        return False
+    except OSError:
+        return False
+    return True
+
+
+def lock_text_pid(text: str) -> int | None:
+    """锁文件 pid 解析：JSON 对象取 pid 字段，否则取首行首列；失败返回 None。"""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        data = None
+    if isinstance(data, dict):
+        try:
+            return int(data.get("pid"))
+        except (ValueError, TypeError):
+            return None
+    try:
+        return int(text.strip().split()[0])
+    except (ValueError, IndexError):
+        return None
+
 
 # --- ctx 解析（crew-guard / dispatch / crew-preflight 共用） ---
 CTX_RE = re.compile(

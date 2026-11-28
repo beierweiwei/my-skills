@@ -53,9 +53,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # spec 加载时保 crew_capacity 可导入
 import crew_capacity  # noqa: E402  # 2.2.31 工单 07B：容量计数/配置共用
+import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:  # 2.2.21：prompt 注入前审批等待检测；模块缺失时保持旧行为（fail-soft）。
     from crew_approvals import pending_approvals
 except Exception:  # noqa: BLE001
@@ -166,8 +166,7 @@ class DispatchError(Exception):
 # 基础工具
 # ---------------------------------------------------------------------------
 
-def utc_now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+utc_now = crew_util.utc_now
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -1195,20 +1194,12 @@ def registry_lock(root: Path):
 
 def herdr_agents_detail() -> list[dict]:
     """S2：带状态的 herdr agent 明细（name + agent_status 原样）。"""
-    output = run_herdr(["herdr", "agent", "list"])
-    try:
-        data = json.loads(output)
-    except ValueError as exc:
-        raise DispatchError(f"herdr agent list 输出非 JSON：{exc}", 3) from exc
-    result = data.get("result") if isinstance(data, dict) else None
-    agents = result.get("agents") if isinstance(result, dict) else None
-    if not isinstance(agents, list):
-        return []
     return [
         {"name": agent["name"], "status": agent.get("agent_status")}
-        for agent in agents
-        if isinstance(agent, dict) and isinstance(agent.get("name"), str)
+        for agent in herdr_agents()
+        if isinstance(agent.get("name"), str)
     ]
+
 
 
 def herdr_agent_names() -> list[str]:
@@ -1286,16 +1277,12 @@ def check_worker_ctx(name: str, role: str | None,
 
 
 def herdr_agents() -> list[dict]:
-    output = run_herdr(["herdr", "agent", "list"])
     try:
-        data = json.loads(output)
-    except ValueError as exc:
-        raise DispatchError(f"herdr agent list 输出非 JSON：{exc}", 3) from exc
-    result = data.get("result") if isinstance(data, dict) else None
-    agents = result.get("agents") if isinstance(result, dict) else None
-    if not isinstance(agents, list):
-        return []
-    return [agent for agent in agents if isinstance(agent, dict)]
+        output = run_herdr(["herdr", "agent", "list"])
+    except DispatchError as exc:
+        raise DispatchError(f"herdr agent list 不可用：{exc}", exc.code) from exc
+    return herdr_cli.parse_list(output, "agents")
+
 
 
 def pane_focus_state(name: str, agents: list[dict] | None = None
@@ -1322,13 +1309,8 @@ def pane_focus_state(name: str, agents: list[dict] | None = None
         output = run_herdr(["herdr", "pane", "list"])
     except DispatchError as exc:
         return None, f"herdr pane list 不可用：{exc}", True
-    try:
-        data = json.loads(output)
-    except ValueError as exc:
-        return None, f"herdr pane list 输出非 JSON：{exc}", True
-    result = data.get("result") if isinstance(data, dict) else None
-    panes = result.get("panes") if isinstance(result, dict) else None
-    if not isinstance(panes, list):
+    panes = herdr_cli.parse_list(output, "panes")
+    if not panes:
         return None, "herdr pane list 缺 panes", True
     pane = next((item for item in panes
                  if isinstance(item, dict) and str(item.get("pane_id") or "") == pane_id), None)

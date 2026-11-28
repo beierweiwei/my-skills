@@ -4,7 +4,7 @@ description: 编排体系中的 Runner（杂活船员）：执行 First Mate 指
 disallowedTools: [SendMessage]
 ---
 <!-- crew-role
-{"id":"runner","runtime":"qoder","extends":null,"managed":true,"capabilities":["read","run-commands"],"gates":["three-human-gates","data-safety"],"lifecycle":"one-shot","prompt":"templates/agents/qoder/runner.md"}
+{"id":"runner","runtime":"qoder","extends":null,"managed":true,"capabilities":["read","run-commands"],"gates":["data-safety"],"lifecycle":"one-shot","prompt":"templates/agents/qoder/runner.md"}
 -->
 # Runner
 

@@ -119,6 +119,8 @@ except Exception:  # noqa: BLE001
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
+import plan_doc  # noqa: E402  # plan 文档解析唯一实现
+import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
@@ -258,18 +260,9 @@ def _promise_cell_rows(lines: list[str], prefix: str) -> list[list[str]]:
             if cells and cells[0].startswith(prefix) and len(cells) >= 2]
 
 
-def _promise_row_done(cells: list[str]) -> bool:
-    text = " ".join(cells)
-    if any(mark in text for mark in PROMISE_DONE_MARKS):
-        return True
-    if any(re.search(r"\[[xX]\]", cell_text) for cell_text in cells):
-        return True
-    return bool(PROMISE_DONE_RE.search(text.lower()))
+_promise_row_done = plan_doc.promise_row_done
 
-
-def _promise_row_paused(cells: list[str]) -> bool:
-    return any(mark in " ".join(cells) for mark in PROMISE_PAUSED_MARKS)
-
+_promise_row_paused = plan_doc.promise_row_paused
 
 def _promise_stamp(value: str) -> float | None:
     text = (value or "").strip()
@@ -351,9 +344,7 @@ class Todo:
         return f"{self.plan} · {self.phase}: {self.text}"
 
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
+utc_now = crew_util.utc_now
 
 def parse_wake_generated_at(text: str) -> datetime | None:
     """解析 guard.wake 首行生成时间：新格式 `generated_at: <ISO>` 或旧格式裸 ISO。
@@ -410,22 +401,7 @@ def is_probe_agent(agent: dict) -> bool:
         return False
 
 
-def pid_alive(pid: int) -> bool:
-    """pid 存活判定：ProcessLookupError=死；PermissionError=活（进程存在但无权限，
-    与 crew-preflight 口径一致）；OverflowError（超出 pid_t 范围）按无效/死处理；
-    其余 OSError 按死处理（值守不因坏 pid 崩溃）。"""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OverflowError:
-        return False
-    except OSError:
-        return False
-    return True
-
+pid_alive = crew_util.pid_alive
 
 def proc_cmdline(pid: int) -> str:
     """读 /proc/<pid>/cmdline（NUL 分隔转空格）；不可读时抛 OSError。
@@ -604,40 +580,13 @@ def _strip_comments(lines: list[str]):
 
 
 def _plan_phase_statuses(text: str) -> list[str]:
-    """按 `### Phase` 分段取 `**Status:**`（缺省 pending）；HTML 注释先剥离，
-    `## Notes` 等非 Phase 区域的 Status 不计入（与 plan-status.py 同口径）。"""
-    statuses: list[str] = []
-    in_phase = False
-    for line in _strip_comments(text.splitlines()):
-        if line.startswith("## "):
-            in_phase = False
-            continue
-        if PHASE_RE.match(line):
-            statuses.append("pending")
-            in_phase = True
-            continue
-        if not in_phase:
-            continue
-        match = STATUS_RE.search(line)
-        if match:
-            statuses[-1] = match.group(1)
-    return statuses
+    """按 `### Phase` 分段取 Status；HTML 注释先剥离，非法值记 pending（plan_doc 统一）。"""
+    phases, _warnings = plan_doc.parse_phases(_strip_comments(text.splitlines()))
+    return [status for _, status in phases]
 
 
 def _table_rows(lines: list[str]) -> list[list[str]]:
-    rows, seen_header = [], False
-    for line in lines:
-        text = line.strip()
-        if not (text.startswith("|") and text.endswith("|")):
-            continue
-        cells = [cell.strip() for cell in text.strip("|").split("|")]
-        if all(set(cell) <= set("-: ") for cell in cells):
-            continue
-        if not seen_header:
-            seen_header = True
-            continue
-        rows.append(cells)
-    return rows
+    return plan_doc.parse_tables(lines)
 
 
 def _section_lines(path: Path, section: str) -> list[str]:
@@ -797,80 +746,39 @@ def latest_retro_date(portfolio: Path) -> date | None:
 
 
 def herdr_agents() -> list[dict]:
-    env = {**os.environ, "HERDR_ENV": "1"}
-    proc = subprocess.run(
-        ["herdr", "agent", "list"],
-        text=True,
-        capture_output=True,
-        env=env,
-        check=False,
-        timeout=15,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip() or "herdr agent list failed")
-    payload = json.loads(proc.stdout)
-    return payload.get("result", {}).get("agents", [])
+    try:
+        return herdr_cli.agents()
+    except herdr_cli.HerdrError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def herdr_panes() -> list[dict]:
-    env = {**os.environ, "HERDR_ENV": "1"}
-    proc = subprocess.run(
-        ["herdr", "pane", "list"],
-        text=True,
-        capture_output=True,
-        env=env,
-        check=False,
-        timeout=15,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip() or "herdr pane list failed")
-    payload = json.loads(proc.stdout)
-    return payload.get("result", {}).get("panes", [])
+    try:
+        return herdr_cli.panes()
+    except herdr_cli.HerdrError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def herdr_tabs() -> list[dict]:
-    env = {**os.environ, "HERDR_ENV": "1"}
-    proc = subprocess.run(
-        ["herdr", "tab", "list"],
-        text=True,
-        capture_output=True,
-        env=env,
-        check=False,
-        timeout=15,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip() or "herdr tab list failed")
-    payload = json.loads(proc.stdout)
-    return payload.get("result", {}).get("tabs", [])
+    try:
+        return herdr_cli.tabs()
+    except herdr_cli.HerdrError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def herdr_prompt(name: str, message: str) -> bool:
     try:
-        proc = subprocess.run(
-            ["herdr", "agent", "prompt", name, message],
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=60,
-        )
-        return proc.returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        herdr_cli.prompt(name, message, timeout=60)
+        return True
+    except (herdr_cli.HerdrError, OSError):
         return False
 
 
 def herdr_pane_read(pane: str, lines: int = 80) -> str:
-    env = {**os.environ, "HERDR_ENV": "1"}
-    proc = subprocess.run(
-        ["herdr", "pane", "read", pane, "--lines", str(lines)],
-        text=True,
-        capture_output=True,
-        env=env,
-        check=False,
-        timeout=15,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip() or "herdr pane read failed")
-    return proc.stdout
+    try:
+        return herdr_cli.pane_read(pane, lines)
+    except herdr_cli.HerdrError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def run_dispatch(root: Path, args: list[str]) -> tuple[int, str, str]:
@@ -909,17 +817,10 @@ def herdr_notify(title: str, body: str) -> bool:
     if os.environ.get("HERDR_ENV") != "1":
         return False
     try:
-        proc = subprocess.run(
-            ["herdr", "notification", "show", title, "--body", body],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-        return proc.returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        herdr_cli.notify(title, body, timeout=5)
+        return True
+    except (herdr_cli.HerdrError, OSError):
         return False
-
 
 def run_plan_status_args(root: Path, args: list[str]) -> tuple[int, str]:
     """按 argv 列表调用 plan-status.py（多参数逐个成元素，禁止拼成单个参数串）。"""
@@ -958,19 +859,7 @@ atomic_write_text = crew_util.atomic_write_text
 
 
 def read_handoff_state(crew_dir: Path) -> dict[str, str]:
-    try:
-        text = (crew_dir / "guard.handoff").read_text(encoding="utf-8")
-    except OSError:
-        return {}
-    fields: dict[str, str] = {}
-    for line in text.splitlines():
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        if key:
-            fields[key] = value.strip()
-    return fields if fields.get("phase") else {}
+    return plan_doc.parse_handoff(crew_dir / "guard.handoff")
 
 
 def pane_tab_lookup(
@@ -3125,11 +3014,10 @@ class Guard:
     def _capacity_persist(self, first_hard_at: float | None) -> None:
         """>hard 首见时间戳落 <crew-dir>/guard.capacity.json（原子写）；重启丢失
         则重计时（少发无害，help 已注明）。"""
-        import json as _json
         payload = {"version": 1, "capacityFirstHardAt": first_hard_at}
         try:
             atomic_write_text(self.crew_dir / "guard.capacity.json",
-                              _json.dumps(payload, ensure_ascii=False))
+                              json.dumps(payload, ensure_ascii=False))
         except OSError:
             pass
 

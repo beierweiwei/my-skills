@@ -74,7 +74,6 @@ BODY_END = "<!-- archive-body:end -->"
 DATE_LEAD_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\b")
 ENTRY_RE = re.compile(r"^- ")
 DONE_RE = re.compile(r"^\s*-\s*\[[xX]\]")
-UNDONE_RE = re.compile(r"^\s*-\s*\[\s\]")
 HANDOFF_RE = re.compile(r"交接|接手")
 
 

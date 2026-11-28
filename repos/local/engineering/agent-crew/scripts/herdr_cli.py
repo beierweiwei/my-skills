@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Herdr CLI 统一封装（唯一实现）：调用、剥 result.* 包装、常用读取动作。
+
+只依赖 stdlib；各脚本的调用点改为本模块后，Herdr 输出格式变化只改这一处。
+- `run(args)`：执行 `herdr ...` 返回 stdout；失败抛 HerdrError。
+- `list_items(key, args)`：解析 `{"result": {key: [...]}}` 或顶层 `{key: [...]}`，
+  两种包装均兼容（A3）。
+- `agents()/panes()/tabs()/prompt()/notify()/pane_read()`：常用动作薄封装。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+
+HERDR_TIMEOUT = 15
+
+
+class HerdrError(RuntimeError):
+    """herdr 调用失败（不可用/非零退出/输出非 JSON）。"""
+
+
+def run(args: list[str], *, timeout: float = HERDR_TIMEOUT,
+        env: dict | None = None) -> str:
+    """执行 herdr 子命令；非零退出/OSError 抛 HerdrError。"""
+    try:
+        proc = subprocess.run(
+            ["herdr", *args], text=True, capture_output=True, check=False,
+            timeout=timeout,
+            env={**os.environ, "HERDR_ENV": "1", **(env or {})},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HerdrError(f"herdr {' '.join(args)} 调用失败：{exc}") from exc
+    if proc.returncode != 0:
+        stderr = proc.stderr if isinstance(proc.stderr, str) else ""
+        stdout = proc.stdout if isinstance(proc.stdout, str) else ""
+        detail = (stderr or stdout).strip().splitlines()
+        raise HerdrError(
+            f"herdr {' '.join(args)} 退出码 {proc.returncode}"
+            + (f"：{detail[0]}" if detail else ""))
+    return proc.stdout
+
+
+def _payload(output: str) -> object:
+    try:
+        return json.loads(output)
+    except ValueError as exc:
+        raise HerdrError(f"herdr 输出非 JSON：{exc}") from exc
+
+
+def entries(payload: object, key: str) -> list[dict]:
+    """从已解析 payload 取 `result.<key>` / 顶层 `<key>` / 裸列表（A3）。"""
+    data = payload
+    if isinstance(data, dict) and isinstance(data.get("result"), dict):
+        items = data["result"].get(key)
+    elif isinstance(data, dict):
+        items = data.get(key)
+    else:
+        items = data if isinstance(data, list) else None
+    return [item for item in items or [] if isinstance(item, dict)]
+
+
+def parse_list(output: str, key: str) -> list[dict]:
+    return entries(_payload(output), key)
+
+
+def list_items(key: str, args: list[str], *, timeout: float = HERDR_TIMEOUT) -> list[dict]:
+    return parse_list(run(args, timeout=timeout), key)
+
+
+def agents() -> list[dict]:
+    return list_items("agents", ["agent", "list"])
+
+
+def panes() -> list[dict]:
+    return list_items("panes", ["pane", "list"])
+
+
+def tabs(workspace: str | None = None) -> list[dict]:
+    args = ["tab", "list"] + (["--workspace", workspace] if workspace else [])
+    return list_items("tabs", args)
+
+
+def prompt(name: str, message: str, *, timeout: float = HERDR_TIMEOUT) -> None:
+    run(["agent", "prompt", name, message], timeout=timeout)
+
+
+def notify(title: str, body: str, *, timeout: float = HERDR_TIMEOUT) -> None:
+    run(["notification", "show", title, "--body", body], timeout=timeout)
+
+
+def pane_read(pane: str, lines: int = 80, *, timeout: float = HERDR_TIMEOUT) -> str:
+    return run(["pane", "read", pane, "--lines", str(lines)], timeout=timeout)

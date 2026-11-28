@@ -49,6 +49,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plan_doc  # noqa: E402  # plan 文档解析唯一实现
+import herdr_cli  # noqa: E402  # herdr 解析唯一实现
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
 
 
@@ -103,11 +105,11 @@ def herdr_json(args: list[str]) -> dict:
 
 
 def _result_entries(payload: dict, key: str) -> list[dict]:
-    result = payload.get("result")
-    items = result.get(key) if isinstance(result, dict) else None
-    if not isinstance(items, list):
+    items = herdr_cli.entries(payload, key)
+    if not items:
         raise ReaperError(f"herdr 返回缺少 result.{key}（{key} 应为数组）")
     return items
+
 
 
 def load_live_snapshot() -> dict:
@@ -134,20 +136,7 @@ def load_snapshot(path: str) -> dict:
 
 
 def read_handoff(crew_dir: Path) -> dict[str, str]:
-    """读取 `<crew-dir>/guard.handoff`（key=value 行；缺 phase 视为无 handoff）。"""
-    try:
-        text = (crew_dir / "guard.handoff").read_text(encoding="utf-8")
-    except OSError:
-        return {}
-    fields: dict[str, str] = {}
-    for line in text.splitlines():
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        if key:
-            fields[key] = value.strip()
-    return fields if fields.get("phase") else {}
+    return plan_doc.parse_handoff(crew_dir / "guard.handoff")
 
 
 def load_registry(crew_dir: Path) -> dict:

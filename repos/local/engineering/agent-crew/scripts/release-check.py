@@ -56,6 +56,7 @@ from pathlib import Path  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import crew_util  # noqa: E402  # pid/utc/锁解析唯一实现
 
 import crew_paths  # noqa: E402
 import upgrade as upgrade_lib  # noqa: E402
@@ -207,22 +208,7 @@ def preview(names: list[str], limit: int = 5) -> str:
     return out + ("…" if len(names) > limit else "")
 
 
-def pid_alive(pid: int) -> bool:
-    """pid 存活判定：ProcessLookupError=死；PermissionError=活（进程存在但无权限，
-    与 crew-preflight._pid_alive 一致）；OverflowError（超出 pid_t 范围）按无效/死
-    处理；其余 OSError 保持历史行为按死处理。"""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OverflowError:
-        return False
-    except OSError:
-        return False
-    return True
-
+pid_alive = crew_util.pid_alive
 
 def lock_pid(text: str) -> int | None:
     try:

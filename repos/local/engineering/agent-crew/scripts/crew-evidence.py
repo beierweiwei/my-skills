@@ -56,10 +56,7 @@ def _write_failed(target: Path, message: str) -> int:
     return EXIT_WRITE_FAILED
 
 
-def utc_now() -> str:
-    return (datetime.now(timezone.utc).replace(microsecond=0)
-            .isoformat().replace("+00:00", "Z"))
-
+utc_now = crew_util.utc_now
 
 def atomic_write_text(path: Path, text: str) -> None:
     """同目录临时文件 + fsync + os.replace；异常时清理临时文件（共享实现）。"""

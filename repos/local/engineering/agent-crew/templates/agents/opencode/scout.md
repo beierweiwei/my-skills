@@ -12,7 +12,7 @@ permission:
   external_directory: ask
 ---
 <!-- crew-role
-{"id":"scout","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","report"],"gates":["three-human-gates","report-only"],"lifecycle":"one-shot","prompt":"templates/agents/opencode/scout.md"}
+{"id":"scout","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","report"],"gates":["report-only"],"lifecycle":"one-shot","prompt":"templates/agents/opencode/scout.md"}
 -->
 # Scout
 

@@ -900,7 +900,10 @@ class NotifyCommandTest(unittest.TestCase):
 
     def dispatch_main(self, *args: str) -> tuple[int, str]:
         out = io.StringIO()
-        with mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr):
+        with mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr), \
+                mock.patch.object(dispatch_mod.herdr_cli, "run",
+                                  side_effect=lambda argv, **kw: self.fake_herdr(
+                                      ["herdr", *argv])):
             with redirect_stdout(out):
                 code = dispatch_mod.main(["--root", str(self.root), *args])
         return code, out.getvalue()
