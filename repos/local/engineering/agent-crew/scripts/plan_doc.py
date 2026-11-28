@@ -19,6 +19,10 @@ from pathlib import Path
 PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
 # 首个词为状态，允许尾随说明/全角括号；忽略大小写与空格/下划线/连字符差异。
 STATUS_RAW_RE = re.compile(r"\*\*Status:\*\*\s*([A-Za-z_ -]+)")
+STATUS_RE = re.compile(r"\*\*Status:\*\*\s+(pending|in_progress|complete)")
+STATUS_MARK_RE = re.compile(r"\*\*Status:\s*\*\*")
+STRUCT_ONGOING_RE = re.compile(r"^-\s*在途:\s*(.*)$")
+ETA_FIELD_RE = re.compile(r"预计结束\s*(\d{2}-\d{2})(?:\s+\d{1,2}:\d{2})?")
 STATUS_VALUES = ("pending", "in_progress", "complete")
 PROMISE_DONE_MARKS = ("已完成", "已验收", "✅")
 PROMISE_PAUSED_MARKS = ("⏸", "待 Captain", "待 C", "留 Captain")
@@ -121,6 +125,17 @@ def promise_stamp(value: object) -> datetime | None:
         except ValueError:
             continue
     return None
+
+
+def todo_body(text: str) -> str:
+    """todo 行去掉 checkbox 前缀后的正文。"""
+    return re.sub(r"^-\s*(?:\[(?:x|X| )\]\s*)?", "", text).strip()
+
+
+def clip(text: str, limit: int) -> str:
+    """压成单行并按字符截断（超限加 …）。"""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def match_stream_prefix(task: str, rels: list[str]) -> str:

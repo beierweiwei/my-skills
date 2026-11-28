@@ -105,6 +105,7 @@ SCRIPT_MANIFEST = [
     "crew_util.py",  # 2.2.34/N：ctx 解析/原子写/flock 共用（多脚本 import 依赖）
     "herdr_cli.py",  # 2.2.34/S10：herdr 调用/解析唯一实现
     "plan_doc.py",   # 2.2.34/S10：plan 文档解析唯一实现
+    "plan_checks.py",  # 2.2.34/S12a：plan 结构 lint / 内容卫生唯一实现
     "crew_config.py",  # 2.2.34/S10：配置默认值/重复常量
     "guard_core.py",  # 2.2.34/S11a：guard 检测规则唯一实现
     "plan_board.py",  # 2.2.34/S11b：看板渲染

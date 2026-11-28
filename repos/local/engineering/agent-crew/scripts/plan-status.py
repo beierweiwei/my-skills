@@ -113,12 +113,14 @@ import plan_board  # noqa: E402  # 看板渲染
 import plan_digest  # noqa: E402  # digest/摘要
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
+import plan_checks  # noqa: E402  # plan 结构 lint / 内容卫生唯一实现
+from plan_checks import LintIssue  # noqa: E402
 
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 
-PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
-STATUS_RE = re.compile(r"\*\*Status:\*\*\s+(pending|in_progress|complete)")
-STATUS_MARK_RE = re.compile(r"\*\*Status:\s*\*\*")
+PHASE_RE = plan_doc.PHASE_RE
+STATUS_RE = plan_doc.STATUS_RE
+STATUS_MARK_RE = plan_doc.STATUS_MARK_RE
 PLAN_REF_RE = re.compile(r"^\s*-\s*plan:\s*`([^`]+)`")
 # 派生看板源指纹（--check-fresh）：写入时把各 plan 内容哈希与配置哈希藏进 HTML 注释。
 # v2（2.2.19 B）：看板结构升级为一屏速读（R-1 流表排序 / S1 健康图例）；旧 v1 看板在
@@ -283,8 +285,8 @@ BRIEF_TABLE_HEADER = "| 流 | 阶段 | 阶段完成数/健康 | 下一步 | 待 
 # 2.2.31 board-align：Phase 结构化字段——`- 依赖:` 整行文本 + `- 在途:` 行的
 # 「预计结束 MM-DD」（容忍 `MM-DD HH:MM`）；lint 白名单与流表解析同口径。
 STRUCT_DEPS_RE = re.compile(r"^-\s*依赖:\s*(.*)$")
-STRUCT_ONGOING_RE = re.compile(r"^-\s*在途:\s*(.*)$")
-ETA_FIELD_RE = re.compile(r"预计结束\s*(\d{2}-\d{2})(?:\s+\d{1,2}:\d{2})?")
+STRUCT_ONGOING_RE = plan_doc.STRUCT_ONGOING_RE
+ETA_FIELD_RE = plan_doc.ETA_FIELD_RE
 
 # 2.2.26 T62-b：plan section 标题尾部括注归一——`## 最近完成（最近 5 条）` → 最近完成。
 SECTION_PAREN_RE = re.compile(r"[（(][^）)]*[）)]\s*$")
@@ -749,98 +751,141 @@ def derive_promises(root: Path, cfg: dict, plans: list[Plan]) -> tuple[list[dict
         if cells and cells[0].startswith(agt_prefix)
     ]
     phase_blocks = [(plan, _promise_phase_blocks(plan)) for plan in plans]
-    items: list[dict] = []
-    for row in rows:
-        ident = row.ident
-        id_re = _promise_id_re(ident)
-        related_tickets = [ticket for ticket in tickets
-                           if id_re.search(ticket["rel"]) or id_re.search(ticket["text"])]
-        related_t_rows = [cells for cells in portfolio_t_rows
-                          if any(id_re.search(c) for c in cells)]
-        related_receipts = [receipt for receipt in receipts
-                            if id_re.search(_promise_receipt_text(receipt))]
-        times: list[tuple[datetime, str]] = []
-        for cell_text in row.cells:
-            match = PROMISE_DATE_RE.search(cell_text)
-            if match:
-                times.append((_promise_dt(match.group(1), match.group(2)),
-                              f"row:{row.line}"))
-                break
-        times += [(ticket["time"], f"ticket:{ticket['rel']}")
-                  for ticket in related_tickets]
-        for receipt in related_receipts:
-            stamp = _promise_parse_ts(str(receipt.get("ts") or ""))
-            if stamp is not None:
-                times.append((stamp, f"receipt:{receipt.get('receipt_id')}"))
-        slots: list[str] = []
-        for entry in registry:
-            name = str(entry.get("agent") or entry.get("name") or "")
-            if not name:
-                continue
-            if id_re.search(name) or any(
-                    ticket["topic"] and ticket["topic"] in name
-                    for ticket in related_tickets):
-                slots.append(name)
-                stamp = _promise_parse_ts(str(entry.get("startedAt") or ""))
-                if stamp is not None:
-                    times.append((stamp, f"workslot:{name}"))
-        active_phase = ""
-        for plan, blocks in phase_blocks:
-            for name, status, body in blocks:
-                if status != "in_progress":
-                    continue
-                if id_re.search(name) or id_re.search(body):
-                    active_phase = f"{plan.rel}#{name}"
-                    try:
-                        times.append((datetime.fromtimestamp(plan.path.stat().st_mtime),
-                                      f"phase:{active_phase}"))
-                    except OSError:
-                        pass
-                    break
-            if active_phase:
-                break
-
-        done = _promise_done(row.cells)
-        state, evidence = "", ""
-        if done and any("签认" in c for c in row.cells):
-            state, evidence = "已验收", f"row:{row.line}"
-        elif done:
-            signature = _promise_signature(root, cfg, portfolio, ident, related_receipts)
-            if signature:
-                state, evidence = "已验收", signature
-        if not state and _promise_paused(row.cells):
-            state, evidence = "搁置", row.status or f"row:{row.line}"
-        if not state:
-            implemented = next(
-                (receipt for receipt in related_receipts
-                 if str(receipt.get("status")) == "done" and receipt.get("evidence")),
-                None)
-            if implemented is not None:
-                state, evidence = "已实现", f"receipt:{implemented.get('receipt_id')}"
-        if not state and (active_phase or slots):
-            state = "在跑"
-            evidence = f"phase:{active_phase}" if active_phase else f"workslot:{slots[0]}"
-        if not state and (related_tickets or related_t_rows or related_receipts):
-            state = "已派"
-            if related_tickets:
-                evidence = f"ticket:{related_tickets[0]['rel']}"
-            elif related_t_rows:
-                evidence = f"row:{related_t_rows[0][0]}"
-            else:
-                evidence = f"receipt:{related_receipts[0].get('receipt_id')}"
-        if not state:
-            state, evidence = "待派", "-"
-        stamp, pointer = _promise_last_update(times)
-        items.append({
-            "id": ident,
-            "target": row.target,
-            "state": state,
-            "evidence": evidence,
-            "last_update": _promise_stamp(stamp),
-            "last_pointer": pointer,
-            "line": row.line,
-        })
+    items = [_promise_derive_item(root, cfg, portfolio, row, tickets,
+                                  portfolio_t_rows, receipts, registry, phase_blocks)
+             for row in rows]
     return items, warnings
+
+
+def _promise_related(row: PromiseRow, tickets: list[dict],
+                     portfolio_t_rows: list[list[str]],
+                     receipts: list[dict]) -> tuple[re.Pattern, list[dict], list[list[str]], list[dict]]:
+    id_re = _promise_id_re(row.ident)
+    related_tickets = [ticket for ticket in tickets
+                       if id_re.search(ticket["rel"]) or id_re.search(ticket["text"])]
+    related_t_rows = [cells for cells in portfolio_t_rows
+                      if any(id_re.search(c) for c in cells)]
+    related_receipts = [receipt for receipt in receipts
+                        if id_re.search(_promise_receipt_text(receipt))]
+    return id_re, related_tickets, related_t_rows, related_receipts
+
+
+def _promise_row_times(row: PromiseRow, related_tickets: list[dict],
+                       related_receipts: list[dict]) -> list[tuple[datetime, str]]:
+    times: list[tuple[datetime, str]] = []
+    for cell_text in row.cells:
+        match = PROMISE_DATE_RE.search(cell_text)
+        if match:
+            times.append((_promise_dt(match.group(1), match.group(2)),
+                          f"row:{row.line}"))
+            break
+    times += [(ticket["time"], f"ticket:{ticket['rel']}")
+              for ticket in related_tickets]
+    for receipt in related_receipts:
+        stamp = _promise_parse_ts(str(receipt.get("ts") or ""))
+        if stamp is not None:
+            times.append((stamp, f"receipt:{receipt.get('receipt_id')}"))
+    return times
+
+
+def _promise_slots(registry: list[dict], id_re: re.Pattern,
+                   related_tickets: list[dict],
+                   times: list[tuple[datetime, str]]) -> list[str]:
+    slots: list[str] = []
+    for entry in registry:
+        name = str(entry.get("agent") or entry.get("name") or "")
+        if not name:
+            continue
+        if id_re.search(name) or any(
+                ticket["topic"] and ticket["topic"] in name
+                for ticket in related_tickets):
+            slots.append(name)
+            stamp = _promise_parse_ts(str(entry.get("startedAt") or ""))
+            if stamp is not None:
+                times.append((stamp, f"workslot:{name}"))
+    return slots
+
+
+def _promise_active_phase(phase_blocks: list[tuple[Plan, list[tuple[str, str, str]]]],
+                          id_re: re.Pattern,
+                          times: list[tuple[datetime, str]]) -> str:
+    active_phase = ""
+    for plan, blocks in phase_blocks:
+        for name, status, body in blocks:
+            if status != "in_progress":
+                continue
+            if id_re.search(name) or id_re.search(body):
+                active_phase = f"{plan.rel}#{name}"
+                try:
+                    times.append((datetime.fromtimestamp(plan.path.stat().st_mtime),
+                                  f"phase:{active_phase}"))
+                except OSError:
+                    pass
+                break
+        if active_phase:
+            break
+    return active_phase
+
+
+def _promise_state(root: Path, cfg: dict, portfolio: Plan, row: PromiseRow, ident: str,
+                   related_receipts: list[dict], active_phase: str, slots: list[str],
+                   related_tickets: list[dict], related_t_rows: list[list[str]]) -> tuple[str, str]:
+    done = _promise_done(row.cells)
+    state, evidence = "", ""
+    if done and any("签认" in c for c in row.cells):
+        state, evidence = "已验收", f"row:{row.line}"
+    elif done:
+        signature = _promise_signature(root, cfg, portfolio, ident, related_receipts)
+        if signature:
+            state, evidence = "已验收", signature
+    if not state and _promise_paused(row.cells):
+        state, evidence = "搁置", row.status or f"row:{row.line}"
+    if not state:
+        implemented = next(
+            (receipt for receipt in related_receipts
+             if str(receipt.get("status")) == "done" and receipt.get("evidence")),
+            None)
+        if implemented is not None:
+            state, evidence = "已实现", f"receipt:{implemented.get('receipt_id')}"
+    if not state and (active_phase or slots):
+        state = "在跑"
+        evidence = f"phase:{active_phase}" if active_phase else f"workslot:{slots[0]}"
+    if not state and (related_tickets or related_t_rows or related_receipts):
+        state = "已派"
+        if related_tickets:
+            evidence = f"ticket:{related_tickets[0]['rel']}"
+        elif related_t_rows:
+            evidence = f"row:{related_t_rows[0][0]}"
+        else:
+            evidence = f"receipt:{related_receipts[0].get('receipt_id')}"
+    if not state:
+        state, evidence = "待派", "-"
+    return state, evidence
+
+
+def _promise_derive_item(root: Path, cfg: dict, portfolio: Plan, row: PromiseRow,
+                         tickets: list[dict], portfolio_t_rows: list[list[str]],
+                         receipts: list[dict], registry: list[dict],
+                         phase_blocks: list[tuple[Plan, list[tuple[str, str, str]]]]) -> dict:
+    ident = row.ident
+    id_re, related_tickets, related_t_rows, related_receipts = _promise_related(
+        row, tickets, portfolio_t_rows, receipts)
+    times = _promise_row_times(row, related_tickets, related_receipts)
+    slots = _promise_slots(registry, id_re, related_tickets, times)
+    active_phase = _promise_active_phase(phase_blocks, id_re, times)
+    state, evidence = _promise_state(root, cfg, portfolio, row, ident,
+                                     related_receipts, active_phase, slots,
+                                     related_tickets, related_t_rows)
+    stamp, pointer = _promise_last_update(times)
+    return {
+        "id": ident,
+        "target": row.target,
+        "state": state,
+        "evidence": evidence,
+        "last_update": _promise_stamp(stamp),
+        "last_pointer": pointer,
+        "line": row.line,
+    }
 
 
 def parse_plan(path: Path, root: Path) -> Plan:
@@ -1122,6 +1167,29 @@ def _handover_budget(root: Path, cfg: dict, pdir: str, stream_bytes: int,
     （差异 < 两行）。"""
     brief_lines, _exceeded = _render_brief(root, cfg, plans)
     brief = len(("\n".join(brief_lines) + "\n").encode("utf-8"))
+    feedback, feedback_raw, feedback_clipped = _handover_feedback_bytes(root, pdir)
+    handoff_raw = _handover_handoff_bytes(root)
+    handoff = handoff_raw
+    summary, streams = summary_bytes, stream_bytes
+    raw_total = summary_bytes + brief + stream_bytes + feedback_raw + handoff_raw
+    clipped = ["feedback"] if feedback_clipped else []
+    summary, brief, streams, feedback, handoff = _handover_cap(
+        summary, brief, streams, feedback, handoff, clipped)
+    total = summary + brief + streams + feedback + handoff
+    return {
+        "total": total,
+        "summary": summary, "brief": brief, "board": 0,
+        "streams": streams, "feedback": feedback, "handoff": handoff,
+        "capped": int(bool(clipped)),
+        "over_budget": int(raw_total > HANDOVER_BUDGET_BYTES),
+        "raw_total": raw_total,
+        "raw": {"summary": summary_bytes, "brief": brief, "streams": stream_bytes,
+                "feedback": feedback_raw, "handoff": handoff_raw},
+        "clipped": clipped,
+    }
+
+
+def _handover_feedback_bytes(root: Path, pdir: str) -> tuple[int, int, bool]:
     feedback = 0
     feedback_raw = 0
     feedback_clipped = False
@@ -1149,67 +1217,53 @@ def _handover_budget(root: Path, cfg: dict, pdir: str, stream_bytes: int,
             feedback_clipped = True
             continue
         feedback += cost
-    handoff_raw = 0
+    return feedback, feedback_raw, feedback_clipped
+
+
+def _handover_handoff_bytes(root: Path) -> int:
     try:
         handoff_path = crew_dir(root) / "guard.handoff"
         if handoff_path.is_file():
-            handoff_raw = len(handoff_path.read_bytes())
+            return len(handoff_path.read_bytes())
     except (CrewPathsError, OSError):
         pass
-    handoff = handoff_raw
-    summary = summary_bytes
-    streams = stream_bytes
-    total = summary + brief + streams + feedback + handoff
-    raw_total = summary_bytes + brief + stream_bytes + feedback_raw + handoff_raw
-    clipped = ["feedback"] if feedback_clipped else []
+    return 0
+
+
+def _shrink_to(value: int, limit: int, name: str, clipped: list[str]) -> int:
+    shrunk = max(0, min(value, limit))
+    if shrunk != value:
+        if name not in clipped:
+            clipped.append(name)
+        return shrunk
+    return value
+
+
+def _handover_cap(summary: int, brief: int, streams: int, feedback: int,
+                  handoff: int, clipped: list[str]) -> tuple[int, int, int, int, int]:
     # S4：预算封顶/超预算判定用 HANDOVER_BUDGET_BYTES（32KB 预算语义不变）；
     # 输出自身硬上限由 handover() 按 HANDOVER_MAX_BYTES（8KB）独立截断。
+    total = summary + brief + streams + feedback + handoff
     if total > HANDOVER_BUDGET_BYTES:
         # 最小收缩档下理论不可达；确定性封顶，保证 total 硬 ≤32KB（A1）。
         # 每次收缩记录被截分项，供报告归因（B-1）。
-        shrunk = max(0, min(handoff, HANDOVER_BUDGET_BYTES - (
-            summary + brief + streams + feedback)))
-        if shrunk != handoff:
-            handoff = shrunk
-            clipped.append("handoff")
+        handoff = _shrink_to(handoff, HANDOVER_BUDGET_BYTES - (
+            summary + brief + streams + feedback), "handoff", clipped)
         total = summary + brief + streams + feedback + handoff
-        if total > HANDOVER_BUDGET_BYTES:
-            shrunk = max(0, min(feedback, HANDOVER_BUDGET_BYTES - (
-                summary + brief + streams + handoff)))
-            if shrunk != feedback:
-                feedback = shrunk
-                if "feedback" not in clipped:
-                    clipped.append("feedback")
-            total = summary + brief + streams + feedback + handoff
-        if total > HANDOVER_BUDGET_BYTES:
-            shrunk = max(0, min(brief, HANDOVER_BUDGET_BYTES - (summary + streams)))
-            if shrunk != brief:
-                brief = shrunk
-                clipped.append("brief")
-            total = summary + brief + streams + feedback + handoff
-        if total > HANDOVER_BUDGET_BYTES:
-            shrunk = max(0, min(streams, HANDOVER_BUDGET_BYTES - summary))
-            if shrunk != streams:
-                streams = shrunk
-                clipped.append("streams")
-            total = summary + brief + streams + feedback + handoff
-        if total > HANDOVER_BUDGET_BYTES:
-            shrunk = max(0, min(summary, HANDOVER_BUDGET_BYTES))
-            if shrunk != summary:
-                summary = shrunk
-                clipped.append("summary")
-            total = summary + brief + streams + feedback + handoff
-    return {
-        "total": total,
-        "summary": summary, "brief": brief, "board": 0,
-        "streams": streams, "feedback": feedback, "handoff": handoff,
-        "capped": int(bool(clipped)),
-        "over_budget": int(raw_total > HANDOVER_BUDGET_BYTES),
-        "raw_total": raw_total,
-        "raw": {"summary": summary_bytes, "brief": brief, "streams": stream_bytes,
-                "feedback": feedback_raw, "handoff": handoff_raw},
-        "clipped": clipped,
-    }
+    if total > HANDOVER_BUDGET_BYTES:
+        feedback = _shrink_to(feedback, HANDOVER_BUDGET_BYTES - (
+            summary + brief + streams + handoff), "feedback", clipped)
+        total = summary + brief + streams + feedback + handoff
+    if total > HANDOVER_BUDGET_BYTES:
+        brief = _shrink_to(brief, HANDOVER_BUDGET_BYTES - (summary + streams),
+                           "brief", clipped)
+        total = summary + brief + streams + feedback + handoff
+    if total > HANDOVER_BUDGET_BYTES:
+        streams = _shrink_to(streams, HANDOVER_BUDGET_BYTES - summary, "streams", clipped)
+        total = summary + brief + streams + feedback + handoff
+    if total > HANDOVER_BUDGET_BYTES:
+        summary = _shrink_to(summary, HANDOVER_BUDGET_BYTES, "summary", clipped)
+    return summary, brief, streams, feedback, handoff
 
 
 def _pending_notifications(root: Path) -> list[tuple[Path, dict]]:
@@ -1781,10 +1835,7 @@ def _digest_stream_names(portfolio: Plan | None, plans: list[Plan]) -> dict[str,
     return names
 
 
-def _clip(text: str, limit: int) -> str:
-    """压成单行并按字符截断（超限加 …）。"""
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+_clip = plan_doc.clip
 
 
 def _stream_captain_count(plan: Plan) -> int:
@@ -2190,6 +2241,30 @@ def _task_plan_rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
     source = path.read_text(encoding="utf-8")
     raw = source.splitlines(keepends=True)
     lines = [line.rstrip("\r\n") for line in raw]
+    removed, recent_moved, phase_moved, recent_total, recent_keep, pointer_sections = (
+        _task_plan_scan(lines, raw, keep))
+    if not recent_moved and not phase_moved:
+        return None
+    date = datetime.now().strftime("%Y%m%d")
+    archive_rel = (root / ARCHIVE_DIR / f"portfolio-{TASK_PLAN_NAME[:-3]}-{date}.md"
+                   ).relative_to(root).as_posix()
+    pointers = _task_plan_pointers(date, archive_rel, recent_total, keep, phase_moved)
+    parts = _task_plan_archive_parts(recent_moved, phase_moved, recent_total, recent_keep)
+    new_live = _task_plan_apply_lines(raw, removed, pointer_sections, pointers)
+    boundary = (f"{RECENT_DONE_SECTION}归档 {recent_total - recent_keep} 条"
+                f"（保留 {recent_keep}）；已完成阶段明细 "
+                f"{sum(len(d) for _, d in phase_moved)} 行（{len(phase_moved)} 个阶段）")
+    plan = _archive_plan_common(root, path, source, new_live, date, boundary,
+                                "\n".join(parts), f"portfolio-{TASK_PLAN_NAME[:-3]}")
+    plan.update({"recent_total": recent_total, "recent_keep": recent_keep,
+                 "recent_removed": recent_total - recent_keep,
+                 "phase_count": len(phase_moved),
+                 "phase_lines": sum(len(d) for _, d in phase_moved)})
+    return plan
+
+
+def _task_plan_scan(lines: list[str], raw: list[str], keep: int) -> tuple[
+        set[int], list[str], list[tuple[str, list[str]]], int, int, dict[int, str]]:
     removed: set[int] = set()
     recent_moved: list[str] = []
     phase_moved: list[tuple[str, list[str]]] = []
@@ -2242,18 +2317,22 @@ def _task_plan_rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
             if phase_moved:
                 pointer_sections[end] = "phases"
 
-    if not recent_moved and not phase_moved:
-        return None
+    return removed, recent_moved, phase_moved, recent_total, recent_keep, pointer_sections
 
-    date = datetime.now().strftime("%Y%m%d")
-    archive_rel = (root / ARCHIVE_DIR / f"portfolio-{TASK_PLAN_NAME[:-3]}-{date}.md"
-                   ).relative_to(root).as_posix()
-    pointers = {
-        "recent": (f"> {date[:4]}-{date[4:6]}-{date[6:]} 归档：{recent_total - recent_keep} "
+
+def _task_plan_pointers(date: str, archive_rel: str, recent_total: int, keep: int,
+                        phase_moved: list[tuple[str, list[str]]]) -> dict[str, str]:
+    return {
+        "recent": (f"> {date[:4]}-{date[4:6]}-{date[6:]} 归档：{recent_total - keep} "
                    f"条「最近完成」已移入 `{archive_rel}`（--keep {keep}）。\n"),
         "phases": (f"> {date[:4]}-{date[4:6]}-{date[6:]} 归档：{len(phase_moved)} 个已完成阶段"
                    f"明细（{sum(len(d) for _, d in phase_moved)} 行）已移入 `{archive_rel}`。\n"),
     }
+
+
+def _task_plan_archive_parts(recent_moved: list[str],
+                             phase_moved: list[tuple[str, list[str]]],
+                             recent_total: int, recent_keep: int) -> list[str]:
     parts: list[str] = []
     if recent_moved:
         parts.append(f"## {RECENT_DONE_SECTION}（归档 {recent_total - recent_keep} 条）\n\n"
@@ -2264,7 +2343,12 @@ def _task_plan_rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
                      f"{sum(len(d) for _, d in phase_moved)} 行）\n")
         for header, detail in phase_moved:
             parts.append(f"{header}（明细归档）\n\n" + "".join(detail).rstrip("\n") + "\n")
+    return parts
 
+
+def _task_plan_apply_lines(raw: list[str], removed: set[int],
+                           pointer_sections: dict[int, str],
+                           pointers: dict[str, str]) -> str:
     out: list[str] = []
     for i, line in enumerate(raw):
         if i in pointer_sections:
@@ -2276,17 +2360,7 @@ def _task_plan_rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
     new_live = "".join(out)
     if new_live and not new_live.endswith("\n"):
         new_live += "\n"
-
-    boundary = (f"{RECENT_DONE_SECTION}归档 {recent_total - recent_keep} 条"
-                f"（保留 {recent_keep}）；已完成阶段明细 "
-                f"{sum(len(d) for _, d in phase_moved)} 行（{len(phase_moved)} 个阶段）")
-    plan = _archive_plan_common(root, path, source, new_live, date, boundary,
-                                "\n".join(parts), f"portfolio-{TASK_PLAN_NAME[:-3]}")
-    plan.update({"recent_total": recent_total, "recent_keep": recent_keep,
-                 "recent_removed": recent_total - recent_keep,
-                 "phase_count": len(phase_moved),
-                 "phase_lines": sum(len(d) for _, d in phase_moved)})
-    return plan
+    return new_live
 
 
 def _print_task_plan_plan(plan: dict) -> None:
@@ -2463,140 +2537,14 @@ def progress_size_warning(root: Path, cfg: dict) -> str | None:
 
 
 # —— create-time lint（--lint）：只报结构问题，不改 plan ——
-# 规则：### Phase N: 标题格式 / 每 Phase 恰一行 **Status:** / Next Step ≤10 条 /
-#       Phase 项为 - [ ]|- [x] 形式 / 禁止裸编号（编号后无任务描述）；HTML 注释整段跳过。
+# 规则实现见 plan_checks.py（### Phase N: 标题格式 / 每 Phase 恰一行 **Status:** /
+# Next Step ≤10 条 / Phase 项格式 / 禁止裸编号；HTML 注释整段跳过）。
 
-@dataclass
-class LintIssue:
-    rel: str
-    line: int
-    rule: str
-    message: str
-
-    def format(self) -> str:
-        return f"{self.rel}:{self.line}: [{self.rule}] {self.message}"
-
-
-BARE_ID_RE = re.compile(r"^(?:[A-Za-z]{1,3}\d+|\d+(?:[.\-]\d+)*)[：:。，,.]?$")
-
-
-def _todo_body(text: str) -> str:
-    return re.sub(r"^-\s*(?:\[(?:x|X| )\]\s*)?", "", text).strip()
+_todo_body = plan_doc.todo_body
 
 
 def _lint_file(path: Path, root: Path, playbook: bool = False) -> list[LintIssue]:
-    rel = path.relative_to(root).as_posix()
-    issues: list[LintIssue] = []
-
-    def add(line_no: int, rule: str, message: str) -> None:
-        issues.append(LintIssue(rel, line_no, rule, message))
-
-    section, section_line = None, 0
-    phase: tuple[str, int] | None = None
-    phase_status: list[int] = []
-    phase_count = 0
-    phases_section_line = 0
-    phases_in_section = 0
-    next_step: list[int] = []
-    in_comment = False
-
-    def close_phase() -> None:
-        nonlocal phase, phase_status
-        if phase is None:
-            return
-        name, head_line = phase
-        if not phase_status:
-            add(head_line, "Status 行", f"Phase「{name}」缺少 **Status:** 行（应恰好 1 个）")
-        elif len(phase_status) > 1:
-            for line_no in phase_status[1:]:
-                add(line_no, "Status 行",
-                    f"Phase「{name}」出现 {len(phase_status)} 个 **Status:** 行（应恰好 1 个）")
-        phase, phase_status = None, []
-
-    def close_next_step() -> None:
-        nonlocal next_step
-        if len(next_step) > 10:
-            add(section_line, "Next Step 条数",
-                f"Next Step 共 {len(next_step)} 条（上限 10 条），第 11 条在第 {next_step[10]} 行")
-        next_step = []
-
-    for line_no, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        stripped = raw.strip()
-        if in_comment:
-            if "-->" in stripped:
-                in_comment = False
-            continue
-        if stripped.startswith("<!--"):
-            if "-->" not in stripped:
-                in_comment = True
-            continue
-        if stripped.startswith("## "):
-            close_phase()
-            if section == "Next Step":
-                close_next_step()
-            section, section_line = stripped[3:].strip(), line_no
-            if playbook and section == "Phases" and not phases_section_line:
-                phases_section_line = line_no
-            continue
-        if re.match(r"^###\s+[Pp]hase", stripped):
-            close_phase()
-            m = PHASE_RE.match(stripped)
-            if not m:
-                add(line_no, "Phase 标题",
-                    f"Phase 标题格式应为「### Phase N: 名称」，实际：{stripped}")
-                continue
-            phase, phase_status = (m.group(1), line_no), []
-            phase_count += 1
-            if playbook:
-                if section == "Phases":
-                    phases_in_section += 1
-                else:
-                    add(line_no, "Phase 位置",
-                        f"Phase「{m.group(1)}」必须位于 `## Phases` 节内"
-                        f"（当前节：{section or '无'}）")
-            continue
-        if not stripped:
-            continue
-        if section == "Next Step":
-            next_step.append(line_no)
-            body = _todo_body(stripped)
-            if BARE_ID_RE.match(body):
-                add(line_no, "裸编号", f"编号后必须跟任务描述：{body}")
-            continue
-        if phase is None:
-            continue
-        if STATUS_MARK_RE.search(stripped):
-            phase_status.append(line_no)
-            if playbook and not STATUS_RE.search(stripped):
-                add(line_no, "Status 行",
-                    f"Status 值应为 pending|in_progress|complete，实际：{stripped}")
-            continue
-        if stripped.startswith("-"):
-            if re.match(r"^-\s*\[(?:x|X| )\]\s*\S", stripped):
-                body = _todo_body(stripped)
-                if BARE_ID_RE.match(body):
-                    add(line_no, "裸编号", f"编号后必须跟任务描述：{body}")
-                continue
-            if re.match(r"^-\s*(?:plan|owner|依赖|在途):\s*\S", stripped):
-                continue
-            add(line_no, "Phase 项格式",
-                f"Phase 项须为「- [ ]」/「- [x]」/「- owner:」/「- plan:」/"
-                f"「- 依赖:」/「- 在途:」形式，实际：{stripped}")
-        elif playbook:
-            add(line_no, "Phase 项格式",
-                f"Phase 项须为「- [ ]」/「- [x]」/「- owner:」/「- plan:」/"
-                f"「- 依赖:」/「- 在途:」形式，实际：{stripped}")
-    close_phase()
-    if playbook:
-        if phases_section_line == 0:
-            add(1, "Phases 节", "缺少 `## Phases` 节（### Phase N: 必须位于其下）")
-        elif not phases_in_section:
-            add(phases_section_line, "Phases 节", "`## Phases` 节内没有 `### Phase N:` 阶段")
-        if phase_count == 0:
-            add(1, "Phase 缺失", "剧本至少需要 1 个「### Phase N: 名称」阶段")
-    if section == "Next Step":
-        close_next_step()
-    return issues
+    return plan_checks.lint_file(path, root, playbook)
 
 
 def lint_playbooks(target: Path) -> int:
@@ -2692,124 +2640,14 @@ def run_lint(plans: list[Plan], strict: bool = False,
     return 0
 
 
-# —— 内容卫生 lint（2.2.16 T44）：--lint 附带提醒，不改默认退出码；--lint --strict 才阻断 ——
-# 规则（命中按 文件:行号: [规则] 建议 输出）：
-#   ① NextStep 超长：未完成流（含无 Phase 的骨架）Next Step 单行 > HYGIENE_NEXT_STEP_MAX
-#      字符。
-#   ② NextStep 完成标记：Next Step 行含 ✅ / [x] / [X]（完成项应迁入「最近完成」）。
-#   ③ 🟡 无 owner：未完成 Phase（pending/in_progress）含 `- [ ]` 项，整段无 `- owner:` 行。
-#   ④ 样板残留：Phase 标题 / Phase 项 / Next Step 以「示例|样例|占位|待填|TODO|TBD」开头，
-#      或整体为 `<...>` 占位（≤40 字符），且未标 ⏸。
-#   ⑤ 在途预计结束格式（2.2.31 board-align）：`- 在途:` 行含「预计结束」但不是
-#      `MM-DD`（容忍 `MM-DD HH:MM`）；异常时看板「预计结束」列显示「—」。
-# 完成流（有 Phase 且全部 complete）整体豁免：收口型 Next Step 与历史残留不再提醒（防误报）。
-# HTML 注释与 ``` fenced code 整段跳过；结构错误仍 rc=1（既有契约不变）。
-HYGIENE_NEXT_STEP_MAX = 200
-PLACEHOLDER_RE = re.compile(
-    r"^(?:示例|样例|占位|待填|TODO(?:\s|[:：]|$)|TBD(?:\s|[:：]|$)|<[^>]{1,40}>$)")
-PHASE_ANY_RE = re.compile(r"^###\s+[Pp]hase")
-OWNER_LINE_RE = re.compile(r"^-\s*owner:\s*\S")
-CHECKBOX_RE = re.compile(r"^-\s*\[( |x|X|⏸)\]\s*(.*)$")
+# —— 内容卫生 lint（2.2.16 T44）：实现见 plan_checks.py（--lint 附带提醒，默认不改
+# 退出码；--lint --strict 才阻断）。完成流整体豁免口径由 hygiene_issues 负责。
+
+HYGIENE_NEXT_STEP_MAX = plan_checks.HYGIENE_NEXT_STEP_MAX  # 兼容既有调用方
 
 
 def _hygiene_file(path: Path, root: Path) -> list[LintIssue]:
-    rel = path.relative_to(root).as_posix()
-    issues: list[LintIssue] = []
-
-    def add(line_no: int, rule: str, message: str) -> None:
-        issues.append(LintIssue(rel, line_no, rule, message))
-
-    section = None
-    phase: dict | None = None
-    in_comment = in_fence = False
-
-    def close_phase() -> None:
-        nonlocal phase
-        if phase is None:
-            return
-        if (phase["status"] in ("pending", "in_progress")
-                and phase["items"] and not phase["owner"]):
-            add(phase["line"], "🟡 无 owner",
-                f"未完成阶段「{phase['name']}」有未勾选项但缺少 `- owner:` 行；"
-                "补 owner 或标 ⏸（待 Captain）")
-        phase = None
-
-    for line_no, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        stripped = raw.strip()
-        if in_fence:
-            if stripped.startswith("```"):
-                in_fence = False
-            continue
-        if stripped.startswith("```"):
-            in_fence = True
-            continue
-        if in_comment:
-            if "-->" in stripped:
-                in_comment = False
-            continue
-        if stripped.startswith("<!--"):
-            if "-->" not in stripped:
-                in_comment = True
-            continue
-        if stripped.startswith("## "):
-            close_phase()
-            section = stripped[3:].strip()
-            continue
-        if PHASE_ANY_RE.match(stripped):
-            close_phase()
-            head = PHASE_RE.match(stripped)
-            if head:
-                phase = {"name": head.group(1), "line": line_no, "status": None,
-                         "owner": False, "items": False}
-                if PLACEHOLDER_RE.match(head.group(1)):
-                    add(line_no, "样板残留",
-                        f"阶段标题疑似样板占位「{_clip(head.group(1), 30)}」；删除或改真实阶段名")
-            continue
-        if not stripped:
-            continue
-        if section == "Next Step":
-            body = _todo_body(stripped)
-            if "✅" in stripped or re.search(r"\[[xX]\]", stripped):
-                add(line_no, "NextStep 完成标记",
-                    "Next Step 混入完成标记（✅/[x]）；完成项迁入「最近完成」，"
-                    "Next Step 只留未做动作")
-            if len(body) > HYGIENE_NEXT_STEP_MAX:
-                add(line_no, "NextStep 超长",
-                    f"Next Step 单行 {len(body)} 字符（阈值 {HYGIENE_NEXT_STEP_MAX}）；"
-                    "压成一行可执行动作")
-            if PLACEHOLDER_RE.match(body):
-                add(line_no, "样板残留",
-                    f"Next Step 疑似样板占位「{_clip(body, 30)}」；未标 ⏸ 或应替换为真实动作")
-            continue
-        if phase is None:
-            continue
-        status = STATUS_RE.search(stripped)
-        if status:
-            phase["status"] = status.group(1)
-            continue
-        if OWNER_LINE_RE.match(stripped):
-            phase["owner"] = True
-            continue
-        if STRUCT_ONGOING_RE.match(stripped):
-            # 2.2.31 board-align 规则⑤：`- 在途:` 行带「预计结束」但不是
-            # MM-DD（容忍 MM-DD HH:MM）→ 卫生提醒（默认不阻断，--strict 才 rc=1）。
-            body = STRUCT_ONGOING_RE.match(stripped).group(1)
-            if "预计结束" in body and not ETA_FIELD_RE.search(body):
-                add(line_no, "在途预计结束格式",
-                    "「- 在途:」行的预计结束应为 `预计结束 MM-DD`"
-                    "（容忍 `MM-DD HH:MM`）；异常时看板列显示「—」")
-            continue
-        box = CHECKBOX_RE.match(stripped)
-        if box:
-            if box.group(1) == " ":
-                phase["items"] = True
-            body = box.group(2).strip()
-            if PLACEHOLDER_RE.match(body):
-                add(line_no, "样板残留",
-                    f"Phase 项疑似样板占位「{_clip(body, 30)}」；删除或改 "
-                    "`- [ ] ⏸ …（待 Captain）`")
-    close_phase()
-    return issues
+    return plan_checks.hygiene_file(path, root)
 
 
 def hygiene_issues(plans: list[Plan]) -> list[LintIssue]:
