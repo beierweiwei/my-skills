@@ -4,7 +4,7 @@
 断言：
 ① 模板字节数 ≤3072（防回退；原 6.4KB 级）；
 ② 九个小节标题与关键判据仍在：规则指针、dispatch 唯一入口、init/upgrade/doctor/
-   guard 必核、plan 真源/看板派生、剧本路由、F6–F12、决策与门禁、数据安全、版本/反馈；
+   guard 必核、plan 真源/看板派生、剧本路由、F6–F12、红线与授权、数据安全、版本/反馈；
 ③ init 渲染成功：无残留 token、标记成对、块体非空且 ≤150 行。
 """
 
@@ -44,7 +44,7 @@ class AgentsBlockSlimTest(unittest.TestCase):
             "### 进度与协同",
             "### 剧本库（playbook 路由）",
             "### 收口与验证原则",
-            "### 决策与门禁",
+            "### 红线与授权",
             "### 数据安全",
             "### 版本与反馈",
         ):
@@ -70,8 +70,8 @@ class AgentsBlockSlimTest(unittest.TestCase):
             "F6–F12",
             "关键决策对抗审查",
             "Captain 直令不豁免",
-            "不预设",
-            "签认属 Captain",
+            "触项目红线",
+            "须 Captain 授权",
             "原始数据 `{{data_dir}}`",
             "retro-<YYYYMMDD>.md",
             "auto-memory",

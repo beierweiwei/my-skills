@@ -30,10 +30,10 @@ PLAYBOOK_PHASES = (
     "停手与事实归集",
     "根因归类",
     "补验收",
-    "重开需求门",
+    "重开需求定稿",
     "对抗审查",
     "切片重排",
-    "验收门",
+    "交付验收",
 )
 
 
@@ -131,7 +131,7 @@ class ReworkResetTest(unittest.TestCase):
     def test_playbook_skip_list_includes_slice_reorder(self):
         text = read(PLAYBOOK)
         self.assertIn(
-            "不可跳过：停手归集、根因归类、补验收、重开需求门、切片重排、验收门",
+            "不可跳过：停手归集、根因归类、补验收、重开需求定稿、切片重排、交付验收",
             text,
         )
 

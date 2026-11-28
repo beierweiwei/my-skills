@@ -8,7 +8,7 @@
 ④ 删除派生状态后 recover/rebuild 从 events.jsonl 还原一致状态；
 ⑤ 并发追加日志不损坏（多进程）；
 ⑥ recover 处理末尾半行/损坏行并给出明确结果；
-⑦ 门禁（工单/回执/占用/评审/抽验/归档）按放行条件校验。
+⑦ 交付前置条件（工单/回执/占用/评审/抽验/归档）按放行条件校验。
 全部用临时目录 + --root，不触网、不调用 herdr。
 """
 
@@ -341,7 +341,7 @@ class CrewStateTest(unittest.TestCase):
         self.assertIn("no repairs needed", again.stdout)
         self.assertIn("kept 1 event", again.stdout)
 
-    # ---- ⑦ 门禁 -----------------------------------------------------------
+    # ---- ⑦ 交付前置条件 -----------------------------------------------------------
 
     def test_gates_reject_and_allow(self):
         self.start_slot()

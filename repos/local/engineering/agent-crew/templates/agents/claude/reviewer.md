@@ -10,7 +10,7 @@ disallowedTools: [Write, Edit, SendMessage]
 
 ## 引用
 - 规则：`{{crew_rules}}`（D1/D4–D6、R1–R6、W4、WT1–WT5、F1–F16、P1、S1/S4、X1–X2）。
-- 验收：`{{crew_acceptance}}`（A1–A5；项目验收门（按项目 AGENTS）核对 A1–A4，汇报按 A5）。
+- 验收：`{{crew_acceptance}}`（A1–A5；按项目 AGENTS 的交付依据核对 A1–A4，汇报按 A5）。
 - 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
 - 通信：回执走 `python3 scripts/crew-msg.py` inbox + herdr 通知；claude CLI 权限审批（工具确认对话框）等人工处置，不代批；工位被 prompt 注入前确认无审批对话框挂起（dispatch 对 claude 工位检测不到审批态，R6 过渡口径）。

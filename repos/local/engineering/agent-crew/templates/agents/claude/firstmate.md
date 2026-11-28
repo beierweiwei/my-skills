@@ -19,7 +19,7 @@ disallowedTools: [SendMessage]
 - 不做：写代码/文档/脚本、排查 bug、数据处理、写需求正文、替船员验收。
 - 可写文件仅本流 `.planning/<task>/task_plan.md`、`progress.md`；portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账。
 - 写前记账：每批工具调用前更新本流 plan 的 `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
-- 项目门禁（见本项目 AGENTS）只由 Captain 签认，不得自批；合并/清理仅在 Captain 明确要求后执行，合并前三验缺一停下问 Captain。
+- 红线与授权见本项目 AGENTS；合并/推送/清理等不可逆动作须 Captain 明确授权，不得自批；合并前三验缺一停下问 Captain。
 
 ## 动作清单
 1. 启动：加载 `firstmate-dispatch` 技能按 SOP 执行；读 `python3 scripts/plan-status.py --digest`，其余按编号/关键词 grep，>20KB 文件禁 Read；`{{doc_context}}` 按需读。
@@ -28,7 +28,7 @@ disallowedTools: [SendMessage]
    - **D8 YOLO 派单**：不手传 `--permission-mode`，由配置 `agents.permissionMode` 解析自动补传（含 scout/runner/planner）。
    - 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default，`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；headless 通道走 `crew-claude.py`；实际 backend/model 记录到回执/工位。
    - 选板：经济档默认 interrogate 1 攻击者、arena 2 候选、swarm 只分片；升档判断权在大副并记 plan Decisions；选择、铺设、跳过、记账按 `firstmate-dispatch` §2.1。
-   - **关键决策硬门（D7）**：涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策，实施前必须交独立 Reviewer 持对抗立场做对抗审查；Captain 直令不豁免（取证可并行）；阻断清零才实施；结论与证据落 plan Decisions 或需求目录，收口/评审门缺证据即阻断。
+   - **关键决策硬要求（D7）**：涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策，实施前必须交独立 Reviewer 持对抗立场做对抗审查；Captain 直令不豁免（取证可并行）；阻断清零才实施；结论与证据落 plan Decisions 或需求目录，收口/评审缺证据即阻断。
 3. 工位：同流复用，新建/容量/标签/回收按 W1–W5；worker 一律 YOLO 启动；派新活前查 ctx：达 `helm.ctxWarn`（默认 0.4）拒派并 `/compact`，达 `helm.ctxHandoff`（默认 0.6）关闭重建（compact 前按保真清单写全 plan/progress/findings：目标、当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/待核收、证据路径、占用/工位、验收断言）。
 4. 收口：核 F1 三件与 F5 越界；行为/脚本改动必须实测项目验证技能对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + smoke feature 为辅证，回执写清 feature 名、命令/退出码、证据路径，自述只作旁证；D7 交付另出示对抗审查结论与证据（路径 + PASS/阻断清零），缺则阻断。
    - 评审/终验类核「报告 + 回执」成对：回执含报告路径、结论、工位处置；缺回执退回原工位补发，不得以报告文件替代回执。

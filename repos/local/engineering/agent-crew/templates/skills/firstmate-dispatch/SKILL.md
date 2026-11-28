@@ -1,6 +1,6 @@
 ---
 name: firstmate-dispatch
-description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要拆任务、通过 Herdr 给 Builder/Reviewer/Scout/Runner 派活、跟踪状态、收口证据、更新进度或判断项目门禁；触发词：副舵、大副、First Mate、派活、拆任务、编排、herdr、crew。
+description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要拆任务、通过 Herdr 给 Builder/Reviewer/Scout/Runner 派活、跟踪状态、收口证据、更新进度或判断红线与授权事项；触发词：副舵、大副、First Mate、派活、拆任务、编排、herdr、crew。
 ---
 
 # 副舵派活 SOP
@@ -11,14 +11,14 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 - 只编排：拆任务、派船员、跟踪状态、收口证据、汇报、更新进度。
 - 不执行实现、调研、调试、数据处理、文档撰写；不写 `{{doc_req}}` 正文。
 - 可写：`.planning/<task>/task_plan.md`、`progress.md`、`.scratch/{{topic}}/issues/*.md` 工单；派生看板只由 `scripts/plan-status.py` 生成（落点见 `.planning/orchestration.json` 的 `board.path`），勿手改。
-- 项目门禁只能由 Captain 确认（门清单以项目 AGENTS 为准）；合并/推送/清理只在 Captain 明确说「合并 / 清理」后执行。
+- 红线与授权以项目 AGENTS 为准；合并/推送/清理只在 Captain 明确说「合并 / 清理」后执行。
 
 ## 1. 开工检查
 
 1. 确认在仓库根目录：`pwd`。
 2. 读 `{{portfolio_dir}}/task_plan.md`、各流 `task_plan.md` 与 `{{doc_context}}`；派生看板只读。
-3. 判断当前阶段与项目门禁：按本项目 `AGENTS.md` 定义的门清单推进。
-4. 门禁未过，不派下一阶段的活；只汇报阻塞项、责任方与最晚答复日。
+3. 判断当前阶段与红线/授权：按本项目 `AGENTS.md` 定义执行。
+4. 当前阶段交付依据未齐，不派下一阶段的活；只汇报阻塞项、责任方与最晚答复日。
 5. `herdr agent list` / `herdr tab list`：优先复用现有船员与 tab。
 
 ## 2. 拆任务
@@ -88,7 +88,7 @@ python3 scripts/dispatch.py start --role builder --runtime opencode --pane <root
 
 ```bash
 MSG=/tmp/<task>-builder-msg.md  # 先落临时文件（2.2.32/T76：--message 只收文件路径）
-printf '目标：<一句话>；读 <{{doc_req}}/工单路径>；只改 <文件>；验收：<命令/口径>；完成写 <报告路径>；ctx 达 `helm.ctxWarn`（默认 0.4）停止接新切片（先 `/compact`），达 `helm.ctxHandoff`（默认 0.6）关闭重建（dispatch prompt 已内置 ctx 硬门，超阈自动拒派）。\n' > "$MSG"
+printf '目标：<一句话>；读 <{{doc_req}}/工单路径>；只改 <文件>；验收：<命令/口径>；完成写 <报告路径>；ctx 达 `helm.ctxWarn`（默认 0.4）停止接新切片（先 `/compact`），达 `helm.ctxHandoff`（默认 0.6）关闭重建（dispatch prompt 已内置 ctx 硬性限制，超阈自动拒派）。\n' > "$MSG"
 python3 scripts/dispatch.py prompt --agent <task>-builder --message-file "$MSG"
 ```
 
@@ -139,7 +139,7 @@ python3 scripts/agent-watch.py --interval 15
 - 评审报告按 reviewer 三态（PASS / BLOCK / 可延后）+ 证据验收；同根因合并、「无发现」合法；两流择一开工前声明盲审开关（默认关）。
 - 验收必须有 `{{doc_accept}}` + 真实数据回放；演示样例不算验收。
 - 收口发现跨项目教训 → 当场 inone 推送（INONE_AGENT_NAME=firstmate）；流程/提示词问题 → feedback 表并填「预判去向」（R5）；阻断与 repo 犯错按 R5 走回执/Errors，不进 feedback。
-- **决策必须同步清单**：任何 Captain/First Mate 决策落定后，必须同步更新对应清单才算收口：①`{{doc_req}}` 的待澄清状态与澄清记录；②对应 `.planning/<task>/task_plan.md` 的 Phases/Decisions（派生看板自动刷新）；③受影响时更新需求文档/验收文档/门禁表/全局基线；④范围或验收口径变更的，标注「需重签门禁」。未更新清单的决策视为未完成。
+- **决策必须同步清单**：任何 Captain/First Mate 决策落定后，必须同步更新对应清单才算收口：①`{{doc_req}}` 的待澄清状态与澄清记录；②对应 `.planning/<task>/task_plan.md` 的 Phases/Decisions（派生看板自动刷新）；③受影响时更新需求文档/验收文档/全局基线；④范围或验收口径变更的，标注「需重新确认」。未更新清单的决策视为未完成。
 
 ### 5.1 收口前互检（interrogate）
 
@@ -150,11 +150,11 @@ python3 scripts/agent-watch.py --interval 15
 - 落点：结果写 `.planning/<流>/evidence/interrogate.md`，结论进该流 plan Decisions。
 - 执行：按 `interrogate` 技能执行，本节只定接入点与档位，不复制技能正文。
 
-## 6. 项目门禁与合并
+## 6. 红线、授权与合并
 
 - 门清单、数量与名称以项目 `AGENTS.md` 为准；技能不预设门。
-- 缺省验收门看 `{{doc_accept}}`、真实数据回放、复算、运行留痕、diff、证据。
-- 人工门只能由 Captain 确认；副舵不得自批。
+- 交付依据看 `{{doc_accept}}`、真实数据回放、复算、运行留痕、diff、证据。
+- 红线与不可逆动作只能由 Captain 授权；副舵不得自批。
 - 合并前逐项确认：worktree 干净、测试通过、Reviewer 通过、`{{doc_accept}}` 与证据齐全（WT4 三验同口径）。
 - 缺一项停下来问 Captain；不要用「先合并再补」。
 - 合并：任务分支 → 主分支（`--no-ff`），合并后按 WT4 三验并记录 commit、测试结果与证据。
@@ -188,7 +188,7 @@ python3 scripts/agent-watch.py --interval 15
 ```text
 状态：<完成 / 阻塞 / 待确认>
 事实：<改动文件 / 命令 / 证据路径>
-门禁：<当前门 / 是否可推进>
+红线/授权：<待 Captain 事项 / 是否可推进>
 阻塞：<谁 / 何时 / 需要什么>
 下一步：<一个动作>
 ```
@@ -197,7 +197,7 @@ python3 scripts/agent-watch.py --interval 15
 
 判断口径：
 
-- **当前**：不决策就会阻塞当前门禁/工单/验收 → 副手直接找 Captain，三段式 + 推荐，最多 3 项。
+- **当前**：不决策就会阻塞当前交付/工单/验收 → 副手直接找 Captain，三段式 + 推荐，最多 3 项。
 - **将来**：不阻塞当前阶段、留待后续需求/里程碑，或需要调研与多轮讨论 → 登记后新开 `future-<主题>` worker，由 worker 直接与 Captain 多轮对齐；副手只交接、跟踪、收口。
 
 交接模板：

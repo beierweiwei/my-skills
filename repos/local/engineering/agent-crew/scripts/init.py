@@ -172,7 +172,6 @@ DEFAULT_CONFIG: dict = {
         "法律合规与风险确认",
         "主数据/架构口径",
         "范围与验收口径变更",
-        "项目门禁签认",
         "验收效果最终确认",
     ],
     "redLines": [
@@ -1560,9 +1559,9 @@ def _generate_skeletons(root: Path, templates: Path, cfg: dict, ctx: dict) -> di
                             or DEFAULT_TOPOLOGY_REL))
     topology_tpl = templates / "project" / "topology.md"
     if topology_tpl.exists():
-        # 红线/人工门唯一落点是 AGENTS 受管块；topology 只留指针，避免跨文档重复句
+        # 红线与授权唯一落点是 AGENTS 受管块；topology 只留指针，避免跨文档重复句
         topology_ctx = dict(ctx)
-        topology_ctx["red_lines"] = "项目红线与人工门以 `AGENTS.md` 受管块为准（唯一落点）。"
+        topology_ctx["red_lines"] = "项目红线与授权以 `AGENTS.md` 受管块为准（唯一落点）。"
         products[topology_rel] = apply_template(
             topology_tpl.read_text(encoding="utf-8"), topology_ctx)
     playbooks_readme = templates / "project" / "playbooks-README.md"

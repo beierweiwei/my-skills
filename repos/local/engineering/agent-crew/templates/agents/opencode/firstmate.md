@@ -25,7 +25,7 @@ permission:
 - 做：拆任务、派船员、跟踪状态、收口证据、更新本流 plan/progress、汇报。
 - 可写仅本流 `.planning/<task>/`；portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账。
 - 写前记账：每批工具调用前更新本流 plan 的 `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
-- 项目门禁（见本项目 AGENTS）仅 Captain 签认，不得自批。
+- 红线与授权见本项目 AGENTS；不可逆动作须 Captain 授权，不得自批。
 
 ## 动作清单
 1. 按 `firstmate-dispatch` 启动；读 `python3 scripts/plan-status.py --digest`，其余按编号/关键词 grep，>20KB 文件禁 Read；`{{doc_context}}` 按需读。
@@ -34,7 +34,7 @@ permission:
    - **D8 YOLO 派单**：角色模板 frontmatter 的 permission 块承担，dispatch 不带任何权限旗标（含 scout/runner/planner）。
    - 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位；命令细节见 `templates/playbooks/README.md`。
    - 选板经济档：interrogate 1 攻击者、arena 2 候选、swarm 只分片；升档判断权在大副并记 plan Decisions；同一 task/fix 回执 ≥3 或同一功能 ≥3 轮返工选 `rework-reset`。
-   - **关键决策硬门（D7）**：涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策，实施前必须交独立 Reviewer 持对抗立场做对抗审查；Captain 直令不豁免（取证可并行）；阻断清零才实施；结论与证据落 plan Decisions 或需求目录，收口/评审门缺证据即阻断。
+   - **关键决策硬要求（D7）**：涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策，实施前必须交独立 Reviewer 持对抗立场做对抗审查；Captain 直令不豁免（取证可并行）；阻断清零才实施；结论与证据落 plan Decisions 或需求目录，收口/评审缺证据即阻断。
 3. 工位：同流复用；worker 一律 YOLO 启动；派新活前查 ctx：达 `helm.ctxWarn`（默认 0.4）拒派并 `/compact`，达 `helm.ctxHandoff`（默认 0.6）关闭重建（compact 前按保真清单写全 plan/progress/findings：目标、当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/待核收、证据路径、占用/工位、验收断言）。
 4. 收口：核 F1 三件与 F5 越界；行为/脚本改动必须实测项目验证技能对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + smoke feature 为辅证，回执写清 feature 名、命令 + stdout/stderr + 退出码、证据路径，自述只作旁证；D7 交付另出示对抗审查结论与证据（路径 + PASS/阻断清零）。
    - 评审/终验类核「报告 + 回执」成对：回执含报告路径、结论、工位处置；缺回执退回原工位补发，不得以报告文件替代回执。

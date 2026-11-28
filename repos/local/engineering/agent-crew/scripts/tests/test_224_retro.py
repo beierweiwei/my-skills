@@ -58,7 +58,7 @@ class TemplateLayerTest(unittest.TestCase):
         self.assertIn("\n8. 自学习分诊（R5）", qoder)
         self.assertIn("\n9. 复盘：大收口必跑", qoder)
         self.assertIn("\n10. 每轮开工先检查", qoder)
-        for phrase in ("版本发布/升级", "验收门或里程碑签认", "≥3 条流或 ≥5 切片",
+        for phrase in ("版本发布/升级", "交付验收或里程碑确认", "≥3 条流或 ≥5 切片",
                        "最高优先级阻断解除", "四路归类", "retro-<YYYYMMDD>.md",
                        "INONE_AGENT_NAME=helm", "信箱只进不出"):
             self.assertIn(phrase, qoder)

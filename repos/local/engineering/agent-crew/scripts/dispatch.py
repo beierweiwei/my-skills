@@ -3,8 +3,8 @@
 
 实现范围（arch-proposal-v1 §5.3/§7.4、role-path-contract §2.1/§4）：
   compose  组合 dry-run：读技能基类 + 项目角色文件 → 渲染 token → append-only 组合；
-           输出 hash/标题/残留 token/门禁报告；只读，不写项目、不写 agent-log。
-  start    启动角色：配置 → 描述符 → 继承/门禁/frontmatter 校验 → compose →
+           输出 hash/标题/残留 token/gates 报告；只读，不写项目、不写 agent-log。
+  start    启动角色：配置 → 描述符 → 继承/gates/frontmatter 校验 → compose →
            运行时使用 init/upgrade 安装的组合基础代理
            （Qoder `.qoder/agents/crew/<role>` / opencode `crew-<role>` /
            claude `.claude/agents/crew-<role>`）→ agent-log。
@@ -30,7 +30,7 @@
 - gates = 基类 ∪ gatePolicy.appendGates 的项目追加项；项目列核心 gate → rc=1；
 - 组合产物只落 <git-common-dir>/crew/compose/<run-id>/，不写项目发现目录。
 
-退出码：0=成功；1=校验/门禁拒绝；2=待人工；3=环境缺失（herdr/CLI/权限）。
+退出码：0=成功；1=校验/授权拒绝；2=待人工；3=环境缺失（herdr/CLI/权限）。
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ def effective_runtime(info: object) -> str | None:
     runtime = info.get("runtime")
     return runtime if runtime in RUNTIMES else None
 
-# 核心角色默认能力/门禁/生命周期（arch-proposal-v1 §5.4）
+# 核心角色默认能力/gates/生命周期（arch-proposal-v1 §5.4）
 CORE_ROLES: dict[str, dict] = {
     "helm": {
         "capabilities": ["read", "dispatch"],
@@ -155,7 +155,7 @@ DESCRIPTOR_FIELDS = {
 
 
 class DispatchError(Exception):
-    """校验/门禁/环境错误；code 为进程退出码。"""
+    """校验/契约错误；code 为进程退出码。"""
 
     def __init__(self, message: str, code: int = 1):
         super().__init__(message)
@@ -1218,7 +1218,7 @@ def herdr_agent_names() -> list[str]:
 RECEIPT_LINE = "请完成处置后回执到发送方 inbox（R2），并注明 receipt_id。"
 GENERATION_RE = re.compile(r"-(\d+)$")
 
-# —— T69①：worker ctx 硬门（Captain 2026-11-13 口径：>40% compact、≥60% 关闭重建；
+# —— T69①：worker ctx 硬性限制（Captain 2026-11-13 口径：>40% compact、≥60% 关闭重建；
 # helm/firstmate 自身交接阈值（30% warn/50% 交接）不走本门，由 guard 管理）——
 WORKER_CTX_COMPACT = 0.40
 WORKER_CTX_REBUILD = 0.60
@@ -1254,7 +1254,7 @@ def worker_ctx_ratio(name: str) -> tuple[float | None, str]:
 
 def check_worker_ctx(name: str, role: str | None,
                      allow_unknown: bool) -> tuple[float | None, str]:
-    """T69① worker ctx 硬门；超阈/未知时抛 DispatchError（rc=1）。
+    """T69① worker ctx 硬性限制；超阈/未知时抛 DispatchError（rc=1）。
 
     helm/firstmate（编排角色，非切片 worker）不走本门：其 ctx 归角色纪律与
     总舵监督——helm 交接阈值 40% warn/60% 交接由 guard 管理（helm.ctxWarn/
@@ -2187,7 +2187,7 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
     info = registry.get(args.agent)
     if not isinstance(info, dict):
         raise DispatchError(f"{args.agent} 不是 dispatch 托管的 agent；不能用 prompt 直发")
-    # T69①：worker ctx 硬门（>40% 拒派新切片、≥60% 拒派关闭重建、解析不出
+    # T69①：worker ctx 硬性限制（>40% 拒派新切片、≥60% 拒派关闭重建、解析不出
     # fail-closed；helm/firstmate 编排角色豁免）。安全门（聚焦/审批）在其后照常。
     # S-4：拒派必须落 agent-log（result=refused-ctx），事后可查「为何没派出去」。
     try:

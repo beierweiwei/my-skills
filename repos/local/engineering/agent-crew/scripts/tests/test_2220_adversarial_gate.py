@@ -8,7 +8,7 @@
 ② 技能层剧本 `templates/playbooks/adversarial-review.md` 存在且符合解析契约
    （`## Phases` + 每 Phase 恰一行 Status），含前置输入/挑战清单/输出契约/记录落点，
    不出现 backend/model 赋值或具体模型 ID；README 登记；playbooks lint 全绿。
-③ 规则正文：crew-rules D7 硬门 + F1 收口证据门；crew-acceptance A3.3 验收门证据。
+③ 规则正文：crew-rules D7 硬要求 + F1 收口证据要求；crew-acceptance A3.3 交付验收证据。
 ④ AGENTS 编排节含硬门接线（技能根相对名指针，不用绝对 token）。
 
 grep 断言只落在生产目录 `templates/`、`references/`，不扫 `scripts/tests/` 反向断言。
@@ -51,7 +51,7 @@ GATE_PHRASES = (
     "阻断清零",
     "plan Decisions",
     "需求目录",
-    "收口/评审门缺证据即阻断",
+    "收口/评审缺证据即阻断",
 )
 CHALLENGE_PHRASES = (
     "假设",
@@ -208,7 +208,7 @@ class PlaybookGateTest(unittest.TestCase):
 
 
 class RulesGateTest(unittest.TestCase):
-    """③ 规则正文：D7 硬门 / F1 收口证据门 / A3.3 验收门证据。"""
+    """③ 规则正文：D7 硬要求 / F1 收口证据要求 / A3.3 交付验收证据。"""
 
     def test_d7_defined_and_indexed(self):
         rules = read(RULES)

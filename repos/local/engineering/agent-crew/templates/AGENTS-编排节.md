@@ -31,13 +31,14 @@
 
 - F6–F12（真实证据、可验证单元）见 `references/crew-rules.md`。
 
-### 决策与门禁
+### 红线与授权
 
 - 可逆可配置、不涉合同/合规/主数据/架构口径的事项可代决，标「代决（可覆盖）」。
-- **关键决策对抗审查（硬门）**：主数据/架构口径/验收口径/数据安全/范围变更决策实施前交独立 Reviewer 对抗；Captain 直令不豁免、阻断清零才实施；见 `references/crew-rules.md` D7 / `templates/playbooks/adversarial-review.md`。
+- **关键决策对抗审查（硬要求）**：主数据/架构口径/验收口径/数据安全/范围变更决策实施前交独立 Reviewer 对抗；Captain 直令不豁免、阻断清零才实施；见 `references/crew-rules.md` D7 / `templates/playbooks/adversarial-review.md`。
 - 必须 Captain 决策：{{captain_decisions}}
 - 项目红线：{{red_lines}}
-- **项目门禁**：门清单由项目 `AGENTS.md` 定义（不预设）；人工门不可自批，签认属 Captain；验收门须持 `{{doc_accept}}` 并按 A1–A5 抽验。
+- **红线与授权**：触项目红线即停并上抛 Captain；不可逆/对外动作须 Captain 授权。
+- **交付依据**：交付前须有 `{{doc_accept}}` 并按 A1–A5 抽验；作为验收依据。
 
 ### 数据安全
 

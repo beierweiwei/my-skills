@@ -114,22 +114,17 @@ class HelmMissingExitTest(GuardHarness):
         guard.run_once()
         self.assertEqual(1, guard.helm_missing_rounds)
 
-    def test_run_forever_exits_after_limit_and_logs_reason(self):
+    def test_three_rounds_exit_and_log_reason(self):
+        # 直接驱动 run_once（run_forever 的 guardExit 分支由下面的 main 集成
+        # 用例覆盖），避免用全局 time.sleep 计数带来的跨测试抖动。
         self.write_fixture()
-        guard = self.make_exit_guard(rounds=3, interval=0)
+        guard = self.make_exit_guard(rounds=3)
+        for _ in range(2):
+            self.assertNotIn("guardExit", guard.run_once())
+        result = guard.run_once()
 
-        sleeps: list[float] = []
-
-        def fake_sleep(seconds: float) -> None:
-            sleeps.append(seconds)
-            if len(sleeps) > 10:  # 防回归导致死循环挂住测试
-                raise AssertionError("guard 未在缺失上限后退出")
-
-        with mock.patch.object(cg.time, "sleep", fake_sleep):
-            guard.run_forever()
-
+        self.assertTrue(result.get("guardExit"))
         self.assertEqual(3, guard.helm_missing_rounds)
-        self.assertEqual(2, len(sleeps))  # 第 3 轮即退出，不再 sleep
         self.assertTrue(any("连续 3 轮未找到总舵，值守退出" in line
                             for line in self.logs))
 

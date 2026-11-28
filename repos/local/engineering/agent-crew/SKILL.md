@@ -12,7 +12,7 @@ version: 2.2.34
 
 ## 何时用 / 不适用
 
-- **用**：一个仓库里要多 Agent 分工（实现/评审/调研/杂活）+ 人工门 + 进度看板；新项目从零启用，或既有项目接入编排。
+- **用**：一个仓库里要多 Agent 分工（实现/评审/调研/杂活）+ 红线与授权 + 进度看板；新项目从零启用，或既有项目接入编排。
 - **不用**：单 Agent 能完成的简单任务；只需要个人工作流、没有多角色分工的场景。
 
 ## 启用（≤3 步）
@@ -64,7 +64,7 @@ version: 2.2.34
 | `python3 scripts/crew-lint.py --root <技能仓> [--purity]` | 技能资产自检（行数/编号/指针/重复句/纯净度）；不安装到项目 |
 
 - 禁止在角色文件、项目文档、项目脚本里直写 `herdr agent start/prompt/close`、`herdr tab/pane` 变更或 runtime `--agent` 直启；只读 `agent list`/`tab list`/`pane list`/`status` 允许。
-- 退出码统一：0 成功；1 校验/门禁拒绝；2 待人工；3 环境缺失。
+- 退出码统一：0 成功；1 校验/授权拒绝；2 待人工；3 环境缺失。
 
 ## 项目侧布局（v2.1）
 
@@ -86,12 +86,12 @@ version: 2.2.34
 | 要做什么 | 谁做 | 去哪里 |
 |---|---|---|
 | 判定请求去向、拆流、派副舵、聚合汇报 | 总舵 Helm | 项目 `.qoder/agents/helm.md` 或 `.opencode/agent/helm.md` |
-| 拆任务、派活、监听、收口、项目门禁 | 大副 First Mate | `.opencode/skills/firstmate-dispatch/SKILL.md`（SOP 全文） |
+| 拆任务、派活、监听、收口、红线与授权 | 大副 First Mate | `.opencode/skills/firstmate-dispatch/SKILL.md`（SOP 全文） |
 | 实现 / 评审 / 写文档 / 调研 / 杂活 | 各 crew | 对应角色文件（项目发现目录） |
 | 启动 / 提示 / 关闭 / 工位 | 编排者 | `dispatch.py`（唯一入口） |
 | 记进度、记决策、记错误 | plan owner | portfolio 三文件 + 各流 plan |
 | 看全局进度 | Captain / 编排者 | `plan-status.py --write` 生成的看板（勿手改） |
-| 体检与证据 | 编排者 / 验收门 | `doctor.py --json` + `.planning/<task>/audit/` |
+| 体检与证据 | 编排者 / 交付验收 | `doctor.py --json` + `.planning/<task>/audit/` |
 | 查规则与验收正文 | 所有角色 | `{{skill_root}}/references/crew-rules.md`、`crew-acceptance.md`（项目内用指针） |
 | 工位回收 / 批量巡检 | 各段 owner / 副舵核对 | `orchestration-guide.md` §5.10；`pane-audit.py` |
 | 流程问题上报 | 任何角色 | `{{portfolio_dir}}/feedback.md` |
