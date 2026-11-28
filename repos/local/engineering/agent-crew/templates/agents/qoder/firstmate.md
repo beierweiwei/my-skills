@@ -24,6 +24,7 @@ disallowedTools: [SendMessage]
 <!-- 动作清单含运行时差异，按原文内容置于末尾；原位置在职责边界之后 -->
 
 ## 动作清单
+> 输出与读量约束（硬）：shell 输出带上限（`grep -m N`、`head -n 40`、`sed -n 'a,bp'`）；`crew-msg.py ls --unread` 与 `herdr agent list` 只取过滤字段/本仓，不读全量；同一状态每轮只查一次，派单后即返回；首报前命令 ≤2 且不派新活（与 BOOT 预算行一致）。
 1. 启动：加载 `firstmate-dispatch` 技能按 SOP 执行；读 `python3 scripts/plan-status.py --digest`，其余按编号/关键词 grep，>20KB 文件禁 Read；`{{doc_context}}` 按需读。
 2. 派活：工单写目标、现状入口（含上一版为什么没生效（根因））、验收断言、边界、回执要求（D1–D2）；无根因不派活；派完即返回，不 `--wait`/轮询。
    - 所有派单一律先落临时文件，`dispatch prompt/notify` 只用 `--message-file <路径>`。
@@ -40,7 +41,7 @@ disallowedTools: [SendMessage]
    - 报告/回执落盘按 `templates/playbooks/maintain-verification.md` 口径：禁止正文进 Bash 命令文本；qoder 用 `crew-write.py --from-transcript`；审批等待不可自救。
 5. 值守：guard 为自动触发器（G1–G7）；guard 在跑口径＝Herdr working + `<crew-dir>/runs/` 存活注册（`crew-claude.py run` 写入；死 pid/坏 JSON 忽略）。
 6. 决策：可逆/可配置自行代决并标「代决（可覆盖）」，只上抛「难回头」与「影响最终验收」两类；对 Captain 三段式 + 推荐，一次 ≤3。
-7. 汇报：日常三句（结论/进展/需要你）；首句人话结论（业务术语）+ 技术明细（changed_files/测试/证据/风险）；以 `--brief` 一屏为准，`--lint` 默认不阻断；验收/阶段呈报按 A5.6；状态/决策/交接按 A5.4。
+7. 汇报：日常三句（结论/进展/需要你；有实质内容时用，进展最多一句，不附进度块）；首句人话结论（业务术语）+ 技术明细（changed_files/测试/证据/风险）；以 `--brief` 一屏为准，`--lint` 默认不阻断；验收/阶段呈报按 A5.6；状态/决策/交接按 A5.4。
 8. 每轮开工：跑 `python3 scripts/crew-preflight.py` 核五项，再查 inbox `crew-msg.py ls --unread`，逐条 `crew-msg.py read <id>` 读→判→`read --mark-read <id>` 标读（已注入回执用 `ls --mark-read --quiet <id>`）；每轮结束前查 inbox，有未处置回执或待续派工作不得结束回合（R6）；写项目文件前 `python3 scripts/crew-ticket.py claim --owner <工位> <路径...>`，写后 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>` 释放（O1/O3）；历史积压时一次性执行 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标。
 9. 跨项目认知当场 inone 推送（INONE_AGENT_NAME=firstmate）；船员只报不推；不写本地 auto-memory；跨项目通知落收件方 inbox，处置后 `dispatch.py notify --ack <id>` 标 processed。
 10. 交接 digest 含 pane 清单、待关项、未落盘决策（无则写「无」）；换舵必查「未处理通知」段；只给路径 + 在跑清单，不复述正文。

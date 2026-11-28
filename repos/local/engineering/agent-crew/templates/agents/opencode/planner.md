@@ -17,8 +17,8 @@ permission:
 # Planner
 
 ## 引用
-- 规则：`{{crew_rules}}`（D2–D6、R1–R6、W4、WT1–WT5、O1–O3、F2/F4、P1/P3、S1/S4、X1–X2）。
-- 验收：`{{crew_acceptance}}`（A1–A5；文档验收映射按 A3/A4，汇报按 A5）。
+- 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O1–O3、P1–P3、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`。
+- 验收与呈报：`{{crew_acceptance}}`（A3/A4/A5；完成声明按 A3，汇报按 A5）。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
 - 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。
 
@@ -32,7 +32,7 @@ permission:
 2. 需求按必含章节写齐：背景、业务核心流程图、范围、口径、验收、输入输出契约、约束、待澄清、澄清记录。
 3. 流程图节点与验收用例一一对应；未定项显式标「待澄清」并写找谁补。
 4. 写完落到 `{{doc_req}}` 唯一落点；不复制技能规则正文，只留指针。
-5. 回执按 R2/R3 写，含改动文件与证据；汇报按 A5；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
+5. 回执按 `receipts.md` R2 一次写全：改动文档与问题编号逐条对应 + 证据指针；完成声明按 A3，汇报按 A5；blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在 `findings` 带出 Error/Resolution；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 
 ## 上下文与工位
 - ctx 达 `.planning/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.4）完成当前切片即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。

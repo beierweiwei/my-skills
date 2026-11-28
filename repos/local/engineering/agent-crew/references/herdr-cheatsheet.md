@@ -1,6 +1,6 @@
 # Herdr 命令速查（agent-crew）
 
-> 日常操作手册。角色分工、红线与授权、编排契约以 [orchestration-guide.md](orchestration-guide.md) 为准；本文只讲怎么按键、怎么发命令。
+> 日常操作手册。角色分工、红线与授权、编排契约以 [orchestration-core.md](orchestration-core.md) 为准；派活/状态机/收口见 [dispatch.md](dispatch.md)；本页只讲怎么按键、怎么发命令。
 
 ## 1. 原理（够用版）
 
@@ -34,7 +34,7 @@ python3 scripts/dispatch.py --root . status --json
 ```
 
 - **角色与权限**：项目角色文件只放发现字段与 `extends: skill:<role>`；运行时 frontmatter/权限只取技能基类（Qoder `disallowedTools`→`--disallowed-tools`；opencode `permission`/`mode` 原样进入组合产物；claude `disallowedTools` 进入组合产物 frontmatter）。
-- **backend=claude 两条通道**：① headless 只读外部调用走 `python3 scripts/crew-claude.py run ...`（模型按配置解析、经 `--model` 传参，不走 env；只读+超时，报告/stderr/rc/meta 一次落盘；不手拼 claude flag；落盘后校验报告完整性）；② 交互工位（长驻编排）走 `python3 scripts/dispatch.py start --role <role> --runtime claude`：herdr `--kind claude` 启动 + 首条消息注入 `.claude/agents/crew-<role>.md` 角色装配（缺失/过期拒绝 rc=1），模型经 `-- --model <model>` 透传。claude 工位的权限审批对话框 guard 检测不到，注入前人工确认（过渡口径见 orchestration-guide §5.11.2）。
+- **backend=claude 两条通道**：① headless 只读外部调用走 `python3 scripts/crew-claude.py run ...`（模型按配置解析、经 `--model` 传参，不走 env；只读+超时，报告/stderr/rc/meta 一次落盘；不手拼 claude flag；落盘后校验报告完整性）；② 交互工位（长驻编排）走 `python3 scripts/dispatch.py start --role <role> --runtime claude`：herdr `--kind claude` 启动 + 首条消息注入 `.claude/agents/crew-<role>.md` 角色装配（缺失/过期拒绝 rc=1），模型经 `-- --model <model>` 透传。claude 工位的权限审批对话框 guard 检测不到，注入前人工确认（过渡口径见 orchestration-core G4）。
 - **YOLO 模式**：`dispatch.py start` 不手传 `--permission-mode`（手传被拒 rc=2）；qoder/claude worker 的 `--permission-mode bypass_permissions` 由 dispatch 按配置 `agents.permissionMode` 自动补传；opencode 的 YOLO 由角色模板 frontmatter `permission:` 块承担；只在隔离 worktree 与明确工单边界内，合并/推送/清理须 Captain 授权、数据安全红线不放宽。
 - **总舵**：`bash scripts/start-helm.sh`（内部走 dispatch）；agent 名取配置 `helm.agentName`，默认派生 `helm-<项目名>`，同机全局唯一。**opencode**：技能源已带 7 个 `mode: primary` 基类，项目 stub 由 init 生成；dispatch 以 `OPENCODE_CONFIG_DIR` 指向组合目录启动，改 agent/skill/config 后必须重启会话（不热重载）。
 
@@ -78,7 +78,7 @@ python3 scripts/dispatch.py --root . pane close --pane <pane_id>
 
 ## 7. 工位与技能配合（可选）
 
-工位常配（可选，需另装对应上游技能）：主控 Captain+副舵（firstmate-dispatch/拆单类）、需求探讨 Captain+Planner（盘问/规格类）、Builder（实现+TDD 类）、Reviewer（评审类）、Scout（调研类）、杂活 Runner。派活时只给路径和验收点，不贴正文；每个 Agent 写完把回执交给副舵记入 plan 的 `progress.md`。完整流程见 [orchestration-guide.md](orchestration-guide.md) §5。
+工位常配（可选，需另装对应上游技能）：主控 Captain+副舵（firstmate-dispatch/拆单类）、需求探讨 Captain+Planner（盘问/规格类）、Builder（实现+TDD 类）、Reviewer（评审类）、Scout（调研类）、杂活 Runner。派活时只给路径和验收点，不贴正文；每个 Agent 写完把回执交给副舵记入 plan 的 `progress.md`。完整流程见 [dispatch.md](dispatch.md) 与 [orchestration-core.md](orchestration-core.md)。
 
 ## 8. 常见问题
 

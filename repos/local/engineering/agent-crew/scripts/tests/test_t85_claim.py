@@ -29,10 +29,15 @@ def read(rel: str) -> str:
 
 
 class ClaimTemplateTest(unittest.TestCase):
-    def test_builder_body_has_claim_and_release(self):
+    def test_builder_body_points_to_claim_and_source_has_commands(self):
+        # 文档重构后：命令正文唯一在 receipts.md，角色体只留 O1 指针。
         text = read("templates/agents/_shared/builder.body.md")
-        self.assertIn("crew-ticket.py claim --owner", text)
-        self.assertIn("crew-ticket.py release --owner", text)
+        self.assertIn("O1", text)
+        self.assertIn("claim", text)
+        receipts = (REPO_ROOT / "references/receipts.md").read_text(encoding="utf-8")
+        self.assertIn("crew-ticket.py claim --owner", receipts)
+        self.assertIn("**O3", receipts)
+        self.assertIn("`release`", receipts)
 
     def test_firstmate_templates_have_claim_and_release(self):
         for stack in ("qoder", "claude", "opencode"):
@@ -41,11 +46,14 @@ class ClaimTemplateTest(unittest.TestCase):
                 self.assertIn("crew-ticket.py claim --owner", text)
                 self.assertIn("crew-ticket.py release --owner", text)
 
-    def test_ticket_has_claim_release_and_mark_read(self):
+    def test_ticket_points_to_receipts_with_claim_and_mark_read(self):
         text = TICKET.read_text(encoding="utf-8")
-        self.assertIn("crew-ticket.py claim --owner", text)
-        self.assertIn("crew-ticket.py release --owner", text)
-        self.assertIn("read --mark-read", text)
+        self.assertIn("references/receipts.md", text)
+        receipts = (REPO_ROOT / "references/receipts.md").read_text(encoding="utf-8")
+        self.assertIn("crew-ticket.py claim --owner", receipts)
+        self.assertIn("**O3", receipts)
+        self.assertIn("`release`", receipts)
+        self.assertIn("read --mark-read", receipts)
 
 
 class ClaimCommandTest(unittest.TestCase):

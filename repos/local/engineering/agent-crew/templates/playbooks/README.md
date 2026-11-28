@@ -1,6 +1,6 @@
 # 剧本库（playbook）
 
-> 剧本＝派活的方法模板：按任务类型给出阶段与步骤骨架，**不是规则源**。可执行规则正文只在 `references/crew-rules.md`，剧本不新增规则、不复制红线。
+> 剧本＝派活的方法模板：按任务类型给出阶段与步骤骨架，**不是规则源**。可执行规则正文按索引 `references/crew-rules.md` 路由（回执/写入见 `receipts.md`、派活/状态机见 `dispatch.md`、审查见 `review.md`），剧本不新增规则、不复制红线。
 > 解析契约与流 plan 一致，出处为 `templates/plans/stream-task_plan.md` 头部注释与 `references/plan-discipline.md` §2。
 
 ## 两层库
@@ -42,7 +42,7 @@
 2. 跳过留痕：不执行的步骤改写为 `- [x] <步骤>（跳过：<原因>）`，禁止直接删行；跳过与改序原因记入 `## Decisions Made`。各剧本「跳过规则」节只列本剧本的可跳过/不可跳过项。
 3. 报告落盘：唯一正文见 `maintain-verification.md`「运行记录」——禁止正文进 Bash 命令文本；qoder 用 `crew-write.py --from-transcript`，claude/opencode 通道与分段兜底见该节。本库其余剧本只引用，不复制。
 4. 选板与升档：经济档默认与升档条件、升档判断权见 `templates/skills/firstmate-dispatch/SKILL.md` §2.1。
-5. 角色→模型选择：配置位置、优先级、透传与审计口径见 `references/crew-rules.md`「角色→模型选择」；剧本正文只声明 owner 角色，不写模型/后端。
+5. 角色→模型选择：配置位置、优先级、透传与审计口径见 `references/dispatch.md`「角色→模型选择」；剧本正文只声明 owner 角色，不写模型/后端。
 
 ## 解析契约（硬）
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""轮次预检：一次输出七项开工检查；缺失或命令失败一律标注「不可用/未知」，
+"""轮次预检：一次输出五项开工检查；缺失或命令失败一律标注「不可用/未知」，
 不崩、不误报（检查器语义）。
 
-七项：
+五项：
   ① guard.wake 新鲜度：有无 / 首行 generated_at / 是否超过 TTL（默认 7200s）
   ② 未读回执：inbox 文件；T42 已读游标（inbox-read-cursor.json）就绪时按其扣减，
      未就绪或损坏时按全部回执计数并标注
@@ -10,15 +10,9 @@
      agent；`herdr pane read` 可解析时给出 ctx（与 crew-guard.py 同口径），不可解析标未知
   ④ 看板新鲜度：调用 plan-status.py --check-fresh
   ⑤ guard pid：guard.lock + 进程存活 + 锁持有
-  ⑥ 工位容量（附项）：本仓工位数与 warn/hard 阈值
-  ⑦ 会话读量 + 首报（T96 Phase A，warn 不阻断）：按当前 herdr pane 定位 claude
-     session JSONL，统计 tool_result 累计字节（>64KB warn）、首报前 Bash 命令数
-     （>4 warn）、首报前是否派单（dispatch.py prompt/start）。首报锚点＝会话中第一条
-     纯文本 assistant 回复；未首报时按当前全部命令计。定位失败标不可用。
 
 每项输出「值 / 来源 / 是否可用」；`--json` 输出同一结构。
-退出码：0 检查完成（默认检查器语义）；`--strict` 时任一检查不可用或不健康 → 1
-（⑥⑦ 为附项/warn 项，不改变退出码语义）。
+退出码：0 检查完成（默认检查器语义）；`--strict` 时任一检查不可用或不健康 → 1。
 
 用法：
   python3 scripts/crew-preflight.py [--root <仓根>] [--json] [--strict] \\
@@ -67,14 +61,7 @@ TITLES = {
     "agents": "agent 状态 + ctx",
     "board": "看板新鲜度",
     "guard": "guard pid",
-    "session": "会话读量 + 首报",
 }
-
-SESSION_BUDGET_BYTES = 64 * 1024      # 累计 tool_result 读量 warn 线
-FIRST_REPORT_MAX_COMMANDS = 4         # 首报前 Bash 命令数 warn 线
-DISPATCH_COMMAND_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\b")
-FIRST_REPORT_RE = re.compile(r"--handoff-read-bytes\b")  # 首报回执唯一机械锚点
-SESSION_COMMAND_CLIP = 120
 
 
 utc_now = crew_util.utc_now
@@ -443,184 +430,6 @@ def check_guard(crew: Path | None, crew_error: str = "") -> dict:
                   source=source, detail=f"cmdline={cmdline}" if cmdline else "")
 
 
-def _content_bytes(content: object) -> int:
-    """tool_result 正文按 UTF-8 字节计（str 直接计；list/其他按 JSON 序列化）。"""
-    if isinstance(content, str):
-        return len(content.encode("utf-8"))
-    if content is None:
-        return 0
-    try:
-        return len(json.dumps(content, ensure_ascii=False).encode("utf-8"))
-    except (TypeError, ValueError):
-        return len(str(content).encode("utf-8"))
-
-
-def summarize_session(path: Path) -> dict:
-    """claude session JSONL → 读量/首报统计（纯函数，离线可测）。
-
-    首报锚点＝会话内第一条带 `--handoff-read-bytes` 的 Bash 命令（crew-helm 首报
-    协议硬要求，契约唯一机械锚点）；未检测到时不做首报前判定（避免把开场白当首报）。
-    tool_result 按 tool_use_id 去重取 max（同一结果可能在 transcript 中重复出现）。
-    """
-    tool_bytes: dict[str, int] = {}
-    commands_before = 0
-    command_total = 0
-    dispatch_before = False
-    dispatch_commands: list[str] = []
-    first_report_seen = False
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-        for index, line in enumerate(handle):
-            try:
-                data = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(data, dict):
-                continue
-            message = data.get("message")
-            content = message.get("content") if isinstance(message, dict) else None
-            if not isinstance(content, list):
-                continue
-            if data.get("type") == "assistant":
-                for item in content:
-                    if not isinstance(item, dict) or item.get("type") != "tool_use":
-                        continue
-                    if item.get("name") != "Bash":
-                        continue
-                    command = item.get("input", {}).get("command") if isinstance(
-                        item.get("input"), dict) else None
-                    if not isinstance(command, str):
-                        continue
-                    command_total += 1
-                    if FIRST_REPORT_RE.search(command):
-                        first_report_seen = True
-                        continue
-                    if first_report_seen:
-                        continue
-                    commands_before += 1
-                    if DISPATCH_COMMAND_RE.search(command):
-                        dispatch_before = True
-                        dispatch_commands.append(command[:SESSION_COMMAND_CLIP])
-            elif data.get("type") == "user":
-                for item in content:
-                    if not isinstance(item, dict) or item.get("type") != "tool_result":
-                        continue
-                    key = str(item.get("tool_use_id") or f"line:{index}")
-                    size = _content_bytes(item.get("content"))
-                    tool_bytes[key] = max(tool_bytes.get(key, 0), size)
-    return {
-        "tool_bytes": sum(tool_bytes.values()),
-        "command_total": command_total,
-        "commands_before_report": commands_before,
-        "first_report_seen": first_report_seen,
-        "dispatch_before_report": dispatch_before,
-        "dispatch_commands": dispatch_commands,
-    }
-
-
-def check_session_budget(path: Path) -> dict:
-    """⑦ 会话读量 + 首报检查项：warn 不阻断（ok=False 只展示）。"""
-    source = str(path)
-    if not path.is_file():
-        return _unavailable("session", f"transcript 不存在：{path}", source)
-    try:
-        summary = summarize_session(path)
-    except OSError as exc:
-        return _unavailable("session", f"transcript 读取失败：{exc}", source)
-    total = summary["tool_bytes"]
-    before = summary["commands_before_report"]
-    anchored = summary["first_report_seen"]
-    warnings: list[str] = []
-    if total > SESSION_BUDGET_BYTES:
-        warnings.append(f"累计读量 {total / 1024:.1f}KB >64KB")
-    if anchored:
-        if before > FIRST_REPORT_MAX_COMMANDS:
-            warnings.append(f"首报前命令 {before} >4")
-        if summary["dispatch_before_report"]:
-            warnings.append("首报前派单：" + "；".join(summary["dispatch_commands"]))
-        report_part = (f"首报前命令 {before}/{FIRST_REPORT_MAX_COMMANDS}（已首报）；"
-                       f"首报前派单：{'是' if summary['dispatch_before_report'] else '无'}")
-    else:
-        report_part = "未检测到首报回执（首报前检查跳过）"
-    value = (f"累计 {total / 1024:.1f}KB（{summary['command_total']} 条命令）；"
-             + report_part)
-    detail = "\n".join(warnings) or ("正常" if anchored else "正常（首报前检查跳过）")
-    return _check("session", available=True, ok=not warnings, value=value,
-                  source=source, detail=detail)
-
-
-def _herdr_agents(herdr_bin: str = "herdr") -> list[dict] | None:
-    try:
-        proc = subprocess.run(
-            [herdr_bin, "agent", "list"],
-            text=True, capture_output=True, check=False, timeout=HERDR_TIMEOUT,
-            env={**os.environ, "HERDR_ENV": "1"},
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        payload = json.loads(proc.stdout)
-    except ValueError:
-        return None
-    result = payload.get("result") if isinstance(payload, dict) else None
-    agents = result.get("agents") if isinstance(result, dict) else None
-    return agents if isinstance(agents, list) else None
-
-
-def locate_session_transcript(
-        root: Path, projects_dir: Path | None = None,
-        pane_id: str | None = None, agents: list[dict] | None = None,
-        herdr_bin: str = "herdr") -> tuple[Path | None, str]:
-    """按 HERDR_PANE_ID → agent_session.value 定位当前 claude session 的 JSONL。"""
-    if pane_id is None:
-        pane_id = os.environ.get("HERDR_PANE_ID", "")
-    pane_id = pane_id.strip()
-    if not pane_id:
-        return None, "缺 HERDR_PANE_ID（非 herdr 工位或未注入）"
-    if agents is None:
-        agents = _herdr_agents(herdr_bin)
-    if not agents:
-        return None, "herdr agent list 不可用"
-    match = next((item for item in agents
-                  if str(item.get("pane_id") or "") == pane_id), None)
-    if match is None:
-        return None, f"herdr agent list 未找到 pane {pane_id}"
-    session = match.get("agent_session") or {}
-    agent_kind = str(session.get("agent") or match.get("agent") or "")
-    if agent_kind != "claude":
-        return None, f"当前会话非 claude（agent={agent_kind or '未知'}），无 JSONL transcript"
-    session_id = str(session.get("value") or "").strip()
-    if not session_id:
-        return None, "agent_session 缺 session id"
-    projects = Path(projects_dir) if projects_dir is not None else (
-        Path.home() / ".claude" / "projects")
-    try:
-        roots = {Path(root).expanduser().resolve()}
-    except (OSError, RuntimeError):
-        roots = {Path(root)}
-    candidates = [directory / f"{session_id}.jsonl"
-                  for directory in crew_gitops.find_transcript_dirs(projects, roots)]
-    try:
-        candidates += sorted(projects.glob(f"*/{session_id}.jsonl"))
-    except OSError:
-        pass
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate, ""
-    return None, f"未找到 session {session_id[:8]} 的 transcript"
-
-
-def check_session(root: Path, projects_dir: Path | None = None,
-                  pane_id: str | None = None,
-                  agents: list[dict] | None = None) -> dict:
-    path, reason = locate_session_transcript(
-        root, projects_dir=projects_dir, pane_id=pane_id, agents=agents)
-    if path is None:
-        return _unavailable("session", reason, "herdr agent list + session transcript")
-    return check_session_budget(path)
-
-
 def collect_checks(root: Path, wake_ttl: int,
                    full: bool = False) -> tuple[list[dict], Path | None, str]:
     try:
@@ -644,9 +453,7 @@ def collect_checks(root: Path, wake_ttl: int,
         "ok": capacity["level"] in ("ok", "warn"),
         "detail": f"{capacity['capacity']} level={capacity['level']}",
     }
-    # T96 Phase A：⑦ 会话读量 + 首报（warn 不阻断，见模块 docstring）
-    session_check = check_session(root)
-    return [*checks, capacity_check, session_check], crew, crew_error
+    return [*checks, capacity_check], crew, crew_error
 
 
 _AGENT_CTX_RE = re.compile(
@@ -756,9 +563,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = Path(args.root).expanduser().resolve() if args.root else SCRIPT_ROOT
     checks, crew, crew_error = collect_checks(root, args.wake_ttl, full=args.full)
-    # 附项（capacity/session）只展示，不改变退出码语义（07B / T96 warn 不阻断）
     healthy = all(item["available"] and item["ok"] for item in checks
-                 if item.get("id") not in ("capacity", "session"))
+                 if item.get("id") != "capacity")  # 07B：附项不改变退出码语义
     if args.json:
         print(json.dumps({
             "generated_at": utc_now(),

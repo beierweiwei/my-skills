@@ -8,7 +8,7 @@ version: 2.2.36
 
 把「一人 + 多 Agent 船员」的协作编排放进目标项目：7 个核心角色的技能基类（Qoder / opencode / claude 三套 runtime）、唯一 dispatcher、Herdr 运行时封装、plan 工作记忆与派生看板、安装/升级/体检脚本。安装后项目只保留配置、指针与项目自有文件；通用规则/验收/机制只在技能源一份。
 
-**读哪里**：规则正文 `references/crew-rules.md`（D/R/W/WT/O/F/P/G/S/X）；验收与呈报 `references/crew-acceptance.md`（A1–A5）；验证红线 `references/verification-redlines.md`（VR1–VR6，真动作/证据层级/顶层验证）；机制与拓扑 `references/orchestration-guide.md`；plan 纪律 `references/plan-discipline.md`；剧本库（派活选板）`templates/playbooks/README.md`（项目层 `.planning/playbooks/` 同名覆盖）；Herdr 速查 `references/herdr-cheatsheet.md`。角色基类在 `templates/agents/<runtime>/`；项目不复制这些正文。
+**读哪里**：先看规则索引 `references/crew-rules.md`（编号→唯一正文文档）。全员必读回执与写入纪律 `references/receipts.md`（R1–R6、D3–D6、O/P、W4、F4/F6、S4.3）；总舵/大副另读 `references/reporting.md`（进度汇报）与 `references/orchestration-core.md`、`references/dispatch.md`、`references/parallel-worktree.md`、`references/review.md`（编排核心/派活/并行/审查）；验收与呈报 `references/crew-acceptance.md`（A1–A5）；验证红线 `references/verification-redlines.md`（VR1–VR6）；plan 纪律 `references/plan-discipline.md`；Herdr 速查 `references/herdr-cheatsheet.md`；剧本库（派活选板）`templates/playbooks/README.md`（项目层 `.planning/playbooks/` 同名覆盖）。角色基类在 `templates/agents/<runtime>/`；按角色矩阵取所需文档，不要求全员读全量；项目不复制这些正文。
 
 ## 何时用 / 不适用
 

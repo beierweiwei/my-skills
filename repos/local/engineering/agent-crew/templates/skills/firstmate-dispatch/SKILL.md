@@ -145,7 +145,7 @@ python3 scripts/agent-watch.py --interval 15
 
 - 触发：代码/配置/脚本类改动在收口前执行；纯文档改动可跳过并留痕（在该流 plan 记「纯文档，跳过互检」）。
 - 经济档：默认 1 攻击者、inherit-parent；核心模块 / 对外 API / 数据安全红线 → 升 2，升档记该流 plan Decision。
-- 证据门槛：发现必须运行复现（失败测试 / repro / 错误输出）；纯静态推断自动降「建议」级。
+- 证据门槛：P0/P1 发现必须运行复现（失败测试 / repro / 错误输出）；纯静态推断记 P2，运行证据才升 P1/P0（见 `review.md` F14）。
 - 纪律：只报不修；同根因合并；「无发现」是合法结果。
 - 落点：结果写 `.planning/<流>/evidence/interrogate.md`，结论进该流 plan Decisions。
 - 执行：按 `interrogate` 技能执行，本节只定接入点与档位，不复制技能正文。

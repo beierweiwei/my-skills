@@ -1,7 +1,7 @@
 # 验证红线（VR1–VR6，agent-crew）
 
 > 本文是验证红线（真动作证据与完成判定）的技能源唯一正文，只存在于 `references/`；项目只留指针，不复制副本。
-> 与既有正文的分工：验收流程与呈报见 [crew-acceptance.md](crew-acceptance.md)（A1–A5），运行证据门槛与收口见 [crew-rules.md](crew-rules.md)（F1–F16），红线触发处置见 X1–X2、关键决策对抗门见 D7。本文不重复对方正文，每条只给映射导航。
+> 与既有正文的分工：验收流程与呈报见 [crew-acceptance.md](crew-acceptance.md)（A1–A5），运行证据与收口见 [receipts.md](receipts.md)（F4/F6），收口四件与状态机见 [dispatch.md](dispatch.md)（F1–F3、S1–S3），关键决策对抗门见 [review.md](review.md)（D7），红线触发处置见 [orchestration-core.md](orchestration-core.md)（X1–X2）。本文不重复对方正文，每条只给映射导航。
 
 ## VR1 证据层级
 
@@ -50,6 +50,6 @@
 ## VR6 熔断建议（非硬规则）
 
 - 报告与现场不符（证据与现场矛盾、结果无法复现、动作未生效）时，立即停止全部真实动作与发送，保留现场证据并复盘，结论回写 plan。
-- 本条为建议级，不替代 X1 的红线停手；与 X1 同时触发时按 X1 处置。
+- 本条为建议性（非硬规则），不替代 X1 的红线停手；与 X1 同时触发时按 X1 处置。
 
 映射：A1.6 / X1

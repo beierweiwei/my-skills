@@ -4,11 +4,10 @@
 检查项：
   1. budget    行数预算：
                templates/AGENTS-编排节.md ≤150；qoder/opencode helm/firstmate ≤80；
-               qoder/opencode worker（builder/planner/reviewer/runner/scout）≤50；
-               工单模板 ≤15。
+               qoder/opencode worker（builder/planner/reviewer/runner/scout）≤50。
   2. rule-ref  references/ 与 templates/ 下出现的规则编号（D/R/W/WT/O/F/P/G/S/X、
-               A1–A5、VR1–VR6）必须在对应正文（crew-rules / crew-acceptance /
-               verification-redlines）中有定义；区间（如 D2–D6、A1–A5、VR1–VR6）
+               A1–A5、VR1–VR6）必须能在 crew-rules 索引或正文（crew-acceptance /
+               verification-redlines）中解析；区间（如 D2–D6、A1–A5、VR1–VR6）
                逐号校验，含端点与中间号；悬空编号聚合为一条输出（前 5 项 + 计数）。
   3. role-parity  qoder 与 claude 同一角色：展开 include 后、运行时补充段之前的正文
                逐行必须相同（该段及其后动作清单标注含运行时差异，不参与比对）；
@@ -28,6 +27,19 @@
                （家目录与 Windows 盘符）；项目名/业务词来自维护者本地未跟踪
                denylist `<root>/purity.denylist`（每行一个词，# 注释），
                denylist 不随技能发布。scripts/tests/ 与 __pycache__ 不扫描。
+  7. index     crew-rules.md 必须覆盖全部计划编号与 §0 两条入口指针、目标在计划文档
+               清单内、无重复路由；索引页不得出现编号正文定义。缺号/野号 → fail。
+  8. rule-id   除 crew-rules.md 外，同一编号只允许一处定义（标题或 **编号 开头）；
+               S4.3 按独立编号匹配，父项 S4 不吞子项。重复 → fail。
+  9. receipt-fields  receipts.md 字段表必须覆盖 crew-msg.py 基础字段 + 闸门/派生
+               字段（task_refs/completion/remaining/kind/missing/...）。缺失 → fail。
+ 10. role-pointer  角色模板 references/ 指针必须在该角色矩阵白名单内；builder/
+               planner/runner/scout 出现 dispatch/parallel-worktree/orchestration-core
+               → fail；reviewer 允许 review.md。
+ 11. link      references/ 内相对 .md 链接目标不存在 → 默认 pending warn（计划内文档
+               未落地不阻断）；`--strict-links` 时 fail（S3 终检用）。
+ 12. warn-only ticket.slim（工单基础正文 ≤15 行、含并行节 ≤19 行；出现回执字段规范词
+               → warn）与 role.landing-pointer（角色/工单出现落点细节 → warn）。
 
 输出：每个违规一行 `<文件>:<行号>: <规则>: <说明>`；全绿只输出一行摘要。
 退出码：0 全绿；1 有违规；3 根目录/规则正文缺失或 SKILL.md 无法解析。
@@ -43,6 +55,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 import sys
 import unicodedata
@@ -77,14 +90,85 @@ BUDGETS: tuple[tuple[str, int], ...] = (
     ("templates/agents/_shared/reviewer.body.md", 50),
     ("templates/agents/_shared/runner.body.md", 50),
     ("templates/agents/_shared/scout.body.md", 50),
-    ("templates/_templates/ticket.md", 15),
 )
-TEMPLATE_FILES = tuple(rel for rel, _ in BUDGETS)
-EXTRA_DOCS = ("references/crew-rules.md", "references/crew-acceptance.md",
+# 工单模板按「基础正文 ≤15 行、含并行节 ≤19 行」单独检查（ticket.slim），不进 budget。
+EXTRA_TEMPLATES = ("templates/_templates/ticket.md",)
+TEMPLATE_FILES = tuple(rel for rel, _ in BUDGETS) + EXTRA_TEMPLATES
+EXTRA_DOCS = ("references/crew-rules.md", "references/receipts.md",
+              "references/reporting.md", "references/crew-acceptance.md",
               "references/verification-redlines.md", "SKILL.md")
 RULES_FILE = "references/crew-rules.md"
 ACCEPTANCE_FILE = "references/crew-acceptance.md"
 REDLINES_FILE = "references/verification-redlines.md"
+TICKET_FILE = "templates/_templates/ticket.md"
+RECEIPTS_FILE = "references/receipts.md"
+CREW_MSG_FILE = "scripts/crew-msg.py"
+
+# S1 索引计划：编号 → 允许的唯一正文文档（设计 §4 路由表 + §3.1 文件树）。
+PLANNED_DOCS = {
+    "orchestration-core.md",
+    "dispatch.md",
+    "parallel-worktree.md",
+    "review.md",
+    "receipts.md",
+    "reporting.md",
+    "crew-acceptance.md",
+    "verification-redlines.md",
+}
+PLANNED_IDS = (
+    {f"D{i}" for i in range(1, 10)}
+    | {f"R{i}" for i in range(1, 7)}
+    | {f"W{i}" for i in range(1, 6)}
+    | {f"WT{i}" for i in range(1, 6)}
+    | {f"O{i}" for i in range(1, 4)}
+    | {f"F{i}" for i in range(1, 17)}
+    | {f"P{i}" for i in range(1, 4)}
+    | {f"G{i}" for i in range(1, 8)}
+    | {"S1", "S2", "S3", "S4"}
+    | {f"S4.{i}" for i in range(1, 9)}
+    | {"X1", "X2"}
+    | {f"A{i}" for i in range(1, 6)}
+    | {f"VR{i}" for i in range(1, 7)}
+)
+INDEX_DOC_RE = re.compile(r"`([A-Za-z0-9._-]+\.md)`")
+TABLE_ROW_RE = re.compile(r"^\s*\|")
+DEF_HEADING_RE = re.compile(
+    r"^#{1,6}\s+((?:WT|D|R|W|O|F|P|G|S|X)\d+(?:\.\d+)?)\s", re.MULTILINE)
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+\.md)\)")
+# 角色 → 允许引用的 references 文档（设计 §3.3 矩阵 + 兼容索引页）。
+ROLE_DOC_ALLOWED = {
+    "helm": {"orchestration-core.md", "dispatch.md", "parallel-worktree.md",
+             "review.md", "plan-discipline.md", "herdr-cheatsheet.md",
+             "crew-acceptance.md", "receipts.md", "reporting.md",
+             "crew-rules.md"},
+    "firstmate": {"orchestration-core.md", "dispatch.md", "parallel-worktree.md",
+                  "review.md", "plan-discipline.md", "herdr-cheatsheet.md",
+                  "crew-acceptance.md", "receipts.md", "reporting.md",
+                  "crew-rules.md"},
+    "planner": {"receipts.md", "crew-acceptance.md", "crew-rules.md"},
+    "builder": {"receipts.md", "verification-redlines.md",
+                "crew-acceptance.md", "crew-rules.md"},
+    "reviewer": {"receipts.md", "review.md", "verification-redlines.md",
+                 "crew-acceptance.md", "crew-rules.md"},
+    "runner": {"receipts.md", "verification-redlines.md",
+               "crew-acceptance.md", "herdr-cheatsheet.md", "crew-rules.md"},
+    "scout": {"receipts.md", "crew-acceptance.md", "crew-rules.md"},
+}
+ROLE_TOKEN_DOCS = {"{{crew_rules}}": "crew-rules.md",
+                   "{{crew_acceptance}}": "crew-acceptance.md"}
+ROLE_REF_RE = re.compile(r"references/([A-Za-z0-9._-]+\.md)")
+TICKET_FORBIDDEN = ("status=", "changed_files", "evidence[]", "work_slot",
+                    "R1–R6", "回执四要素", "工位处置")
+LANDING_PATTERNS = (
+    re.compile(r"\.planning/[^\s`]*evidence"),
+    re.compile(r"crew/inbox"),
+    re.compile(r"docs/evidence"),
+    re.compile(r"YYYYMMDD"),
+    re.compile(r"脱敏"),
+)
+RECEIPT_EXTRA_FIELDS = {"missing", "task_refs", "completion", "remaining",
+                        "kind", "decisions_needed", "phase", "to",
+                        "handoff_read_bytes", "gate"}
 
 REF_PREFIXES = r"WT|VR|D|R|W|O|F|P|G|S|X|A"
 RANGE_RE = re.compile(
@@ -210,12 +294,13 @@ def _scan_docs(root: Path) -> list[Path]:
 
 def check_rule_refs(
     root: Path,
+    index_ids: set[str],
     rules: set[str],
     acceptance: set[str],
     redlines: set[str],
     issues: list[tuple[str, int, str, str]],
 ) -> None:
-    """references/ 与 templates/ 内引用的编号必须在对应规则正文中有定义；聚合输出。"""
+    """references/ 与 templates/ 内引用的编号必须能被索引或正文解析；聚合输出。"""
     dangling: list[str] = []
     for path in _scan_docs(root):
         rel = rel_posix(path, root)
@@ -244,8 +329,10 @@ def check_rule_refs(
                 if ident in PRIORITY_IGNORES:
                     continue
                 pool, source = _pool_for(ident, rules, acceptance, redlines)
-                if ident not in pool:
-                    dangling.append(f"{rel}:{lineno} {ident} not defined in {source}")
+                if ident in pool or ident in index_ids:
+                    continue
+                dangling.append(
+                    f"{rel}:{lineno} {ident} not indexed/defined in {source}")
     if dangling:
         shown = "；".join(dangling[:5])
         more = f"；另 {len(dangling) - 5} 处" if len(dangling) > 5 else ""
@@ -253,6 +340,270 @@ def check_rule_refs(
             "references/templates", 1, "rule-ref",
             f"{len(dangling)} 处悬空编号：{shown}{more}",
         ))
+
+
+def _table_cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def parse_index(root: Path) -> tuple[dict[str, str], list[tuple[str, str]], list[str]]:
+    """解析 crew-rules 索引表：返回 (编号→文档, §0 入口行, 问题)。"""
+    mapping: dict[str, str] = {}
+    entries: list[tuple[str, str]] = []
+    problems: list[str] = []
+    for lineno, line in enumerate(read_text(root / RULES_FILE).splitlines(), 1):
+        if not TABLE_ROW_RE.match(line):
+            continue
+        cells = _table_cells(line)
+        if len(cells) < 3 or set(cells[0]) <= set("-: "):
+            continue
+        if cells[0] in ("入口", "编号") or cells[1] == "唯一正文":
+            continue  # 表头
+        first = cells[0]
+        target_match = INDEX_DOC_RE.search(cells[1])
+        if not target_match:
+            problems.append(f"{RULES_FILE}:{lineno} 路由行缺目标文档")
+            continue
+        target = target_match.group(1)
+        if "§0" in first or "入口与角色继承" in first or "角色→模型选择" in first:
+            entries.append((first, target))
+            continue
+        ids: set[str] = set()
+        for match in RANGE_RE.finditer(first):
+            expanded, error = expand_range(match)
+            if error:
+                problems.append(f"{RULES_FILE}:{lineno} {error}")
+                continue
+            ids.update(expanded)
+        for match in SINGLE_RE.finditer(first):
+            ident = match.group(1) + match.group(2)
+            if match.group(3):
+                ident += "." + match.group(3)
+            ids.add(ident)
+        if not ids:
+            problems.append(f"{RULES_FILE}:{lineno} 路由行无编号")
+            continue
+        for ident in ids:
+            if ident in mapping:
+                problems.append(f"{RULES_FILE}:{lineno} 编号 {ident} 重复路由")
+            mapping[ident] = target
+    return mapping, entries, problems
+
+
+def check_index(root: Path, mapping: dict[str, str], entries: list[tuple[str, str]],
+                problems: list[str], issues: list[tuple[str, int, str, str]]) -> set[str]:
+    """索引完整/无野号/目标在计划清单/§0 两条入口/索引无正文；返回索引编号集合。"""
+    for problem in problems:
+        issues.append((RULES_FILE, 1, "index", problem))
+    required_entries = {
+        "入口与角色继承": "orchestration-core.md",
+        "角色→模型选择": "dispatch.md",
+    }
+    for keyword, expected in required_entries.items():
+        targets = [target for label, target in entries if keyword in label]
+        if not targets:
+            issues.append((RULES_FILE, 1, "index", f"缺 §0 入口指针：{keyword}"))
+        elif expected not in targets:
+            issues.append((RULES_FILE, 1, "index",
+                           f"§0 入口 {keyword} 应指向 {expected}，实际 {targets}"))
+    missing = sorted(PLANNED_IDS - set(mapping))
+    extra = sorted(set(mapping) - PLANNED_IDS)
+    if missing:
+        issues.append((RULES_FILE, 1, "index", "索引缺号：" + ", ".join(missing)))
+    if extra:
+        issues.append((RULES_FILE, 1, "index", "索引野号：" + ", ".join(extra)))
+    for ident, target in sorted(mapping.items()):
+        if target not in PLANNED_DOCS:
+            issues.append((RULES_FILE, 1, "index",
+                           f"{ident} 目标 {target} 不在计划文档清单"))
+    text = read_text(root / RULES_FILE)
+    bodies = sorted(set(DEF_HEADING_RE.findall(text)) | set(BOLD_ID_RE.findall(text)))
+    if bodies:
+        issues.append((RULES_FILE, 1, "index",
+                       "索引页含编号正文定义：" + ", ".join(bodies[:5])))
+    return set(mapping)
+
+
+def _line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def check_rule_id_unique(root: Path,
+                         issues: list[tuple[str, int, str, str]]) -> None:
+    """除索引页外，同一编号只允许一处定义（标题或 **编号 开头）。"""
+    seen: dict[str, list[str]] = {}
+    references = root / "references"
+    if not references.is_dir():
+        return
+    for path in sorted(references.glob("*.md")):
+        if path.name == "crew-rules.md":
+            continue
+        rel = rel_posix(path, root)
+        text = read_text(path)
+        found: list[tuple[str, int]] = []
+        for pattern in (DEF_HEADING_RE, A_HEADING_RE, VR_HEADING_RE):
+            for match in pattern.finditer(text):
+                ident = match.group(1)
+                if ident:
+                    found.append((ident, _line_of(text, match.start())))
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for ident in (BOLD_ID_RE.findall(line) + A_BOLD_RE.findall(line)
+                          + VR_BOLD_RE.findall(line)):
+                found.append((ident, lineno))
+        for ident, lineno in found:
+            seen.setdefault(ident, []).append(f"{rel}:{lineno}")
+    for ident in sorted(seen):
+        locations = seen[ident]
+        if len(locations) > 1:
+            rel, lineno = locations[0].rsplit(":", 1)
+            issues.append((rel, int(lineno), "rule-id",
+                           f"{ident} 定义了 {len(locations)} 次："
+                           + ", ".join(locations[:5])))
+
+
+def _code_receipt_fields(root: Path) -> set[str]:
+    path = root / CREW_MSG_FILE
+    if not path.is_file():
+        raise Failure(f"missing {path}")
+    try:
+        tree = ast.parse(read_text(path))
+    except SyntaxError as exc:
+        raise Failure(f"cannot parse {path}: {exc}") from exc
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        names = [target.id for target in node.targets if isinstance(target, ast.Name)]
+        if "RECEIPT_FIELDS" not in names:
+            continue
+        if isinstance(node.value, (ast.Tuple, ast.List)):
+            return {elt.value for elt in node.value.elts
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str)}
+    raise Failure("crew-msg.py 缺少 RECEIPT_FIELDS")
+
+
+def check_receipt_fields(root: Path, code_fields: set[str],
+                         issues: list[tuple[str, int, str, str]]) -> None:
+    """receipts.md 字段表必须覆盖代码基础字段 + 闸门/派生字段。"""
+    required = code_fields | RECEIPT_EXTRA_FIELDS
+    text = read_text(root / RECEIPTS_FILE)
+    found = {match.group(1) for match in re.finditer(r"`([a-z_]+)(?:\[\])?`", text)}
+    missing = sorted(required - found)
+    if missing:
+        issues.append((RECEIPTS_FILE, 1, "receipt-fields",
+                       "字段表缺字段：" + ", ".join(missing)))
+
+
+ROLE_POINTER_STRICT = {"planner", "builder", "runner", "scout", "reviewer"}
+
+
+def check_role_pointers(root: Path,
+                        issues: list[tuple[str, int, str, str]],
+                        warnings: list[tuple[str, int, str, str]]) -> None:
+    """角色模板只能引用矩阵允许的 references 文档；S1 角色越界即 fail，编排者（S2）记 warn。"""
+    agents = root / "templates/agents"
+    if not agents.is_dir():
+        return
+    for runtime in ("qoder", "claude", "opencode"):
+        directory = agents / runtime
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob("*.md")):
+            allowed = ROLE_DOC_ALLOWED.get(path.stem)
+            if allowed is None:
+                continue
+            rel = rel_posix(path, root)
+            try:
+                text = expand_includes(read_text(path), root)
+            except ValueError as exc:
+                issues.append((rel, 1, "role-pointer", f"include 展开失败：{exc}"))
+                continue
+            for lineno, line in enumerate(text.splitlines(), 1):
+                docs = set(ROLE_REF_RE.findall(line))
+                for token, doc in ROLE_TOKEN_DOCS.items():
+                    if token in line:
+                        docs.add(doc)
+                for doc in sorted(docs):
+                    if doc in allowed:
+                        continue
+                    message = f"{path.stem} 引用了矩阵不允许的文档 {doc}"
+                    if path.stem in ROLE_POINTER_STRICT:
+                        issues.append((rel, lineno, "role-pointer", message))
+                    else:
+                        warnings.append((rel, lineno, "role-pointer-pending", message))
+
+
+def check_links(root: Path, strict: bool,
+                issues: list[tuple[str, int, str, str]],
+                warnings: list[tuple[str, int, str, str]]) -> None:
+    """references/ 内相对 .md 链接目标必须存在；未落地默认 pending warn。"""
+    references = root / "references"
+    if not references.is_dir():
+        return
+    for path in sorted(references.glob("*.md")):
+        rel = rel_posix(path, root)
+        for lineno, line in enumerate(read_text(path).splitlines(), 1):
+            for target in LINK_RE.findall(line):
+                if target.startswith(("http://", "https://")):
+                    continue
+                if (path.parent / target).resolve().is_file():
+                    continue
+                message = f"链接目标不存在：{target}"
+                if strict:
+                    issues.append((rel, lineno, "link", message))
+                else:
+                    warnings.append((rel, lineno, "link-pending",
+                                     message + "（计划内未落地，不阻断）"))
+
+
+def check_ticket_slim(root: Path,
+                      issues: list[tuple[str, int, str, str]],
+                      warnings: list[tuple[str, int, str, str]]) -> None:
+    """工单模板瘦身：基础正文 ≤15 行、含并行节 ≤19 行；规范词只 warn。"""
+    path = root / TICKET_FILE
+    if not path.is_file():
+        issues.append((TICKET_FILE, 1, "ticket.slim", "missing ticket template"))
+        return
+    lines = read_text(path).splitlines()
+    total = len(lines)
+    while total and not lines[total - 1].strip():
+        total -= 1
+    parallel_at = next((i for i, line in enumerate(lines)
+                        if line.strip().startswith("## 并行依赖分析")), total)
+    base = len(lines[:parallel_at])
+    while base and not lines[base - 1].strip():
+        base -= 1
+    if base > 15:
+        warnings.append((TICKET_FILE, 1, "ticket.slim",
+                         f"基础正文 {base} 行 > 15，拆单或引用"))
+    if total > 19:
+        warnings.append((TICKET_FILE, 1, "ticket.slim",
+                         f"全文 {total} 行 > 19（含并行节），拆单或引用"))
+    text = "\n".join(lines)
+    for word in TICKET_FORBIDDEN:
+        if word in text:
+            lineno = next(i for i, line in enumerate(lines, 1) if word in line)
+            warnings.append((TICKET_FILE, lineno, "ticket.slim",
+                             f"出现回执/角色规范词「{word}」，改引用 receipts.md"))
+
+
+def check_landing_pointer(root: Path,
+                          warnings: list[tuple[str, int, str, str]]) -> None:
+    """角色文档/工单出现证据落点细节（非一行指针）→ warn。"""
+    paths = sorted((root / "templates/agents").rglob("*.md"))
+    ticket = root / TICKET_FILE
+    if ticket.is_file():
+        paths.append(ticket)
+    for path in paths:
+        if not path.is_file():
+            continue
+        rel = rel_posix(path, root)
+        for lineno, line in enumerate(read_text(path).splitlines(), 1):
+            for pattern in LANDING_PATTERNS:
+                if pattern.search(line):
+                    warnings.append(
+                        (rel, lineno, "landing-pointer",
+                         "证据落点细节，改引用 receipts.md『回执与证据落点』"))
+                    break
 
 
 def _role_body(path: Path, root: Path) -> list[str]:
@@ -625,6 +976,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="只跑纯净度检查（绝对路径 + <root>/purity.denylist 本地词表）",
     )
+    parser.add_argument(
+        "--strict-links",
+        action="store_true",
+        help="references 相对链接缺失即失败（S3 终检；默认记 pending warn）",
+    )
     return parser
 
 
@@ -645,13 +1001,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"crew-lint: purity ok ({len(purity_files(root))} files)")
             return 0
         rules, acceptance, redlines = parse_defined_ids(root)
+        index_map, entries, index_problems = parse_index(root)
+        receipt_fields = _code_receipt_fields(root)
     except Failure as exc:
         print(f"crew-lint: {exc}", file=sys.stderr)
         return 3
 
     issues: list[tuple[str, int, str, str]] = []
+    warnings: list[tuple[str, int, str, str]] = []
     check_budget(root, issues)
-    check_rule_refs(root, rules, acceptance, redlines, issues)
+    index_ids = check_index(root, index_map, entries, index_problems, issues)
+    check_rule_refs(root, index_ids, rules, acceptance, redlines, issues)
+    check_rule_id_unique(root, issues)
+    check_receipt_fields(root, receipt_fields, issues)
+    check_role_pointers(root, issues, warnings)
+    check_links(root, args.strict_links, issues, warnings)
+    check_ticket_slim(root, issues, warnings)
+    check_landing_pointer(root, warnings)
     check_role_parity(root, issues)
     check_shared_runtime_words(root, issues)
     check_pointers(root, issues)
@@ -665,10 +1031,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"crew-lint: {len(issues)} issue(s)")
         return 1
 
+    for rel, lineno, rule, message in sorted(warnings):
+        print(f"{rel}:{lineno}: warn({rule}): {message}")
     checked = {
         rel for rel in (*TEMPLATE_FILES, *EXTRA_DOCS) if (root / rel).is_file()
     }
-    print(f"crew-lint: ok ({len(checked)} files)")
+    summary = f"crew-lint: ok ({len(checked)} files)"
+    if warnings:
+        summary += f"; {len(warnings)} warning(s)"
+    print(summary)
     return 0
 
 

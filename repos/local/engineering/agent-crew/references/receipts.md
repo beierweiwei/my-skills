@@ -1,0 +1,125 @@
+# 回执与写入纪律（全员必读）
+
+> 本文是回执（R1–R6）、写入纪律（D3–D6、O1–O3、P1–P3）、工位收口（W4、F4）、运行证据门槛（F6）、不假完成（S4.3）与「回执与证据落点」的技能源唯一正文。
+> 只存在于技能源 `references/`；项目与角色文件只留指针，不复制副本。编号索引见 [crew-rules.md](crew-rules.md)。
+> 读者：全部角色。编排者的收口四件（F1–F3）与状态机（S1–S3）见 `dispatch.md`；验收与完成声明（A3/A5）见 [crew-acceptance.md](crew-acceptance.md)。
+
+## R1 文件真源
+
+- 回执真源是 `<git-common-dir>/crew/inbox/<receipt_id>.json`；先原子落盘再推送，推送失败不影响回执成立。
+- `crew_paths.py` 解析 common-dir：linked worktree 共享主仓 inbox，回执**不需要合并带回**。
+- 读取用 `crew-msg.py ls --unread`，标记已读用 `crew-msg.py ls --mark-read <id>`（或 `--mark-read --quiet <id>`）；游标只记读取进度，不改回执状态、不删回执文件。
+
+## 读 → 判 → 标读（FB-067）
+
+- `crew-msg.py read <id>` 默认只读不标；核收判定后必须显式标读，防重复叫醒（可一步 `read --mark-read <id>`，已注入回执用 `ls --mark-read --quiet <id>`）。
+- **已读 ≠ 已处置**：处置以回执 `status` + plan 为准；只标读不判定视为未核收。
+
+## R2 回执字段（一次性写全）
+
+必填基础字段：
+
+| 类别 | 字段 |
+|---|---|
+| 身份与时间 | `receipt_id`、`from`、`runtime`、`task`、`ts` |
+| 状态 | `status`（`done\|blocked\|captain`） |
+| 改动与证据 | `commit`、`changed_files[]`、`evidence[]` |
+| 工位与内容 | `work_slot`、`findings[]`、`summary` |
+| blocked 必填 | `missing[]`（缺的事实/授权/数据/环境） |
+
+闸门/派生可选字段（与 `crew-msg.py`、`receipt_gate.py` 对齐）：
+
+| 类别 | 字段 |
+|---|---|
+| 任务引用 | `task_refs`（`backlog:<ID>` / `plan:<path>#<Phase>[#<item>]` / `cross:<项目>:<ID>`） |
+| 完成度 | `completion`（`complete\|partial\|none`）、`remaining[]`（partial 必填） |
+| 类型 | `kind`（`work\|investigation\|ops\|design\|review\|scout\|audit`，默认 work） |
+| 派生 | `decisions_needed[]`、`phase`、`to`、`handoff_read_bytes` |
+| 闸门结果 | `gate`（写入时附加，只观测，不改变 rc） |
+
+- 字段增删必须同 commit 改本文与测试；`receipt_gate.py` 是执行真源。
+- 返工/修复/升级类任务的 `findings[]` 首条写「根因：成立」或「根因：修正为…」，形成派单—回执闭环。
+- 一次性写全；已发回执不改写，发现错误另发更正并说明作废（FB-068）。
+
+## 状态语义与判定表摘要
+
+- `done`：完成；`blocked`：卡住，必须带 `missing[]`；`captain`：⏸ 待 Captain 决策。
+- `done + kind=work` 必须带 ref；`done` 必须带 `completion`；`completion=partial` 必须带 `remaining[]`；`done` 不允许 `completion=none`。
+- `blocked + completion=complete` 矛盾，按错误回执处理；非 work 类型可豁免 ref。
+- 完成证据必须可验：`commit:` / `receipt:` / `report:` / `changelog:` 或项目根相对路径。
+
+## R3 去重
+
+- 同一 `receipt_id` 只处理一次。
+
+## R4 触发器不是状态
+
+- 回执只触发收口与审计；任务状态只认 plan，冲突时以 plan 为准并触发核对。
+
+## F6 运行证据与复跑入口
+
+- 结论只认真实运行证据：测试、复现、真实数据回放、可执行命令输出；diff、接口 200、自述完成只作旁证。
+- 回执写一行结果（命令 → 通过/失败），失败附输出摘要；不可复跑场景（真实数据、UI、人工确认、发布快照、blocked 复现）保留一个入口。
+- 规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据，安装后 1 个 smoke feature 为辅证。
+- 证据层级与顶层验证口径见 [verification-redlines.md](verification-redlines.md)（VR1/VR5），本文不重复层级判定。
+- 工单要求证据文件时，头部按 `templates/evidence-template.md`（任务/根因/改动/验证/风险/未竟项），原始输出作附录；可复跑场景不强制落文件。
+
+## 写入纪律（O1–O3、P1–P3）
+
+- **O1 声明先于写入**：写前用 `python3 scripts/crew-ticket.py claim --owner <工位> <仓库相对路径...>` 声明占用；未声明不得写入。
+- **O2 冲突即停**：目标已被占用时立即停止相关写入，回执 `blocked` 并列出冲突项；不抢占、不协商共写。
+- **O3 释放与回收**：切片结束（完成/中止/失败）立即 `release`；失联占用由派单方核验后回收，不得静默覆盖。
+- **P1 单写者**：同一文件/资产同一时刻只有一个写者。plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
+- **P2 锁**：占用变更、回执入库、状态迁移等互斥动作串行执行；锁只保护临界区，不跨长任务持有。
+- **P3 原子写**：回执、占用、注册表、事件日志等共享状态文件原子替换写入；读者不得看到半份内容。
+- **提交显式路径**（FB-071）：`git add/commit -- <路径>` 或独立 worktree；禁止把他人暂存的改动卷入提交。
+- **报告落盘统一口径**：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `crew-write.py --from-transcript`，claude 走 `crew-claude.py` stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底；审批等待不自救，检测归 guard 卡死检测。
+
+## worker 交付纪律（D3–D6、S4.3）
+
+- **D3 单写者入界**：工单边界规则写明单写者约束；归属不确定先取占用再开工。
+- **D4 最小改动**：只做验收断言要求的事；不顺手重构、不校正范围外问题、不新增未要求功能。
+- **D5 扩围先 AMEND**：扩围先提交 AMEND（原因/文件/风险）并获确认，禁止静默扩围。
+- **D6 发现清单**：范围外问题只报不修；`findings[]` 必须写，无发现写「无」。
+- **S4.3 不假完成**：`status=done` 必须带 `changed_files[]` 与可复验 `evidence[]`；缺证据不得报完成。
+- **worktree 切片**：开工前跑 `worktree-watch.py --whereami --expect-path <树> --expect-branch <分支>`；只写工单指定路径；不写 `.planning/**`；回执在任意树内执行都落 common-dir。
+- **红线与凭据**：项目红线以项目 `AGENTS.md` 为准；凭据/会话文件只放 `.scratch/`（0600）或平台 env，涉凭据上抛 Captain。
+
+## 收口（F4、W4）
+
+- **F4 工位处置**：每段收口回执必须写「工位处置：关闭 / 保留至 HH:MM」；不填视为未收口。
+- **W4 回收窗**：one-shot 工位收口即关；builder 仅在「同资产下一件」时保留，窗口 2 小时，标签标「·保留至 HH:MM」；blocked 工位不适用保留窗，按 R6 当轮处置。
+
+## R5 反馈分诊
+
+- 发现先分四路，不混用：①阻断级走回执 `blocked` + 即时推送；②repo 犯错记该流 plan `## Errors Encountered`（回执 findings 带出）；③跨项目认知由总舵/大副当场 inone 推送，船员只报不推、不写 auto-memory；④仅编排/流程/提示词问题进 feedback 信箱并预填「预判去向」。
+- 格式、复盘与去向纪律按 `plan-discipline.md` §5.3；待复盘未清零且无去向视为复盘未完成。
+
+## R6 blocked 回执处置闭环
+
+- blocked 回执由 owner（总舵/副舵）当轮处置：re-task / close / escalate，并在回执或原工位留痕；超窗未处置即关闭工位或升级 Captain。
+- 只改 plan、不回写原工位的视为未处置；处置动作是语义，不是回执 `status`。
+- 回写映射：re-task → `status=done` + summary「已转出：<新工单/工位>」；close → `status=done` + summary「已闭环：<原因>」；escalate → `status=captain` + summary「待 Captain：<决策项>」。
+- 等人工权限/确认的标 Captain 项并释放工位，不空挂。
+
+## 常见错误
+
+- **FB-067**：核收不标读 → 重复叫醒；正确：`read` 后 `--mark-read`。
+- **FB-068**：`work_slot` 错、缺 `task_refs/completion/kind`、发后 13 秒自我更正 → 收件方需辨废；正确：一次写全。
+- **FB-071**：共享暂存区混合提交 → 显式路径提交或独立 worktree。
+
+## 回执与证据落点（唯一正文）
+
+- **回执 inbox**：`<git-common-dir>/crew/inbox/<receipt_id>.json`；`crew_paths.py` 解析 common-dir，linked worktree 共享主仓，不需要合并带回；原子落盘先于推送（R1/P3）。
+- **计划级/不可复跑证据**：主仓 `.planning/<task>/evidence/<YYYYMMDD>-<slug>.md`。
+- **可复跑证据**：优先回执指针 `commit:<sha>` + 一行命令结果，不强制落文件。
+- **worktree 代码切片**：证据随分支放 `docs/evidence/<task>/<YYYYMMDD>-<slug>.md`（worktree 差异见 `parallel-worktree.md` §5.6.4）。
+- **plan 与证据路径**：plan 固定 `.planning/<task>/task_plan.md`；证据指针写项目根相对路径，禁止绝对路径；跨树只允许主仓 `.planning` 或分支内 `docs/evidence`。
+- **命名**：`<YYYYMMDD>-<task>-<slug>.md`；一文件一主题；同日多份加 `-2`/`-3`，不覆盖。
+- **脱敏与数据安全**：证据不得含凭据/会话 cookie/令牌/客户敏感数据；按 X2/VR4 脱敏或哈希；原始数据只读必要列/行；不确定即停并标「待 Captain」。
+- **角色与工单**：角色文档只写「按 `receipts.md`『回执与证据落点』节」一句；工单「证据落点」只写一行指针，不各自复述目录/命名/脱敏规则。
+
+## 与闸门的契约
+
+- 本文字段表是人工契约，`receipt_gate.py` 是执行真源；一致性由 `crew-lint` 字段检查守护。
+- `mode=warn` 只记录不阻断；`enforce` 后按判定表打回。

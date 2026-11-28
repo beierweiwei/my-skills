@@ -1,7 +1,7 @@
 # 剧本：adversarial-review（关键决策对抗审查）
 
 > 技能层通用剧本；项目同名剧本放 `.planning/playbooks/adversarial-review.md` 覆盖本文件。解析契约与跳过留痕写法见 `README.md`。
-> 只读评审骨架：Reviewer 不预设方案正确、不改实现、不写需求正文；规则正文见 `references/crew-rules.md` D7/F1（技能源相对路径），本剧本不新增规则。
+> 只读评审骨架：Reviewer 不预设方案正确、不改实现、不写需求正文；判据正文见 `references/review.md` D7/F13–F16；本剧本只保留操作步骤与输出契约，不新增规则、不复制判据。
 
 ## 适用与退出条件
 
@@ -18,7 +18,7 @@
 
 ## 并行原则
 
-- 独立切片（不同文件/不同仓/无共享安装根）用 worktree 并行；仅共享同一文件或同一安装根才串行。判定表与派单步骤归 T88，本剧本只定原则。
+- 独立切片（不同文件/不同仓/无共享安装根）用 worktree 并行；仅共享同一文件或同一安装根才串行。判定表与派单步骤见 `parallel-worktree.md` §5.6.1，本剧本只定原则。
 
 ## Phases
 
@@ -54,11 +54,11 @@
 
 ## 记录落点
 
-- 该流 plan 的 `## Decisions Made`（plan Decisions）：决策、审查结论、阻断清零与建议去向。
+- 该流 plan 的 `## Decisions Made`（plan Decisions）：决策、审查结论、P0 清零与 P2 去向。
 - 需求目录：需求级决策的报告副本或指针（不改需求正文）。
 - 流 evidence 目录：报告全文与关键命令输出。
 
 ## 跳过规则
 
-- 命中五类关键决策并选用本剧本后，Phase 1–3、阻断清零、报告与回执不可跳过。
+- 命中五类关键决策并选用本剧本后，Phase 1–3、P0 清零、报告与回执不可跳过。
 - 不适用时在流 plan `## Decisions Made` 记「adversarial-review 不适用：<理由>」，不得静默不选。

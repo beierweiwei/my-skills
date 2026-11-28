@@ -1,0 +1,69 @@
+# 派活与收口（dispatch）
+
+> 唯一正文：工单纪律 D1–D2/D8–D9、角色→模型选择（§0）、剧本路由、状态机 S1–S4（S4.3 除外）、收口 F1–F3、可验证单元 F7–F9、并行派单门槛。
+> 读者：总舵、大副。worker 交付纪律正文在 [receipts.md](receipts.md)；回执字段在 [receipts.md](receipts.md) R2。编号索引见 [crew-rules.md](crew-rules.md)。
+
+## D 派单
+
+- **D1 工单五段**：每张工单写齐目标（业务状态一句话）、现状（路径引用 + 根因；返工/修复/升级必填，首版写「无（首版）」）、边界（能改/不能改；合并/推送/清理须 Captain 授权）、验收断言（可现场复现）、证据落点（回执 evidence 指向哪里）+ 一行「按你的角色回执规范回执」指针；不抄回执字段、角色职责、常用命令。缺段或缺根因不得派出（无根因不派活）。
+- **D2 只给边界不给做法**：工单不写文件白名单、行数预算、实现步骤与字段级设计；根因属上下文，不属实现步骤；实现方式由 worker 现场决定并回写证据。
+- **D3–D6（worker 面）**：单写者入界、最小改动、扩围先 AMEND、发现清单——正文见 [receipts.md](receipts.md)「worker 交付纪律」；本文件不重复。
+- **D8 YOLO 派单**：`dispatch.py start` 不手传 `--permission-mode`（手传被拒）；qoder/claude 的权限模式由配置 `agents.permissionMode` 自动补传并记录来源；opencode 由角色模板 frontmatter `permission:` 块承担。所有角色无例外；派单记录与回执写明 permissionMode 及来源；只在工单边界内免确认，合并/推送/清理须 Captain 授权、数据安全红线不放宽。权限缺失由 pane-audit 的 `yolo-missing` 巡检告警。
+- **D9 派单前置纪律**：行为参数（阈值/频率/默认值）必须给依据（口径来源/对标/数据），拍脑袋数值禁止进工单；改动既有机制/规则/参数前先答原设计意图——原设计的合理内核是什么、新方案是否破坏、使用者视角体验（频率/打扰/噪音）如何；审查不过不派单（流程骨架见 `templates/playbooks/dispatch-preflight.md` Phase 0，项目层同名剧本可扩展）。
+
+## §0 角色→模型选择（配置口径）
+
+- 配置位置：`.planning/orchestration.json` 顶层 `agents`（`default` / `roles` / `playbooks`）；backend ∈ {qoder,opencode,claude}；默认 roles＝builder/planner/reviewer/adversary/scout/runner；init 默认生成，存量缺键按默认回落。
+- 优先级：剧本级角色 > 全局角色（`agents.roles.<role>`）> `agents.default`；`model` 为空＝该通道默认模型（派单不传 `--model`）；缺配置回落 `default`，默认 backend 为 `qoder`。
+- 透传：派单时把选出的 model 传给 `python3 scripts/dispatch.py start --model <model>`；空 model 不传（走通道默认）。
+- 切换/切回只改 1–2 行：改 `agents.roles.<role>` 或 `agents.playbooks.<playbook>.roles.<role>` 的 `backend`/`model`，不改剧本与派单命令。
+- 剧本正文只声明 owner 角色，不写模型/后端；派单方按上述优先级解析，实际 backend/model 记录到回执/工位（summary/findings 或工位标签）。
+- claude 通道：`dispatch start --runtime` 只支持 qoder/opencode；backend=claude 时由 firstmate 派 Runner 走 `python3 scripts/crew-claude.py run --role <role> --prompt <prompt.md> --out-dir <输出目录>` 统一入口执行（报告落证据、发现由副舵复验），不走 `dispatch start`；禁止绕过统一入口直调 claude。
+- 审计口径：技能层 `templates/playbooks/*.md` 随分发剧本（README 文档除外）不得出现角色/模型赋值（`backend`/`model` 键、具体模型 ID）；项目层 `.planning/playbooks/` 由项目自管。安装命令的 runtime 目标（如 `--agent qoder-cn,claude`）不属角色模型。
+
+## 剧本路由
+
+- 通用剧本在 `templates/playbooks/`（README 为选板），项目层 `.planning/playbooks/` 同名覆盖；项目层骨架由 init 渲染，已有内容不覆盖。
+- 按任务类型选剧本，剧本名与来源层记入流 plan `## Decisions Made`；Phase 骨架逐字铺进 `task_plan.md`，步骤进 `## Phases` 留痕。
+
+## S 状态机（S1–S4）
+
+- **S1 任务状态放行条件**：
+
+  | 迁移 | 放行条件 |
+  |---|---|
+  | backlog → ready | 工单五段齐 + 根因（首版写「无（首版）」）；D1 优先于本表 |
+  | ready → dispatched | worker 可路由、文件占用无冲突 |
+  | dispatched → running | 有回执确认或运行时 working |
+  | running → review | 回执 done + 改动文件清单 + 证据 |
+  | running → blocked | 回执 blocked/captain；解除后回 running |
+  | review → accepted | reviewer PASS + 逐节点抽验记录 + plan 已更新 |
+  | accepted → archived | 证据归档 + plan 收口 |
+  | 任意 → cancelled | 任意状态可取消 |
+
+- **S2 工位状态**：`starting → working → blocked / done → closed`；`idle ≠ done`；`done` 必须有回执；`closed` 才可从注册表删除。
+- **S3 派生与幂等**：状态从工单、回执、注册表、plan 派生，不新建数据库；非法迁移拒绝或告警；动作按幂等键去重；崩溃后由事件日志（`<git-common-dir>/crew/events.jsonl`）重建已应用状态。
+- **S4 稳定性八条验收**（任意一条不成立即视为不稳定，不得发布）：
+  - **S4.1 不丢任务**：dispatched 任务必须有回执或超时告警，不因监控中断、重启或换舵而消失。
+  - **S4.2 不重复派单**：同一工单/动作幂等，重复触发不产生第二份派单或第二次执行。
+  - S4.3 不假完成：worker 面正文与证据要求见 [receipts.md](receipts.md)「worker 交付纪律」，本文件不重复。
+  - **S4.4 不跳步**：非法状态迁移必须拒绝或告警，不得静默放行。
+  - **S4.5 崩溃可恢复**：事件日志与派生状态可重建已应用状态；重启后不丢任务、不重复执行。
+  - **S4.6 可观测**：任务状态与历史（status/history）一屏可查，不靠翻聊天记录或日志拼状态。
+  - **S4.7 并发安全**：占用、单写者、原子写、锁共同成立（O1–O3、P1–P3），并发下不互相覆盖。
+  - **S4.8 低 token**：检查在脚本内完成，正常零输出；不靠长提示词或人工逐项核对维持稳定。
+
+## F 收口（F1–F3、F7–F9）
+
+- **F1 核验四件**：收口必须核对 numstat（改动规模）、工作区状态（未提交与越界文件）、回执四要素（改动·问题·决策·遗留）、测试结果（命令 → 通过/失败）；缺一不收口。关键决策类交付另核 D7 对抗审查结论与证据（报告路径 + PASS/P0 清零记录），缺失不收口、不得报完成。
+- **F2 暂存范围**：只暂存回执列出的改动文件，不夹带无关改动。
+- **F3 plan 更新**：owner 收到回执后必须更新对应 plan 的阶段 Status、Next Step 与证据指针；回执不替代 plan，未更新视为未收口。写前记账：每批工具调用前先更新 Next Step 与在途，崩溃或换舵时以磁盘为准。
+- **F7 sequence-verifiable-units**：工作切成可独立验证的最小单元，前一单元验证通过再开下一个，禁止最后批量补验。
+- **F8 test-behavior-not-implementation**：测试断言对外行为与契约，不断言内部实现细节，重构不因实现变动而重写测试。
+- **F9 build-the-lever**：一次性验证沉淀为可复用的脚本、检查或看板，让同类验证自动完成，不重复手工操作。
+
+## 并行派单
+
+- 同一批并行工位 ≤4；派发前必须有依赖分析（输入/输出、依赖图、判定），落点与判定表见 `parallel-worktree.md` §5.6.1，工单固定节 `## 并行依赖分析` 由 preflight 校验。
+- 共享同一文件或同一安装根的切片一律串行（单写者 P1）；安装/同步回主仓串行执行，worktree 只改源、不安装。
+- **派完即返回**：不用前台 `--wait` 或轮询；监听走 `agent-watch`/guard，回执落 inbox 后按 G 叫醒核收。

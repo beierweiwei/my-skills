@@ -17,17 +17,12 @@ _OWN_NAMES = {"_HELPERS", "bind", "_ensure", "_OWN_NAMES", "__name__",
               "__doc__", "__package__", "__loader__", "__spec__",
               "__file__", "__builtins__", "annotations",
               "handover", "digest", "brief", "_digest_brief_handover", "_digest_receipts_guard", "_digest_captain", "_digest_promises", "_digest_decisions", "_digest_emit", "_captain_id",
-              "_digest_boot", "_boot_budget_lines", "_boot_stream_lines",
-              "_boot_captain_lines", "_boot_receipt_lines", "_boot_runtime_lines",
-              "_boot_notice_lines", "_boot_first_line", "_boot_sections", "_boot_fit",
-              "BOOT_BUDGET_LINE",
+              "_digest_boot", "_boot_stream_lines", "_boot_captain_lines",
+              "_boot_receipt_lines", "_boot_runtime_lines", "_boot_notice_lines",
+              "_boot_first_line", "_boot_sections", "_boot_fit",
               "BOOT_STREAM_NAME_MAX", "BOOT_STREAM_NEXT_MAX",
               "BOOT_CAPTAIN_LINE_MAX", "BOOT_WAKE_VALUE_MAX", "BOOT_ITEM_MAX",
               "BOOT_TRIM_MARK"}
-
-BOOT_BUDGET_LINE = (
-    "- 本会话读取预算：交接 ≤32KB；开工后单条命令输出 ≤8KB；"
-    "状态查询每轮 ≤2 次；累计 >64KB 停手收口；首报前 ≤2 命令且不派新活")
 
 BOOT_STREAM_NAME_MAX = 40
 BOOT_STREAM_NEXT_MAX = 160
@@ -290,11 +285,6 @@ def _boot_runtime_lines(root, cfg) -> list[str]:
     return lines
 
 
-def _boot_budget_lines() -> list[str]:
-    """首屏读取预算（FB-074/FB-075）：放在 BOOT 段首，字节裁剪时最后被去掉。"""
-    return [BOOT_BUDGET_LINE]
-
-
 def _boot_notice_lines(root, streams) -> list[str]:
     """⑥ 未处理通知 / 未落盘决策（无则写「无」）。"""
     notifications = _pending_notifications(root)
@@ -314,9 +304,8 @@ def _boot_notice_lines(root, streams) -> list[str]:
 
 
 def _digest_boot(root, cfg, plans, portfolio, streams) -> list[str]:
-    """`## 0. BOOT` 段正文（不含段头）：六类首报信息，逐类可降级；段首为读取预算行。"""
+    """`## 0. BOOT` 段正文（不含段头）：六类首报信息，逐类可降级。"""
     return [
-        *_boot_budget_lines(),
         *_boot_stream_lines(streams),
         *_boot_captain_lines(cfg, plans, portfolio, streams),
         *_boot_receipt_lines(root),

@@ -1,7 +1,7 @@
 # 剧本：real-action-verification（真动作验证）
 
 > 技能层通用剧本；项目同名剧本放 `.planning/playbooks/real-action-verification.md` 覆盖本文件。解析契约与跳过留痕写法见 `README.md`。
-> 适用真实发送或外部可见动作的验证。规则正文只在 `references/verification-redlines.md`（VR1–VR6）与 `references/crew-rules.md`（X2/X1/F6/R2）；本剧本只写检查点与证据，不新增规则、不复制条款。
+> 适用真实发送或外部可见动作的验证。规则正文只在 `references/verification-redlines.md`（VR1–VR6）与 `references/receipts.md`（F6/R2）、`references/orchestration-core.md`（X1–X2）；本剧本只写检查点与证据，不新增规则、不复制条款。
 
 ## 适用与退出条件
 
@@ -12,7 +12,7 @@
 ## 前置检查（不满足不开工）
 
 - 目标环境与产品入口可用：从用户入口实际登录/打开，并能完成一次只读浏览。
-- 测试账号与凭据/会话文件处置按 X2（`references/crew-rules.md`）执行，验证场景自检按 VR4；涉凭据先上抛 Captain，本剧本不复述条款。
+- 测试账号与凭据/会话文件处置按 X2（`references/orchestration-core.md`）执行，验证场景自检按 VR4；涉凭据先上抛 Captain，本剧本不复述条款。
 - 外部观察面就绪：对方列表/对话/收件记录等第一证据的查看入口可用，且能看到本次动作。
 - 停止/回滚手段就绪：明确如何停止发送、停队列或停服，以及本次动作是否可撤回。
 - 取证工具就绪：截图（必要时录屏）可用，证据落点目录已建。

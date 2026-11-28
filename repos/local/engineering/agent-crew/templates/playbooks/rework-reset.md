@@ -37,7 +37,7 @@
 ### Phase 5: 对抗审查或 arena
 - owner: reviewer
 - [ ] 选板：关键需求走 `adversarial-review.md`（对抗审查），方向分歧大走 `arena.md`（多候选择优）；默认经济档，升档记流 plan Decision
-- [ ] 阻断项清零才放行，建议项登记去向（细则见所选剧本）
+- [ ] 审查放行按 `review.md`：P0 清零才放行、P1 必须修复、P2 登记去向（细则见所选剧本）
 - **Status:** pending
 
 ### Phase 6: 切片重排

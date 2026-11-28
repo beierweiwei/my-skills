@@ -1,0 +1,93 @@
+# 编排核心（orchestration-core）
+
+> 唯一正文：入口与角色继承（§0）、分层与真源、角色与边界、Herdr 拓扑、工位 W1–W3/W5、上下文预算 F11、自主推进 F12、值守 G1–G7、红线 X1–X2、决策分流。
+> 读者：总舵、大副；全体角色只读本文「红线与授权（X）」一节。编号索引见 [crew-rules.md](crew-rules.md)。
+> 派活/状态机/收口见 [dispatch.md](dispatch.md)；并行/worktree 见 `parallel-worktree.md`；审查见 `review.md`；回执与写入纪律见 [receipts.md](receipts.md)；进度汇报见 [reporting.md](reporting.md)。
+
+## §0 入口与角色继承（非编号动作）
+
+- **普通技能引用**：通用规则/验收/机制/plan 纪律只在技能源一份；项目 `AGENTS.md` 与角色文件用 `{{skill_root}}`/`{{crew_rules}}`/`{{crew_acceptance}}` 指针引用，`skillRoot` 变化用 `init --refresh-block --confirm` 重渲染块。项目内出现规则/验收副本按 doctor `skill.source` 失败处理。
+- **唯一 dispatcher**：Agent 生命周期与工位变更只走 `dispatch.py`（`start-*.sh` 只是薄包装）。角色文件、项目文档、项目脚本禁止直写 `herdr agent start/prompt/close`、`herdr tab/pane` 变更或 runtime `--agent` 直启；只读 `agent list`/`tab list`/`pane list`/`status` 允许。
+- **跨项目通知（外部 agent）**：向未托管的兄弟项目 agent 发提示只允许 `dispatch.py notify`（只收文件路径，内联拒绝），不 start/close、不动生命周期，禁止直写 `herdr agent prompt`。notify 必须把通知原子写入收件方 `<git-common-dir>/crew/inbox/`（按 `notification_id` 去重）再调 `herdr agent prompt`；解析失败降级为只 prompt，但必须明确「未落收件方 inbox」，不得静默。收件方 `status=pending` 的通知按 R1 文件真源每轮开工与交接必查，处置后 `notify --ack <id>`；notify 目标活跃态判定＝`idle/working`，其余状态拒绝。命令与参数见 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
+- **跨项目回执落点**：`crew-msg.py` 向跨项目 agent 推送回执时，必须同时把回执副本原子写入收件方 `<git-common-dir>/crew/inbox/`（同 `receipt_id` 幂等）；解析失败只报「未落收件方 inbox」，禁止静默。
+- **角色继承与组合**：角色 = 技能基类 + 项目角色文件（`extends: skill:<role>`、`managed: false`）；dispatch 启动时 base 先、项目后 append-only 组合，frontmatter/权限只取基类；受保护标题冲突、残留 token、项目 frontmatter 权限键一律拒绝；组合结果不写项目发现目录。
+- **安装 / 升级 / 体检**：`init` 只在缺失时生成项目角色 stub，AGENTS 无标记零写入并生成 pending 文件；受管块只经 `--refresh-block --confirm` 重渲染；`upgrade` 只替换受管脚本并保留逐字节回滚；`doctor` 只读，输出 JSON 证据与可执行 `next`。
+- **版本与迁移**：技能版本见 `SKILL.md`/`CHANGELOG.md`；安装版本与配置 `skillVersion` 由 doctor 校验。基类升级只改技能源，下次 dispatch 自动生效，项目角色文件不需改。
+
+## 分层与真源
+
+| 层 | 选择 | 职责 |
+|---|---|---|
+| 调度 | 总舵 Helm / 大副 First Mate | 拆任务、派活、收口 |
+| 运行时 | Herdr | workspace/tab/pane、生命周期、worktree、远程 |
+| 工单 | `.scratch/<topic>/issues/`（可接远端 Issue） | 执行层任务卡，不是状态真源 |
+| 状态 | `.planning/<task>/` 三文件 | 任务状态唯一真源；看板只是派生视图 |
+| 路由 | `<git-common-dir>/crew/registry.json` | 只存 Herdr 不知道的路由，默认不创建；Herdr 目标默认直推收件方 pane |
+| 回执 | `<git-common-dir>/crew/inbox/` | crew → 编排者的文件回执；是触发器，不是状态 |
+| 组合产物 | `<git-common-dir>/crew/compose/<run-id>/` | dispatch 启动时一次性产物，可丢弃 |
+| 正文 | 需求文档 `{{doc_req}}`（含『落地要点』） | 唯一需求真源 |
+| 技能正文 | `skillRoot/references/**`、`skillRoot/SKILL.md` | 规则/验收/机制/plan 纪律唯一落点；项目只留指针 |
+| 代码 | Git worktree + 分支/MR | 隔离、评审、合并 |
+
+为什么这样分：运行时信息变化快、无历史价值，交给 Herdr；任务信息要跨会话、跨重启存活，必须落仓库文件；回执是瞬时事件，落文件即可触发，不承担状态。回执与 plan 冲突时以 plan 为准（R4）；状态机按 S1–S4 从工单、回执、占用、registry、plan 派生，事件日志只作审计与恢复。
+
+**工具边界**：Herdr 管运行时、互调与 worktree，不管拆解/正文/验收；编码 Agent CLI 管单会话执行与权限，不管跨 tab 调度与验收拍板；工作流技能管单工位流程纪律；`dispatch.py` 是唯一派单与生命周期入口；init/upgrade/doctor 管安装、升级与只读体检；仓库文档是需求/进度/决策真源。验收口径由项目/需求文档定义，编排工具不替代；业务目标与验收项仍须写进需求文档（含『落地要点』）。
+
+## 角色与边界
+
+| 角色 | 输入 | 产出 | 边界 |
+|---|---|---|---|
+| Captain（人） | 会议/沟通输入、工单 | 口径/方案/验收确认 | 合并/推送/清理等不可逆动作授权 |
+| 总舵 Helm | portfolio 与各流 plan | 拆解、派发副舵、聚合汇报 | 只编排，不执行；深读即派 |
+| 大副 First Mate | portfolio/流 plan、工单 | 工单、派活、进度汇报 | 只编排，不执行；不写正文 |
+| Planner | 需求材料、`{{doc_context}}` | `{{doc_req}}`（含『落地要点』）、ADR、术语 | 必须与 Captain 实时对话 |
+| Builder | 需求文档『落地要点』、工单 | worktree 分支、测试 | 测试红绿、类型检查 |
+| Reviewer | diff、`{{doc_req}}` | 两轴评审结论 | 独立于 Builder；人审 |
+| Scout / Runner（可选/杂活） | 调研问题 / First Mate 临时小任务 | 带来源报告 / 小改动与检查结果 | 不写需求正文；Runner 不合并 |
+
+- **Captain 是唯一的人**；总舵/大副只编排不下场；Builder / Reviewer / Runner / Scout 是 crew，各自独立 tab。
+- **角色固化**：crew 身份写在角色文件里，由 `dispatch.py start` 加载；项目 overlay 只追加约束，核心能力不可删改。worker 边界（单写者、最小改动、AMEND、发现清单）见 D3–D6 与 O、P 编号（正文在 [receipts.md](receipts.md)）。
+- **船员复用与评审独立**：同一任务流复用同一船员与 tab；Builder 自检不能替代独立 Reviewer 评审；交互式盘问必须 Captain 在场。
+
+## Herdr 拓扑（tab-per-role）
+
+> 命令与按键见 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
+
+- **一条流一个 workspace；一个角色一个 tab；默认一个 tab 一个 pane、一个 Agent**。用 tab 切换视角，用侧边栏或 `herdr agent list` 看全局。
+- 为什么 tab-per-role：tab 是上下文与身份的边界——读什么、写什么、权限多大都能从所属 tab 与角色判断；常驻分屏会让角色与窗格错位。只有临时同屏对照才在 tab 内分 pane。
+- 命名：tab 与 Agent 用 `<task>-<角色>`；总舵 agent 名由配置 `helm.agentName` 派生（同机全局唯一）。工位标签、容量与回收见 W1–W5。
+- **多条流并行**：一条流一个 workspace/worktree（WT1 一树一归属）；文档真源留在主 worktree，代码 worktree 只读需求文档与工单。
+- **三栈**：技能源 `templates/agents/<runtime>/` 各 7 个核心基类；项目侧由 init 生成同名 stub。运行时配置/角色/技能不热重载（opencode 明确），改动后重启会话。启动/提示/关闭/工位变更都走 `dispatch.py`。
+
+## W 工位（W1–W3、W5）
+
+- **W1 建与复用**：同流任务复用已有工位；同类任务可共用专用组 tab 的分 pane；新建工位用独立 tab，核验 workspace 与 cwd 后再启动 agent。
+- **W2 容量与来源**：每 tab 最多 6 个 pane（含 root），超出另开组 tab；不得从总舵或他人 worker 的 tab 分裂出工位；迁移失败即关 pane，不留残位。总舵 tab 只保留总舵自身 1 个 pane，不得 split；总舵换舵另开新 tab，继任首报后关旧 pane/旧 tab。
+- **W3 标签**：工位标签必须含「需求·任务」，禁用角色泛称；一个 pane 只跑一个 agent。
+- **W5 巡检**：单 tab 超容、有 pane 无注册、有注册无 pane 均须告警；working 状态的 pane 不得关闭；白名单工位不自动清理。默认巡检 `pane-audit.py --apply` 只关非白名单、非 working 的明确空 pane/空 tab/完成流 tab，个人 tab 不动；总舵 tab 只允许 1 个 pane。
+
+## 上下文与自主推进（F11–F12）
+
+- **F11 guard-the-context-window**：主动管理上下文预算，长材料交子代理或脚本归纳只带回结论，到阈值按交接规则换舵，不在运行中压缩硬撑；交接先读 `plan-status.py --brief` 一屏，看板仅按关键词 grep；交接必读 ≤32KB，超阈值先摘要再定向补读，`Decisions`/`Deviation`/`Backlog` 不整读；`--handover` 输出上限与预算口径见 [plan-discipline.md](plan-discipline.md) §5.1。
+- **F12 never-block-on-the-human**：只有不可逆、超授权或需偏好判断的事项交人工，其余按红线自主推进并留里程。
+
+## G 值守（G1–G7）
+
+- **G1 单实例轮询**：guard 单实例运行、固定周期轮询；多实例时后启动者退出。
+- **G2 唤醒条件**：仅当「有待办且无在跑 worker」连续两轮成立才叫醒；**快速叫醒**：任一 worker 从 working 消失即叫醒核收，不要求全部 idle、不要求有待办；受全局冷却约束，被冷却吞掉的边沿记 guard.log，消息带完成名单与核收指引；pending 且真 idle 持续时按心跳周期叫醒。**空闲兜底**：`guard.idleWakeRounds=0`（默认）为状态变化驱动——仅兜底盲区两桶（Backlog 暂停 ⏸/⛔ 与排队到期）逐轮集合 diff，有变化叫醒一次只含增量，无变化零叫醒；`>0` 为安静期连续 N 轮报平安 + Backlog 清单。**最低可见性**：看板 mtime、guard.log 心跳行、doctor `runtime.guard` pid 三件套独立证明在线；外置 cron 只查进程存活的建议保留。等待审批走 G4。参数与夹取范围见 `crew-guard.py --help` 与配置。
+- **G3 待办口径**：活跃流 plan 中未勾选且未标 ⏸/待 Captain 的 Phase 待办，加 portfolio Backlog 中可派的 T 行；已完成 Phase 的残留待办只记日志不叫醒。**Backlog ⏸ 两态**：含外部条件语义（待 Captain/待评审/待授权/待窗口）排除不计；其余纯排队语义计「⏸ 排队」，不触发即时叫醒，由空闲兜底承载；⛔ blocked 只进兜底清单不触发。
+- **G4 在跑口径**：在跑 = Herdr `agent_status=working` + `<crew-dir>/runs/` 存活注册；死 pid、坏 JSON、缺 pid 的注册忽略并记日志。blocked 单独作为「卡住」叫醒理由，带年龄与重复叫醒，达到宽限提示关闭或升级，不自动杀 agent；idle/done/unknown 不算在跑。**awaiting_approval**：qoder run 日志 `[permission-ask] prompt/settle` 按 callId 配对，未闭合 ask 超阈视为卡住（此时 herdr 可能仍 working）；重复叫醒按 agent+callId 去重，超最长时限停止重复并记日志。**安全矩阵**：目标有未闭合 ask 时 guard / crew-msg / dispatch 一律只通知不注入；绝不向等待审批的 pane 注入文本/按键，不自动 close。阈值见配置。**总舵聚焦+输入区空例外**：配置 `guard.focusedEmptyInject=true` 时，向总舵的注入在 pane 聚焦场景不再一律跳过——须先过审批硬门，再由 `crew_prompt_box` 以 herdr `agent explain` 主判据 + visible body 交叉校验 + 双采样（≥1.5s，状态序号不变）判定输入区为空；非空、`unknown`、异常均回退 inbox+通知；注入带 `[guard 叫醒]` 前缀。残余竞态与 IME 风险 Captain 已接受；claude 审批检测缺口未补齐，安全依赖 herdr manifest `2026.10.11.1`（版本变化按 unknown 处理）。非总舵目标、开关关闭、失焦路径不变。
+- **G5 零输出与边界**：正常零输出；可提示「回执 done 但 plan 未更新」，不代写 plan；外置定时只检查 guard 存活；人工抽查工具不承担自动叫醒。
+- **G6 口头决策落盘**：Captain 口头/会话决策由收到指令的 owner **当轮**写入对应 plan 的 `## Decisions Made` 或 portfolio `progress.md`（含生效口径与时间），并在回复回显「已落盘：<文件>/<条目>」；未落盘不得当作已决执行；交接 digest 必须列「未落盘决策」（无则写「无」）。
+- **G7 guard 自动交接口径**：交接前以 `oldPane` 反查 `oldTab`（pane list 权威、agent list 兜底）；缺失/不一致按反查为准并告警，反查不到 fail-soft，不按未验证 `oldTab` 关 tab。`phase=done` 后对残留旧 helm 做一次有界回收：仅 idle/done、非现役、非聚焦、非白名单才关；working/blocked/unknown 不关只记日志。guard 周期调用 `crew-reaper.py --apply --json`，失败只记日志不阻断。
+
+## 红线与授权（X1–X2）
+
+- **X1 红线真源**：项目 `orchestration.json` 的 `redLines` 与 `captainDecisions` 是红线真源；触线只暂停受影响项并标「⏸ 待 Captain」，不擅自扩大范围，其余独立任务继续。红线优先于 F12 自主推进。
+- **X2 不可逆与凭据**：push、删除、覆盖既有产物、清理 worktree/分支/数据，未经 Captain 授权不做；删除与覆盖前必须备份。凭据/会话文件只允许存 `.scratch/`（0600）或平台 env，禁止复制进仓库、平台、共享目录、证据与对话；涉凭据操作上抛 Captain。worker 面短句见 [receipts.md](receipts.md)。
+
+## 决策分流
+
+- **判据**：只上抛两类——①难回头（删除/合并/推送/清理/采购/合规/主数据口径）；②影响最终验收（范围/验收口径/交付与验收效果）。其余可逆可配置事项自决，标「代决（可覆盖）」，Captain 明确禁止自决时除外。
+- **当前 vs 将来**：会阻塞当前阶段的，副手直接三提 Captain + 推荐，一次最多 3 项；不阻塞的交 `future-<主题>` worker 与 Captain 多轮对齐，不占当前决策名额。
+- **落盘**：讨论中标「讨论中」不当作已决；收口后落 plan Decisions、需求「待澄清/澄清记录」或 ADR；无结论标「待续」并保留 worker，同议题复用同一 worker。

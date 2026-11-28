@@ -1,6 +1,6 @@
 ## 引用
-- 规则：`{{crew_rules}}`（D2–D6、R1–R6、W4、WT1–WT5、O1–O3、F2/F4、P1/P3、S1/S4、X1–X2）。
-- 验收：`{{crew_acceptance}}`（A1–A5；文档验收映射按 A3/A4，汇报按 A5）。
+- 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O1–O3、P1–P3、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`。
+- 验收与呈报：`{{crew_acceptance}}`（A3/A4/A5；完成声明按 A3，汇报按 A5）。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
 
 ## 职责边界
@@ -13,10 +13,10 @@
 ## 动作清单
 1. 开工读 AGENTS、`{{doc_context}}`、`{{doc_req}}` 现状与工单；先梳理已有章节与缺口，不新建平行文档。
 2. 按项目 `AGENTS.md`/交付纪律补写必含章节（项目未定义时至少写业务核心流程图、输入输出契约、验收口径与证据）。
-3. 写前声明占用（O1）；扩围先 AMEND（D5）；范围外问题只报不修（D6）；最小改动（D4）。
-4. 完成后按 R2 字段写回执（R1/R3）；状态 done 带改动清单与证据（S1/S4.3）；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors。
+3. 写前按 O1 声明占用；扩围先 AMEND（D5）；范围外问题只报不修（D6）；最小改动（D4）。
+4. 完成后按 `receipts.md` R2 一次写全回执：改动文档与问题编号逐条对应，附证据指针；done 必带证据（S4.3）；blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在 `findings` 带出 Error/Resolution。
 5. 报告：改动文件、逐条对应的问题编号、仍需 Captain 拍板项（A3/A5）；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 
 ## 上下文与工位
-- ctx 达 `helm.ctxWarn`（默认 0.4）完成当前切片即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
-- 收口回执写明「工位处置：关闭 / 保留至 HH:MM」（F4）；保留窗按 W4。
+- ctx 达 `helm.ctxWarn`（默认 0.4）完成当前切片即停并 `/compact`（compact 前写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
+- 收口回执写明工位处置（F4）；保留窗按 W4。

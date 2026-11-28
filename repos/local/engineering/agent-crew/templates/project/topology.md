@@ -39,4 +39,4 @@ flowchart LR
 ## 5. 指针
 
 - 通用规则：`{{crew_rules}}`；通用验收：`{{crew_acceptance}}`。
-- 角色继承与组合：`{{skill_root}}/references/orchestration-guide.md`。
+- 角色继承与组合：`{{skill_root}}/references/orchestration-core.md`（§0 入口与角色继承）。
