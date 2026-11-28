@@ -274,6 +274,104 @@ def check_duplicates(root: Path, issues: list[tuple[str, int, str, str]]) -> Non
         )
 
 
+ROLE_DIRS = {
+    ".qoder/agents": "qoder",
+    ".opencode/agent": "opencode",
+    ".claude/agents": "claude",
+}
+
+
+def _body_lines(path: Path) -> list[tuple[int, str]]:
+    """角色文件描述符之后的正文行（行号, 归一化文本）；跳过 frontmatter/描述符/标题。"""
+    text = read_text(path)
+    body = text.split("-->\n", 1)[1] if "-->\n" in text else text
+    offset = len(text.split("-->\n", 1)[0].splitlines()) if "-->\n" in text else 0
+    out: list[tuple[int, str]] = []
+    for lineno, line in enumerate(body.splitlines(), offset + 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("<!--"):
+            continue
+        normalized = normalize_line(line)
+        if len(normalized) >= 30:
+            out.append((lineno, normalized))
+    return out
+
+
+def find_project_root(skill_root: Path, explicit: str | None) -> Path | None:
+    """项目根：--project > 从 cwd/技能根向上找 .planning + manifest；找不到返回 None。"""
+    if explicit:
+        candidate = Path(explicit).expanduser().resolve()
+        return candidate if (candidate / ".planning").is_dir() else None
+    for base in (Path.cwd().resolve(), skill_root.resolve(), *skill_root.resolve().parents):
+        if (base / ".planning").is_dir() and (base / "docs/crew/manifest.json").is_file():
+            return base
+    return None
+
+
+def check_composed_duplicates(skill_root: Path, project: Path | None,
+                              issues: list[tuple[str, int, str, str]]) -> None:
+    """组合产物/覆盖层 vs 基类、覆盖层 vs role-ext 的归一化整行重复（S9-A）。
+
+    - 覆盖层正文与对应技能基类同句 → fail（覆盖层不应复述基类）。
+    - 覆盖层正文与 role-ext.md 同句 → fail（项目独有内容应只在扩展文件）。
+    - 组合产物中同一基类句出现 >1 次 → fail（base + overlay 复述）。
+    三栈同构不判（只与基类/扩展文件比，不与其它栈比）。
+    """
+    if project is None:
+        return
+    role_ext = project / "docs/crew/project-ext/role-ext.md"
+    ext_norm = {normalize_line(line) for line in read_text(role_ext).splitlines()
+                if normalize_line(line)} if role_ext.is_file() else set()
+    for rel_dir, runtime in ROLE_DIRS.items():
+        directory = project / rel_dir
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob("*.md")):
+            if path.name.startswith("crew-"):
+                continue  # 组合产物单独检查
+            role = path.stem
+            base = skill_root / "templates/agents" / runtime / f"{role}.md"
+            if not base.is_file():
+                continue
+            base_norm = {normalize_line(line) for line in read_text(base).splitlines()
+                         if normalize_line(line)}
+            for lineno, normalized in _body_lines(path):
+                rel = path.relative_to(project).as_posix()
+                if normalized in base_norm:
+                    issues.append((rel, lineno, "duplicate",
+                                   "覆盖层复述技能基类原句；应只留指针"))
+                elif normalized in ext_norm:
+                    issues.append((rel, lineno, "duplicate",
+                                   "覆盖层复述 role-ext.md；项目独有内容应只写在扩展文件"))
+    # 组合产物：同一基类行出现 >1 次（base + overlay 重复）
+    composed_globs = (".qoder/agents/crew/*.md", ".opencode/agent/crew-*.md",
+                      ".claude/agents/crew-*.md")
+    for pattern in composed_globs:
+        for path in sorted(project.glob(pattern)):
+            rel_path = path.relative_to(project).as_posix()
+            runtime = ("qoder" if rel_path.startswith(".qoder/")
+                       else "opencode" if rel_path.startswith(".opencode/")
+                       else "claude")
+            role = path.stem.removeprefix("crew-") if path.stem.startswith("crew-") else path.stem
+            base = skill_root / "templates/agents" / runtime / f"{role}.md"
+            if not base.is_file():
+                continue
+            base_norm = {normalize_line(line) for line in read_text(base).splitlines()
+                         if normalize_line(line)}
+            body = path.read_text(encoding="utf-8").split("-->\n", 1)[-1]
+            counts: dict[str, int] = {}
+            for line in body.splitlines():
+                normalized = normalize_line(line)
+                if len(normalized) >= 30 and normalized in base_norm:
+                    counts[normalized] = counts.get(normalized, 0) + 1
+            duplicates = [line for line, count in counts.items() if count > 1]
+            if duplicates:
+                issues.append((
+                    path.relative_to(project).as_posix(), 1, "duplicate",
+                    f"组合产物重复基类原句 {len(duplicates)} 句（base+overlay）："
+                    f"{duplicates[0][:60]}…"))
+
+
 def skill_version(root: Path) -> str:
     path = root / "SKILL.md"
     if not path.is_file():
@@ -350,6 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="技能资产静态校验：行数预算/规则编号/指针写法/跨文档重复句/纯净度"
     )
     parser.add_argument("--root", help="技能根目录；默认脚本所在目录的上一级")
+    parser.add_argument("--project", help="项目根（默认从 cwd/技能根向上找 .planning + manifest；找不到跳过组合产物检查）")
     parser.add_argument("--version", action="store_true", help="打印 SKILL.md frontmatter 版本")
     parser.add_argument(
         "--purity",
@@ -385,6 +484,8 @@ def main(argv: list[str] | None = None) -> int:
     check_rule_refs(root, rules, acceptance, issues)
     check_pointers(root, issues)
     check_duplicates(root, issues)
+    project_root = find_project_root(root, args.project)
+    check_composed_duplicates(root, project_root, issues)
 
     if issues:
         for rel, lineno, rule, message in sorted(issues):

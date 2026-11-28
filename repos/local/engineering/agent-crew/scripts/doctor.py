@@ -60,6 +60,9 @@ AGENTS_BUDGET_NEXT = (
 #   角色组合 + AGENTS + CONTEXT + 交接必读估算 >60KB → 提示先摘要/清理交接必读。
 ROLE_OVERLAY_MAX_BYTES = 8 * 1024
 ROLE_COMPOSED_MAX_BYTES = 20 * 1024
+ROLE_OVERLAY_HELM_FIRSTMATE_MAX = 1536
+ROLE_OVERLAY_OTHER_MAX = 1024
+EVIDENCE_FILE_WARN_BYTES = 64 * 1024
 CONTEXT_BASELINE_MAX_BYTES = 60 * 1024
 ROLE_OVERLAY_NEXT = "把业务规则外移到项目文档（如 docs/），角色覆盖层只留角色特有约束"
 CONTEXT_BASELINE_NEXT = (
@@ -1101,6 +1104,7 @@ class Doctor:
         if config is None:
             return Result("config.schema", "fail", self._config_error)
         problems: list[str] = []
+        warnings: list[str] = []
         unknown = sorted(key for key in config
                          if not key.startswith("_") and key not in CORE_TOP_KEYS)
         if unknown:
@@ -1167,6 +1171,14 @@ class Doctor:
                         "repeat 更大时 grace 提示要等到下一次叫醒才出现；"
                         f"下一步：把 blockedRepeatMinutes 调低到 <= {effective_grace}，"
                         f"或把 blockedGraceMinutes 调高到 >= {effective_repeat}")
+        guard_cfg = config.get("guard") if isinstance(config.get("guard"), dict) else {}
+        rounds_value = guard_cfg.get("helmMissingRounds")
+        if rounds_value is not None and (
+                isinstance(rounds_value, bool) or not isinstance(rounds_value, int)
+                or not 1 <= rounds_value <= 60):
+            warnings.append(
+                f"guard.helmMissingRounds 非法（{rounds_value!r}）：应为 1–60 的整数；"
+                "crew-guard 运行时 fail-safe 到 3")
         roles = config.get("roles")
         if roles is None:
             problems.append("缺 roles.enabled")
@@ -1183,7 +1195,71 @@ class Doctor:
         if problems:
             return Result("config.schema", "fail", "；".join(problems),
                           evidence={"path": ".planning/orchestration.json"})
+        if warnings:
+            return Result("config.schema", "warn", "；".join(warnings),
+                          evidence={"path": ".planning/orchestration.json"},
+                          next="把 guard.helmMissingRounds 改为 1–60 的整数")
         return Result("config.schema", "pass", "配置 schema 合法")
+
+    def check_verify_version(self) -> Result:
+        """S9-C：verify-crew 各篇「适用版本」与配置 skillVersion 不符 → warn（聚合）。"""
+        config = self.config() or {}
+        version = str(config.get("skillVersion") or "").strip()
+        if not version:
+            return Result("verify.version", "skip", "配置缺 skillVersion")
+        dirs = [self.root / ".qoder/skills/verify-crew/features",
+                self.root / ".opencode/skills/verify-crew/features"]
+        features: list[Path] = []
+        for directory in dirs:
+            if directory.is_dir():
+                features.extend(sorted(directory.glob("*.md")))
+        features = [path for path in features if path.name != "README.md"]
+        if not features:
+            return Result("verify.version", "skip", "未找到 verify-crew features")
+        mismatched: list[str] = []
+        missing: list[str] = []
+        for path in features:
+            text = read_text(path) or ""
+            match = re.search(r"适用版本：\s*([0-9.]+)", text)
+            if not match:
+                missing.append(path.name)
+            elif match.group(1) != version:
+                mismatched.append(f"{path.name}({match.group(1)})")
+        if mismatched or missing:
+            detail = (f"verify-crew {len(features)} 篇：版本不符 {len(mismatched)} 篇，"
+                      f"缺适用版本 {len(missing)} 篇（当前 {version}）")
+            if mismatched:
+                detail += "；不符样例：" + "、".join(mismatched[:5])
+            if missing:
+                detail += "；缺版本样例：" + "、".join(missing[:5])
+            return Result("verify.version", "warn", detail,
+                          next="把这些篇的「适用版本」改为当前 skillVersion（或补版本头）")
+        return Result("verify.version", "pass",
+                      f"{len(features)} 篇 verify-crew 适用版本均为 {version}")
+
+    def check_evidence_budget(self) -> Result:
+        """S9-E：`.planning/**/evidence/` 下单文件 >64KB → warn（聚合一条）。"""
+        planning = self.root / ".planning"
+        if not planning.is_dir():
+            return Result("evidence.budget", "skip", "无 .planning")
+        offenders: list[tuple[str, int]] = []
+        for evidence_dir in planning.rglob("evidence"):
+            if not evidence_dir.is_dir():
+                continue
+            for path in evidence_dir.rglob("*"):
+                if not path.is_file():
+                    continue
+                size = path.stat().st_size
+                if size > EVIDENCE_FILE_WARN_BYTES:
+                    offenders.append((path.relative_to(self.root).as_posix(), size))
+        if offenders:
+            offenders.sort(key=lambda item: -item[1])
+            sample = "、".join(f"{rel} {size // 1024}KB" for rel, size in offenders[:3])
+            return Result("evidence.budget", "warn",
+                          f"{len(offenders)} 个 evidence 文件 >64KB：{sample}"
+                          + ("…" if len(offenders) > 3 else ""),
+                          next="历史大日志建议摘要化/归档；新切片按 S3 口径不强制落盘")
+        return Result("evidence.budget", "pass", "evidence 单文件均 ≤64KB")
 
     def check_config_paths(self) -> Result:
         config = self.config()
@@ -1565,34 +1641,42 @@ class Doctor:
         return sizes, errors
 
     def check_role_overlay_budget(self) -> Result:
-        """H2：项目角色覆盖层 >8KB 或组合产物 >20KB → warn，提示外移业务规则。"""
-        entries = self._qoder_overlay_entries()
+        """H2（S8/S9）：覆盖层超限或组合产物 >20KB → warn，提示迁入 role-ext。
+
+        阈值与 S5 一致：helm/firstmate 1.5KB，其他角色 1KB；三栈同规则。
+        """
+        entries = self.role_entries()
         if not entries:
-            return Result("role.overlay_budget", "skip",
-                          "无项目角色覆盖层（.qoder/agents/*.md）")
-        overlays = [
-            (entry["path"].relative_to(self.root).as_posix(), entry["path"].stat().st_size)
-            for entry in entries
-        ]
+            return Result("role.overlay_budget", "skip", "无项目角色覆盖层")
+        overlays: list[tuple[str, str, int, int]] = []
+        for entry in entries:
+            rel = entry["path"].relative_to(self.root).as_posix()
+            runtime = str(entry["runtime"])
+            role = str(entry["id"])
+            limit = (ROLE_OVERLAY_HELM_FIRSTMATE_MAX
+                     if role in ("helm", "firstmate") else ROLE_OVERLAY_OTHER_MAX)
+            overlays.append((rel, f"{runtime}/{role}", entry["path"].stat().st_size, limit))
         composed, compose_errors = self._composed_role_sizes(entries)
-        triggers = [f"{rel} {size} 字节 > {ROLE_OVERLAY_MAX_BYTES}"
-                    for rel, size in overlays if size > ROLE_OVERLAY_MAX_BYTES]
-        triggers += [f"组合产物 {role} {size} 字节 > {ROLE_COMPOSED_MAX_BYTES}"
+        triggers = [f"{rel} {size}B > {limit}B（{label}）"
+                    for rel, label, size, limit in overlays if size > limit]
+        triggers += [f"组合产物 {role} {size}B > {ROLE_COMPOSED_MAX_BYTES}B"
                      for role, size in composed if size > ROLE_COMPOSED_MAX_BYTES]
         detail = (
-            "覆盖层：" + "、".join(f"{rel} {size}B" for rel, size in overlays)
+            "覆盖层：" + "、".join(f"{rel} {size}B" for rel, _, size, _ in overlays)
             + "；组合产物：" + ("、".join(f"{role} {size}B" for role, size in composed)
                                 or "不可用")
-            + f"；阈值：覆盖层 >{ROLE_OVERLAY_MAX_BYTES}B 或组合产物 "
-              f">{ROLE_COMPOSED_MAX_BYTES}B"
+            + f"；阈值：helm/firstmate {ROLE_OVERLAY_HELM_FIRSTMATE_MAX}B、"
+              f"其他 {ROLE_OVERLAY_OTHER_MAX}B、组合产物 {ROLE_COMPOSED_MAX_BYTES}B"
         )
         if compose_errors:
             detail += "；组合异常：" + "；".join(compose_errors[:5]) + "（由 role.compose 负责）"
         if triggers:
             return Result("role.overlay_budget", "warn",
                           detail + "；触发：" + "、".join(triggers),
-                          evidence={"overlays": dict(overlays), "composed": dict(composed)},
-                          next=ROLE_OVERLAY_NEXT)
+                          evidence={"overlays": {rel: size for rel, _, size, _ in overlays},
+                                    "composed": dict(composed)},
+                          next="把项目独有内容迁入 docs/crew/project-ext/role-ext.md；"
+                               "覆盖层只留指针与运行时差异")
         return Result("role.overlay_budget", "pass", detail)
 
     def _handover_required_bytes(self) -> tuple[int | None, str]:
@@ -2617,7 +2701,7 @@ CHECKS = [
     "role.orphan",
     "runtime.dir", "runtime.state", "runtime.names", "runtime.lock", "runtime.guard",
     "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
-    "registry.runtime",
+    "registry.runtime", "verify.version", "evidence.budget",
     "hooks.schema", "hooks.gates", "hooks.scripts",
     "install.log", "install.version", "install.scripts_source", "upgrade.scripts",
     "skill.purity", "skill.lint",
@@ -2670,6 +2754,8 @@ METHODS = {
     "runtime.worktree": "check_runtime_worktree",
     "runtime.legacy-registry": "check_runtime_legacy_registry",
     "registry.runtime": "check_registry_runtime",
+    "verify.version": "check_verify_version",
+    "evidence.budget": "check_evidence_budget",
     "hooks.schema": "check_hooks_schema",
     "hooks.gates": "check_hooks_gates",
     "hooks.scripts": "check_hooks_scripts",

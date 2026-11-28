@@ -178,30 +178,30 @@ class DoctorBudgetTestBase(unittest.TestCase):
 
 
 class RoleOverlayBudgetTest(DoctorBudgetTestBase):
-    """H2：.qoder/agents/*.md >8KB 或组合产物 >20KB → warn（不阻断）。"""
+    """H2（S9）：覆盖层 >1.5KB（helm/firstmate）/1KB（其他）或组合产物 >20KB → warn。"""
 
     def test_default_fixture_passes(self):
         rc, item = self.check("role.overlay_budget")
         self.assertEqual(0, rc)
         self.assertEqual("pass", item["status"], item["detail"])
 
-    def test_overlay_over_8kb_warns_with_actionable_next(self):
-        self.fx.write_role("qoder", "builder", body="x" * 9000)
+    def test_overlay_over_1kb_warns_with_actionable_next(self):
+        self.fx.write_role("qoder", "builder", body="x" * 2000)
         rc, item = self.check("role.overlay_budget")
         self.assertEqual(0, rc)  # warn 不阻断
         self.assertEqual("warn", item["status"], item["detail"])
-        self.assertIn("8192", item["detail"])
-        self.assertIn("项目文档", item["next"])
+        self.assertIn("1024", item["detail"])
+        self.assertIn("role-ext", item["next"])
 
-    def test_overlay_boundary_8192_passes_8193_warns(self):
+    def test_overlay_boundary_1024_passes_1025_warns(self):
         path = self.fx.write_role("qoder", "builder", body="base")
-        self.pad_to(path, 8 * 1024)
+        self.pad_to(path, 1024)
         _rc, item = self.check("role.overlay_budget")
         self.assertEqual("pass", item["status"], item["detail"])
-        self.pad_to(path, 8 * 1024 + 1)
+        self.pad_to(path, 1025)
         _rc, item = self.check("role.overlay_budget")
         self.assertEqual("warn", item["status"], item["detail"])
-        self.assertIn("8193", item["detail"])
+        self.assertIn("1025", item["detail"])
 
     def test_composed_over_20kb_warns(self):
         base = self.fx.skill / "templates/agents/qoder/builder.md"
@@ -216,15 +216,18 @@ class RoleOverlayBudgetTest(DoctorBudgetTestBase):
             data = base.read_bytes()
             base.write_bytes(data + b"x" * delta if delta > 0 else data[:len(data) + delta])
         overlay_size = self.fx.role_path("qoder", "builder").stat().st_size
-        self.assertLessEqual(overlay_size, 8 * 1024)  # 只触发组合产物
+        self.assertLessEqual(overlay_size, 1024)  # 只触发组合产物
         rc, item = self.check("role.overlay_budget")
         self.assertEqual(0, rc)
         self.assertEqual("warn", item["status"], item["detail"])
         self.assertIn("20481", item["detail"])
-        self.assertIn("项目文档", item["next"])
+        self.assertIn("role-ext", item["next"])
 
     def test_missing_overlay_dir_skips(self):
-        shutil.rmtree(self.fx.root / ".qoder/agents")
+        for rel in (".qoder/agents", ".opencode/agent", ".claude/agents"):
+            directory = self.fx.root / rel
+            if directory.is_dir():
+                shutil.rmtree(directory)
         rc, item = self.check("role.overlay_budget")
         self.assertEqual(0, rc)
         self.assertEqual("skip", item["status"], item["detail"])
