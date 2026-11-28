@@ -109,6 +109,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+import plan_board  # noqa: E402  # 看板渲染
+import plan_digest  # noqa: E402  # digest/摘要
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 
@@ -1611,58 +1613,6 @@ HANDOVER_SHRINK_STEPS: tuple[dict, ...] = (
 )
 
 
-def handover(root: Path, cfg: dict, plans: list[Plan]) -> int:
-    """≤HANDOVER_MAX_LINES 行、≤HANDOVER_MAX_BYTES 字节交接摘要到 stdout；只读 .planning
-    与 crew inbox，不写任何文件。末尾附「交接必读预算」（V2/D-2 + S-1：摘要不含活跃流行 +
-    brief 一屏 + 活跃流整行 + feedback 待复盘命中 + handoff，整看板/整 plan 不计入），
-    必读总量硬 ≤32KB、输出自身硬 ≤8KB（A1：超限封顶并标注，其余按需 grep；B-1：封顶/超预算时
-    同时输出封顶前原值，不让报告数字低于真实必读）；输出超硬上限按 HANDOVER_SHRINK_STEPS
-    确定性截断并标注「已截断，详情见 plan」。"""
-    pattern = cfg["portfolioMatch"]
-    portfolio = next((p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
-    pdir = str(cfg.get("portfolioDir") or ".planning/portfolio").rstrip("/")
-
-    out: list[str] = []
-    for index, overrides in enumerate(HANDOVER_SHRINK_STEPS):
-        params = {
-            "max_streams": HANDOVER_MAX_STREAMS,
-            "drop_recent_done": False,
-            "progress_clip": None,
-            "include_next_step": True,
-            "goal_lines_count": HANDOVER_GOAL_MAX_LINES,
-        }
-        params.update(overrides)
-        lines, stream_start, stream_count = _handover_lines(
-            root, cfg, plans, portfolio, pdir, **params)
-        summary_bytes = sum(
-            len(line.encode("utf-8")) + 1
-            for position, line in enumerate(lines)
-            if not stream_start <= position < stream_start + stream_count)
-        stream_bytes = sum(
-            len(line.encode("utf-8")) + 1
-            for line in lines[stream_start:stream_start + stream_count])
-        budget = _handover_budget(root, cfg, pdir, stream_bytes, summary_bytes, plans)
-        out = lines + _handover_budget_lines(budget)
-        if index > 0:
-            out.append(HANDOVER_TRUNCATED_MARK)
-        # S4：输出自身硬 ≤8KB 即收（预算封顶已由 _handover_budget 按 32KB 完成）。
-        if _text_bytes(out) <= HANDOVER_MAX_BYTES:
-            break
-    else:
-        out = _hard_truncate(out, HANDOVER_TRUNCATED_MARK, HANDOVER_MAX_BYTES)
-
-    # 结构上限已保证 ≤HANDOVER_MAX_LINES（见常量注释）；防御性兜底不静默丢块。
-    assert len(out) <= HANDOVER_MAX_LINES, f"交接摘要超行数上限：{len(out)}"
-    text = "\n".join(out) + "\n"
-    if len(text.encode("utf-8")) > HANDOVER_MAX_BYTES:  # 硬上限兜底（正常路径不可达）
-        text = "\n".join(_hard_truncate(out, HANDOVER_TRUNCATED_MARK,
-                                        HANDOVER_MAX_BYTES)) + "\n"
-    sys.stdout.write(text)
-    return 0
-
-
-_pid_alive = crew_util.pid_alive
-
 def _unread_receipts(root: Path) -> tuple[list[dict], str, int]:
     """inbox 未读回执（inbox 文件为真源，已读游标只扣减）：返回（未读条目, 诊断, 全量数）。
 
@@ -1829,134 +1779,6 @@ def _digest_stream_names(portfolio: Plan | None, plans: list[Plan]) -> dict[str,
             names[target.rel] = name
     names.setdefault(portfolio.rel, "portfolio")
     return names
-
-
-def digest(root: Path, cfg: dict, plans: list[Plan]) -> int:
-    """交接 digest 到 stdout（七部分，硬 ≤DIGEST_MAX_BYTES 字节）：brief 速览 +
-    handover 摘要（复用同一渲染口径，含新鲜度告警）+ 未读回执（数量+最近 3）+
-    guard.handoff（phase/pid）+ 待 Captain（数量+最近 3+指针）+ 承诺（数量+最近 3+
-    指针）+ 未落盘决策（G6）。活跃流从各流 plan 的 Phase Status / 近期 progress 派生
-    （portfolio Phases 仅作补充）。末尾 `<!-- digest_bytes=N -->` 为机器测量字节（含本行），
-    供首报引用，不再由继任者自报。只读 .planning 与 crew inbox，不写任何文件；缺数据
-    降级标注、超限截断标注「已截断，详情 grep plan」。"""
-    now = datetime.now()
-    pattern = cfg["portfolioMatch"]
-    portfolio = next((p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
-    pdir = str(cfg.get("portfolioDir") or ".planning/portfolio").rstrip("/")
-    out = [f"# 交接 digest（{now.strftime('%Y-%m-%d %H:%M')}）"]
-
-    brief_lines, _exceeded = _render_brief(root, cfg, plans)
-    brief_lines = [line for line in brief_lines
-                   if not line.startswith("# 进度速览")]
-    brief_lines = _drop_section(brief_lines, "## 待 Captain")
-    brief_lines = _digest_cap(["## 1. 速览（--brief）"] + brief_lines,
-                              DIGEST_BRIEF_MAX_BYTES)
-    out += brief_lines
-
-    handover_lines, _start, _count = _handover_lines(
-        root, cfg, plans, portfolio, pdir,
-        max_streams=DIGEST_HANDOVER_STREAMS, drop_recent_done=False,
-        progress_clip=HANDOVER_PROGRESS_CLIP, include_next_step=True,
-        goal_lines_count=1)
-    handover_lines = _drop_section(handover_lines, "## 待 Captain")
-    ordered_streams = _ordered_active_streams(plans, portfolio, now=now)
-    warnings = _freshness_warnings(ordered_streams, portfolio, now=now)
-    if warnings:
-        handover_lines = ["- 新鲜度告警："] + warnings + [""] + handover_lines
-    handover_lines = _digest_cap(
-        ["## 2. 交接摘要（--handover 口径）"] + handover_lines,
-        DIGEST_HANDOVER_MAX_BYTES)
-    out += handover_lines
-
-    unread, note, total = _unread_receipts(root)
-    receipt_lines = ["## 3. 未读回执",
-                     f"- {len(unread)} 条未读（inbox 回执共 {total} 条；{note}）"]
-    for item in unread[:DIGEST_SHOW]:
-        receipt_lines.append(
-            f"- {item['receipt_id']} status={item['status']} from={item['from']} "
-            f"task={item['task']}")
-    if len(unread) > DIGEST_SHOW:
-        receipt_lines.append(
-            f"- …另有 {len(unread) - DIGEST_SHOW} 条（`crew-msg.py ls --unread`）")
-    elif not unread:
-        receipt_lines.append("- 无")
-    receipt_lines = [_clip(line, DIGEST_RECEIPT_LINE_MAX) for line in receipt_lines]
-    receipt_lines = _digest_cap(receipt_lines, DIGEST_UNREAD_MAX_BYTES)
-    out += receipt_lines
-
-    guard_lines = _digest_cap(
-        ["## 4. guard.handoff", f"- {_guard_handoff_line(root)}"],
-        DIGEST_GUARD_MAX_BYTES)
-    out += guard_lines
-
-    if portfolio is None:
-        captain_lines = [
-            "## 5. 待 Captain（0 条）",
-            "- 未找到 portfolio plan，无法汇总待 Captain 条目",
-        ]
-    else:
-        all_captain = _captain_lines(
-            plans, portfolio, cfg["backlog"]["captainPrefix"],
-            _digest_stream_names(portfolio, plans))
-        captain_lines = [f"## 5. 待 Captain（{len(all_captain)} 条）"]
-        captain_lines += ([_clip(line, HANDOVER_CAPTAIN_LINE_MAX)
-                           for line in all_captain[:DIGEST_SHOW]] or ["- 无"])
-        hidden = len(all_captain) - DIGEST_SHOW
-        if hidden > 0:
-            captain_lines.append(f"- …另有 {hidden} 条")
-    captain_lines.append(
-        f"- 指针：`{pdir}/task_plan.md` Backlog 与 `.planning/*/task_plan.md`"
-        "（grep 编号 / `⏸` / 待 Captain）")
-    captain_lines = _digest_cap(captain_lines, DIGEST_CAPTAIN_MAX_BYTES)
-    out += captain_lines
-
-    # 6. 承诺：只带总数 + 最近 3 条 + 指针（全量用 --promises），不撞 8KB。
-    promise_items, _promise_warnings = derive_promises(root, cfg, plans)
-    dated = sorted((item for item in promise_items if item["last_update"] != "—"),
-                   key=lambda item: item["last_update"], reverse=True)
-    ordered = dated + [item for item in promise_items if item["last_update"] == "—"]
-    promise_lines = [f"## 6. 承诺（{len(promise_items)} 条）"]
-    if promise_items:
-        shown = "；".join(
-            f"{item['id']} {item['state']}"
-            + (f"（{item['last_update']}）" if item["last_update"] != "—" else "")
-            for item in ordered[:DIGEST_SHOW])
-        promise_lines.append(f"- 最近：{shown}")
-        hidden_promises = len(promise_items) - DIGEST_SHOW
-        if hidden_promises > 0:
-            promise_lines.append(f"- …另有 {hidden_promises} 条")
-    else:
-        promise_lines.append("- 无登记（portfolio Backlog C 行）")
-    promise_lines.append("- 指针：`python3 scripts/plan-status.py --promises`")
-    promise_lines = [_clip(line, DIGEST_RECEIPT_LINE_MAX) for line in promise_lines]
-    out += _digest_cap(promise_lines, DIGEST_PROMISE_MAX_BYTES)
-
-    # 7. 未落盘决策（G6）：活跃流 Decisions 待办措辞 + Deviation 未解决行。
-    unsettled = _unsettled_decisions(ordered_streams)
-    decision_lines = [f"## 7. 未落盘决策（{len(unsettled)} 条）"]
-    decision_lines += [_clip(item, DIGEST_RECEIPT_LINE_MAX)
-                       for item in unsettled[:DIGEST_SHOW]] or ["- 无"]
-    hidden_decisions = len(unsettled) - DIGEST_SHOW
-    if hidden_decisions > 0:
-        decision_lines.append(f"- …另有 {hidden_decisions} 条（grep plan Decisions/Deviation）")
-    decision_lines.append("- 指针：各活跃流 plan 的 `## Decisions` / `## Deviation`")
-    out += _digest_cap(decision_lines, DIGEST_DECISION_MAX_BYTES)
-
-    # 机器测量字节：末尾 `<!-- digest_bytes=N -->`（N 含本行），继任者不再自报。
-    # 先为标记预留 40B，再迭代收敛位数（N 变化不影响最终值）。
-    if _text_bytes(out) > DIGEST_MAX_BYTES - 40:  # 防御性兜底
-        out = _hard_truncate(out, DIGEST_TRUNCATED_MARK, DIGEST_MAX_BYTES - 40)
-    body = "\n".join(out) + "\n"
-    marker = ""
-    for _ in range(4):
-        total = len((body + marker).encode("utf-8"))
-        candidate = f"<!-- digest_bytes={total} -->\n"
-        if candidate == marker:
-            break
-        marker = candidate
-    text = body + marker
-    sys.stdout.write(text)
-    return 0
 
 
 def _clip(text: str, limit: int) -> str:
@@ -2128,24 +1950,6 @@ def _render_brief(root: Path, cfg: dict, plans: list[Plan]) -> tuple[list[str], 
             "- …（已截断：完整内容见看板 / --handover）"
         ]
     return out, exceeded
-
-
-def brief(root: Path, cfg: dict, plans: list[Plan]) -> int:
-    """一屏摘要到 stdout（≤BRIEF_MAX_LINES 行，渲染口径见 _render_brief）。"""
-    out, exceeded = _render_brief(root, cfg, plans)
-    if exceeded:
-        print(
-            f"warning: --brief 输出 {exceeded} 行，超过 {BRIEF_MAX_LINES} 行上限，"
-            "已截断；完整内容见看板 / --handover",
-            file=sys.stderr,
-        )
-    sys.stdout.write("\n".join(out) + "\n")
-    return 0
-
-
-REPORT_SUMMARY_CELL_MAX = 60
-REPORT_PHASE_CELL_MAX = 40
-REPORT_TABLE_HEADER = "| 流 | 阶段 | 状态 | 结果摘要 | 待决策 |"
 
 
 def reports(root: Path, cfg: dict, plans: list[Plan]) -> int:
@@ -3128,145 +2932,6 @@ def cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip() or "—"
 
 
-def render(plans: list[Plan], cfg: dict, archive: str | None = None) -> str:
-    root = plans[0].root if plans else SCRIPT_ROOT
-    pattern = cfg["portfolioMatch"]
-    portfolio = next(
-        (p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None
-    )
-    blocks: dict[str, str] = cfg["backlog"].get("captainBlocks") or {}
-    cap_prefix, agt_prefix = cfg["backlog"]["captainPrefix"], cfg["backlog"]["agentPrefix"]
-    title = cfg["board"]["title"]
-    archive = cfg["board"]["archive"] if archive is None else archive
-
-    index = {p.rel: p for p in plans}
-    now = datetime.now().strftime("%Y-%m-%d %H:%M")
-    out: list[str] = [
-        f"# {title}",
-        "",
-        f"> **自动生成，勿手改**（`python3 scripts/plan-status.py --write`，生成于 {now}）。",
-        "> 唯一真源：`.planning/*/task_plan.md`。",
-        fingerprint_line(plans, cfg),
-    ]
-    if archive:
-        out.append(f"> 历史全文见 `{archive}`。")
-    out.append("")
-    if portfolio is None:
-        out += [f"> 未找到 portfolio plan（`.planning/{pattern}/task_plan.md`），看板不完整。", ""]
-        return "\n".join(out) + "\n"
-
-    pdir = str(cfg.get("portfolioDir") or ".planning/portfolio").rstrip("/")
-    streams: list[tuple[str, Plan | None, str]] = []
-    for phase, lines in _iter_streams(portfolio):
-        ref = next((PLAN_REF_RE.match(l).group(1) for l in lines if PLAN_REF_RE.match(l)), "")
-        streams.append((phase, index.get(ref.split("#")[0]), ref))
-    name_by_rel = {t.rel: name for name, t, _ in streams if t}  # plan 路径→流名
-    captain = _captain_lines(plans, portfolio, cap_prefix, name_by_rel)
-
-    # 现在状态一句：活跃流数（有 plan 且未完成）+ 待立项数（无 plan，Backlog 承载）
-    # + 最差健康 + 待 Captain 数 + 今日是否有变化（与 --brief 同源）。
-    fallback_health = HEALTH_BLOCKED if portfolio.deviations else HEALTH_WIP
-    active = [(name, target) for name, target, _ in streams
-              if target is not None and target.complete < target.total]
-    pending = [(name, target) for name, target, _ in streams if target is None]
-    healths = [target.health for _, target in active if target is not None]
-    if HEALTH_BLOCKED in healths:
-        worst = HEALTH_BLOCKED
-    elif HEALTH_WIP in healths:
-        worst = HEALTH_WIP
-    elif healths:
-        worst = HEALTH_DONE
-    else:
-        worst = "—"
-    today = datetime.now().strftime("%Y-%m-%d")
-    today_lines = _today_changes(root, cfg, today)
-    has_today = any(line.startswith(f"- {today}") for line in today_lines)
-
-    out += [
-        f"> **现在：** {len(active)} 条活跃流 · {len(pending)} 条待立项（Backlog 承载） · "
-        f"最差健康 {worst} · "
-        f"待 Captain {len(captain)} 条 · 今日{'有变化' if has_today else '无变化'}",
-        BOARD_HEALTH_LEGEND,
-        "",
-        f"## 今日变化（{today}）",
-    ]
-    out += today_lines
-
-    out += ["", f"## 待 Captain（{len(captain)} 条，人工决策/动作）"]
-    if captain:
-        out += [_clip(line, BOARD_CAPTAIN_LINE_MAX) for line in captain[:BOARD_MAX_CAPTAIN]]
-        hidden = len(captain) - BOARD_MAX_CAPTAIN
-        if hidden > 0:
-            # S-2：⏸ 条目可能在各流 plan（流内 Backlog/业务链），指针必须覆盖两处。
-            out.append(f"> …另有 {hidden} 条（见 `{pdir}/task_plan.md` Backlog 与各流 plan）")
-    else:
-        out.append("—")
-
-    # R-1：流表排序＝活跃（未完成）→ 待立项（无 plan/Backlog 承载）→ 已完成；
-    # 活跃/待立项永不因体量上限被已完成流挤掉；已完成折叠为一行计数 + 指针
-    # （明细见各流 plan / --handover）。
-    done = [(name, target) for name, target, _ in streams
-            if target is not None and target.complete >= target.total]
-    visible = active + pending
-    out += ["", "## 流表", "", BRIEF_TABLE_HEADER, "|---|---|---|---|---|---|---|"]
-    for name, target in visible:
-        out.append(_stream_table_row(name, target, fallback_health,
-                                     portfolio=portfolio))
-    if done:
-        out.append(f"> …已完成 {len(done)} 条（见各流 plan / --handover）")
-    elif not visible:
-        out.append("> 无活跃流（portfolio Phases 全部完成或未引用 plan）。")
-
-    # 最近完成：只留最近 ≤5 条一行摘要；超出给指针，不导出全文。
-    # `> ` 归档指针行不计入条目（rotate 后 live 尾部指针，非完成记录）。
-    recent = [l.strip() for l in portfolio.sections.get("最近完成", [])
-              if l.strip() and not l.strip().startswith(">")]
-    out += ["", f"## 最近完成（最近 {BOARD_RECENT_MAX} 条）"]
-    if recent:
-        out += [_clip(_todo_line(l), BOARD_RECENT_LINE_MAX)
-                for l in recent[:BOARD_RECENT_MAX]]
-        hidden = len(recent) - BOARD_RECENT_MAX
-        if hidden > 0:
-            out.append(f"> …另有 {hidden} 条（见 `{pdir}/task_plan.md`）")
-    else:
-        out.append("—")
-
-    deviations_all = _tables(portfolio.sections.get("Deviation", []))
-    deviations = [r for r in deviations_all if not _row_resolved(r)]
-    resolved_count = len(deviations_all) - len(deviations)
-    out += ["", "## 偏差"]
-    if deviations:
-        out.append(f"- 活跃 {len(deviations)} 条（详情见 `{pdir}/task_plan.md`）")
-        if resolved_count:
-            out.append(f"- 已解决 {resolved_count} 条（折叠）")
-    elif resolved_count:
-        out.append(f"—（{resolved_count} 条已解决，全部折叠）")
-    else:
-        out.append("—")
-
-    # 分流（S8-hotfix）：C 前缀 OR ⏸ → 待 Captain 汇总；其余（T/N 等非 ⏸）→ Backlog 计数
-    backlog = _tables(portfolio.sections.get("Backlog", []))
-    todo = [row for row in backlog if len(row) >= 5
-            and not row[0].startswith(cap_prefix) and not _row_has_pause(row)]
-    blocked = sum(1 for row in todo if row[0] in blocks)
-    out += ["", "## Backlog（agent 可执行）"]
-    if todo:
-        out.append(f"- agent 待办 {len(todo)} 条（待 {cap_prefix} 阻塞 {blocked} 条）；"
-                   f"详情见 `{pdir}/task_plan.md`")
-    else:
-        out.append("—")
-
-    out += [
-        "", "## 证据/plan 指针",
-        f"- task_plan: `{pdir}/task_plan.md`",
-        f"- progress: `{pdir}/progress.md`",
-        f"- feedback: `{pdir}/feedback.md`",
-        "- 详情 grep：逐流 plan `.planning/*/task_plan.md`；历史/全文用 `--handover`"
-        f" 或 `{ARCHIVE_DIR}/`",
-    ]
-    return "\n".join(_fit_board(out, pdir)) + "\n"
-
-
 def _iter_streams(portfolio: Plan):
     """把 portfolio 的 Phase 还原为（流名, 该 Phase 的正文行）。"""
     current, buf = None, []
@@ -3329,7 +2994,34 @@ def selftest(plans: list[Plan], cfg: dict) -> None:
     print(f"selftest ok: {len(plans)} plans, {sum(p.total for p in plans)} phases")
 
 
-def main(argv: list[str] | None = None) -> int:
+
+_pid_alive = crew_util.pid_alive
+REPORT_SUMMARY_CELL_MAX = 60
+REPORT_PHASE_CELL_MAX = 40
+REPORT_TABLE_HEADER = "| 流 | 阶段 | 状态 | 结果摘要 | 待决策 |"
+
+
+def render(plans, cfg, archive=None):
+    plan_board.bind(sys.modules[__name__])
+    return plan_board.render(plans, cfg, archive)
+
+
+def handover(root, cfg, plans):
+    plan_digest.bind(sys.modules[__name__])
+    return plan_digest.handover(root, cfg, plans)
+
+
+def digest(root, cfg, plans):
+    plan_digest.bind(sys.modules[__name__])
+    return plan_digest.digest(root, cfg, plans)
+
+
+def brief(root, cfg, plans):
+    plan_digest.bind(sys.modules[__name__])
+    return plan_digest.brief(root, cfg, plans)
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="从 .planning/*/task_plan.md 派生 Markdown 进度看板（只读 .planning）。",
         epilog=(
@@ -3338,6 +3030,13 @@ def main(argv: list[str] | None = None) -> int:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    _add_maint_args(parser)
+    _add_view_args(parser)
+    _add_maint_extra_args(parser)
+    return parser
+
+
+def _add_maint_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--write",
         action="store_true",
@@ -3363,6 +3062,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="与 --lint 连用：把内容卫生提醒升为失败（rc=1；结构 lint 契约不变）",
     )
+
+
+def _add_view_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--brief",
         action="store_true",
@@ -3410,6 +3112,9 @@ def main(argv: list[str] | None = None) -> int:
              "待 Captain（数量+最近 3+指针）；只读 .planning 与 crew inbox，不写文件；"
              "缺数据降级、超限截断标注",
     )
+
+
+def _add_maint_extra_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--playbooks",
         metavar="PATH",
@@ -3458,7 +3163,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="--rotate 实写（临时文件 + os.replace 原子替换；只归档不删除）",
     )
-    args = parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
 
     if args.apply and not args.rotate:
         print("--apply 只能与 --rotate 一起使用（台账轮转落盘）。", file=sys.stderr)

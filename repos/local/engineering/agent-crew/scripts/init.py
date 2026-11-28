@@ -107,6 +107,8 @@ SCRIPT_MANIFEST = [
     "plan_doc.py",   # 2.2.34/S10：plan 文档解析唯一实现
     "crew_config.py",  # 2.2.34/S10：配置默认值/重复常量
     "guard_core.py",  # 2.2.34/S11a：guard 检测规则唯一实现
+    "plan_board.py",  # 2.2.34/S11b：看板渲染
+    "plan_digest.py",  # 2.2.34/S11b：digest/摘要
     "crew_approvals.py",
     "crew_capacity.py",  # 2.2.31 工单 07B：容量计数/配置共用（dispatch 依赖）
     "start-agent.sh",
