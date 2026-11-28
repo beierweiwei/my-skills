@@ -115,6 +115,18 @@ class PreflightRenderTest(unittest.TestCase):
         self.assertIn("⑥ 工位容量（附项）", text)
         self.assertIn("7 level=ok", text)
 
+    def test_detail_not_expanded_each_item_one_line(self):
+        """人读输出每项一行（关键值 + 来源），不展开 detail 长段；明细走 --json。"""
+        pf = load("preflight_s10", "crew-preflight.py")
+        checks = [{"id": f"c{i}", "title": f"项{i}", "available": True, "ok": True,
+                   "value": "关键值", "source": "src", "detail": "DETAIL-长段-标记"}
+                  for i in range(5)]
+        text = pf.render_text(Path("."), None, "", checks)
+        self.assertNotIn("DETAIL-长段-标记", text)
+        item_lines = [line for line in text.splitlines()
+                      if line and line[0] in "①②③④⑤"]
+        self.assertEqual(5, len(item_lines))
+
 
 class TemplateResidualTest(unittest.TestCase):
     def test_gates_and_opencode_residue(self):

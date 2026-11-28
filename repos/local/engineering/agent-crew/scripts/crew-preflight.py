@@ -459,24 +459,28 @@ def render_text(root: Path, crew: Path | None, crew_error: str,
                 checks: list[dict]) -> str:
     marks = "①②③④⑤⑥⑦⑧⑨"
     lines = [f"preflight root={root} time={utc_now()}"]
+    root_prefix = str(root) + "/"
+
+    def _short(text: str) -> str:
+        # 来源路径按仓根相对显示，省字节且足够定位；仓外原样保留。
+        return text.replace(root_prefix, "") if root_prefix in text else text
+
     if crew is not None:
-        lines[0] += f" crew={crew}"
+        lines[0] += f" crew={_short(str(crew))}"
     else:
         lines[0] += f" crew=不可用（{crew_error or '未知原因'}）"
     # A1：按实际项数渲染（第 6 项容量也要显示），不再 zip 固定五项。
+    # 每项一行（关键值 + 来源），不展开 detail 长段；明细走 --json。
     for index, item in enumerate(checks, 1):
         mark = marks[index - 1] if index <= len(marks) else f"{index}."
         title = item.get("title") or item.get("label") or item.get("id", "?")
         value = item.get("value") or item.get("detail") or "-"
-        source = item.get("source", "-")
+        source = _short(item.get("source", "-"))
         available = "可用=是" if item["available"] else "可用=否"
         health = "健康" if item["ok"] else ("未知" if not item["available"] else "需关注")
         lines.append(
             f"{mark} {title}：[{available}；{health}] "
             f"值={value}；来源={source}")
-        detail = item.get("detail", "")
-        if detail and detail != value:
-            lines.extend(f"   {line}" for line in detail.splitlines())
     return "\n".join(lines) + "\n"
 
 

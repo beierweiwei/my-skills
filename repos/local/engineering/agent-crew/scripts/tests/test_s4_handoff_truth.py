@@ -182,6 +182,18 @@ class HandoffInstructionTest(unittest.TestCase):
         self.assertIn("不整读 portfolio 三文件", text)
         self.assertNotIn("task_plan.md/findings.md/progress.md", text)
 
+    def test_start_helm_caps_startup_commands_and_reads(self):
+        """首报前命令预算与读取白名单：防回退到反复 grep / 整读 portfolio。"""
+        text = (REPO_ROOT / "scripts" / "start-helm.sh").read_text(encoding="utf-8")
+        for command in ("crew-preflight.py", "crew-msg.py ls --unread",
+                        "doctor.py --only runtime.guard", "Next Step"):
+            self.assertIn(command, text)
+        self.assertIn("命令上限 6 条", text)
+        self.assertIn("tail -10 .planning/portfolio/progress.md", text)
+        self.assertIn("task_plan.md 禁止 Read", text)
+        self.assertIn("grep Next Step|Current Phase|Status", text)
+        self.assertIn("首报格式不变", text)
+
     def test_helm_templates_reference_machine_bytes(self):
         for stack in ("qoder", "opencode", "claude"):
             text = template_loader.read_template(

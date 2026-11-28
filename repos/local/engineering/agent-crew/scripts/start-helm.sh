@@ -93,7 +93,9 @@ CREATED_PANE=""
 # 2.2.32/T76/B3：接手指令先落临时文件（dispatch --message 只收文件路径）
 HANDOFF_MSG="$(mktemp /tmp/helm-handoff-msg-XXXXXX.md)"
 cat > "$HANDOFF_MSG" <<HANDOFF_EOF
-接手总舵。先跑 \`python3 scripts/plan-status.py --digest\`（≤8KB 一屏：速览/交接摘要/未读回执/guard.handoff/待 Captain/承诺/未落盘决策；末尾 \`<!-- digest_bytes=N -->\` 为机器测量字节，首报引用该 N，不自报）。其余按编号/关键词 grep：根 AGENTS.md、${DOC_CONTEXT}、各流 plan 的 Next Step/Current Phase/Status、progress 尾部；单文件 >20KB 禁 Read，不整读 portfolio 三文件。只读查询用 Read/Grep，非必要不跑 Bash。先给首条汇报：状态 3 行（做了什么/测试结果或不可复跑入口/变化）+ 待决策 ≤3（问题/为什么/选项与影响/推荐）。
+接手总舵。首报前命令上限 6 条，只允许：1) python3 scripts/plan-status.py --digest（≤8KB 一屏；末尾 <!-- digest_bytes=N --> 是机器测量字节，首报引用该 N，不自报）；2) python3 scripts/crew-preflight.py（五项一屏）；3) python3 scripts/crew-msg.py ls --unread；4) python3 scripts/doctor.py --only runtime.guard；5) 针对活跃流 Next Step 的一次 grep。项目文档 AGENTS.md / ${DOC_CONTEXT} 只读相关段。
+读文件口径（硬）：progress 只允许 tail -10 .planning/portfolio/progress.md；portfolio 的 task_plan.md 禁止 Read（digest 已含摘要，需细节按编号 grep）；各流 task_plan.md 只允许 grep Next Step|Current Phase|Status，禁止 Read；其余按编号/关键词 grep，单文件 >20KB 禁 Read，不整读 portfolio 三文件。
+首报格式不变：状态 3 行（做了什么/测试结果或不可复跑入口/变化）+ 待决策 ≤3（问题/为什么/选项与影响/推荐）。
 HANDOFF_EOF
 
 "${DISPATCH[@]}" prompt --agent "$AGENT_NAME" --message-file "$HANDOFF_MSG" >/dev/null \
