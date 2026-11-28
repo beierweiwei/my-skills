@@ -86,7 +86,7 @@ version: 2.2.34
 | 要做什么 | 谁做 | 去哪里 |
 |---|---|---|
 | 判定请求去向、拆流、派副舵、聚合汇报 | 总舵 Helm | 项目 `.qoder/agents/helm.md` 或 `.opencode/agent/helm.md` |
-| 拆任务、派活、监听、收口、三道门 | 大副 First Mate | `.opencode/skills/firstmate-dispatch/SKILL.md`（SOP 全文） |
+| 拆任务、派活、监听、收口、项目门禁 | 大副 First Mate | `.opencode/skills/firstmate-dispatch/SKILL.md`（SOP 全文） |
 | 实现 / 评审 / 写文档 / 调研 / 杂活 | 各 crew | 对应角色文件（项目发现目录） |
 | 启动 / 提示 / 关闭 / 工位 | 编排者 | `dispatch.py`（唯一入口） |
 | 记进度、记决策、记错误 | plan owner | portfolio 三文件 + 各流 plan |

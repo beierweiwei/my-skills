@@ -60,10 +60,11 @@ class SkillGateDeclarationsTest(unittest.TestCase):
     def test_agents_template_keeps_default_three_as_editable(self):
         text = AGENTS_TEMPLATE.read_text(encoding="utf-8")
         self.assertIn("项目门禁", text)
-        self.assertIn("缺省模板为三道门", text)
-        self.assertIn("项目可改", text)
-        self.assertIn("不可由 Agent 自批", text)
-        self.assertIn("门禁签认属 Captain", text)
+        self.assertIn("不预设", text)
+        self.assertIn("门清单由项目", text)
+        self.assertNotIn("缺省模板为三道门", text)
+        self.assertIn("不可自批", text)
+        self.assertIn("签认属 Captain", text)
 
     def test_role_templates_reference_project_gates(self):
         for path in ROLE_TEMPLATES.glob("*/*.md"):

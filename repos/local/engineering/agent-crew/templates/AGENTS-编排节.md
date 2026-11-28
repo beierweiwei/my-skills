@@ -37,7 +37,7 @@
 - **关键决策对抗审查（硬门）**：主数据/架构口径/验收口径/数据安全/范围变更决策实施前交独立 Reviewer 对抗；Captain 直令不豁免、阻断清零才实施；见 `references/crew-rules.md` D7 / `templates/playbooks/adversarial-review.md`。
 - 必须 Captain 决策：{{captain_decisions}}
 - 项目红线：{{red_lines}}
-- **项目门禁**：缺省模板为三道门，项目可改但不得静默无门；人工门不可由 Agent 自批，门禁签认属 Captain；验收门须持 `{{doc_accept}}` 并按 A1–A5 抽验。
+- **项目门禁**：门清单由项目 `AGENTS.md` 定义（不预设）；人工门不可自批，签认属 Captain；验收门须持 `{{doc_accept}}` 并按 A1–A5 抽验。
 
 ### 数据安全
 

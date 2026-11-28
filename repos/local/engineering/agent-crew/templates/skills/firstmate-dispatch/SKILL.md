@@ -17,7 +17,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 
 1. 确认在仓库根目录：`pwd`。
 2. 读 `{{portfolio_dir}}/task_plan.md`、各流 `task_plan.md` 与 `{{doc_context}}`；派生看板只读。
-3. 判断当前阶段与门禁：需求探讨（单需求需求门）/ 全局需求基线 / 实现 / 验收。
+3. 判断当前阶段与项目门禁：按本项目 `AGENTS.md` 定义的门清单推进。
 4. 门禁未过，不派下一阶段的活；只汇报阻塞项、责任方与最晚答复日。
 5. `herdr agent list` / `herdr tab list`：优先复用现有船员与 tab。
 
@@ -152,7 +152,7 @@ python3 scripts/agent-watch.py --interval 15
 
 ## 6. 项目门禁与合并
 
-- 门清单、数量与名称以项目 `AGENTS.md` 为准；缺省模板为三道门（单需求需求门、全局需求基线门、验收门），项目可增删/改门或加严。
+- 门清单、数量与名称以项目 `AGENTS.md` 为准；技能不预设门。
 - 缺省验收门看 `{{doc_accept}}`、真实数据回放、复算、运行留痕、diff、证据。
 - 人工门只能由 Captain 确认；副舵不得自批。
 - 合并前逐项确认：worktree 干净、测试通过、Reviewer 通过、`{{doc_accept}}` 与证据齐全（WT4 三验同口径）。
