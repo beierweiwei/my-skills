@@ -786,9 +786,8 @@ def base_template_path(skill_root: Path, runtime: str, base_role: str) -> Path:
     return skill_root / "templates" / "agents" / runtime / f"{base_role}.md"
 
 
-def build_compose(root: Path, role_id: str, runtime: str | None,
-                  skill_root: Path | None = None) -> ComposeOutcome:
-    report: dict = {
+def _compose_report_template(role_id: str, runtime: str | None) -> dict:
+    return {
         "role": role_id,
         "runtime": runtime,
         "runtimeResolvedFrom": None,
@@ -812,168 +811,210 @@ def build_compose(root: Path, role_id: str, runtime: str | None,
         "warnings": [],
         "errors": [],
     }
-    outcome = ComposeOutcome(report=report, root=root, role_id=role_id, runtime=runtime)
 
-    def fail(message: str) -> None:
-        outcome.errors.append(message)
-        report["errors"] = outcome.errors
 
+def _compose_fail(outcome: ComposeOutcome, message: str) -> None:
+    outcome.errors.append(message)
+    outcome.report["errors"] = outcome.errors
+
+
+def _compose_prepare(outcome: ComposeOutcome, root: Path, role_id: str,
+                     runtime: str | None) -> tuple[dict, dict, dict]:
+    """阶段 1：配置、角色定位、项目 frontmatter 与 descriptor 校验。"""
+    report = outcome.report
+    config = load_config(root)
+    resolved_runtime, custom, path, resolved_from = locate_role(
+        root, role_id, runtime, config)
+    outcome.runtime = resolved_runtime
+    outcome.custom = custom
+    outcome.role_path = path
+    report["runtime"] = resolved_runtime
+    report["runtimeResolvedFrom"] = resolved_from
+    report["overlayPath"] = path.relative_to(root).as_posix()
+    report["overlaySha256"] = sha256_file(path)
+    report["delivery"] = "composed-agent"
+
+    parsed = parse_project_role(root, path, resolved_runtime, custom)
+    outcome.project_mode = scalar(parsed["frontmatter"]["fields"].get("mode", ""))
+    errors = validate_project_frontmatter(parsed, role_id, resolved_runtime, custom)
+    descriptor = parsed["descriptor"]
+    extends = descriptor.get("extends")
+    base_role = extends[6:] if isinstance(extends, str) and extends.startswith("skill:") else None
+    base_gates = CORE_ROLES.get(base_role or "", {}).get("gates", [])
+    info, descriptor_errors = validate_descriptor(parsed, config, base_gates)
+    errors.extend(descriptor_errors)
+    for message in errors:
+        _compose_fail(outcome, message)
+    outcome.base_role = info["base_role"]
+    outcome.capabilities = info["capabilities"]
+    outcome.gates = info["gates"]
+    report["capabilities"] = info["capabilities"]
+    report["gates"] = list(base_gates)
+    report["composedGates"] = info["gates"]
+    return config, parsed, info
+
+
+def _compose_render_base(outcome: ComposeOutcome, config: dict, parsed: dict,
+                        info: dict, root: Path,
+                        skill_root: Path | None) -> tuple[dict, bool]:
+    """阶段 2：基类模板加载/校验/token 渲染；返回 (tokens, 是否提前结束)。"""
+    report = outcome.report
+    resolved_runtime = outcome.runtime
+    custom = outcome.custom
+    if info["base_role"] and info["base_role"] in CORE_ROLES:
+        outcome.skill_root = skill_root or resolve_skill_root(root, config)
+        base_path = base_template_path(
+            outcome.skill_root, resolved_runtime, info["base_role"])
+        if not base_path.is_file():
+            _compose_fail(
+                outcome,
+                f"技能基类缺失：{base_path}（runtime={resolved_runtime}, "
+                f"role={info['base_role']}）")
+            return {}, True
+        outcome.base_path = base_path
+        report["baseSource"] = base_path.relative_to(outcome.skill_root).as_posix()
+        report["baseSha256"] = sha256_file(base_path)
+        base_text = base_path.read_text(encoding="utf-8")
+        base_fm, base_body = split_frontmatter(base_text)
+        if base_fm is None:
+            _compose_fail(outcome, f"技能基类缺 frontmatter：{base_path}")
+            return {}, True
+        outcome.base_frontmatter = base_fm
+        outcome.mode = scalar(base_fm["fields"].get("mode", ""))
+        if resolved_runtime == "opencode" and not custom:
+            if not outcome.mode:
+                _compose_fail(outcome, f"opencode 基类缺 mode：{base_path}")
+            elif outcome.project_mode != outcome.mode:
+                _compose_fail(
+                    outcome,
+                    f"核心角色 opencode mode 必须等于基类 {outcome.mode!r}"
+                    f"（项目为 {outcome.project_mode!r}）")
+        if resolved_runtime == "qoder":
+            unsupported = sorted(set(base_fm["order"]) - QODER_BASE_FIELDS)
+            if unsupported:
+                _compose_fail(
+                    outcome,
+                    f"Qoder 基类 frontmatter 无法表达：{unsupported}；"
+                    "只支持 name/description/disallowedTools（不静默忽略）")
+            outcome.disallowed_tools = parse_list(base_fm, "disallowedTools")
+        tokens = token_context(root, config, outcome.skill_root)
+        outcome.rendered_base_body = render_tokens(base_body, tokens)
+        outcome.rendered_overlay_body = render_tokens(parsed["overlay_body"], tokens)
+    else:
+        tokens = token_context(root, config, outcome.skill_root)
+        outcome.rendered_overlay_body = render_tokens(parsed["overlay_body"], tokens)
+    return tokens, False
+
+
+def _compose_assemble(outcome: ComposeOutcome) -> None:
+    """阶段 3：base + overlay append-only 组合与 hash。"""
+    if outcome.rendered_overlay_body.strip():
+        composed = (
+            outcome.rendered_base_body.rstrip("\n")
+            + OVERLAY_SEPARATOR
+            + outcome.rendered_overlay_body.strip("\n")
+            + "\n"
+        )
+    else:
+        composed = outcome.rendered_base_body
+        if composed and not composed.endswith("\n"):
+            composed += "\n"
+    outcome.composed_body = composed
+    outcome.report["composedSha256"] = sha256_bytes(composed.encode("utf-8"))
+
+
+def _compose_analyze_headings(outcome: ComposeOutcome, tokens: dict) -> None:
+    """阶段 4：标题统计、受保护标题冲突与重复标题告警。"""
+    report = outcome.report
+    base_lines, base_headings = parse_headings(outcome.rendered_base_body)
+    _, overlay_headings = parse_headings(outcome.rendered_overlay_body)
+    report["baseHeadings"] = [title for _, _, title in base_headings]
+    report["appendedHeadings"] = [title for _, _, title in overlay_headings]
+    base_h2 = {title for _, level, title in base_headings if level >= 2}
+    overlay_h2: list[str] = []
+    for _, level, title in overlay_headings:
+        if level >= 2 and title in base_h2 and title not in overlay_h2:
+            overlay_h2.append(title)
+    report["duplicateHeadings"] = overlay_h2
+
+    # 受保护标题：`## 引用` 及含规则指针的基类 H2–H6
+    protected: set[str] = set()
+    pointer_values = (
+        tokens.get("crew_rules", ""),
+        tokens.get("crew_acceptance", ""),
+    )
+    for index, (line_no, level, title) in enumerate(base_headings):
+        if level < 2:
+            continue
+        end = base_headings[index + 1][0] if index + 1 < len(base_headings) else len(base_lines)
+        section = "\n".join(base_lines[line_no:end])
+        if (
+            title == "引用"
+            or "{{crew_rules}}" in section
+            or "{{crew_acceptance}}" in section
+            or "{{skill_root}}" in section
+            or any(value and value in section for value in pointer_values)
+        ):
+            protected.add(title)
+    report["protectedHeadingConflicts"] = [
+        title for title in overlay_h2 if title in protected
+    ]
+    for title in report["protectedHeadingConflicts"]:
+        _compose_fail(
+            outcome,
+            f"受保护标题冲突：项目覆盖出现与基类同名的 `{title}`；"
+            "请改用项目独有标题（如 `## 项目补充`），base 规则指针不可覆盖")
+    report["warnings"] = [
+        f"项目覆盖与基类重复标题（非受保护，WARN）：{title}；建议改用项目独有标题"
+        for title in overlay_h2 if title not in protected
+    ]
+
+
+def _compose_check_tokens(outcome: ComposeOutcome, tokens: dict) -> None:
+    """阶段 5：基类规则指针存在性与残留 token 校验。"""
+    report = outcome.report
+    rules_path = tokens.get("crew_rules", "")
+    acceptance_path = tokens.get("crew_acceptance", "")
+    report["basePointersPresent"] = bool(
+        rules_path and acceptance_path
+        and rules_path in outcome.rendered_base_body
+        and acceptance_path in outcome.rendered_base_body
+    )
+    if not report["basePointersPresent"]:
+        _compose_fail(outcome, "基类规则指针缺失：渲染后的 base 未包含 crew_rules/crew_acceptance 实际路径")
+
+    unresolved = sorted(set(RESIDUAL_TOKEN_RE.findall(outcome.composed_body)))
+    report["unresolvedTokens"] = unresolved
+    if unresolved:
+        _compose_fail(outcome, f"组合文本存在未解析 token：{unresolved}")
+    report["residualSkillRootTokens"] = sorted(
+        set(re.findall(r"\{\{skill_root\}\}", outcome.composed_body))
+    )
+    if report["residualSkillRootTokens"]:
+        _compose_fail(
+            outcome,
+            f"组合文本残留 {{{{skill_root}}}}：{report['residualSkillRootTokens']}")
+
+
+def build_compose(root: Path, role_id: str, runtime: str | None,
+                  skill_root: Path | None = None) -> ComposeOutcome:
+    """组合 dry-run：分阶段执行（S12b 拆分），输出/错误与拆分前逐字一致。"""
+    report = _compose_report_template(role_id, runtime)
+    outcome = ComposeOutcome(report=report, root=root, role_id=role_id,
+                             runtime=runtime)
     try:
-        config = load_config(root)
-        resolved_runtime, custom, path, resolved_from = locate_role(
-            root, role_id, runtime, config)
-        outcome.runtime = resolved_runtime
-        outcome.custom = custom
-        outcome.role_path = path
-        report["runtime"] = resolved_runtime
-        report["runtimeResolvedFrom"] = resolved_from
-        report["overlayPath"] = path.relative_to(root).as_posix()
-        report["overlaySha256"] = sha256_file(path)
-        report["delivery"] = "composed-agent"
-
-        parsed = parse_project_role(root, path, resolved_runtime, custom)
-        outcome.project_mode = scalar(parsed["frontmatter"]["fields"].get("mode", ""))
-        errors = validate_project_frontmatter(parsed, role_id, resolved_runtime, custom)
-        descriptor = parsed["descriptor"]
-        extends = descriptor.get("extends")
-        base_role = extends[6:] if isinstance(extends, str) and extends.startswith("skill:") else None
-        base_gates = CORE_ROLES.get(base_role or "", {}).get("gates", [])
-        info, descriptor_errors = validate_descriptor(parsed, config, base_gates)
-        errors.extend(descriptor_errors)
-        for message in errors:
-            fail(message)
-        outcome.base_role = info["base_role"]
-        outcome.capabilities = info["capabilities"]
-        outcome.gates = info["gates"]
-        report["capabilities"] = info["capabilities"]
-        report["gates"] = list(base_gates)
-        report["composedGates"] = info["gates"]
-
-        if info["base_role"] and info["base_role"] in CORE_ROLES:
-            outcome.skill_root = skill_root or resolve_skill_root(root, config)
-            base_path = base_template_path(outcome.skill_root, resolved_runtime, info["base_role"])
-            if not base_path.is_file():
-                fail(f"技能基类缺失：{base_path}（runtime={resolved_runtime}, role={info['base_role']}）")
-                return outcome
-            outcome.base_path = base_path
-            report["baseSource"] = base_path.relative_to(outcome.skill_root).as_posix()
-            report["baseSha256"] = sha256_file(base_path)
-            base_text = base_path.read_text(encoding="utf-8")
-            base_fm, base_body = split_frontmatter(base_text)
-            if base_fm is None:
-                fail(f"技能基类缺 frontmatter：{base_path}")
-                return outcome
-            outcome.base_frontmatter = base_fm
-            outcome.mode = scalar(base_fm["fields"].get("mode", ""))
-            if resolved_runtime == "opencode" and not custom:
-                if not outcome.mode:
-                    fail(f"opencode 基类缺 mode：{base_path}")
-                elif outcome.project_mode != outcome.mode:
-                    fail(
-                        f"核心角色 opencode mode 必须等于基类 {outcome.mode!r}"
-                        f"（项目为 {outcome.project_mode!r}）"
-                    )
-
-            if resolved_runtime == "qoder":
-                unsupported = sorted(set(base_fm["order"]) - QODER_BASE_FIELDS)
-                if unsupported:
-                    fail(
-                        f"Qoder 基类 frontmatter 无法表达：{unsupported}；"
-                        "只支持 name/description/disallowedTools（不静默忽略）"
-                    )
-                outcome.disallowed_tools = parse_list(base_fm, "disallowedTools")
-
-            tokens = token_context(root, config, outcome.skill_root)
-            rendered_base = render_tokens(base_body, tokens)
-            rendered_overlay = render_tokens(parsed["overlay_body"], tokens)
-            outcome.rendered_base_body = rendered_base
-            outcome.rendered_overlay_body = rendered_overlay
-        else:
-            tokens = token_context(root, config, outcome.skill_root)
-            rendered_base = ""
-            rendered_overlay = render_tokens(parsed["overlay_body"], tokens)
-            outcome.rendered_overlay_body = rendered_overlay
-
-        if outcome.rendered_overlay_body.strip():
-            composed = (
-                outcome.rendered_base_body.rstrip("\n")
-                + OVERLAY_SEPARATOR
-                + outcome.rendered_overlay_body.strip("\n")
-                + "\n"
-            )
-        else:
-            composed = outcome.rendered_base_body
-            if composed and not composed.endswith("\n"):
-                composed += "\n"
-        outcome.composed_body = composed
-        report["composedSha256"] = sha256_bytes(composed.encode("utf-8"))
-
-        base_lines, base_headings = parse_headings(outcome.rendered_base_body)
-        _, overlay_headings = parse_headings(outcome.rendered_overlay_body)
-        report["baseHeadings"] = [title for _, _, title in base_headings]
-        report["appendedHeadings"] = [title for _, _, title in overlay_headings]
-        base_h2 = {title for _, level, title in base_headings if level >= 2}
-        overlay_h2: list[str] = []
-        for _, level, title in overlay_headings:
-            if level >= 2 and title in base_h2 and title not in overlay_h2:
-                overlay_h2.append(title)
-        report["duplicateHeadings"] = overlay_h2
-
-        # 受保护标题：`## 引用` 及含规则指针的基类 H2–H6
-        protected: set[str] = set()
-        pointer_values = (
-            tokens.get("crew_rules", ""),
-            tokens.get("crew_acceptance", ""),
-        )
-        for index, (line_no, level, title) in enumerate(base_headings):
-            if level < 2:
-                continue
-            end = base_headings[index + 1][0] if index + 1 < len(base_headings) else len(base_lines)
-            section = "\n".join(base_lines[line_no:end])
-            if (
-                title == "引用"
-                or "{{crew_rules}}" in section
-                or "{{crew_acceptance}}" in section
-                or "{{skill_root}}" in section
-                or any(value and value in section for value in pointer_values)
-            ):
-                protected.add(title)
-        report["protectedHeadingConflicts"] = [
-            title for title in overlay_h2 if title in protected
-        ]
-        for title in report["protectedHeadingConflicts"]:
-            fail(
-                f"受保护标题冲突：项目覆盖出现与基类同名的 `{title}`；"
-                "请改用项目独有标题（如 `## 项目补充`），base 规则指针不可覆盖"
-            )
-        report["warnings"] = [
-            f"项目覆盖与基类重复标题（非受保护，WARN）：{title}；建议改用项目独有标题"
-            for title in overlay_h2 if title not in protected
-        ]
-
-        rules_path = tokens.get("crew_rules", "")
-        acceptance_path = tokens.get("crew_acceptance", "")
-        report["basePointersPresent"] = bool(
-            rules_path and acceptance_path
-            and rules_path in outcome.rendered_base_body
-            and acceptance_path in outcome.rendered_base_body
-        )
-        if not report["basePointersPresent"]:
-            fail("基类规则指针缺失：渲染后的 base 未包含 crew_rules/crew_acceptance 实际路径")
-
-        unresolved = sorted(set(RESIDUAL_TOKEN_RE.findall(composed)))
-        report["unresolvedTokens"] = unresolved
-        if unresolved:
-            fail(f"组合文本存在未解析 token：{unresolved}")
-        report["residualSkillRootTokens"] = sorted(
-            set(re.findall(r"\{\{skill_root\}\}", composed))
-        )
-        if report["residualSkillRootTokens"]:
-            fail(f"组合文本残留 {{{{skill_root}}}}：{report['residualSkillRootTokens']}")
+        config, parsed, info = _compose_prepare(outcome, root, role_id, runtime)
+        tokens, stopped = _compose_render_base(
+            outcome, config, parsed, info, root, skill_root)
+        if stopped:
+            return outcome
+        _compose_assemble(outcome)
+        _compose_analyze_headings(outcome, tokens)
+        _compose_check_tokens(outcome, tokens)
     except DispatchError as exc:
-        fail(str(exc))
+        _compose_fail(outcome, str(exc))
     except OSError as exc:
-        fail(f"读取失败：{exc}")
+        _compose_fail(outcome, f"读取失败：{exc}")
     report["errors"] = outcome.errors
     return outcome
 
@@ -1925,10 +1966,8 @@ def resolve_model_from_config(config: dict, role: str) -> tuple[str, str]:
     return "", "default"
 
 
-def cmd_start(args: argparse.Namespace, root: Path) -> int:
-    # —— 2.2.32/T76/C2：生命周期参数只从配置解析，手传一律拒绝（防漂移与
-    # BUG-010 同型事故；改 orchestration.json 后重启工位生效）。参数校验先于
-    # load_config/预检/compose/容量——配置缺失或损坏时也先给参数指引。 ——
+def _start_reject_lifecycle_args(args: argparse.Namespace) -> int | None:
+    """2.2.32/T76/C2：生命周期参数只从配置解析，手传一律拒绝。"""
     if (args.model or "").strip():
         message = ("dispatch start 不再接受手传 --model：模型由配置解析"
                    "（orchestration.json agents.roles.<role> > agents.default）；"
@@ -1946,6 +1985,11 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
             print_json({"errors": [message]})
         print(f"[拒绝] {message}", file=sys.stderr)
         return 2
+    return None
+
+
+def _start_load_config(args: argparse.Namespace,
+                       root: Path) -> tuple[dict, int | None]:
     config = load_config(root)
     preflight = config_preflight_errors(root, config)
     if preflight:
@@ -1953,21 +1997,28 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
             print_json({"errors": preflight})
         for error in preflight:
             print(f"[拒绝] {error}", file=sys.stderr)
-        return 1
+        return config, 1
+    return config, None
 
-    # —— 2.2.31 工单 07B：工位容量硬检查（B1/B2）——registry.lock 临界区内取
-    # live herdr 计数（timeout 上界）：>hard 拒建（rc=1，文案列计数+清单+
-    # --force 用法+勿先 tab create）；role=helm 豁免（换舵是替换、净工位不增，
-    # D7 B1）；--force 人工覆盖放行；锁忙（rc=3）与容量拒建（rc=1）可区分。
-    # 拒建发生在组合之前（省组合开销）；capacity_row 经 agent-log start 行留痕。
+
+def _start_capacity_guard(args: argparse.Namespace, root: Path,
+                          config: dict) -> tuple[dict, int | None]:
+    """2.2.31 工单 07B：工位容量硬检查（B1/B2）。
+
+    registry.lock 临界区内取 live herdr 计数（timeout 上界）：>hard 拒建
+    （rc=1，文案列计数+清单+--force 用法+勿先 tab create）；role=helm 豁免
+    （换舵是替换、净工位不增，D7 B1）；--force 人工覆盖放行；锁忙（rc=3）与
+    容量拒建（rc=1）可区分。拒建发生在组合之前（省组合开销）；capacity_row
+    经 agent-log start 行留痕。
+    """
     helm_name = str((config.get("helm") or {}).get("agentName") or "").strip()
+    capacity_row: dict = {}
     with registry_lock(root):
         live_agents = herdr_agents_locked()
         cap = crew_capacity.count_crew_agents(live_agents, root, helm_name)
         capacity_cfg = crew_capacity.load_capacity_config(root)
         capacity_before = cap["total"]
         is_helm_role = str(args.role).strip().lower() == "helm"
-        capacity_row: dict = {}
         if capacity_before >= capacity_cfg["hard"] and not is_helm_role:
             if not args.force:
                 listing = "\n".join(f"  - {item}" for item in cap["names"][:20])
@@ -1983,7 +2034,7 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
                 if args.json:
                     print_json({"errors": [message], "capacity": cap})
                 print(f"[拒绝] {message}", file=sys.stderr)
-                return 1
+                return {}, 1
             capacity_row = {"capacityOverride": "force",
                             "capacityBefore": capacity_before,
                             "capacityHard": capacity_cfg["hard"]}
@@ -1991,14 +2042,19 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
             capacity_row = {"capacityOverride": "helm-handoff",
                             "capacityBefore": capacity_before,
                             "capacityHard": capacity_cfg["hard"]}
+    return capacity_row, None
 
+
+def _start_compose_and_role_check(
+        args: argparse.Namespace, root: Path,
+        config: dict) -> tuple[ComposeOutcome, str, int | None]:
     outcome = build_compose(root, args.role, args.runtime)
     if not outcome.ok:
         if args.json:
             print_json(outcome.report)
         else:
             print_compose_human(outcome.report)
-        return 1
+        return outcome, "", 1
     runtime = outcome.runtime
     assert runtime is not None
     errors = ensure_role_enabled(config, args.role, outcome.custom)
@@ -2011,7 +2067,13 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
             print_json({"errors": errors, "compose": outcome.report})
         for error in errors:
             print(f"[拒绝] {error}", file=sys.stderr)
-        return 1
+        return outcome, runtime, 1
+    return outcome, runtime, None
+
+
+def _start_resolve_target(args: argparse.Namespace, config: dict, root: Path,
+                          outcome: ComposeOutcome,
+                          runtime: str) -> tuple[str, str, str]:
     if runtime == "opencode":
         permission_mode, permission_source = "template", "template"
     else:
@@ -2034,20 +2096,25 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
             f"Herdr 实例名 {name} 已存在。三个可执行选项：①关闭旧 agent；"
             "②改 projectId；③改自定义角色 alias（仅自定义）。dispatch 不自动改名/杀进程"
         )
+    return permission_mode, permission_source, name
 
-    run_dir = crew_dir(root) / "compose" / run_id()
-    # 2.2.32/T76/C2：模型按配置级联解析（roles.<role> > default；三栈通用），
-    # registry/agent-log 记 modelSource 保审计链（手传已在上方拒绝）。
-    model, model_source = resolve_model_from_config(config, args.role)
+
+def _start_deliver(runtime: str, outcome: ComposeOutcome, name: str,
+                   args: argparse.Namespace, run_dir: Path,
+                   permission_mode: str, model: str) -> dict:
     if runtime == "qoder":
-        delivery = deliver_qoder(outcome, name, args.pane, run_dir,
-                                 permission_mode, model)
-    elif runtime == "claude":
-        delivery = deliver_claude(outcome, name, args.pane, run_dir,
-                                  permission_mode, model)
-    else:
-        delivery = deliver_opencode(outcome, name, args.pane, run_dir, model)
+        return deliver_qoder(outcome, name, args.pane, run_dir,
+                             permission_mode, model)
+    if runtime == "claude":
+        return deliver_claude(outcome, name, args.pane, run_dir,
+                              permission_mode, model)
+    return deliver_opencode(outcome, name, args.pane, run_dir, model)
 
+
+def _start_save_registry(root: Path, args: argparse.Namespace,
+                         outcome: ComposeOutcome, runtime: str, name: str,
+                         delivery: dict, model: str, model_source: str,
+                         permission_mode: str, permission_source: str) -> None:
     registry = load_registry(root)
     registry[name] = {
         "role": args.role,
@@ -2065,6 +2132,12 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     }
     save_registry(root, registry)
 
+
+def _start_log_row(args: argparse.Namespace, outcome: ComposeOutcome,
+                   runtime: str, name: str, delivery: dict, model: str,
+                   model_source: str, permission_mode: str,
+                   permission_source: str, config: dict,
+                   capacity_row: dict) -> dict:
     skill_root = outcome.skill_root
     base_rel = outcome.base_path.relative_to(skill_root).as_posix() if outcome.base_path else ""
     skill_version = str(config.get("skillVersion") or "")
@@ -2096,8 +2169,14 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         "result": "ok",
     }
     row.update(capacity_row)  # 2.2.31 工单 07B：helm 豁免/--force 覆盖留痕
-    # S9：启动后校验工位 cwd==项目根（herdr agent list 的 cwd 字段）。
-    # 不符不阻断（工位已起），stderr 告警 + log 标 cwdMismatch 供值班处置。
+    return row
+
+
+def _start_verify_cwd(root: Path, name: str, row: dict) -> None:
+    """S9：启动后校验工位 cwd==项目根（herdr agent list 的 cwd 字段）。
+
+    不符不阻断（工位已起），stderr 告警 + log 标 cwdMismatch 供值班处置。
+    """
     cwd_expected = str(root)
     cwd_actual = ""
     try:
@@ -2125,7 +2204,11 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         print(
             f"dispatch: 警告：无法确认工位 {name} 的 cwd（agent list 缺字段）",
             file=sys.stderr)
-    append_log(root, row)
+
+
+def _start_print_result(args: argparse.Namespace, name: str, runtime: str,
+                        outcome: ComposeOutcome, delivery: dict, model: str,
+                        model_source: str) -> None:
     payload = {
         "agent": name,
         "role": args.role,
@@ -2144,8 +2227,42 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         print(f"已启动 {name}（{runtime}，delivery={delivery['delivery']}）")
         print_runtime_resolution_human(outcome.report)
         print(f"组合产物：{delivery['composePath']}")
-    return 0
 
+
+def cmd_start(args: argparse.Namespace, root: Path) -> int:
+    # —— 2.2.32/T76/C2：生命周期参数只从配置解析，手传一律拒绝（防漂移与
+    # BUG-010 同型事故；改 orchestration.json 后重启工位生效）。参数校验先于
+    # load_config/预检/compose/容量——配置缺失或损坏时也先给参数指引。 ——
+    code = _start_reject_lifecycle_args(args)
+    if code is not None:
+        return code
+    config, code = _start_load_config(args, root)
+    if code is not None:
+        return code
+    capacity_row, code = _start_capacity_guard(args, root, config)
+    if code is not None:
+        return code
+    outcome, runtime, code = _start_compose_and_role_check(args, root, config)
+    if code is not None:
+        return code
+    permission_mode, permission_source, name = _start_resolve_target(
+        args, config, root, outcome, runtime)
+    run_dir = crew_dir(root) / "compose" / run_id()
+    # 2.2.32/T76/C2：模型按配置级联解析（roles.<role> > default；三栈通用），
+    # registry/agent-log 记 modelSource 保审计链（手传已在上方拒绝）。
+    model, model_source = resolve_model_from_config(config, args.role)
+    delivery = _start_deliver(runtime, outcome, name, args, run_dir,
+                              permission_mode, model)
+    _start_save_registry(root, args, outcome, runtime, name, delivery, model,
+                         model_source, permission_mode, permission_source)
+    row = _start_log_row(args, outcome, runtime, name, delivery, model,
+                         model_source, permission_mode, permission_source,
+                         config, capacity_row)
+    _start_verify_cwd(root, name, row)
+    append_log(root, row)
+    _start_print_result(args, name, runtime, outcome, delivery, model,
+                        model_source)
+    return 0
 
 def read_message_argument(args: argparse.Namespace) -> str:
     """--message-file / --message 统一读取（2.2.32/T76/B3，BUG-010 收口）：
