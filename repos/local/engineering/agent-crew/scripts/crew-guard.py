@@ -121,6 +121,7 @@ import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
+import guard_core  # noqa: E402  # 检测规则唯一实现
 from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
@@ -2220,7 +2221,7 @@ class Guard:
                      "不关闭")
             return "skipped"
         status = str(old_agent.get("agent_status") or "")
-        if status not in ("idle", "done"):
+        if not guard_core.reclaim_status_allowed(status):
             self._write_handoff(reclaim=f"skipped:status={status or 'unknown'}")
             self.log(f"残留回收：旧 helm {old_name} 状态 {status or 'unknown'}，"
                      "不关闭（仅记录一次）")
@@ -2357,7 +2358,7 @@ class Guard:
                 self.helm_missing_invalid_logged.add(raw)
                 self.log(f"helmMissingRounds 非法值 {raw}，"
                          f"fail-safe 到 {DEFAULT_HELM_MISSING_ROUNDS}")
-        if handoff_phase in ("warn", "started"):
+        if guard_core.is_handoff_window(handoff_phase):
             self.helm_missing_rounds = 0
             return False
         # 在场判定复用交接同口径反查（名字 → registry role=helm pane），名字漂移
@@ -3420,12 +3421,11 @@ class Guard:
         self.log(f"prompt 失败，回退 guard.wake：{message.splitlines()[0]}")
         return "wake-file"
 
-    def run_once(self) -> dict:
-        now = self.clock()
+    def _round_prelude(self, now: float):
+        """每轮前置：配置/巡检/清理，返回 (guard_cfg, rework, promises, agents, error)。"""
         guard_cfg = load_config(self.root)["guard"]  # 每轮重读（wakeMode 热切换）
         self._apply_wake_mode(guard_cfg)
         rework = self._scan_rework()
-        # 2.2.34 工单 08：承诺漂移巡检（只记日志/输出，不叫醒、不进 reason_parts）
         try:
             promise_drifts = self._scan_promise_drifts(now)
         except Exception as exc:  # noqa: BLE001 - 巡检失败不阻断值守
@@ -3434,34 +3434,30 @@ class Guard:
         self._consume_stale_wake(now)
         self._periodic_write(now)
         self._maybe_run_reaper()
-        # 2.2.33/A4/FB-063：破坏性 git 操作观测（S3 主 + S1 兜底；只观测不阻断，
-        # 不 wake/不进 reason_parts；import 失败静默降级，BLK-3；D7 快审 PASS）。
+        # 2.2.33/A4/FB-063：破坏性 git 操作观测（只观测不阻断；import 失败静默降级）。
         try:
             import crew_gitops
             crew_gitops.observe_once(self)
         except Exception as exc:  # noqa: BLE001 - 观测失败不影响值守
             self.log(f"gitops 观测异常：{type(exc).__name__}: {exc}")
-
         try:
             agents = self.list_agents()
         except Exception as exc:  # noqa: BLE001 - Herdr 故障时不误判“无在跑”
             self.log(f"herdr agent list 失败：{type(exc).__name__}: {exc}")
-            return {"error": str(exc), "woke": False, "rework": rework,
-                    "promises": promise_drifts}
+            error = {"error": str(exc), "woke": False, "rework": rework,
+                     "promises": promise_drifts}
+            return guard_cfg, rework, promise_drifts, [], error
+        return guard_cfg, rework, promise_drifts, agents, None
 
-        workers = [
-            agent for agent in agents
-            if not self._excluded(agent) and self._in_project(agent)
-        ]
-        running = [
-            agent for agent in workers if str(agent.get("agent_status")) == "working"
-        ]
-        blocked = [
-            agent for agent in workers
-            if str(agent.get("agent_status")) == "blocked" and not is_probe_agent(agent)
-        ]
-        # 2.2.32/T76/B2：未消费唤醒兜底桶——idle/done 工位名下未消费回执/被拒
-        # 派单注入固定消费模板（守卫链不放松；失败只记日志不阻断值守主流程）。
+    def _collect_round(self, agents: list[dict], guard_cfg: dict, now: float) -> dict:
+        """采集本轮 agent/待办/审批/未消费唤醒等事实到 ctx（不改叫醒判定）。"""
+        workers = [agent for agent in agents
+                   if not self._excluded(agent) and self._in_project(agent)]
+        running = [agent for agent in workers
+                   if str(agent.get("agent_status")) == "working"]
+        blocked = [agent for agent in workers
+                   if str(agent.get("agent_status")) == "blocked"
+                   and not is_probe_agent(agent)]
         self._track_agent_idle(workers, now)
         if not self.unconsumed_restored:
             self.unconsumed_restored = True
@@ -3470,71 +3466,59 @@ class Guard:
             self._scan_unconsumed_wake(workers, now)
         except Exception as exc:  # noqa: BLE001
             self.log(f"未消费唤醒扫描异常：{type(exc).__name__}: {exc}")
-        # 2.2.34/10-B：silent 档升级（通知一次 / 30 分钟未消费 prompt 一次）。
         try:
             self._silent_escalate(agents, now, guard_cfg)
-        except Exception as exc:  # noqa: BLE001 - 升级失败不阻断值守
+        except Exception as exc:  # noqa: BLE001
             self.log(f"静默升级检测异常：{type(exc).__name__}: {exc}")
-        # 2.2.32/T79/D：继任 helm 接手窗口 ctx 观测（只观测不叫醒，失败不阻断）
         try:
             self._ctx_observe(agents, now)
         except Exception as exc:  # noqa: BLE001
             self.log(f"ctx 观测异常：{type(exc).__name__}: {exc}")
         try:
             self._capacity_check(now, agents)
-        except Exception as exc:  # noqa: BLE001 - 容量检查失败不阻断值守
+        except Exception as exc:  # noqa: BLE001
             self.log(f"容量检查异常：{type(exc).__name__}: {exc}")
         claude_runs = self._claude_runs()
-        # 年龄表先于 handoff 分支更新：交接期间 blocked 时长继续累计。
         blocked_since = self._track_blocked(now, blocked)
-        # awaiting_approval：等待权限对话框的 worker（herdr 仍可能是 working）。
-        # FB-054 ①：agent idle/done 的开口先从卡住集合移除（超龄记残留日志）；
-        # B2：畸形 callId 只标注，判定照常。
         stuck = self._detect_stuck(workers, now)
-        stuck, residual = self._suppress_finished_stuck(agents, stuck)
+        stuck, residual_approvals = self._suppress_finished_stuck(agents, stuck)
         residual_keys = {
             f"{self._approval_label(entry)}|{entry.get('call_id') or '?'}"
-            for entry, _status in residual}
-        self._log_residual_approvals(residual)
+            for entry, _status in residual_approvals}
+        self._log_residual_approvals(residual_approvals)
         self._note_abnormal_call_ids(stuck)
         self._track_approvals(stuck, extra_active=residual_keys)
         approval_due, approval_repeat_due = self._approval_due(now, stuck, guard_cfg)
         pending, residual, paused = scan_todos(self.root)
-
         for todo in residual:
             self.log(f"已完成 Phase 残留 [ ]（仅记日志）：{todo.label}")
+        return {
+            "workers": workers, "running": running, "blocked": blocked,
+            "claude_runs": claude_runs, "blocked_since": blocked_since,
+            "stuck": stuck, "approval_due": approval_due,
+            "approval_repeat_due": approval_repeat_due,
+            "pending": pending, "residual": residual, "paused": paused,
+        }
 
+    def _update_signals(self, ctx: dict, guard_cfg: dict, now: float) -> None:
+        """更新完成边沿/连续轮数/安静期/状态指纹（原 run_once 中段逻辑）。"""
+        pending, running = ctx["pending"], ctx["running"]
+        claude_runs, blocked, stuck = ctx["claude_runs"], ctx["blocked"], ctx["stuck"]
         working_keys = self._working_keys(running, claude_runs)
         finished = self.prev_working - working_keys
-        # FB-057①：完成差集边沿——任一 worker 从 working 消失即触发快速叫醒，
-        # 不再要求「全部清零且有待办」（S0 A1；冷却沿用全局 wakeCooldownMinutes）。
         fast_wake = bool(finished)
         self.prev_working = working_keys
-
-        condition = bool(pending) and not running and not claude_runs
-        if condition:
-            self.consecutive += 1
-        else:
-            self.consecutive = 0
-        # 真 idle = 无 working（含 claude run）/无 blocked/无 awaiting_approval。
+        condition = guard_core.wake_condition(bool(pending), running, claude_runs)
+        self.consecutive = guard_core.next_consecutive(self.consecutive, condition)
         pending_idle = condition and not blocked and not stuck
-
-        # 2.2.26 T63 空闲兜底计数：全仓安静（无 pending/无在跑/无卡住）且 helm
-        # idle/done 才累计；helm working/blocked/缺失或出现待办/在跑即清零。
-        # 排队 ⏸（paused）不进 pending、不打断安静期（由兜底报平安承载，AMEND）。
         idle_wake_cfg = guard_cfg["idleWakeRounds"]
-        helm_agent = self._find_agent(agents, self.helm)
+        helm_agent = self._find_agent(ctx["agents"], self.helm)
         helm_status = str(helm_agent.get("agent_status") or "") if helm_agent else ""
-        idle_quiet = (
-            not pending and not running and not claude_runs
-            and not blocked and not stuck
-            and helm_status in ("idle", "done")
-        )
+        idle_quiet = (not pending and not running and not claude_runs
+                      and not blocked and not stuck
+                      and helm_status in ("idle", "done"))
         if idle_quiet:
             self.idle_quiet_rounds += 1
-            # 2.2.31 存活心跳（要件 6）：变化驱动下安静期无周期信号，guard.log
-            # 周期行 + 看板 mtime（_periodic_write 每 300s）+ doctor pid 判活构成
-            # 存活证明；只记日志，不叫醒。
             if (idle_wake_cfg == 0
                     and self.idle_quiet_rounds % IDLE_HEARTBEAT_EVERY_ROUNDS == 0):
                 self.log(f"存活心跳：安静 {self.idle_quiet_rounds} 轮（约 "
@@ -3542,55 +3526,48 @@ class Guard:
                          f"状态无变化，值守在线")
         else:
             self.idle_quiet_rounds = 0
-
-        # —— 2.2.31 状态变化驱动（要件 1–3）：逐轮指纹 diff，基线落盘跨进程/
-        # 重启可比较；首次（无 state）建基线不叫醒（防升级即叫）。
-        # idleWakeRounds>0 旧口径：基线照常刷新但不维护补发队列（行为不变）。
-        buckets = self._activity_buckets(pending, paused, working_keys,
+        buckets = self._activity_buckets(pending, ctx["paused"], working_keys,
                                          blocked, stuck, now)
         idle_state = self._read_idle_state()
-        pending_notify: dict | None = None
+        pending_notify = None
         if idle_state is None:
             self._write_idle_state(buckets, None)
         elif idle_wake_cfg == 0:
-            idle_changes = self._bucket_diff(idle_state.get("buckets") or {},
-                                             buckets)
-            if idle_changes:
-                pending_notify = self._merge_notify(
-                    idle_state.get("pendingNotify"), idle_changes)
-            else:
-                pending_notify = idle_state.get("pendingNotify")
+            idle_changes = self._bucket_diff(idle_state.get("buckets") or {}, buckets)
+            pending_notify = (self._merge_notify(idle_state.get("pendingNotify"),
+                                                 idle_changes)
+                              if idle_changes else idle_state.get("pendingNotify"))
             self._write_idle_state(buckets, pending_notify)
         else:
             self._write_idle_state(buckets, None)
+        ctx.update({"working_keys": working_keys, "finished": finished,
+                    "fast_wake": fast_wake, "pending_idle": pending_idle,
+                    "idle_wake_cfg": idle_wake_cfg, "idle_quiet": idle_quiet,
+                    "pending_notify": pending_notify, "buckets": buckets})
 
+    def _build_reason(self, ctx: dict, now: float) -> tuple[str, list[dict]]:
+        """reason 与 worker ctx 告警（ctx 告警在 reason 定型后追加）。"""
         reason_parts: list[str] = []
+        blocked, stuck = ctx["blocked"], ctx["stuck"]
         if blocked:
-            names = ", ".join(
-                str(agent.get("name") or agent.get("pane_id") or "?") for agent in blocked
-            )
+            names = ", ".join(str(agent.get("name") or agent.get("pane_id") or "?")
+                              for agent in blocked)
             reason_parts.append(f"worker 卡住（blocked）：{names}")
         if stuck:
             detail = ", ".join(
                 f"{self._approval_label(item)}（callId {item.get('call_id') or '?'}，"
                 f"{self._approval_age(item) // 60} 分钟）{self._call_id_note(item)}"
-                for item in stuck
-            )
+                for item in stuck)
             reason_parts.append(f"worker 等待审批（awaiting_approval）：{detail}")
         if not reason_parts:
-            if fast_wake:
+            if ctx["fast_wake"]:
                 reason_parts.append(
-                    f"worker 完成待核收：{', '.join(sorted(finished))}"
-                )
-            elif pending_idle and self.consecutive >= 2:
+                    f"worker 完成待核收：{', '.join(sorted(ctx['finished']))}")
+            elif ctx["pending_idle"] and self.consecutive >= 2:
                 reason_parts.append(
-                    f"有待办 {len(pending)} 条且无在跑 worker"
-                    f"（连续 {self.consecutive} 轮）"
-                )
-        reason = "；".join(reason_parts)
-        # T69②：worker ctx 扫描在 reason 定型后追加——与 blocked/stuck 并列可见
-        # （不互挤，S0 S4 教训），纯 ctx 告警也能独立成 reason 触发叫醒。
-        ctx_alerts = self._scan_worker_ctx(workers, now)
+                    f"有待办 {len(ctx['pending'])} 条且无在跑 worker"
+                    f"（连续 {self.consecutive} 轮）")
+        ctx_alerts = self._scan_worker_ctx(ctx["workers"], now)
         if ctx_alerts:
             parts = []
             for item in ctx_alerts:
@@ -3598,40 +3575,36 @@ class Guard:
                 if item["ratio"] >= WORKER_CTX_REBUILD:
                     text += "（≥60%，建议关闭该工位并重建）"
                 else:
-                    text += "（>40%，请 /compact，compact 前按保真清单写全 "
-                    "plan/progress/findings）"
+                    text += "（>40%，请 /compact，compact 前按保真清单写全 plan/progress/findings）"
                 parts.append(text)
             reason_parts.append("worker ctx 超阈值：" + "；".join(parts))
-            reason = "；".join(reason_parts)
+        return "；".join(reason_parts), ctx_alerts
 
+    def _build_result(self, ctx: dict, reason: str, rework: list,
+                      promises: list, now: float) -> dict:
+        pending = ctx["pending"]
         plan_path = pending[0].plan if pending else ""
         if plan_path and not Path(plan_path).is_absolute():
             plan_path = str((self.root / plan_path).resolve())
-        result = {
-            "pending": len(pending),
-            "residual": len(residual),
-            "running": len(running),
-            "blocked": len(blocked),
-            "blockedAges": self._blocked_ages(now, blocked, blocked_since),
-            "stuck": self._stuck_payload(stuck),
+        return {
+            "pending": len(pending), "residual": len(ctx["residual"]),
+            "running": len(ctx["running"]), "blocked": len(ctx["blocked"]),
+            "blockedAges": self._blocked_ages(now, ctx["blocked"], ctx["blocked_since"]),
+            "stuck": self._stuck_payload(ctx["stuck"]),
             "consecutive": self.consecutive,
-            "backlogPaused": len(paused),
+            "backlogPaused": len(ctx["paused"]),
             "idleQuietRounds": self.idle_quiet_rounds,
-            "idleWake": False,
-            "woke": False,
-            "reason": reason,
-            "planPath": plan_path,
-            "rework": rework,
-            "promises": promise_drifts,
-            "workers": [
-                {"name": str(agent.get("name") or ""),
-                 "status": str(agent.get("agent_status") or "")}
-                for agent in workers
-            ],
-            "claudeRuns": claude_runs,
+            "idleWake": False, "woke": False, "reason": reason,
+            "planPath": plan_path, "rework": rework, "promises": promises,
+            "workers": [{"name": str(agent.get("name") or ""),
+                         "status": str(agent.get("agent_status") or "")}
+                        for agent in ctx["workers"]],
+            "claudeRuns": ctx["claude_runs"],
         }
-        # 换舵窗口按本轮开始时的 handoff phase 判定（_check_handoff 可能把
-        # started 改写为 done failed，不能事后反推窗口）。
+
+    def _handoff_gate(self, result: dict, ctx: dict, agents: list[dict],
+                      guard_cfg: dict) -> bool:
+        """handoff 检测 + 总舵缺失退出；True=本轮已收口（调用方直接返回）。"""
         handoff_phase = self._read_handoff().get("phase", "")
         try:
             handoff = self._check_handoff(agents)
@@ -3639,144 +3612,123 @@ class Guard:
             self.log(f"交接检测异常：{type(exc).__name__}: {exc}")
             handoff = {"action": "none"}
         result["handoff"] = handoff
-        # 2.2.34/13：总舵缺失收敛（放在交接分支早返回之前，换舵窗口按上文
-        # 起始 phase 豁免）。达到上限置 guardExit，run_forever 正常返回。
         if self._track_helm_missing(agents, handoff_phase, guard_cfg):
             result["guardExit"] = True
             result["helmMissingRounds"] = self.helm_missing_rounds
-            return result
+            return True
         if handoff.get("action") in ("started", "wait", "done"):
             result["reason"] = handoff.get("reason", "")
-            return result
-        if not blocked and not stuck:
-            retro_reason = self._retro_due(running, handoff)
-            if retro_reason:
-                result["reason"] = retro_reason
-                result["retro"] = True
-                woke = False
-                try:
-                    self._wake(retro_reason, agents, now)
-                    woke = True
-                except Exception as exc:  # noqa: BLE001
-                    self.log(f"复盘叫醒失败：{type(exc).__name__}: {exc}")
-                if woke:
-                    self._mark_retro_wake()
-                    self.last_wake_at = now
-                    result["woke"] = True
-                return result
-        # 2.2.26 T63 空闲兜底：安静期连续 idleWakeRounds 轮（默认 30≈60 分钟（T64，对齐每小时心跳口径））→
-        # 报平安 + Backlog 全量清单（含 ⏸ 排队/⏸ 待外部条目，AMEND）；受全局冷却
-        # 去重；触发后计数清零；总舵 working/blocked/缺失不累计（见上方计数逻辑）。
-        if idle_wake_cfg > 0 and self.idle_quiet_rounds >= idle_wake_cfg:
-            cooldown = guard_cfg["wakeCooldownMinutes"] * 60
-            if (self.last_wake_at is not None
-                    and now - self.last_wake_at < cooldown):
-                self.log(f"空闲兜底叫醒冷却中，跳过（连续安静 "
-                         f"{self.idle_quiet_rounds} 轮）")
-                return result
-            backlog_rows = list(pending) + list(paused)
-            lines = [
-                f"guard 空闲兜底：无待办且无在跑 worker，安静期已连续 "
-                f"{self.idle_quiet_rounds} 轮（约 "
-                f"{self.idle_quiet_rounds * self.interval // 60} 分钟），报平安。",
-            ]
-            if backlog_rows:
-                lines.append("Backlog 清单（不含已完成，前 20 条）：")
-                lines.extend(f"- {todo.text}" for todo in backlog_rows[:20])
-                if len(backlog_rows) > 20:
-                    lines.append(f"- …等 {len(backlog_rows)} 条")
-            else:
-                lines.append("Backlog 清单：无条目。")
-            lines.append("如 Backlog 有可派/排队条目，请评估续派；否则无需动作。")
-            lines.append(self._freshness_note())
-            lines.append("请接手编排。")
-            message = "\n".join(lines)
-            try:
-                self._wake(message, agents, now)
-            except Exception as exc:  # noqa: BLE001
-                self.log(f"空闲兜底叫醒失败：{type(exc).__name__}: {exc}")
+            return True
+        return False
+
+    def _retro_gate(self, result: dict, ctx: dict, agents: list[dict],
+                    now: float) -> bool:
+        if ctx["blocked"] or ctx["stuck"]:
+            return False
+        retro_reason = self._retro_due(ctx["running"], result["handoff"])
+        if not retro_reason:
+            return False
+        result["reason"] = retro_reason
+        result["retro"] = True
+        woke = False
+        try:
+            self._wake(retro_reason, agents, now)
+            woke = True
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"复盘叫醒失败：{type(exc).__name__}: {exc}")
+        if woke:
+            self._mark_retro_wake()
             self.last_wake_at = now
-            self.idle_quiet_rounds = 0
             result["woke"] = True
-            result["idleWake"] = True
-            result["idleQuietRounds"] = 0
-            return result
-        if not reason:
-            if idle_wake_cfg == 0 and idle_quiet:
-                # 2.2.31 状态变化兜底：安静期（idle_quiet，兜底本义语境）且本轮
-                # 无既有叫醒理由时送达待补发增量（冷却内被吞的增量已持久化，
-                # 此处即「冷却期满补发」轮次）。非安静期的 pending/worker/blocked/
-                # 审批变化由既有通道承载，兜底不介入（不改变 2.2.30 已验收行为）。
-                message = self._idle_change_wake(
-                    agents, now, guard_cfg["wakeCooldownMinutes"] * 60,
-                    pending_notify)
-                if message is not None:
-                    self._write_idle_state(buckets, None)  # 增量已送达，清队列
-                    result["woke"] = True
-                    result["idleChangeWake"] = True
-                    return result
-            return result
+        return True
+
+    def _idle_fallback_gate(self, result: dict, ctx: dict, agents: list[dict],
+                            guard_cfg: dict, now: float) -> bool:
+        if not (ctx["idle_wake_cfg"] > 0
+                and self.idle_quiet_rounds >= ctx["idle_wake_cfg"]):
+            return False
+        cooldown = guard_cfg["wakeCooldownMinutes"] * 60
+        if self.last_wake_at is not None and now - self.last_wake_at < cooldown:
+            self.log(f"空闲兜底叫醒冷却中，跳过（连续安静 "
+                     f"{self.idle_quiet_rounds} 轮）")
+            return True
+        backlog_rows = list(ctx["pending"]) + list(ctx["paused"])
+        lines = [f"guard 空闲兜底：无待办且无在跑 worker，安静期已连续 "
+                 f"{self.idle_quiet_rounds} 轮（约 "
+                 f"{self.idle_quiet_rounds * self.interval // 60} 分钟），报平安。"]
+        if backlog_rows:
+            lines.append("Backlog 清单（不含已完成，前 20 条）：")
+            lines.extend(f"- {todo.text}" for todo in backlog_rows[:20])
+            if len(backlog_rows) > 20:
+                lines.append(f"- …等 {len(backlog_rows)} 条")
+        else:
+            lines.append("Backlog 清单：无条目。")
+        lines.append("如 Backlog 有可派/排队条目，请评估续派；否则无需动作。")
+        lines.append(self._freshness_note())
+        lines.append("请接手编排。")
+        try:
+            self._wake("\n".join(lines), agents, now)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"空闲兜底叫醒失败：{type(exc).__name__}: {exc}")
+        self.last_wake_at = now
+        self.idle_quiet_rounds = 0
+        result["woke"] = True
+        result["idleWake"] = True
+        result["idleQuietRounds"] = 0
+        return True
+
+    def _idle_change_gate(self, result: dict, ctx: dict, agents: list[dict],
+                          guard_cfg: dict, now: float) -> bool:
+        if not (ctx["idle_wake_cfg"] == 0 and ctx["idle_quiet"]):
+            return False
+        message = self._idle_change_wake(
+            agents, now, guard_cfg["wakeCooldownMinutes"] * 60,
+            ctx["pending_notify"])
+        if message is None:
+            return False
+        self._write_idle_state(ctx["buckets"], None)
+        result["woke"] = True
+        result["idleChangeWake"] = True
+        return True
+
+    def _wake_or_skip(self, result: dict, ctx: dict, reason: str,
+                      ctx_alerts: list[dict], guard_cfg: dict,
+                      agents: list[dict], now: float) -> dict:
+        blocked, stuck = ctx["blocked"], ctx["stuck"]
         cooldown = guard_cfg["wakeCooldownMinutes"] * 60
         blocked_due: list[dict] = []
         blocked_repeat_due = False
-        if blocked or approval_due:
+        if blocked or ctx["approval_due"]:
             if blocked:
                 blocked_due, blocked_repeat_due = self._blocked_due(
                     now, blocked, guard_cfg["blockedRepeatMinutes"] * 60)
-            if not blocked_due and not approval_due:
+            if not blocked_due and not ctx["approval_due"]:
                 self.log(f"卡住未到重复叫醒间隔，跳过叫醒：{reason}")
                 return result
-            # 首次叫醒受全局冷却；重复叫醒按每 agent 自限速，不受全局冷却压制。
-            if (not blocked_repeat_due and not approval_repeat_due
+            if (not blocked_repeat_due and not ctx["approval_repeat_due"]
                     and self.last_wake_at is not None
                     and now - self.last_wake_at < cooldown):
                 self.log(f"冷却中，跳过叫醒：{reason}")
                 return result
         else:
-            if not (pending_idle or fast_wake or ctx_alerts):
-                # 只有未到阈值的 awaiting_approval/blocked：本轮不叫醒。
+            if not (ctx["pending_idle"] or ctx["fast_wake"] or ctx_alerts):
                 return result
             if self.last_wake_at is not None and now - self.last_wake_at < cooldown:
-                # FB-057①：被冷却吞掉的完成边沿记日志（S0 S3；不补叫——prev 集合
-                # 已更新，退化为慢通道/60 分钟兜底，不加持久化状态）。
-                if fast_wake:
+                if ctx["fast_wake"]:
                     self.log(f"快速叫醒冷却中，完成边沿被吞（不补叫）：{reason}")
                 else:
                     self.log(f"冷却中，跳过叫醒：{reason}")
                 return result
-            # C 周期心跳：pending 真 idle 持续时按配置间隔重复叫醒（受冷却约束）。
-            # 快速叫醒是新的活动边沿，只受全局冷却，不被心跳间隔压制。
             heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
-            if (not (fast_wake or ctx_alerts) and self.last_pending_wake_at is not None
+            if (not (ctx["fast_wake"] or ctx_alerts)
+                    and self.last_pending_wake_at is not None
                     and now - self.last_pending_wake_at < heartbeat):
                 self.log(f"pending 心跳未到间隔，跳过叫醒：{reason}")
                 return result
-
-        lines = [f"guard 叫醒：{reason}"]
-        if blocked:
-            lines.append("已 blocked 时长：")
-            lines.extend(self._blocked_wake_lines(
-                now, blocked, blocked_since,
-                guard_cfg["blockedGraceMinutes"] * 60))
-        if approval_due:
-            lines.append("等待审批时长：")
-            lines.extend(self._approval_wake_lines(approval_due, guard_cfg))
-        if fast_wake:
-            lines.append(f"刚完成待核收：{', '.join(sorted(finished))}")
-            lines.append("请核收：查收对应工位 inbox 回执"
-                         "（`crew-msg.py ls --unread`）与 pane 终态；工位处置按 F4。")
-        if ctx_alerts:
-            lines.append(COMPACT_CHECKLIST)
-        if pending:
-            lines.append(f"待办（前 {min(5, len(pending))} 条）：")
-            lines.extend(f"- {todo.label}" for todo in pending[:5])
-        lines.append(self._freshness_note())
-        lines.append("请接手编排。")
-        message = "\n".join(lines)
+        message = self._wake_message(ctx, reason, ctx_alerts, now)
         try:
-            # blocked/等待审批恒注入（urgent），不受 wakeMode 静默档影响。
             self._wake(message, agents, now,
-                       urgent=bool(blocked or stuck or approval_due))
+                       urgent=bool(blocked or stuck or ctx["approval_due"]))
         except Exception as exc:  # noqa: BLE001
             self.log(f"叫醒失败：{type(exc).__name__}: {exc}")
         self.last_wake_at = now
@@ -3784,14 +3736,60 @@ class Guard:
             key = self._blocked_key(agent)
             if key:
                 self.blocked_last_wake[key] = now
-        for entry in approval_due:
+        for entry in ctx["approval_due"]:
             self.approval_last_wake[self._approval_key(entry)] = now
-        if not blocked and not approval_due:
+        if not blocked and not ctx["approval_due"]:
             self.last_pending_wake_at = now
         result["woke"] = True
-        # 2.2.31：既有通道叫醒不清 paused/due 待补发增量——增量只由安静期兜底轮
-        # 送达（既有叫醒消息不含盲区桶明细，提前清空会丢可见性）。
         return result
+
+    def _wake_message(self, ctx: dict, reason: str,
+                      ctx_alerts: list[dict], now: float) -> str:
+        lines = [f"guard 叫醒：{reason}"]
+        if ctx["blocked"]:
+            lines.append("已 blocked 时长：")
+            lines.extend(self._blocked_wake_lines(
+                now, ctx["blocked"], ctx["blocked_since"],
+                ctx["guard_cfg"]["blockedGraceMinutes"] * 60))
+        if ctx["approval_due"]:
+            lines.append("等待审批时长：")
+            lines.extend(self._approval_wake_lines(ctx["approval_due"],
+                                                   ctx["guard_cfg"]))
+        if ctx["fast_wake"]:
+            lines.append(f"刚完成待核收：{', '.join(sorted(ctx['finished']))}")
+            lines.append("请核收：查收对应工位 inbox 回执"
+                         "（`crew-msg.py ls --unread`）与 pane 终态；工位处置按 F4。")
+        if ctx_alerts:
+            lines.append(COMPACT_CHECKLIST)
+        if ctx["pending"]:
+            lines.append(f"待办（前 {min(5, len(ctx['pending']))} 条）：")
+            lines.extend(f"- {todo.label}" for todo in ctx["pending"][:5])
+        lines.append(self._freshness_note())
+        lines.append("请接手编排。")
+        return "\n".join(lines)
+
+    def run_once(self) -> dict:
+        now = self.clock()
+        guard_cfg, rework, promises, agents, error = self._round_prelude(now)
+        if error is not None:
+            return error
+        ctx = self._collect_round(agents, guard_cfg, now)
+        ctx["agents"] = agents
+        ctx["guard_cfg"] = guard_cfg
+        self._update_signals(ctx, guard_cfg, now)
+        reason, ctx_alerts = self._build_reason(ctx, now)
+        result = self._build_result(ctx, reason, rework, promises, now)
+        if self._handoff_gate(result, ctx, agents, guard_cfg):
+            return result
+        if self._retro_gate(result, ctx, agents, now):
+            return result
+        if self._idle_fallback_gate(result, ctx, agents, guard_cfg, now):
+            return result
+        if not reason:
+            self._idle_change_gate(result, ctx, agents, guard_cfg, now)
+            return result
+        return self._wake_or_skip(result, ctx, reason, ctx_alerts,
+                                  guard_cfg, agents, now)
 
     def run_forever(self) -> None:
         while True:

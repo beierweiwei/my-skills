@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""guard 检测规则（纯函数，唯一实现）：叫醒条件、handoff 相位、reclaim 窗口。
+
+不依赖 herdr/文件，仅供 crew-guard 入口与单测使用；行为与原内联判断一致。
+"""
+
+from __future__ import annotations
+
+HANDOFF_WINDOW_PHASES = ("warn", "started")
+RECLAIM_ALLOWED_STATUSES = ("", "idle", "done", "unknown")
+
+
+def wake_condition(has_pending: bool, running: list, claude_runs: list) -> bool:
+    """有待办且无在跑 worker（含 claude run）才进入两轮 debounce。"""
+    return bool(has_pending) and not running and not claude_runs
+
+
+def next_consecutive(previous: int, condition: bool) -> int:
+    """连续满足轮数：满足 +1，否则清零。"""
+    return previous + 1 if condition else 0
+
+
+def is_handoff_window(phase: str | None) -> bool:
+    """换舵窗口：phase=warn/started 时不累计退出/缺失。"""
+    return str(phase or "") in HANDOFF_WINDOW_PHASES
+
+
+def reclaim_status_allowed(status: str | None) -> bool:
+    """旧 helm 可回收的状态：空/idle/done/unknown（working/blocked 永不回收）。"""
+    return str(status or "") in RECLAIM_ALLOWED_STATUSES

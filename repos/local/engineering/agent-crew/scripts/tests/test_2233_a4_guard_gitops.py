@@ -388,11 +388,11 @@ class GuardHookContractTest(unittest.TestCase):
     def test_guard_hook_block_within_budget(self):
         text = GUARD.read_text(encoding="utf-8")
         match = re.search(
-            r"# 2\.2\.33/A4/FB-063[^\n]*\n(?:\s+# [^\n]*\n)*"
-            r"(        try:\n            import crew_gitops\n"
-            r"            crew_gitops\.observe_once\(self\)\n"
-            r"        except Exception[^\n]*\n"
-            r"            self\.log\(f\"gitops 观测异常[^\n]*\n)",
+            r"# 2\.2\.33/A4/FB-063[^\n]*\n(?:\s+#[^\n]*\n)*"
+            r"(\s+try:\n\s+import crew_gitops\n"
+            r"\s+crew_gitops\.observe_once\(self\)\n"
+            r"\s+except Exception[^\n]*\n"
+            r"\s+self\.log\(f\"gitops 观测异常[^\n]*\n)",
             text)
         self.assertIsNotNone(match, "guard 缺 A4 挂载块")
         self.assertLessEqual(len(match.group(1).splitlines()), 8,
@@ -404,7 +404,7 @@ class GuardHookContractTest(unittest.TestCase):
         init_text = (_SCRIPTS / "init.py").read_text(encoding="utf-8")
         match = re.search(r"SCRIPT_MANIFEST = \[(.*?)\]", init_text, re.DOTALL)
         names = re.findall(r'"([^"]+)"', match.group(1))
-        self.assertEqual(31, len(names), f"受管清单应 31 项（2.2.34 新增 crew_util + S10 三个公共模块），实际 {len(names)}")
+        self.assertEqual(32, len(names), f"受管清单应 32 项（S10 三模块 + S11a guard_core），实际 {len(names)}")
         self.assertIn("crew_gitops.py", names)
 
 
