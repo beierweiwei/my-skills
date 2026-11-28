@@ -194,6 +194,16 @@ class SessionSummaryTest(unittest.TestCase):
         self.assertIn("首报前派单：是", check["value"])
         self.assertIn("dispatch.py prompt", check["detail"])
 
+    def test_dispatch_help_not_counted(self):
+        path = self.write([
+            bash_use("t1", "python3 scripts/dispatch.py prompt --help 2>&1 | head -50"),
+            bash_use("t2", "python3 scripts/dispatch.py start --help"),
+            first_report(),
+        ])
+        summary = pf.summarize_session(path)
+        self.assertFalse(summary["dispatch_before_report"])
+        self.assertTrue(pf.check_session_budget(path)["ok"])
+
     def test_commands_after_first_report_not_counted(self):
         path = self.write([
             bash_use("t1", "git status"), tool_result("t1", "clean"),
