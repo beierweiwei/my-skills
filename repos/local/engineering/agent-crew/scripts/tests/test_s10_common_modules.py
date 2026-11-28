@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -126,6 +128,101 @@ class PreflightRenderTest(unittest.TestCase):
         item_lines = [line for line in text.splitlines()
                       if line and line[0] in "①②③④⑤"]
         self.assertEqual(5, len(item_lines))
+
+    def test_wake_body_first_line_and_pending_status(self):
+        """B2：wake 存在时附正文首行（≤200B）并标「待处理」，不只报新鲜度。"""
+        pf = load("preflight_b2_wake", "crew-preflight.py")
+        checks = [{"id": "wake", "title": "guard.wake 新鲜度", "available": True,
+                   "ok": True, "value": "新鲜（generated_at=…，age=1s，TTL=7200s）",
+                   "source": "guard.wake",
+                   "detail": "叫醒正文首行-WAKE\n第二行不该出现"}]
+        text = pf.render_text(Path("."), None, "", checks)
+        self.assertIn("待处理", text)
+        self.assertNotIn("；健康]", text)
+        self.assertIn("叫醒正文首行-WAKE", text)
+        self.assertNotIn("第二行不该出现", text)
+
+    def test_wake_body_clipped_to_200_bytes(self):
+        pf = load("preflight_b2_clip", "crew-preflight.py")
+        checks = [{"id": "wake", "title": "guard.wake", "available": True, "ok": True,
+                   "value": "新鲜", "source": "s", "detail": "唤" * 500}]
+        text = pf.render_text(Path("."), None, "", checks)
+        body = next(line for line in text.splitlines() if "叫醒正文：" in line)
+        self.assertLessEqual(len(body.split("叫醒正文：", 1)[1].encode("utf-8")), 200)
+
+    def test_agents_only_list_over_ctx_warn(self):
+        """B2：③ 只列 ctx 超过 helm.ctxWarn 的 agent，格式 name ctx=NNNk。"""
+        pf = load("preflight_b2_agents", "crew-preflight.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            (root / ".planning/orchestration.json").write_text(
+                json.dumps({"helm": {"ctxWarn": 0.4}}), encoding="utf-8")
+            checks = [{"id": "agents", "title": "agent 状态 + ctx", "available": True,
+                       "ok": True, "value": "3 个本仓 agent", "source": "s",
+                       "detail": "- a status=working ctx=399k/1M pane=a\n"
+                                 "- b status=working ctx=400k/1M pane=b\n"
+                                 "- c status=idle ctx=未知（缺 pane_id） pane=-"}]
+            text = pf.render_text(root, None, "", checks)
+        self.assertIn("b ctx=400k", text)  # 恰好达阈值也算预警（与 guard 同口径）
+        self.assertNotIn("a ctx=399k", text)
+        self.assertNotIn("无超阈 agent", text)
+
+    def test_agents_without_over_threshold_prints_one_line(self):
+        pf = load("preflight_b2_none", "crew-preflight.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            (root / ".planning/orchestration.json").write_text(
+                json.dumps({"helm": {"ctxWarn": 0.4}}), encoding="utf-8")
+            checks = [{"id": "agents", "title": "agent 状态 + ctx", "available": True,
+                       "ok": True, "value": "1 个本仓 agent", "source": "s",
+                       "detail": "- a status=idle ctx=47.4k/1M pane=a"}]
+            text = pf.render_text(root, None, "", checks)
+        self.assertIn("无超阈 agent", text)
+        self.assertNotIn("a ctx=", text)
+
+
+class PreflightJsonTest(unittest.TestCase):
+    """R5：--json 保留 detail / ctx，供机器消费（人读输出才做折叠）。"""
+
+    def test_json_keeps_wake_detail_and_agent_ctx(self):
+        pf = load("preflight_json", "crew-preflight.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            (root / ".planning/orchestration.json").write_text(
+                json.dumps({"helm": {"ctxWarn": 0.4}}), encoding="utf-8")
+            crew = root / ".git" / "crew"
+            crew.mkdir(parents=True)
+            (crew / "guard.wake").write_text(
+                "generated_at: 2026-11-28T00:00:00Z\n叫醒正文-JSON\n", encoding="utf-8")
+
+            def fake_run(cmd, **_kwargs):
+                args = [str(part) for part in cmd]
+                joined = " ".join(args)
+                if "agent" in args and "list" in args:
+                    return mock.Mock(returncode=0, stderr="", stdout=json.dumps(
+                        {"result": {"agents": [{"name": "a", "agent_status": "working",
+                                                "pane_id": "p1", "cwd": str(root)}]}}))
+                if "pane" in args and "read" in args:
+                    return mock.Mock(returncode=0, stderr="", stdout="ctx 620k/1M")
+                if "plan-status.py" in joined:
+                    return mock.Mock(returncode=0, stderr="", stdout="看板新鲜\n")
+                return mock.Mock(returncode=0, stderr="", stdout="")
+
+            out = io.StringIO()
+            with mock.patch.object(pf.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(pf, "resolve_crew_dir", return_value=crew), \
+                    mock.patch.object(pf.crew_gitops, "git_worktree_roots",
+                                      return_value=[]), \
+                    contextlib.redirect_stdout(out):
+                rc = pf.main(["--root", str(root), "--json"])
+        self.assertEqual(0, rc)
+        data = json.loads(out.getvalue())
+        checks = {item["id"]: item for item in data["checks"]}
+        self.assertIn("叫醒正文-JSON", checks["wake"]["detail"])
+        self.assertIn("ctx=620k/1M", checks["agents"]["detail"])
 
 
 class TemplateResidualTest(unittest.TestCase):

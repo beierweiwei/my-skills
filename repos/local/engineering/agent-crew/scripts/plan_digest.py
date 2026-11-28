@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import re
+
 _HELPERS = None
 
 
@@ -14,7 +16,7 @@ def bind(module) -> None:
 _OWN_NAMES = {"_HELPERS", "bind", "_ensure", "_OWN_NAMES", "__name__",
               "__doc__", "__package__", "__loader__", "__spec__",
               "__file__", "__builtins__", "annotations",
-              "handover", "digest", "brief", "_digest_brief_handover", "_digest_receipts_guard", "_digest_captain", "_digest_promises", "_digest_decisions", "_digest_emit"}
+              "handover", "digest", "brief", "_digest_brief_handover", "_digest_receipts_guard", "_digest_captain", "_digest_promises", "_digest_decisions", "_digest_emit", "_captain_id"}
 
 
 def _ensure() -> None:
@@ -117,7 +119,16 @@ def _digest_receipts_guard(root, out) -> None:
                        DIGEST_GUARD_MAX_BYTES)
 
 
+def _captain_id(line: str) -> str:
+    """待 Captain 行编号：取首个 `**...**`（C 行/链节点）；无则退回原行。"""
+    match = re.search(r"\*\*(.+?)\*\*", line)
+    return match.group(1).strip() if match else line.strip()
+
+
 def _digest_captain(plans, cfg, portfolio, pdir, out) -> None:
+    pointer_line = (
+        f"- 指针：`{pdir}/task_plan.md` Backlog 与 `.planning/*/task_plan.md`"
+        "（grep 编号 / `⏸` / 待 Captain）")
     if portfolio is None:
         captain_lines = ["## 5. 待 Captain（0 条）",
                          "- 未找到 portfolio plan，无法汇总待 Captain 条目"]
@@ -126,14 +137,30 @@ def _digest_captain(plans, cfg, portfolio, pdir, out) -> None:
             plans, portfolio, cfg["backlog"]["captainPrefix"],
             _digest_stream_names(portfolio, plans))
         captain_lines = [f"## 5. 待 Captain（{len(all_captain)} 条）"]
-        captain_lines += ([_clip(line, HANDOVER_CAPTAIN_LINE_MAX)
-                           for line in all_captain[:DIGEST_SHOW]] or ["- 无"])
-        hidden = len(all_captain) - DIGEST_SHOW
-        if hidden > 0:
-            captain_lines.append(f"- …另有 {hidden} 条")
-    captain_lines.append(
-        f"- 指针：`{pdir}/task_plan.md` Backlog 与 `.planning/*/task_plan.md`"
-        "（grep 编号 / `⏸` / 待 Captain）")
+        if all_captain:
+            # B4：列全部编号；详情各一句（≤60 字）。超过 8 条只列前 8 条详情，
+            # 其余编号单列一行——不让未决事项因折叠而整条消失。详情按剩余字节预算
+            # 收紧（60 是上限），保证「其余编号」行不被段封顶吃掉。
+            shown = all_captain[:DIGEST_CAPTAIN_DETAIL_MAX]
+            rest = all_captain[DIGEST_CAPTAIN_DETAIL_MAX:]
+            rest_line = ("- 其余编号："
+                         + "、".join(_captain_id(line) for line in rest)
+                         if rest else "")
+            reserved = len(("\n".join([captain_lines[0], rest_line, pointer_line])
+                            + "\n").encode("utf-8"))
+            detail_budget = max(16, DIGEST_CAPTAIN_MAX_BYTES - reserved - len(shown))
+            per_detail = max(16, detail_budget // max(1, len(shown)))
+            for line in shown:
+                clipped = _clip(line, DIGEST_CAPTAIN_LINE_MAX)
+                raw = clipped.encode("utf-8")
+                if len(raw) > per_detail:
+                    clipped = raw[:per_detail].decode("utf-8", errors="ignore")
+                captain_lines.append(clipped)
+            if rest_line:
+                captain_lines.append(rest_line)
+        else:
+            captain_lines.append("- 无")
+    captain_lines.append(pointer_line)
     out += _digest_cap(captain_lines, DIGEST_CAPTAIN_MAX_BYTES)
 
 

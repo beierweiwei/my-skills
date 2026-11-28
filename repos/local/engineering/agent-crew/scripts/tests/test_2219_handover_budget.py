@@ -181,7 +181,7 @@ class HandoverStructureTest(_TmpRepoTest):
             ),
         }
         progress = progress_body([
-            ("2026-11-01", "超长 Progress 前缀-PROGRESS " + "z" * 50000 + " PROGRESS-TAIL-END"),
+            ("2026-11-05", "超长 Progress 前缀-PROGRESS " + "z" * 50000 + " PROGRESS-TAIL-END"),
             ("2026-11-02", "条目 002"),
             ("2026-11-03", "条目 003"),
             ("2026-11-04", "条目 004"),
@@ -241,14 +241,14 @@ class HandoverStructureTest(_TmpRepoTest):
     def test_recent_progress_three_and_truncated_huge_entry(self):
         repo = self._repo()
         _rc, out, _err = run(repo, "--handover")
-        recent = section(out, "## 最近 progress（顶部最新 3 条）\n", "## 最近完成")
+        recent = section(out, "## 最近 progress（按时间最新 3 条）\n", "## 最近完成")
         lines = [line for line in recent.splitlines() if line.strip()]
         self.assertEqual(3, len(lines))
-        self.assertIn("超长 Progress 前缀-PROGRESS", lines[0])
+        self.assertIn("超长 Progress 前缀-PROGRESS", lines[0])  # 11-05 最新
         self.assertNotIn("PROGRESS-TAIL-END", out)
-        self.assertIn("条目 002", recent)
         self.assertIn("条目 003", recent)
-        self.assertNotIn("条目 004", recent)
+        self.assertIn("条目 004", recent)
+        self.assertNotIn("条目 002", recent)
 
     def test_budget_counts_stream_rows_once_and_clipped_next_step(self):
         repo = self._repo()

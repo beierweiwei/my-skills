@@ -174,6 +174,33 @@ class DigestBytesTest(unittest.TestCase):
         self.assertLessEqual(len(out.encode("utf-8")), ps.DIGEST_MAX_BYTES)
 
 
+class RecentProgressByTimeTest(unittest.TestCase):
+    """R1：digest 的「最近 progress」按条目时间取最新 3 条，不依赖文件顶部顺序。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def test_digest_picks_latest_by_entry_time_not_file_top(self):
+        progress = (
+            "# Progress\n\n## 自动驾驶里程\n\n"
+            "- 2026-11-01 顶部旧甲\n"
+            "- 2026-11-02 顶部旧乙\n"
+            "- 2026-11-03 顶部旧丙\n"
+            "- 2026-11-20 底部最新丁\n"
+        )
+        root = make_repo(self.tmp, {"portfolio": portfolio_body([])},
+                         progress=progress)
+        rc, out, _ = run(root, "--digest")
+        self.assertEqual(0, rc)
+        recent = out.split("## 最近 progress", 1)[1].split("## 最近完成", 1)[0]
+        self.assertIn("底部最新丁", recent)
+        self.assertIn("顶部旧丙", recent)
+        self.assertIn("顶部旧乙", recent)
+        self.assertNotIn("顶部旧甲", recent)  # 最旧条目按时间排序不入选
+
+
 class HandoffInstructionTest(unittest.TestCase):
     def test_start_helm_uses_digest_not_full_three_files(self):
         text = (REPO_ROOT / "scripts" / "start-helm.sh").read_text(encoding="utf-8")
@@ -189,7 +216,8 @@ class HandoffInstructionTest(unittest.TestCase):
                         "doctor.py --only runtime.guard", "Next Step"):
             self.assertIn(command, text)
         self.assertIn("命令上限 6 条", text)
-        self.assertIn("tail -10 .planning/portfolio/progress.md", text)
+        self.assertIn("head -n 10 .planning/portfolio/progress.md", text)
+        self.assertNotIn("tail -10", text)  # progress 倒序（最新在顶部），tail 只拿到归档指针
         self.assertIn("task_plan.md 禁止 Read", text)
         self.assertIn("grep Next Step|Current Phase|Status", text)
         self.assertIn("首报格式不变", text)

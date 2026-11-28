@@ -34,6 +34,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
+import crew_config  # noqa: E402  # helm.ctxWarn 默认值唯一来源
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / flock 探测唯一实现
 from crew_util import parse_ctx_k  # noqa: E402
@@ -455,6 +456,46 @@ def collect_checks(root: Path, wake_ttl: int,
     return [*checks, capacity_check], crew, crew_error
 
 
+_AGENT_CTX_RE = re.compile(
+    r"^-\s+(?P<name>\S+)\s+status=\S+\s+ctx=(?P<ctx>[0-9.]+)k/1M\b")
+
+
+def _detail_first_line(detail: str, limit: int = 200) -> str:
+    """detail 首行按字节截断（不切坏 UTF-8）；无 detail 返回空串。"""
+    line = detail.splitlines()[0].strip() if detail else ""
+    data = line.encode("utf-8")
+    if len(data) <= limit:
+        return line
+    return data[:limit].decode("utf-8", errors="ignore")
+
+
+def _ctx_warn(root: Path) -> float:
+    """helm.ctxWarn（默认 0.4，crew_config 唯一来源）；读配置失败回默认值。"""
+    try:
+        helm = crew_config.load_config(root).get("helm") or {}
+        return float(helm.get("ctxWarn", crew_config.CTX_WARN))
+    except (TypeError, ValueError):
+        return crew_config.CTX_WARN
+
+
+def _over_threshold_agents(detail: str, warn_ratio: float) -> list[str]:
+    """从 ③ detail 提取 ctx ≥ helm.ctxWarn（1M 对应的 k 值）的 agent，
+    格式 `name ctx=NNNk`；无法解析 ctx 的行跳过（未知不冒充超阈）。"""
+    threshold_k = warn_ratio * 1000  # ctx 以 k/1M 展示
+    found: list[str] = []
+    for line in detail.splitlines():
+        match = _AGENT_CTX_RE.match(line.strip())
+        if not match:
+            continue
+        try:
+            ctx_k = float(match.group("ctx"))
+        except ValueError:
+            continue
+        if ctx_k >= threshold_k:
+            found.append(f"{match.group('name')} ctx={ctx_k:g}k")
+    return found
+
+
 def render_text(root: Path, crew: Path | None, crew_error: str,
                 checks: list[dict]) -> str:
     marks = "①②③④⑤⑥⑦⑧⑨"
@@ -478,9 +519,23 @@ def render_text(root: Path, crew: Path | None, crew_error: str,
         source = _short(item.get("source", "-"))
         available = "可用=是" if item["available"] else "可用=否"
         health = "健康" if item["ok"] else ("未知" if not item["available"] else "需关注")
+        check_id = item.get("id")
+        wake_exists = (check_id == "wake" and item["available"]
+                       and not value.startswith("缺失"))
+        if wake_exists and item["ok"]:
+            # 未过期但有待办也算待处理（wake 存在即有事要做）。
+            health = "待处理"
         lines.append(
             f"{mark} {title}：[{available}；{health}] "
             f"值={value}；来源={source}")
+        if wake_exists:
+            body = _detail_first_line(item.get("detail", ""))
+            if body and body not in value:
+                lines.append(f"   叫醒正文：{body}")
+        elif check_id == "agents" and item["available"]:
+            over = _over_threshold_agents(item.get("detail", ""), _ctx_warn(root))
+            lines.append("   超阈 agent：" + "；".join(over) if over
+                         else "   无超阈 agent")
     return "\n".join(lines) + "\n"
 
 

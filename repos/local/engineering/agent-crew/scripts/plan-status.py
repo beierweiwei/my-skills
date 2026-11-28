@@ -187,7 +187,9 @@ DIGEST_BRIEF_MAX_BYTES = 2200
 DIGEST_HANDOVER_MAX_BYTES = 2600
 DIGEST_UNREAD_MAX_BYTES = 700
 DIGEST_GUARD_MAX_BYTES = 400
-DIGEST_CAPTAIN_MAX_BYTES = 1500
+DIGEST_CAPTAIN_MAX_BYTES = 1800
+DIGEST_CAPTAIN_LINE_MAX = 60   # 待 Captain 单条一句（digest 详情）字符上限
+DIGEST_CAPTAIN_DETAIL_MAX = 8  # 待 Captain 详情条数；超出列前 8 条 + 「其余编号」一行
 DIGEST_PROMISE_MAX_BYTES = 400
 DIGEST_SHOW = 3
 DIGEST_HANDOVER_STREAMS = 3
@@ -212,6 +214,8 @@ PROGRESS_ENTRY_RE = re.compile(r"^- \d{4}-\d{2}-\d{2}")
 PROGRESS_WARN_BYTES = 40960
 PROGRESS_WARN_ENTRIES = 100
 ROTATE_DEFAULT_KEEP = 10
+# progress 归档保护：含下列标记的条目禁止归档，永远留在 live（未决事项不能随轮转消失）。
+ROTATE_PROTECT_MARKERS = ("待 Captain", "未决", "⏸", "⚠")
 ROTATE_SCOPES = ("progress", "task_plan", "feedback")
 ROTATE_SCOPE_ALL = "all"
 PROGRESS_NAME = "progress.md"
@@ -1091,6 +1095,12 @@ def _rotate_key(lines: list[str], block: tuple[int, int]) -> tuple[str, str, int
     return (m.group(1) if m else "9999-99-99", _entry_time(first) or "00:00", block[0])
 
 
+def _progress_entry_protected(lines: list[str], block: tuple[int, int]) -> bool:
+    """条目块含待 Captain/未决/⏸/⚠ 任一标记 → 受保护，rotate 不得归档。"""
+    text = "\n".join(lines[block[0]:block[1]])
+    return any(marker in text for marker in ROTATE_PROTECT_MARKERS)
+
+
 def _read_head(path: Path, max_bytes: int = PROGRESS_TAIL_BYTES) -> str:
     """只读文件头部 max_bytes（大文件禁止整读）；文件未超出窗口时全读，
     超出时截断处丢弃最后一个不完整行。"""
@@ -1104,10 +1114,13 @@ def _read_head(path: Path, max_bytes: int = PROGRESS_TAIL_BYTES) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _recent_progress(path: Path, count: int = HANDOVER_RECENT) -> list[str]:
-    """`## 自动驾驶里程` 节顶部最新 count 个条目块（progress 倒序，最新在顶部），
-    每块压成一行（续行并入条目行，不输出碎片）。头部 16KB 内条目块不足 count
-    （如首条超长/多条续行）时，扩到 64KB 再退全文，保证顶部条目读得到。"""
+def _recent_progress(path: Path, count: int = HANDOVER_RECENT, *,
+                     by_time: bool = False) -> list[str]:
+    """`## 自动驾驶里程` 节内 count 个条目块，每块压成一行（续行并入条目行，不输出
+    碎片）。by_time=False 取文件顶部条目（progress 约定倒序，今日变化/回看用）；
+    by_time=True 按 `_rotate_key` 条目时间取最新 count 条（交接/digest 用，不依赖
+    文件位置；输出新→旧）。头部 16KB 内条目块不足 count（如首条超长/多条续行）时，
+    扩到 64KB 再退全文，保证条目读得到。"""
     if not path.is_file():
         return ["无（progress 缺失）"]
     lines: list[str] = []
@@ -1125,7 +1138,13 @@ def _recent_progress(path: Path, count: int = HANDOVER_RECENT) -> list[str]:
                          and path.stat().st_size > window)
             if not truncated:
                 break
-    picked = blocks[:count] if count > 0 else []
+    if by_time and count > 0:
+        # 按条目时间取最新（新→旧），不再依赖文件顶部顺序；同键按文件内顺序 tie-break。
+        order = sorted(range(len(blocks)),
+                       key=lambda i: _rotate_key(lines, blocks[i]), reverse=True)
+        picked = [blocks[i] for i in order[:count]]
+    else:
+        picked = blocks[:count] if count > 0 else []
     out = [" ".join(part.strip() for part in lines[s:e] if part.strip())
            for s, e in picked]
     return out or ["无"]
@@ -1561,7 +1580,7 @@ def _handover_lines(root: Path, cfg: dict, plans: list[Plan], portfolio: Plan | 
                        if line.strip() and not line.strip().startswith(">")
                        ][:HANDOVER_RECENT] or ["—"]
 
-    recent_progress = _recent_progress(_progress_path(root, cfg))
+    recent_progress = _recent_progress(_progress_path(root, cfg), by_time=True)
     if progress_clip is not None:
         recent_progress = [_clip(line, progress_clip) for line in recent_progress]
 
@@ -1583,7 +1602,7 @@ def _handover_lines(root: Path, cfg: dict, plans: list[Plan], portfolio: Plan | 
     stream_count = len(active) or 1
     out += ["## 待 Captain"] + (captain or ["无"])
     out += _notification_lines(root, _pending_notifications(root))
-    out += ["## 最近 progress（顶部最新 3 条）"] + recent_progress
+    out += ["## 最近 progress（按时间最新 3 条）"] + recent_progress
     out += ["## 最近完成（最近 3 条）"] + recent_done
     out += [
         "## 证据入口",
@@ -2119,7 +2138,9 @@ def _atomic_write(path: Path, text: str, mode: int | None = None) -> None:
 
 
 def _rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
-    """计算轮转产物（纯函数式，不落盘）；条目数 ≤ keep 时返回 None（幂等）。"""
+    """计算轮转产物（纯函数式，不落盘）；条目数 ≤ keep 时返回 None（幂等）。
+    含待 Captain/未决/⏸/⚠ 的条目受保护必须留在 live（R2）：归档集=时间序最旧但不
+    受保护的条目，保留集=最新 keep 条 ∪ 受保护条目。"""
     path = _progress_path(root, cfg)
     if not path.is_file():
         return None
@@ -2130,11 +2151,16 @@ def _rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
     total = len(blocks)
     if total <= keep:
         return None
-    # 归档集=时间排序后最旧的 total-keep 条；保留集=最新 keep 条（FB-058）。
+    # 归档集=时间排序后最旧且不受保护的条目；保留集=最新 keep 条 ∪ 受保护条目。
     # sorted 稳定：同键保持输入序（=文件内相对顺序），二次运行同结果。
     order = sorted(range(total), key=lambda i: _rotate_key(lines, blocks[i]))
-    removed_idx = order[: total - keep]
-    kept_idx = order[total - keep:]
+    protected = {i for i, block in enumerate(blocks)
+                 if _progress_entry_protected(lines, block)}
+    keep_set = set(order[total - keep:]) | protected
+    kept_idx = [i for i in order if i in keep_set]       # 时间升序
+    removed_idx = [i for i in order if i not in keep_set]  # 时间升序
+    if not removed_idx:
+        return None
     removed = [blocks[i] for i in sorted(removed_idx)]  # 归档块按文件顺序拼接
     drop = {i for start, end in removed for i in range(start, end)}
     remaining = "".join(raw_lines[i] for i in range(len(raw_lines)) if i not in drop)
@@ -2152,6 +2178,8 @@ def _rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
 
     archive_span = f"{_stamp(removed_idx[0])} → {_stamp(removed_idx[-1])}"
     kept_span = f"{_stamp(kept_idx[0])} → {_stamp(kept_idx[-1])}"
+    kept_label = (f"保留最近 {keep} 条" if not protected
+                  else f"保留 {len(kept_idx)} 条（其中 {len(protected)} 条受保护）")
     before_lines, before_bytes = len(source.splitlines()), len(source.encode("utf-8"))
     after_lines, after_bytes = len(new_live.splitlines()), len(new_live.encode("utf-8"))
     body = "\n\n".join("".join(raw_lines[s:e]).rstrip("\r\n") for s, e in removed)
@@ -2163,7 +2191,7 @@ def _rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
         f"> 来源：`{path.relative_to(root).as_posix()}`\n"
         f"> 归档日期：{datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
         f"> 截止边界：{boundary}；"
-        f"保留最近 {keep} 条（{kept_span}）\n"
+        f"{kept_label}（{kept_span}）\n"
         f"> 行数：{before_lines} → {after_lines}；字节：{before_bytes} → {after_bytes}\n"
         f"> 源文件归档前 sha256：{digest}\n"
         f"> 操作角色：{role}\n\n"
@@ -2177,13 +2205,16 @@ def _rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
         "archive_path": archive_path, "archive_rel": archive_rel,
         "archive_text": archive_text, "new_live": new_live,
         "digest": digest, "boundary": boundary,
+        "protected": len(protected), "kept": len(kept_idx),
         "mode": stat.S_IMODE(path.stat().st_mode),
     }
 
 
 def _print_rotate_plan(plan: dict) -> None:
     print(f"[rotate] progress：{plan['rel']}")
-    print(f"  条目：{plan['total']} → 保留 {plan['keep']}，移出 {plan['removed']}")
+    print(f"  条目：{plan['total']} → 保留 {plan['kept']}，移出 {plan['removed']}")
+    if plan.get("protected"):
+        print(f"  受保护保留：{plan['protected']} 条（含待 Captain/未决/⏸/⚠，禁止归档）")
     print(f"  保留集时间戳：{plan['kept_span']}")
     print(f"  归档集时间戳：{plan['archive_span']}")
     print(f"  行数：{plan['before_lines']} → {plan['after_lines']}；"

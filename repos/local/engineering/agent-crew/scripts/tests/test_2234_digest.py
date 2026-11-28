@@ -215,6 +215,57 @@ class DigestTruncateTest(unittest.TestCase):
                 self.assertIn(header, out)
 
 
+class DigestCaptainDetailTest(unittest.TestCase):
+    """B4：待 Captain 段列全部编号；≤8 条全详情，>8 条前 8 条详情 + 其余编号一行。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    @staticmethod
+    def _rows(count: int, title: str = "待拍板") -> list[str]:
+        return [f"| C{i:02d} | {title}{i} | P0 | — | 需 Captain 决策 |"
+                for i in range(1, count + 1)]
+
+    def _captain(self, count: int, title: str = "待拍板") -> str:
+        root = make_repo(self.tmp, {"portfolio": portfolio_body(
+            [], captain_rows=self._rows(count, title))})
+        rc, out, err = run(root, "--digest")
+        self.assertEqual(0, rc, err)
+        return section(out, "## 5. 待 Captain")
+
+    def test_up_to_eight_lists_every_id_with_detail(self):
+        captain = self._captain(8)
+        details = [line for line in captain.splitlines()
+                   if line.startswith("- [ ] ⏸")]
+        self.assertEqual(8, len(details))
+        for i in range(1, 9):
+            self.assertIn(f"C{i:02d}", captain)
+        self.assertNotIn("其余编号", captain)
+
+    def test_over_eight_lists_first_eight_details_and_rest_ids(self):
+        captain = self._captain(12)
+        details = [line for line in captain.splitlines()
+                   if line.startswith("- [ ] ⏸")]
+        self.assertEqual(8, len(details))
+        for i in range(1, 9):
+            self.assertIn(f"C{i:02d}", details[i - 1])
+        rest = [line for line in captain.splitlines()
+                if line.startswith("- 其余编号：")]
+        self.assertEqual(1, len(rest))
+        for i in range(9, 13):
+            self.assertIn(f"C{i:02d}", rest[0])
+        self.assertNotIn("C08", rest[0])
+
+    def test_detail_sentence_clipped_to_sixty_chars(self):
+        captain = self._captain(1, title="题" * 200)
+        detail = next(line for line in captain.splitlines()
+                      if line.startswith("- [ ] ⏸"))
+        self.assertLessEqual(len(detail), 60)
+        self.assertTrue(detail.endswith("…"))
+
+
 class TemplateReadDisciplineTest(unittest.TestCase):
     def test_action_one_reads_digest_not_whole_portfolio(self):
         for rel in TEMPLATES:

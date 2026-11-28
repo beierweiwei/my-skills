@@ -288,5 +288,58 @@ class RotateMixedStructureTest(_TmpRepoTest):
                       archive_text)
 
 
+# —— 夹具④：含待 Captain/未决/⏸/⚠ 的条目禁止归档（R2）——
+
+
+PROTECTED_ENTRIES = [
+    "- 2026-11-01 最旧待办（待 Captain）\n  续行也要保留",
+    "- 2026-11-02 普通旧条目",
+    "- 2026-11-03 普通中条目",
+    "- 2026-11-04 暂停事项 ⏸",
+    "- 2026-11-05 普通新条目",
+    "- 2026-11-06 最新告警 ⚠",
+]
+
+
+class RotateProtectedEntriesTest(_TmpRepoTest):
+    """含「待 Captain/未决/⏸/⚠」的条目必须留在 live；归档集只从其余最旧条目取。"""
+
+    def _repo(self) -> Path:
+        return make_repo(self.tmp, progress_body(PROTECTED_ENTRIES))
+
+    def test_protected_entries_never_archived(self):
+        repo = self._repo()
+        rc, out, err = self._run(repo, "--keep", "2", "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("受保护保留：3 条", out)
+        live = self._progress(repo)
+        for kept in ("最旧待办（待 Captain）", "续行也要保留", "暂停事项 ⏸", "最新告警 ⚠"):
+            self.assertIn(kept, live)
+        for removed in ("普通旧条目", "普通中条目"):
+            self.assertNotIn(removed, live)
+        archive_text = self._archive(repo).read_text(encoding="utf-8")
+        self.assertIn("普通旧条目", archive_text)
+        self.assertIn("普通中条目", archive_text)
+        self.assertNotIn("待 Captain", archive_text)
+        self.assertNotIn("⏸", archive_text)
+        self.assertNotIn("⚠", archive_text)
+        self.assertIn("其中 3 条受保护", archive_text)
+        # 守恒：live 4（最新 2 ∪ 受保护 3）+ archive 2 == 6
+        self.assertEqual(4, self._entry_count(live))
+
+    def test_protected_only_leaves_nothing_to_archive(self):
+        repo = make_repo(self.tmp, progress_body([
+            "- 2026-11-01 未决事项甲",
+            "- 2026-11-02 普通条目乙",
+        ]))
+        rc, out, err = self._run(repo, "--keep", "1", "--apply")
+        self.assertEqual(rc, 0, err)
+        live = self._progress(repo)
+        self.assertIn("未决事项甲", live)
+        self.assertIn("普通条目乙", live)
+        self.assertNotIn("progress-", live)  # 未产生新归档指针
+        self.assertFalse((repo / ".planning/_archive").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
