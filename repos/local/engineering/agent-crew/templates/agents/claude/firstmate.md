@@ -53,7 +53,7 @@ disallowedTools: [SendMessage]
 
 ## 上下文与工位
 - 副舵自身 ctx ≥30% 停止接新活，完成当前切片后按本流 `.planning/<task>/progress.md` 尾部交接；≥60% 立即启动新副舵接替。
-- **换舵/重建接手**：先跑 `python3 scripts/crew-preflight.py`，交接读活跃流 plan 的 Next Step 未完成首条（grep），再**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid；warn/fail 启动 `crew-guard.py --helm <当前舵> --interval 120` 后再派新活。
+- **换舵/重建接手**：先跑 `python3 scripts/crew-preflight.py`，交接读活跃流 plan 的 Next Step 未完成首条（grep），再**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid；warn/fail 启动 `python3 scripts/crew-guard.py` 后再派新活。
 - 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
 - 定时自检：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动 worker 时状态 + 产物双确认后续派。
 - 里程逐条记本流 `.planning/<task>/progress.md`「自动驾驶里程」节；遇阻先复现取证并试 ≥3 种替代方案，不空等。

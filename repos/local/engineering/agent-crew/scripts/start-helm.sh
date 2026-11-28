@@ -2,6 +2,8 @@
 # 一键启动总舵（helm）。重复执行安全：已在运行则提示并退出。
 # 本脚本是 dispatch.py 的薄包装：tab create / start / prompt / pane close 全部走 dispatcher，
 # 不直接拼 herdr 启动命令或 qodercli 参数。
+# 2.2.34/14：启动总舵后自动确保值守 guard 在跑（零参数 setsid nohup，
+# guard 单实例锁兜底，重复执行安全）。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,6 +13,49 @@ DISPATCH=(python3 "$ROOT/scripts/dispatch.py" --root "$ROOT")
 eval "$(python3 "$ROOT/scripts/helm_agent_name.py" "$ROOT")"
 
 die() { echo "错误：$*" >&2; exit 1; }
+
+# 值守 guard 存活探测：输出 pid 并 rc=0；未运行/pid 不活 rc=1。
+guard_pid() {
+  python3 - "$ROOT" <<'PY'
+import os
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "scripts"))
+try:
+    from crew_paths import crew_dir
+    crew = crew_dir(root)
+    pid = int((crew / "guard.lock").read_text(encoding="utf-8").strip())
+except Exception:
+    sys.exit(1)
+if pid <= 0:
+    sys.exit(1)
+try:
+    os.kill(pid, 0)
+except OSError:
+    sys.exit(1)
+print(pid)
+PY
+}
+
+# 确保 guard 在跑：已在运行直接复用；否则零参数后台拉起（单实例锁兜底）。
+ensure_guard() {
+  local pid="" note=""
+  if pid="$(guard_pid 2>/dev/null)"; then
+    note="已在运行"
+  else
+    ( cd "$ROOT" && exec setsid nohup python3 "$ROOT/scripts/crew-guard.py" \
+        </dev/null >/dev/null 2>&1 ) &
+    for _ in $(seq 1 25); do
+      if pid="$(guard_pid 2>/dev/null)"; then break; fi
+      sleep 0.2
+    done
+    [ -n "$pid" ] || die "值守 guard 启动失败（见 <crew-dir>/guard.log；复查：python3 scripts/doctor.py --only runtime.guard）"
+    note="已启动"
+  fi
+  echo "值守 guard：pid $pid（$note）"
+}
 
 # 已在运行：只读检查后提示，不重复启动
 if herdr agent list 2>/dev/null | python3 -c '
@@ -23,6 +68,7 @@ except Exception:
 sys.exit(0 if any(a.get("name") == name for a in agents) else 1)
 ' "$AGENT_NAME"; then
   echo "总舵已在运行（agent $AGENT_NAME）。切过去：herdr agent focus $AGENT_NAME"
+  ensure_guard
   exit 0
 fi
 
@@ -56,4 +102,5 @@ rm -f "$HANDOFF_MSG"
 
 echo "总舵已启动：tab「$TAB_LABEL」，agent $AGENT_NAME，pane $PANE_ID"
 echo "切过去：herdr agent focus $AGENT_NAME"
+ensure_guard
 echo "停止：  python3 $ROOT/scripts/dispatch.py --root $ROOT close --agent $AGENT_NAME"

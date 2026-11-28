@@ -63,7 +63,7 @@ class AgentsBlockSlimTest(unittest.TestCase):
             "`python3 scripts/doctor.py --json`",
             "必核 guard 存在",
             "runtime.guard",
-            "crew-guard.py --helm",
+            "python3 scripts/crew-guard.py",
             "plan-status.py --write",
             "`templates/playbooks/`",
             "`.planning/playbooks/`",
@@ -81,7 +81,8 @@ class AgentsBlockSlimTest(unittest.TestCase):
     def test_guard_required_line_complete(self):
         lines = [line for line in read_template().splitlines() if "必核 guard 存在" in line]
         self.assertEqual(1, len(lines))
-        for phrase in ("升级", "换舵", "runtime.guard", "crew-guard.py --helm"):
+        for phrase in ("升级", "换舵", "runtime.guard",
+                       "python3 scripts/crew-guard.py"):
             self.assertIn(phrase, lines[0])
 
     def test_init_render_succeeds(self):

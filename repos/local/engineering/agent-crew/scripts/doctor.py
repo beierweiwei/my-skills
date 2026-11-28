@@ -2113,13 +2113,10 @@ class Doctor:
                       f"值守 guard 未运行（pid={pid} 不活）；自动叫醒不会发生",
                       next=next_step)
 
-    def _guard_start_command(self) -> str:
-        config = self.config() or {}
-        helm = config.get("helm") if isinstance(config, dict) else None
-        name = helm.get("agentName") if isinstance(helm, dict) else None
-        text = str(name).strip() if isinstance(name, str) else ""
-        return (f"python3 scripts/crew-guard.py --helm {text or '<当前舵>'} "
-                "--interval 120")
+    @staticmethod
+    def _guard_start_command() -> str:
+        # 2.2.34/14：零参数即可长驻（helm 读配置 helm.agentName，间隔默认 120s）。
+        return "python3 scripts/crew-guard.py"
 
     def check_runtime_capacity(self) -> Result:
         """运行时工位容量（2.2.31 工单 08 建议 2）：>warn=warn、>hard=fail。

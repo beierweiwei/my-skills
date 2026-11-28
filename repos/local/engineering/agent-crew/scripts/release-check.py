@@ -103,9 +103,8 @@ class Context:
         return self._source_version or None
 
     def guard_start(self) -> str:
-        helm, _note = resolve_active_helm(self)
-        return (f"python3 scripts/crew-guard.py --helm "
-                f"{helm or '<当前舵>'} --interval 120")
+        # 2.2.34/14：零参数即可长驻（helm 读配置 helm.agentName，间隔默认 120s）。
+        return "python3 scripts/crew-guard.py"
 
 
 # ---------------------------------------------------------------------------
@@ -704,8 +703,8 @@ def check_guard_helm(ctx: Context) -> Check:
     if actual != expected:
         return Check("guard.helm", FAIL,
                      f"运行中 guard --helm={actual} != 现役舵 {expected}（{how}）",
-                     f"以现役舵重启 guard：python3 scripts/crew-guard.py "
-                     f"--helm {expected} --interval 120")
+                     f"以现役舵重启 guard：python3 scripts/crew-guard.py"
+                     f"（换舵后可显式 --helm {expected} 覆盖）")
     return Check("guard.helm", PASS, f"guard --helm={actual} 与现役舵一致（{how}）")
 
 

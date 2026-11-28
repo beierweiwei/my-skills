@@ -85,9 +85,11 @@ rotate 失败或异常只写 guard.log 告警，继续原交接流程（不阻�
 不叫醒、不改 plan、不阻断、不删回执；--once --json 输出 `rework` 数组。
 
 用法：
-  python3 scripts/crew-guard.py                 # 每 120s 一轮
+  python3 scripts/crew-guard.py                 # 零参数长驻：helm 取配置
+                                                # helm.agentName（缺省派生），120s 一轮
   python3 scripts/crew-guard.py --once          # 单轮（测试/人工抽查）
   python3 scripts/crew-guard.py --root <仓根> --helm <agent名> --crew-dir <目录>
+                                                # 以上参数均可选，仅排障/换舵时显式覆盖
 
 兜底：建议另配 30–60 分钟 cron 只检查 guard 进程存活（如 pgrep -f crew-guard.py），
 本脚本不自动创建 cron。
@@ -1821,11 +1823,13 @@ class Guard:
                 return value.strip()
         return ""
 
-    def _resolve_helm_pane(self, agents: list[dict]) -> tuple[str, str] | None:
+    def _resolve_helm_pane(self, agents: list[dict], *,
+                           log: bool = True) -> tuple[str, str] | None:
         """总舵 pane 解析：agent name → dispatch registry（按名/最近 helm 条目反查）。
 
         名字漂移时以 registry pane 在 agent list 中的实际名字为准；解析不到
-        返回 None（fail-safe：本轮不动作、不误交接）。
+        返回 None（fail-safe：本轮不动作、不误交接）。`log=False` 供在场判定
+        静默复用（2.2.34/14：_track_helm_missing 不重复写「ctx 检查跳过」）。
         """
         agent = self._find_agent(agents, self.helm)
         pane = self._agent_pane(agent)
@@ -1860,21 +1864,23 @@ class Guard:
                 continue
             actual_name = str(actual.get("name") or "").strip() or name
             if actual_name != name and not actual_name.startswith(self.helm):
-                self.log(
-                    f"registry 反查关系不可解释：条目 {name} 指向 pane {entry_pane}，"
-                    f"实际 agent {actual_name}；fail-safe 不动作"
-                )
+                if log:
+                    self.log(
+                        f"registry 反查关系不可解释：条目 {name} 指向 pane {entry_pane}，"
+                        f"实际 agent {actual_name}；fail-safe 不动作"
+                    )
                 continue
-            if actual_name != self.helm:
+            if actual_name != self.helm and log:
                 self.log(
                     f"helm 名漂移：guard 记录 {self.helm}，实际 agent "
                     f"{actual_name}（pane {entry_pane}，来源 dispatch registry）"
                 )
             return entry_pane, actual_name
-        self.log(
-            f"ctx 检查跳过：未找到总舵 agent {self.helm}"
-            "（dispatch registry 未解析到可用 pane）"
-        )
+        if log:
+            self.log(
+                f"ctx 检查跳过：未找到总舵 agent {self.helm}"
+                "（dispatch registry 未解析到可用 pane）"
+            )
         return None
 
     def _ctx_for_helm(self, agents: list[dict]) -> tuple[float, str, str] | None:
@@ -2446,12 +2452,14 @@ class Guard:
 
     def _track_helm_missing(self, agents: list[dict], handoff_phase: str,
                             guard_cfg: dict) -> bool:
-        """2.2.34/13：总舵缺失收敛——连续 N 轮找不到 `--helm` agent 时请求退出。
+        """2.2.34/13：总舵缺失收敛——连续 N 轮找不到总舵 agent 时请求退出。
 
-        任一轮找到即清零；`guard.handoff` phase=warn/started（换舵窗口）不累计、
-        不退出；phase 缺失/done 正常累计。返回 True 表示本轮达到上限，
-        run_forever 收到 guardExit 后正常返回（rc=0，guard.lock 由 main 的
-        finally 释放，不留死锁）。
+        在场判定复用交接同口径反查（2.2.34/14）：名字精确匹配 → dispatch
+        registry role=helm 且 pane 在 agent list；名字漂移但 registry 能解析时
+        不算缺失。任一轮找到即清零；`guard.handoff` phase=warn/started（换舵
+        窗口）不累计、不退出；phase 缺失/done 正常累计。返回 True 表示本轮达到
+        上限，run_forever 收到 guardExit 后正常返回（rc=0，guard.lock 由 main
+        的 finally 释放，不留死锁）。
         """
         if "helmMissingRoundsInvalid" in guard_cfg:
             raw = json.dumps(guard_cfg.get("helmMissingRoundsInvalid"),
@@ -2463,7 +2471,9 @@ class Guard:
         if handoff_phase in ("warn", "started"):
             self.helm_missing_rounds = 0
             return False
-        if self._find_agent(agents, self.helm) is not None:
+        # 在场判定复用交接同口径反查（名字 → registry role=helm pane），名字漂移
+        # 但 registry 能解析到实际 pane 时不算缺失；静默调用避免重复日志。
+        if self._resolve_helm_pane(agents, log=False) is not None:
             self.helm_missing_rounds = 0
             return False
         self.helm_missing_rounds += 1
@@ -3911,6 +3921,9 @@ class Guard:
 
 def build_parser() -> argparse.ArgumentParser:
     epilog = """\
+零参数长驻：helm 取配置 helm.agentName（缺省派生 helm-<project slug>），轮询默认
+120s；--root/--helm/--interval 均可选，仅在排障或换舵后显式覆盖。
+
 叫醒口径：有待办 + 无在跑 worker 连续 2 轮；完成差集边沿（FB-057①）——任一
 worker 从 working 消失（探针排除）即叫醒核收（不要求全部转 idle/有待办；受
 guard.wakeCooldownMinutes 全局冷却，默认 10 分钟，被吞边沿记 guard.log）；

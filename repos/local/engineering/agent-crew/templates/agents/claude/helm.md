@@ -46,6 +46,6 @@ disallowedTools: [SendMessage]
 - ctx ≥40% 停止接新活；≥60% 立即交接；自动交接由 guard 按 `helm.ctxHandoff` 默认 0.60 触发，步骤见 `templates/playbooks/session-pickup.md`，不在运行中压缩。
 - **交接读取范围（硬）**：继任先跑 `python3 scripts/crew-preflight.py`；只读白名单＝`python3 scripts/plan-status.py --brief` 一屏 + 活跃流 plan 的 Next Step **未完成**首条（跳过 `- [x]` 已完成项，折叠计数；grep；Status 仅按需 grep，不计入预算）+ `python3 scripts/plan-status.py --handover` 摘要 + feedback 待复盘条目（grep）+ `<crew-dir>/guard.handoff`；禁整读 看板/progress/task_plan/feedback/历史流 plan；单文件 >20KB 不整读。
 - **读取量预算（硬）**：交接必读 ≤32KB（含 `--handover` 输出与必读文件）；超阈值先摘要/关键词 grep 再定向补读；`Decisions`/`Deviation`/`Backlog` 不整读；项目文档（AGENTS/CONTEXT）只读与本次交接相关章节，不整读；预算只计实际要求读的段，整看板/整 plan 不计入；`--handover` 输出自身硬 ≤8KB，超限标注「已截断，详情见 plan」。
-- 交接后**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid 才算通过；warn/fail 按输出 next 启动 `crew-guard.py --helm <当前舵> --interval 120` 后复跑。首报须带 `handoff_read_bytes=<n>`（`crew-msg.py write --handoff-read-bytes`）。
+- 交接后**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid 才算通过；warn/fail 按输出 next 启动 `python3 scripts/crew-guard.py` 后复跑。首报须带 `handoff_read_bytes=<n>`（`crew-msg.py write --handoff-read-bytes`）。
 - 回执写明「工位处置：关闭 / 保留至 HH:MM」；命名：副舵 `<流>-firstmate`，tab「副舵·<流>」；总舵名用 `helm.agentName`。
 - 定时自检（20–30）：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动 worker 时查 `herdr agent list` + 产物双确认，按 Next Step/Backlog 续派。

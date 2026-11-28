@@ -18,7 +18,7 @@
 ### Phase 2: 重建运行态
 - owner: firstmate
 - [ ] 以 plan 与回执为真源重建：当前 Phase/Status、Next Step、在跑工单、占用与分支
-- [ ] **必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid 才算值守在线；warn/fail 按输出 next 启动 `python3 scripts/crew-guard.py --helm <当前舵> --interval 120` 后再继续
+- [ ] **必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid 才算值守在线；warn/fail 按输出 next 启动 `python3 scripts/crew-guard.py` 后再继续
 - [ ] 只读必要文件，长材料交子代理归纳，不把前任全文搬进上下文（F11）
 - **Status:** pending
 

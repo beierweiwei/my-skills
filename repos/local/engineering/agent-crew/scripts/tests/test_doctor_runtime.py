@@ -154,8 +154,9 @@ class DoctorRuntimeTest(unittest.TestCase):
         item = self.fx.item(report, "runtime.guard")
         self.assertEqual("warn", item["status"], item)
         self.assertIn("guard.lock 缺失", item["detail"])
-        self.assertIn("crew-guard.py", item["next"])
-        self.assertIn("--helm <当前舵>", item["next"])
+        self.assertIn("python3 scripts/crew-guard.py", item["next"])
+        self.assertNotIn("--helm", item["next"])
+        self.assertNotIn("--interval", item["next"])
 
     def test_runtime_guard_strict_turns_warn_into_rc1(self):
         rc, report = self.fx.doctor_json("--only", "runtime.guard", "--strict")
@@ -190,12 +191,15 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertEqual("warn", item["status"], item)
         self.assertIn("无法识别 pid", item["detail"])
 
-    def test_runtime_guard_uses_configured_helm_name(self):
+    def test_runtime_guard_uses_zero_arg_start_command(self):
         self.fx.config["helm"] = {"agentName": "helm-demo"}
         self.fx.write_config()
         rc, report = self.fx.doctor_json("--only", "runtime.guard")
         self.assertEqual(0, rc, report)
-        self.assertIn("--helm helm-demo", self.fx.item(report, "runtime.guard")["next"])
+        next_step = self.fx.item(report, "runtime.guard")["next"]
+        self.assertIn("python3 scripts/crew-guard.py", next_step)
+        self.assertNotIn("--helm", next_step)
+        self.assertNotIn("--interval", next_step)
 
     def test_runtime_worktree_clean_pass_dirty_fail(self):
         self.fx.commit()

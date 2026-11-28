@@ -284,7 +284,7 @@ class InitV2Test(unittest.TestCase):
         self.assertIn("下一步", out)
         self.assertNotIn("开发 worktree", out)
 
-    def test_check_guard_hint_absent_uses_configured_helm_name(self):
+    def test_check_guard_hint_absent_uses_zero_arg_command(self):
         base = Path(self._tmp.name) / "fx"
         fx = ProjectFixture(base)
         fx.config["skillVersion"] = init_v2.read_skill_version()
@@ -294,7 +294,9 @@ class InitV2Test(unittest.TestCase):
         code, out = self.run_init_at(fx.root, "--check")
         self.assertEqual(0, code, out)
         self.assertIn("提示：未检测到值守 guard", out)
-        self.assertIn("--helm helm-demo", out)
+        self.assertIn("python3 scripts/crew-guard.py", out)
+        self.assertNotIn("--helm helm-demo", out)
+        self.assertNotIn("--interval 120", out)
 
     def test_check_guard_hint_silent_when_alive(self):
         base = Path(self._tmp.name) / "fx"

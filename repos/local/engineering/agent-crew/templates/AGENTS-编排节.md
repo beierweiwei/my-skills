@@ -16,7 +16,7 @@
 ### 安装升级体检
 
 - 安装/重渲染 `python3 scripts/init.py`（升级后 `--refresh-block --confirm`）；升级/回滚 `python3 scripts/upgrade.py`；体检 `python3 scripts/doctor.py --json`。
-- **必核 guard 存在**：升级/换舵后跑 `python3 scripts/doctor.py --only runtime.guard`，pass 且带 pid 算在线，否则跑 `python3 scripts/crew-guard.py --helm <当前舵> --interval 120` 复跑，未过不得报完成。
+- **必核 guard 存在**：升级/换舵后跑 `python3 scripts/doctor.py --only runtime.guard`，pass 且带 pid 算在线，否则跑 `python3 scripts/crew-guard.py` 复跑，未过不得报完成。
 
 ### 进度与协同
 

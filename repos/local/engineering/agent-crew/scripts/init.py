@@ -587,7 +587,7 @@ def _pid_alive(pid: int) -> bool:
 
 GUARD_START_HINT = (
     "提示：未检测到值守 guard（guard.lock 缺失或 pid 不活）；自动叫醒不会发生。"
-    "启动：python3 scripts/crew-guard.py --helm {helm} --interval 120"
+    "启动：python3 scripts/crew-guard.py"
 )
 
 
@@ -608,17 +608,6 @@ def _lock_text_pid(text: str) -> int | None:
         return None
 
 
-def _helm_display_name(root: Path) -> str:
-    try:
-        config = json.loads((root / CONFIG_REL).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return "<当前舵>"
-    helm = config.get("helm") if isinstance(config, dict) else None
-    name = helm.get("agentName") if isinstance(helm, dict) else None
-    text = str(name).strip() if isinstance(name, str) else ""
-    return text or "<当前舵>"
-
-
 def guard_absent_hint(root: Path) -> str | None:
     """值守不在跑时返回提示行（FB-028）；存活/未安装/非 git 返回 None。"""
     if read_manifest(root) is None or not (root / CONFIG_REL).is_file():
@@ -637,7 +626,7 @@ def guard_absent_hint(root: Path) -> str | None:
         pid = _lock_text_pid(text)
         if pid is not None and pid > 0 and _pid_alive(pid):
             return None
-    return GUARD_START_HINT.format(helm=_helm_display_name(root))
+    return GUARD_START_HINT
 
 
 def acquire_owner(root: Path) -> Path | None:

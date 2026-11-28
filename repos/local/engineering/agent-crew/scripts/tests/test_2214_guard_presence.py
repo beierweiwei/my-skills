@@ -40,10 +40,12 @@ SKILL_CHECKLIST_FILES = (
 HELM_FILES = (
     "templates/agents/qoder/helm.md",
     "templates/agents/opencode/helm.md",
+    "templates/agents/claude/helm.md",
 )
 FIRSTMATE_FILES = (
     "templates/agents/qoder/firstmate.md",
     "templates/agents/opencode/firstmate.md",
+    "templates/agents/claude/firstmate.md",
 )
 PROJECT_GUIDE = "docs/crew/使用指南-新增技能与编排.md"
 VERIFY_FEATURE = ".qoder/skills/verify-crew/features/doctor-guard-presence.md"
@@ -106,10 +108,11 @@ class SkillChecklistTest(unittest.TestCase):
             PHRASE,
             "python3 scripts/doctor.py --only runtime.guard",
             "status=pass 且 detail 带 pid",
-            "crew-guard.py --helm <当前舵> --interval 120",
+            "python3 scripts/crew-guard.py",
             "不得报发布收口",
         ):
             self.assertIn(phrase, chunk, f"release Phase 6 缺少：{phrase}")
+        self.assertNotIn("--interval 120", chunk, "启动提示应统一为零参数")
         exit_line = next(
             line for line in text.splitlines() if line.startswith("- 退出：")
         )
@@ -134,7 +137,8 @@ class SkillChecklistTest(unittest.TestCase):
                 self.assertIn("升级", line)
                 self.assertIn("换舵", line)
                 self.assertIn("runtime.guard", line)
-                self.assertIn("crew-guard.py --helm", line)
+                self.assertIn("python3 scripts/crew-guard.py", line)
+                self.assertNotIn("--interval 120", line)
 
     def test_helm_templates_handover_checks_guard(self):
         for rel in HELM_FILES:
@@ -144,7 +148,8 @@ class SkillChecklistTest(unittest.TestCase):
                 with self.subTest(rel=rel):
                     self.assertIn("交接", line)
                     self.assertIn("runtime.guard", line)
-                    self.assertIn("crew-guard.py --helm", line)
+                    self.assertIn("python3 scripts/crew-guard.py", line)
+                    self.assertNotIn("--interval 120", line)
 
     def test_firstmate_templates_rebuild_checks_guard(self):
         for rel in FIRSTMATE_FILES:
@@ -155,13 +160,15 @@ class SkillChecklistTest(unittest.TestCase):
                     self.assertIn("换舵", line)
                     self.assertIn("重建", line)
                     self.assertIn("runtime.guard", line)
-                    self.assertIn("crew-guard.py --helm", line)
+                    self.assertIn("python3 scripts/crew-guard.py", line)
+                    self.assertNotIn("--interval 120", line)
 
     def test_session_pickup_rebuild_phase_checks_guard(self):
         text = read("templates/playbooks/session-pickup.md")
         chunk = section(text, "### Phase 2:", "\n### Phase 3:")
-        for phrase in (PHRASE, "runtime.guard", "crew-guard.py --helm"):
+        for phrase in (PHRASE, "runtime.guard", "python3 scripts/crew-guard.py"):
             self.assertIn(phrase, chunk, f"session-pickup Phase 2 缺少：{phrase}")
+        self.assertNotIn("--interval 120", chunk)
 
     def test_playbooks_lint_green(self):
         proc = subprocess.run(

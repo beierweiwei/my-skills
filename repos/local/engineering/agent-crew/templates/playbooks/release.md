@@ -53,8 +53,8 @@
 
 ### Phase 6: 升级后重启与可交接检查
 - owner: firstmate
-- [ ] ① 先无锁取证、再启动 guard：记录旧进程 pid/cmdline 并停止 → 在无 guard 持锁时跑 `python3 scripts/crew-guard.py --once --json`（stdout 必须为非空 JSON，落 `evidence/release/guard-once.json`）→ 启动长驻 `python3 scripts/crew-guard.py --helm <当前舵> --interval 120` → 验证 `<crew-dir>/guard.lock` / pid / cmdline 与新代码生效探针（wake 写 `generated_at:` 或 `--help` 新子命令）；长驻实例持锁时第二实例静默 rc=0、不产生输出，不得作为证据；任一失败即停，不得报发布完成
-- [ ] **必核 guard 存在（①判据）**：`python3 scripts/doctor.py --only runtime.guard`——status=pass 且 detail 带 pid 才算通过；warn/fail 按输出 `next` 启动 `python3 scripts/crew-guard.py --helm <当前舵> --interval 120` 后复跑；未通过不得报发布收口（输出并入 `guard-restart.txt`）
+- [ ] ① 先无锁取证、再启动 guard：记录旧进程 pid/cmdline 并停止 → 在无 guard 持锁时跑 `python3 scripts/crew-guard.py --once --json`（stdout 必须为非空 JSON，落 `evidence/release/guard-once.json`）→ 启动长驻 `python3 scripts/crew-guard.py`（零参数；helm 读配置 `helm.agentName`，间隔默认 120s；换舵后可显式 `--helm <名>` 覆盖） → 验证 `<crew-dir>/guard.lock` / pid / cmdline 与新代码生效探针（wake 写 `generated_at:` 或 `--help` 新子命令）；长驻实例持锁时第二实例静默 rc=0、不产生输出，不得作为证据；任一失败即停，不得报发布完成
+- [ ] **必核 guard 存在（①判据）**：`python3 scripts/doctor.py --only runtime.guard`——status=pass 且 detail 带 pid 才算通过；warn/fail 按输出 `next` 启动 `python3 scripts/crew-guard.py` 后复跑；未通过不得报发布收口（输出并入 `guard-restart.txt`）
 - [ ] **汇总门（发布后）复跑**：`python3 scripts/release-check.py --dry-run --snapshot-dir .planning/<task>/evidence/release/config-snapshot-post` 必须全 pass（skip 需注明原因），fail 清零才可继续；输出落 `.planning/<task>/evidence/release/release-check-post.txt`；配置快照目录（pre/post 各一份）与源配置逐字节一致纳入收口核对
 - [ ] ② 长驻角色处置：compose 在启动时快照，升级不热更新已运行会话——helm 换舵（新 tab 新舵、首报后关旧）、firstmate 重建/重派、one-shot worker 下次启动自动取新模板；处置写入发布回执
 - [ ] ③ 可交接性实测：`herdr pane read <helm pane> --lines 80` 可见 `ctx Nk/1M`、① 无锁窗口采集的 `--once --json` 非空 JSON、`python3 scripts/dispatch.py compose --role helm --json` rc=0。**双 runtime 判读**：项目同时装 qoder+opencode 时，compose 按 `<crew-dir>/dispatch-agents.json` 中同 role 最新 `startedAt` 记录自动解析现役 runtime（human/JSON 输出 `runtimeResolvedFrom=registry:<agent>`，无需手补 `--runtime`）；若拒绝（无现役记录或最新记录并列），按提示确认现役总舵/该角色实际运行的 runtime 并补 `--runtime qoder|opencode` 后重跑至 rc=0；解析来源（`runtimeResolvedFrom` 或显式 `--runtime`）记入 `handover-readiness.txt`
