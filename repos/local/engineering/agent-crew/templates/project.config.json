@@ -19,6 +19,7 @@
     "captainDecisions": "{{captain_decisions}}（必须找 Captain 决策的事项清单）",
     "redLines": "{{red_lines}}（项目红线清单）",
     "dataDir": "{{data_dir}}（原始数据目录约定，数据安全边界用）",
+    "occupancy": "占用提醒策略：warnUnclaimed=false 关闭「有改动无占用记录」的非阻断 warn（默认 true）",
     "helm.tabLabel": "{{helm_tab_label}}（总舵 tab 标签）",
     "helm.expectedModel": "{{helm_expected_model}}（总舵期望模型；空=只提示实测值）",
     "helm.agentName": "空=start-helm 派生 helm-<projectName slug>（同机全局唯一）",
@@ -66,6 +67,9 @@
     "真实数据验收，模拟/夹具只用于开发测试，不伪造证据"
   ],
   "dataDir": "data/raw/",
+  "occupancy": {
+    "warnUnclaimed": true
+  },
   "helm": {
     "tabLabel": "总舵",
     "expectedModel": "",

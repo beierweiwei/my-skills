@@ -32,7 +32,7 @@ permission:
 1. 开工读 AGENTS、`{{doc_context}}`、需求结论段与工单；先梳理现状，不新建平行文件。
 2. 先确认测试 seam，红 → 绿；只改工单范围（D4）；扩围先 AMEND（D5）；范围外只报不修（D6）。
 3. 写前记账：每批工具调用前先更新本流 plan 的 `Next Step` 与在途（当前切片/在改文件/待回执），崩溃或换舵时以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
-4. 写前声明占用（O1）；冲突即停并回执 blocked（O2）；切片结束释放（O3）；单写者与原子写按 P1/P3。
+4. 写前声明占用：`python3 scripts/crew-ticket.py claim --owner <工位> <仓库相对路径...>`（O1；冲突即停并回执 blocked，O2）；写后/切片结束 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>`（O3）；单写者与原子写按 P1/P3。
 5. 遇阻先复现取证并试 ≥3 种替代方案；报「卡住 + 已试项 + 需要什么」，不空等；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）。
 6. 完成后按 R2 写回执，含改动文件、测试、证据与工位处置（F4）；汇报按 A3/A5；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
    - 回执新字段（闸门（切片 3 起）校验；未上线前如实声明，不预写）：`--ref backlog:<ID>` 或 `--ref plan:<路径>#<Phase>[#<item>]`（done+work 必填）、`--completion complete|partial|none`（done 必填，partial 必带 `--remaining`）、`--kind work|investigation|ops|design|review|scout|audit`（默认 work）。

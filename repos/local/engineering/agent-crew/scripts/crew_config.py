@@ -39,6 +39,7 @@ DEFAULT_CONFIG: dict = {
     "captainDecisions": [],
     "redLines": [],
     "dataDir": "data/raw/",
+    "occupancy": {"warnUnclaimed": True},
     "helm": {"ctxWarn": CTX_WARN, "ctxHandoff": CTX_HANDOFF, "tabLabel": "总舵",
              "agentName": "", "expectedModel": ""},
     "retro": {"enabled": True, "periodDays": 7},

@@ -1006,7 +1006,8 @@ class SchedulingTest(GuardTestBase):
         self.now[0] = 301
         guard.run_once()
         self.assertEqual(self.status_calls, ["--write", "--write", "--check-fresh"])
-        self.assertIn("看板新鲜", self.prompt_calls[0][1])
+        # T86：看板新鲜时不写「看板新鲜」噪声；叫醒本身仍成立
+        self.assertNotIn("看板新鲜", self.prompt_calls[0][1])
 
 
 class LockAndOutputTest(GuardTestBase):

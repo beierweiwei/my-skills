@@ -117,7 +117,7 @@ CORE_IDS = set(dispatch_lib.CORE_ROLES)
 CORE_TOP_KEYS = {
     "projectId", "projectName", "skillRoot", "skillVersion", "portfolioDir",
     "portfolioMatch", "board", "backlog", "docNames", "captainDecisions",
-    "redLines", "dataDir", "helm", "retro", "guard", "capacity",
+    "redLines", "dataDir", "occupancy", "helm", "retro", "guard", "capacity",
     "receiptGate", "roles",
     "agents", "hooks", "schemaVersion",
 }
@@ -1143,6 +1143,9 @@ class Doctor:
             problems.append("缺 skillRoot")
         if not isinstance(config.get("skillVersion"), str) or not config.get("skillVersion"):
             problems.append("缺 skillVersion")
+        occupancy = config.get("occupancy")
+        if occupancy is not None:
+            problems.extend(_schema_occupancy_problems(occupancy))
         retro = config.get("retro")
         if retro is not None:
             problems.extend(_schema_retro_problems(retro))
@@ -2326,6 +2329,42 @@ class Doctor:
                           evidence={"status": dirty[:20]})
         return Result("runtime.worktree", "pass", "工作区干净")
 
+    def check_claim_coverage(self) -> Result:
+        """T85/FB-069：工作区有改动但无占用记录 → 非阻断 warn（可配置关闭）。
+
+        occupancy 只做提醒，不阻断交付；有任一占用记录即视为已声明（多工位
+        共享树时由各工位 self-claim，doctor 不替人认领）。
+        """
+        config = self.config() or {}
+        policy = config.get("occupancy")
+        if isinstance(policy, dict) and policy.get("warnUnclaimed") is False:
+            return Result("claim.coverage", "skip", "已配置关闭（occupancy.warnUnclaimed=false）")
+        rc, stdout, _ = self._run_cli(["git", "-C", str(self.root), "status", "--porcelain"])
+        if rc != 0:
+            return Result("claim.coverage", "skip", "非 git 项目，跳过占用检查")
+        changed = [line[3:].strip().strip('"') for line in stdout.splitlines()
+                   if line.strip()]
+        if not changed:
+            return Result("claim.coverage", "pass", "工作区干净，无需占用声明")
+        try:
+            path = crew_dir(self.root) / "occupancy.json"
+            data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        except (CrewPathsError, OSError, ValueError):
+            data = {}
+        held = data.get("files") if isinstance(data, dict) and "files" in data else data
+        if isinstance(held, dict) and held:
+            return Result("claim.coverage", "pass",
+                          f"工作区 {len(changed)} 项改动；占用记录 {len(held)} 条")
+        sample = " ".join(changed[:3])
+        return Result(
+            "claim.coverage", "warn",
+            f"工作区有 {len(changed)} 项改动但无占用记录",
+            evidence={"changed": changed[:20]},
+            next=("写前用 python3 scripts/crew-ticket.py claim --owner <工位> "
+                  f"{sample} 声明；写后 release 释放；可在配置设 "
+                  "occupancy.warnUnclaimed=false 关闭"),
+        )
+
     # ================= G. hooks =================
 
     def check_hooks_schema(self) -> Result:
@@ -2729,6 +2768,7 @@ CHECKS = [
     "role.orphan",
     "runtime.dir", "runtime.state", "runtime.names", "runtime.lock", "runtime.guard",
     "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
+    "claim.coverage",
     "registry.runtime", "verify.version", "evidence.budget", "evidence.format",
     "receipt.gate",
     "hooks.schema", "hooks.gates", "hooks.scripts",
@@ -2781,6 +2821,7 @@ METHODS = {
     "runtime.guard": "check_runtime_guard",
     "runtime.capacity": "check_runtime_capacity",
     "runtime.worktree": "check_runtime_worktree",
+    "claim.coverage": "check_claim_coverage",
     "runtime.legacy-registry": "check_runtime_legacy_registry",
     "registry.runtime": "check_registry_runtime",
     "verify.version": "check_verify_version",
@@ -2815,6 +2856,20 @@ def _schema_capacity_problems(capacity) -> list[str]:
         problems.append(
             f"capacity.hard 应为整数且 > warn（1 ≤ warn < hard）："
             f"warn={warn!r} hard={hard!r}")
+    return problems
+
+
+def _schema_occupancy_problems(occupancy) -> list[str]:
+    """T85：occupancy 只承载非阻断策略；未知键不再静默（doctor 保守）。"""
+    if not isinstance(occupancy, dict):
+        return [f"occupancy 必须是对象：{occupancy!r}"]
+    problems: list[str] = []
+    unknown = sorted(set(occupancy) - {"warnUnclaimed"})
+    if unknown:
+        problems.append(f"occupancy 未知键：{unknown}")
+    flag = occupancy.get("warnUnclaimed")
+    if flag is not None and not isinstance(flag, bool):
+        problems.append(f"occupancy.warnUnclaimed 必须是布尔：{flag!r}")
     return problems
 
 

@@ -1095,6 +1095,10 @@ class Guard:
     agent_idle_since: dict[str, float] = field(default_factory=dict, init=False)
     unconsumed_woken: dict[str, dict] = field(default_factory=dict, init=False)
     unconsumed_restored: bool = field(default=False, init=False)
+    # T86：完成边沿去重——{worker: {seq, at}}；同一 completion_seq 已叫过且该
+    # worker 回执已全部标读时不重复叫（进程内记忆；重启后无 prev_working 边沿）。
+    woken_completion: dict[str, dict] = field(default_factory=dict, init=False)
+    prev_completion_seq: dict[str, int] = field(default_factory=dict, init=False)
     handoff_wait_rounds: int = field(default=0, init=False)
     handoff_close_rounds: int = field(default=0, init=False)
     reaper_rounds: int = field(default=0, init=False)
@@ -1475,33 +1479,60 @@ class Guard:
             if name not in seen:
                 del self.agent_idle_since[name]
 
-    def _unread_inbox_receipts(self) -> list[dict]:
-        """本 crew inbox 未消费回执（按 crew-msg 只读游标判定；guard 不代标读）。
-        游标缺失/损坏按全量未读处理（fail-safe 宁可多列，与 crew-msg 同口径）。"""
-        read_ids: set[str] = set()
+    def _read_cursor_ids(self) -> set[str]:
+        """已读游标 id 集合；缺失/损坏按全量未读处理（fail-safe，与 crew-msg 同口径）。"""
         try:
             cursor = json.loads(
                 (self.crew_dir / "inbox-read-cursor.json").read_text(encoding="utf-8"))
-            read_ids = {str(k) for k in (cursor.get("read") or {})}
+            return {str(k) for k in (cursor.get("read") or {})}
         except (OSError, ValueError, AttributeError):
-            read_ids = set()
-        out: list[dict] = []
+            return set()
+
+    def _inbox_receipts(self) -> list[dict]:
         try:
             paths = sorted((self.crew_dir / "inbox").glob("*.json"))
         except OSError:
             return []
+        out: list[dict] = []
         for path in paths:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if not isinstance(data, dict):
-                continue
-            rid = str(data.get("receipt_id") or path.stem)
-            if rid in read_ids:
-                continue
-            out.append(data)
+            if isinstance(data, dict):
+                out.append(data)
         return out
+
+    def _unread_inbox_receipts(self) -> list[dict]:
+        """本 crew inbox 未消费回执（按 crew-msg 只读游标判定；guard 不代标读）。"""
+        read_ids = self._read_cursor_ids()
+        return [data for data in self._inbox_receipts()
+                if str(data.get("receipt_id") or "") not in read_ids]
+
+    def _wake_receipt_ids(self, workers: set[str]) -> list[str]:
+        """唤醒正文的 receipt 段：只列未读且未经 herdr 直投（已投递不重复列）的回执。"""
+        ids: list[str] = []
+        for receipt in self._unread_inbox_receipts():
+            if str(receipt.get("delivery") or "") == "herdr":
+                continue
+            if workers and str(receipt.get("from") or "") not in workers:
+                continue
+            rid = str(receipt.get("receipt_id") or "")
+            if rid:
+                ids.append(rid)
+        return sorted(dict.fromkeys(ids))
+
+    def _worker_receipts_all_read(self, name: str) -> bool:
+        """该 worker 名下回执全部已标读（无回执时返回 False，不据此抑制叫醒）。"""
+        read_ids = self._read_cursor_ids()
+        total = unread = 0
+        for data in self._inbox_receipts():
+            if str(data.get("from") or "") != name:
+                continue
+            total += 1
+            if str(data.get("receipt_id") or "") not in read_ids:
+                unread += 1
+        return total > 0 and unread == 0
 
     def _unread_done_receipts(self) -> list[dict]:
         """未读 `status=done` 回执（silent 档「未读完成 N」与升级判定口径）。"""
@@ -1581,6 +1612,9 @@ class Guard:
         candidates: dict[str, list[tuple[str, str]]] = {}
         matched_keys: set[str] = set()
         for receipt in unread[:UNCONSUMED_QUEUE_MAX]:
+            # T86：已 herdr 直投的回执不再列入未消费清单（避免重复提醒）
+            if str(receipt.get("delivery") or "") == "herdr":
+                continue
             rid = str(receipt.get("receipt_id") or "")
             for agent in agents:
                 name = str(agent.get("name") or "")
@@ -1679,7 +1713,8 @@ class Guard:
             registry_roles = {}
         helm_receipts = [
             receipt for receipt in unread
-            if self._receipt_targets_helm(receipt, registry_roles)]
+            if str(receipt.get("delivery") or "") != "herdr"
+            and self._receipt_targets_helm(receipt, registry_roles)]
         keys = {f"receipt|{receipt.get('receipt_id')}"
                 for receipt in helm_receipts if receipt.get("receipt_id")}
         if not keys:
@@ -1695,12 +1730,13 @@ class Guard:
                 f"receipt|{receipt.get('receipt_id')}", {}).get("done")]
         if not pending:
             return keys
-        items = "\n".join(
-            f"- 回执 {receipt.get('receipt_id')}"
-            f"（task={receipt.get('task') or '—'}，"
-            f"status={receipt.get('status') or '—'}）"
-            for _key, receipt in pending)
-        message = UNCONSUMED_WAKE_TEMPLATE.format(count=len(pending), items=items)
+        ids = ", ".join(str(receipt.get("receipt_id") or "?")
+                        for _key, receipt in pending)
+        message = (f"guard 叫醒：你名下有 {len(pending)} 项未消费回执"
+                   f" | worker=- | receipt={ids}\n"
+                   "请逐条 `crew-msg.py read --mark-read <id>` 核收并标读；"
+                   "被拒派单明细见 agent-log.jsonl 的 result=refused 行"
+                   "（重投：`dispatch.py prompt --message-file <文件>`）。")
         try:
             outcome = self._wake(message, agents, now)
         except Exception as exc:  # noqa: BLE001 - 失败保留待下一轮
@@ -3179,13 +3215,15 @@ class Guard:
                      "（不阻断值守）")
 
     def _freshness_note(self) -> str:
+        """看板新鲜时返回空串（T86：不写「看板新鲜」噪声），仅过期/失败入正文。"""
         try:
             code, output = self.run_status(self.root, "--check-fresh")
         except Exception as exc:  # noqa: BLE001
             return f"--check-fresh 失败：{type(exc).__name__}: {exc}"
-        state = "新鲜" if code == 0 else "已过期"
+        if code == 0:
+            return ""
         detail = " / ".join(line for line in output.splitlines()[:3] if line.strip())
-        return f"看板{state}（--check-fresh）{('：' + detail) if detail else ''}"
+        return f"看板已过期（--check-fresh）{('：' + detail) if detail else ''}"
 
     def _write_wake_file(self, message: str) -> None:
         atomic_write_text(
@@ -3465,7 +3503,9 @@ class Guard:
                     lines.append(f"  …等 {len(items)} 条")
         lines.append("状态变化驱动模式（idleWakeRounds=0）：无变化时保持静默；"
                      "请按增量评估分派/核收。")
-        lines.append(self._freshness_note())
+        freshness = self._freshness_note()
+        if freshness:
+            lines.append(freshness)
         lines.append("请接手编排。")
         return "\n".join(lines)
 
@@ -3816,7 +3856,25 @@ class Guard:
         pending, running = ctx["pending"], ctx["running"]
         claude_runs, blocked, stuck = ctx["claude_runs"], ctx["blocked"], ctx["stuck"]
         working_keys = self._working_keys(running, claude_runs)
+        seqs = {
+            key: seq for agent in running
+            if (key := self._blocked_key(agent))
+            and isinstance(seq := agent.get("completion_seq"), int)}
         finished = self.prev_working - working_keys
+        finished_seqs = {key: self.prev_completion_seq.get(key) for key in finished}
+        # T86：同一 completion_seq 已叫过且该 worker 回执已全部标读 → 不重复叫。
+        suppressed = {
+            key for key in finished
+            if (entry := self.woken_completion.get(key) or {})
+            and entry.get("seq") == finished_seqs.get(key)
+            and self._worker_receipts_all_read(key)}
+        if suppressed:
+            self.log(f"完成边沿已叫且回执已标读，跳过：{sorted(suppressed)}")
+            finished -= suppressed
+        # 完成后再出现同一 seq 的边沿时仍需可比对：保留 finished 键的上次 seq。
+        carry = {key: self.prev_completion_seq[key] for key in finished
+                 if key in self.prev_completion_seq}
+        self.prev_completion_seq = {**carry, **seqs}
         fast_wake = bool(finished)
         self.prev_working = working_keys
         condition = guard_core.wake_condition(bool(pending), running, claude_runs)
@@ -3852,6 +3910,8 @@ class Guard:
         else:
             self._write_idle_state(buckets, None)
         ctx.update({"working_keys": working_keys, "finished": finished,
+                    "finished_seqs": {key: finished_seqs.get(key)
+                                      for key in finished},
                     "fast_wake": fast_wake, "pending_idle": pending_idle,
                     "idle_wake_cfg": idle_wake_cfg, "idle_quiet": idle_quiet,
                     "pending_notify": pending_notify, "buckets": buckets})
@@ -3975,7 +4035,9 @@ class Guard:
         else:
             lines.append("Backlog 清单：无条目。")
         lines.append("如 Backlog 有可派/排队条目，请评估续派；否则无需动作。")
-        lines.append(self._freshness_note())
+        freshness = self._freshness_note()
+        if freshness:
+            lines.append(freshness)
         lines.append("请接手编排。")
         try:
             self._wake("\n".join(lines), agents, now)
@@ -4037,11 +4099,17 @@ class Guard:
                 self.log(f"pending 心跳未到间隔，跳过叫醒：{reason}")
                 return result
         message = self._wake_message(ctx, reason, ctx_alerts, now)
+        woke_ok = True
         try:
             self._wake(message, agents, now,
                        urgent=bool(blocked or stuck or ctx["approval_due"]))
         except Exception as exc:  # noqa: BLE001
             self.log(f"叫醒失败：{type(exc).__name__}: {exc}")
+            woke_ok = False
+        if woke_ok:
+            for key, seq in (ctx.get("finished_seqs") or {}).items():
+                if isinstance(seq, int):
+                    self.woken_completion[key] = {"seq": seq, "at": now}
         self.last_wake_at = now
         for agent in blocked_due:
             key = self._blocked_key(agent)
@@ -4056,7 +4124,18 @@ class Guard:
 
     def _wake_message(self, ctx: dict, reason: str,
                       ctx_alerts: list[dict], now: float) -> str:
-        lines = [f"guard 叫醒：{reason}"]
+        """T86：正文压成一行 `guard 叫醒：<原因> | worker=… | receipt=…`。
+
+        多条未消费合并到同一行（worker/回执 id 逗号连接）；按需附：blocked/审批
+        时长、ctx 告警的 compact 保真清单、待办清单；看板新鲜不写、无待办不写
+        「请接手编排」；已 herdr 直投的回执不再列入（`_wake_receipt_ids`）。
+        """
+        workers = set(ctx["finished"]) if ctx["fast_wake"] else set()
+        worker_label = ", ".join(sorted(workers)) if workers else "-"
+        receipts = self._wake_receipt_ids(workers)
+        receipt_label = ", ".join(receipts) if receipts else "-"
+        lines = [f"guard 叫醒：{reason} | worker={worker_label} | "
+                 f"receipt={receipt_label}"]
         if ctx["blocked"]:
             lines.append("已 blocked 时长：")
             lines.extend(self._blocked_wake_lines(
@@ -4066,17 +4145,19 @@ class Guard:
             lines.append("等待审批时长：")
             lines.extend(self._approval_wake_lines(ctx["approval_due"],
                                                    ctx["guard_cfg"]))
-        if ctx["fast_wake"]:
-            lines.append(f"刚完成待核收：{', '.join(sorted(ctx['finished']))}")
-            lines.append("请核收：查收对应工位 inbox 回执"
-                         "（`crew-msg.py ls --unread`）与 pane 终态；工位处置按 F4。")
         if ctx_alerts:
             lines.append(COMPACT_CHECKLIST)
         if ctx["pending"]:
             lines.append(f"待办（前 {min(5, len(ctx['pending']))} 条）：")
             lines.extend(f"- {todo.label}" for todo in ctx["pending"][:5])
-        lines.append(self._freshness_note())
-        lines.append("请接手编排。")
+            lines.append("请接手编排。")
+        if workers:
+            lines.append("请核收：查收对应工位 inbox 回执"
+                         "（`crew-msg.py ls --unread` → `read --mark-read <id>`）"
+                         "与 pane 终态；工位处置按 F4。")
+        freshness = self._freshness_note()
+        if freshness:
+            lines.append(freshness)
         return "\n".join(lines)
 
     def run_once(self) -> dict:

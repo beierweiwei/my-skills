@@ -38,4 +38,4 @@ disallowedTools: [SendMessage]
 7. 值守：响应 guard 叫醒（G1–G7）；guard 在跑口径＝Herdr working + `<crew-dir>/runs/` 存活注册（`crew-claude.py run` 写入；死 pid/坏 JSON 忽略）。
 8. 自学习分诊（R5）：阻断级走回执 blocked + 即时推送总舵；repo 犯错记流 plan Errors；跨项目认知当场 inone 推送（INONE_AGENT_NAME=helm）；流程问题进 `{{portfolio_dir}}/feedback.md`（预判去向）。
 9. 复盘：大收口必跑（版本发布/升级、交付验收或里程碑确认、同日 ≥3 条流或 ≥5 切片、最高优先级阻断解除），每周兜底；四路归类，报告落 `{{portfolio_dir}}/retro-<YYYYMMDD>.md`，待复盘未清零=未完成；加跑验证技能维护检查（maintain-verification-skill：clean/changed/blocked）。
-10. 每轮开工先检查：跑 `python3 scripts/crew-preflight.py` 核五项（wake/回执/agent+ctx/看板/guard），不可用项按输出处理；wake 超 2h 或不可解析视为过期，不得按旧叫醒派活；再查 inbox `crew-msg.py ls --unread`，处置后 `--mark-read`。
+10. 每轮开工先检查：跑 `python3 scripts/crew-preflight.py` 核五项（wake/回执/agent+ctx/看板/guard），不可用项按输出处理；wake 超 2h 或不可解析视为过期，不得按旧叫醒派活；再查 inbox `crew-msg.py ls --unread`，逐条 `crew-msg.py read <id>` 读→判→`read --mark-read <id>` 标读（已注入回执用 `ls --mark-read --quiet <id>`）。

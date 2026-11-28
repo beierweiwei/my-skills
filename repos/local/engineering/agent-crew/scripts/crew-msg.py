@@ -1494,37 +1494,43 @@ def _cmd_write(args, crew_dir: Path) -> int:
     return EXIT_OK
 
 
+def _ls_mark_read(args, crew_dir: Path, warnings: list[str]) -> dict:
+    """执行 `ls --mark-read` 的 id 解析与标读；跳过/游标告警并入 warnings。"""
+    if args.all and args.receipt_ids:
+        raise CrewMsgError("--mark-read 的 --all 与显式 receipt_id 不能同时使用")
+    skip_missing = False
+    if args.all:
+        ids = [item["receipt_id"]
+               for item in list_receipts(crew_dir, status=args.status)]
+        skip_missing = True
+    elif args.receipt_ids:
+        ids = list(args.receipt_ids)
+    else:
+        raise CrewMsgError(
+            "ls --mark-read 需要 receipt_id 或 --all"
+            "（例：ls --mark-read r-1 / ls --mark-read --all）"
+        )
+    mark_result = mark_receipts_read(crew_dir, ids, skip_missing=skip_missing)
+    if mark_result["skipped"]:
+        preview = ", ".join(mark_result["skipped"][:3])
+        more = " 等" if len(mark_result["skipped"]) > 3 else ""
+        warnings.append(
+            f"ls --mark-read --all 跳过 {len(mark_result['skipped'])} 条"
+            f"文件名与 receipt_id 均未命中的回执（{preview}{more}）："
+            "未标记（inbox 文件仍是真源）"
+        )
+    if mark_result["warning"]:
+        warnings.append(mark_result["warning"])
+    return mark_result
+
+
 def _cmd_ls(args, crew_dir: Path) -> int:
     warnings: list[str] = []
     mark_result = None
+    if getattr(args, "quiet", False) and not args.mark_read:
+        raise CrewMsgError("--quiet 只配合 --mark-read 使用（例：ls --mark-read --quiet r-1）")
     if args.mark_read:
-        if args.all and args.receipt_ids:
-            raise CrewMsgError("--mark-read 的 --all 与显式 receipt_id 不能同时使用")
-        skip_missing = False
-        if args.all:
-            ids = [
-                item["receipt_id"]
-                for item in list_receipts(crew_dir, status=args.status)
-            ]
-            skip_missing = True
-        elif args.receipt_ids:
-            ids = list(args.receipt_ids)
-        else:
-            raise CrewMsgError(
-                "ls --mark-read 需要 receipt_id 或 --all"
-                "（例：ls --mark-read r-1 / ls --mark-read --all）"
-            )
-        mark_result = mark_receipts_read(crew_dir, ids, skip_missing=skip_missing)
-        if mark_result["skipped"]:
-            preview = ", ".join(mark_result["skipped"][:3])
-            more = " 等" if len(mark_result["skipped"]) > 3 else ""
-            warnings.append(
-                f"ls --mark-read --all 跳过 {len(mark_result['skipped'])} 条"
-                f"文件名与 receipt_id 均未命中的回执（{preview}{more}）："
-                "未标记（inbox 文件仍是真源）"
-            )
-        if mark_result["warning"]:
-            warnings.append(mark_result["warning"])
+        mark_result = _ls_mark_read(args, crew_dir, warnings)
     elif args.receipt_ids or args.all:
         raise CrewMsgError("receipt_id / --all 只配合 --mark-read 使用（例：ls --mark-read r-1）")
 
@@ -1536,6 +1542,10 @@ def _cmd_ls(args, crew_dir: Path) -> int:
         receipts = [item for item in receipts if item.get("receipt_id") not in read_map]
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
+
+    if mark_result is not None and getattr(args, "quiet", False):
+        # T84：--quiet 只标读，不打印摘要/游标行（供已注入回执核收）
+        return EXIT_OK
 
     if args.json:
         if mark_result is not None:
@@ -1577,6 +1587,10 @@ def _cmd_ls(args, crew_dir: Path) -> int:
 def _cmd_read(args, crew_dir: Path) -> int:
     receipt = read_receipt(crew_dir, args.receipt_id)
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    if args.mark_read:
+        # T84/FB-067：读→判→标读一步完成；标读失败按错误返回，绝不静默。
+        result = mark_receipts_read(crew_dir, [args.receipt_id])
+        print(f"已标读：{', '.join(result['marked']) or args.receipt_id}", file=sys.stderr)
     return EXIT_OK
 
 
@@ -1755,6 +1769,11 @@ def _add_ls_parser(subparsers, common) -> None:
         help="配合 --mark-read：展开标记的 receipt_id 列表（默认只回计数与游标路径）",
     )
     ls.add_argument(
+        "--quiet",
+        action="store_true",
+        help="配合 --mark-read：只标读、不打印任何摘要（供已注入回执批量核收用）",
+    )
+    ls.add_argument(
         "receipt_ids",
         nargs="*",
         metavar="RECEIPT_ID",
@@ -1763,8 +1782,15 @@ def _add_ls_parser(subparsers, common) -> None:
 
 
 def _add_read_push_parsers(subparsers, common) -> None:
-    read = subparsers.add_parser("read", parents=[common], help="读取单条回执（JSON）")
+    read = subparsers.add_parser(
+        "read", parents=[common],
+        help="读取单条回执（JSON）；--mark-read 顺手标读（默认只读不标）")
     read.add_argument("receipt_id")
+    read.add_argument(
+        "--mark-read",
+        action="store_true",
+        help="读取成功后把该回执标记为已读（核收「读→判→标读」一步完成；默认只读不标）",
+    )
 
     push = subparsers.add_parser("push", parents=[common], help="重试/显式推送已有回执")
     push.add_argument("receipt_id")

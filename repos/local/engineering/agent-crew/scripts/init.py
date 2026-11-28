@@ -191,6 +191,7 @@ DEFAULT_CONFIG: dict = {
         "真实数据验收，模拟/夹具只用于开发测试，不伪造证据",
     ],
     "dataDir": "data/raw/",
+    "occupancy": {"warnUnclaimed": True},
     "helm": {"tabLabel": "总舵", "expectedModel": "", "agentName": "",
              "ctxWarn": 0.4, "ctxHandoff": 0.6},
     "retro": {"enabled": True, "periodDays": 7},
