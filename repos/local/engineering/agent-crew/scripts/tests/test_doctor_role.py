@@ -131,6 +131,21 @@ class DoctorRoleTest(unittest.TestCase):
         self.assertEqual(1, rc, report)
         self.assertEqual("fail", self.fx.item(report, "role.names")["status"])
 
+    def test_managed_false_overlay_drift_is_aggregated_not_noise(self):
+        """S5：managed:false 覆盖层项目编辑是预期，roleStubs/role.inherit 合并为摘要。"""
+        rel = self.fx.role_path("qoder", "builder").relative_to(self.fx.root).as_posix()
+        manifest = self.fx.manifest()
+        manifest["roleStubs"] = [
+            {"path": rel, "managed": False, "sha256": "deadbeef"}]
+        self.fx.write_manifest(manifest)
+        for item_id in ("manifest.roleStubs", "role.inherit"):
+            rc, report = self.fx.doctor_json("--only", item_id)
+            with self.subTest(item_id=item_id):
+                self.assertEqual(0, rc, report)
+                item = self.fx.item(report, item_id)
+                self.assertEqual("pass", item["status"], item)
+                self.assertIn("managed:false", item["detail"])
+
     def test_role_delivery_skip_pass_and_fail(self):
         rc, report = self.fx.doctor_json("--only", "role.delivery")
         self.assertEqual(0, rc, report)

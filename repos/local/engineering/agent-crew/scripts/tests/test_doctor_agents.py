@@ -132,6 +132,23 @@ class DoctorAgentsTest(unittest.TestCase):
         self.assertEqual("fail", item["status"])
         self.assertIn("project-ext", item["detail"])
 
+    def test_docs_duplicate_skips_role_file_cross_compare(self):
+        """S5：三栈角色文件同构，互比不判重复；与项目扩展文档重复仍判。"""
+        line = "- 这是一条长度超过三十个字符的角色同构规则句，用来验证三栈角色互比跳过的口径。"
+        for rel in (".qoder/agents/builder.md", ".opencode/agent/firstmate.md"):
+            path = self.fx.root / rel
+            path.write_text(path.read_text(encoding="utf-8") + line + "\n",
+                            encoding="utf-8")
+        rc, report = self.fx.doctor_json("--only", "docs.duplicate")
+        self.assertEqual(0, rc, report)
+        self.assertEqual("pass", self.fx.item(report, "docs.duplicate")["status"])
+
+        ext = self.fx.root / "docs/crew/project-ext/builder.md"
+        ext.write_text("# Builder 扩展\n\n" + line + "\n", encoding="utf-8")
+        rc, report = self.fx.doctor_json("--only", "docs.duplicate")
+        self.assertEqual(1, rc, report)
+        self.assertIn("project-ext", self.fx.item(report, "docs.duplicate")["detail"])
+
     def test_docs_duplicate_scans_orchestration_docs(self):
         # FB-017：docs 下文件名含 编排|orchestration|协作|agents 的文档纳入扫描
         line = "- 这是一条长度超过三十个字符的编排规则句，用来验证 docs 编排文档重复检测。"

@@ -96,6 +96,7 @@ ABS_PATH_RE = re.compile(
 GUARD_BLOCKED_REPEAT_DEFAULT = 15
 GUARD_BLOCKED_GRACE_DEFAULT = 30
 PROJECT_SKILLS_PREFIXES = (".qoder/skills/", ".opencode/skills/")
+ROLE_FILE_PREFIXES = (".qoder/agents/", ".opencode/agent/", ".claude/agents/")
 QODER_AGENT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 CORE_IDS = set(dispatch_lib.CORE_ROLES)
 CORE_TOP_KEYS = {
@@ -659,6 +660,7 @@ class Doctor:
         entry_paths = {entry.get("path") for entry in self.manifest_entries("file")}
         problems: list[str] = []
         warns: list[str] = []
+        expected_edits = 0
         for stub in stubs:
             if not isinstance(stub, dict):
                 problems.append("roleStubs 条目必须是对象")
@@ -676,12 +678,19 @@ class Doctor:
             if stub.get("managed") is not False:
                 problems.append(f"{rel} managed 必须为 false")
             if stub.get("sha256") and not same_hash(stub.get("sha256"), sha256_bytes(path.read_bytes())):
-                warns.append(f"{rel} 项目已编辑（project-modified）")
+                if stub.get("managed") is False:
+                    expected_edits += 1
+                else:
+                    warns.append(f"{rel} 项目已编辑（project-modified）")
         if problems:
             return Result("manifest.roleStubs", "fail", "；".join(problems))
         if warns:
             return Result("manifest.roleStubs", "warn", "；".join(warns))
-        return Result("manifest.roleStubs", "pass", f"{len(stubs)} 条 stub 记录")
+        detail = f"{len(stubs)} 条 stub 记录"
+        if expected_edits:
+            detail += (f"；{expected_edits} 个 managed:false 覆盖层有项目编辑（预期，"
+                       "基线由 init/upgrade 刷新）")
+        return Result("manifest.roleStubs", "pass", detail)
 
     def check_manifest_orphan(self) -> Result:
         if self.manifest() is None:
@@ -987,10 +996,16 @@ class Doctor:
                 if len(normalized) < 30:
                     continue
                 occurrences.setdefault(normalized, []).append(f"{rel}:{line_no}")
+        def _role_only(locations: list[str]) -> bool:
+            """三栈角色文件互比不判重复（角色文件本就同构；与 crew-lint is_role 同口径）。"""
+            paths = {loc.rsplit(":", 1)[0] for loc in locations}
+            return all(path.startswith(ROLE_FILE_PREFIXES) for path in paths)
+
         duplicates = [
             f"{locations[0]} 与 {locations[1]} 重复同一规则句"
             for locations in occurrences.values()
             if len({loc.rsplit(":", 1)[0] for loc in locations}) >= 2
+            and not _role_only(locations)
         ]
         if duplicates:
             return Result("docs.duplicate", "fail", "；".join(duplicates[:10]),
@@ -1457,6 +1472,7 @@ class Doctor:
     def check_role_inherit(self) -> Result:
         problems: list[str] = []
         warns: list[str] = []
+        expected_edits = 0
         seen: dict[tuple[str, str], str] = {}
         manifest_entries = {entry.get("path") for entry in self.manifest_entries("file")}
         stubs = {stub.get("path"): stub for stub in (self.manifest() or {}).get("roleStubs", [])
@@ -1479,12 +1495,18 @@ class Doctor:
             stub = stubs.get(rel)
             if stub and stub.get("sha256") and not same_hash(
                     stub.get("sha256"), sha256_bytes(entry["path"].read_bytes())):
-                warns.append(f"{rel} 项目已编辑（project-modified）")
+                if stub.get("managed") is False:
+                    expected_edits += 1
+                else:
+                    warns.append(f"{rel} 项目已编辑（project-modified）")
         if problems:
             return Result("role.inherit", "fail", "；".join(problems[:20]))
         if warns:
             return Result("role.inherit", "warn", "；".join(warns))
-        return Result("role.inherit", "pass", f"{len(seen)} 个角色继承关系合法")
+        detail = f"{len(seen)} 个角色继承关系合法"
+        if expected_edits:
+            detail += (f"；{expected_edits} 个 managed:false 覆盖层有项目编辑（预期）")
+        return Result("role.inherit", "pass", detail)
 
     def check_role_compose(self) -> Result:
         problems: list[str] = []

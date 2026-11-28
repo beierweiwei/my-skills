@@ -141,9 +141,12 @@ class DecisionListConsistencyTest(unittest.TestCase):
                            "## 四、什么时候必须你拍板", "## 五、")
         self.assertEqual(expected, bullet_set(ug_block), "使用指南清单不一致")
 
-        overlay = section(read_project(".qoder/agents/helm.md"),
-                          "- 只在以下事项找 Captain：", "- **决策门槛**")
-        self.assertEqual(expected, bullet_set(overlay), "qoder 覆盖层清单不一致")
+        # S5 起覆盖层只留指针：决策清单单一源仍是配置/AGENTS 受管块。
+        overlay = read_project(".qoder/agents/helm.md")
+        self.assertIn("docs/crew/project-ext/role-ext.md", overlay)
+        self.assertNotIn("花钱采购", overlay)
+        ext = read_project("docs/crew/project-ext/role-ext.md")
+        self.assertIn("captainDecisions", ext)
 
         agents_block = section(read_project("AGENTS.md"),
                                "必须 Captain 决策：", "项目红线：")
