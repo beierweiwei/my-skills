@@ -24,6 +24,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import template_loader
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 VR_FILE = "references/verification-redlines.md"
 RULES = "references/crew-rules.md"
@@ -58,7 +60,7 @@ A33_SNAPSHOT = (
 
 
 def read(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, REPO_ROOT)
 
 
 def line_with(text: str, prefix: str) -> str:

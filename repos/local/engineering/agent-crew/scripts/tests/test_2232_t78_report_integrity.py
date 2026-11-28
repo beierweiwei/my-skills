@@ -28,6 +28,8 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
+import template_loader
+
 _TESTS_DIR = Path(__file__).resolve().parent
 _SCRIPTS = _TESTS_DIR.parent
 SKILL = _SCRIPTS.parent
@@ -250,14 +252,14 @@ class ReportIntegrityTest(unittest.TestCase):
 
     def test_scout_runner_templates_require_first_line_counts(self):
         templates = [
-            SKILL / f"templates/agents/{stack}/{role}.md"
+            f"templates/agents/{stack}/{role}.md"
             for stack in ("qoder", "claude", "opencode")
             for role in ("scout", "runner")
         ]
         self.assertEqual(len(templates), 6)
-        for path in templates:
-            with self.subTest(template=path.relative_to(SKILL).as_posix()):
-                text = path.read_text(encoding="utf-8")
+        for rel in templates:
+            with self.subTest(template=rel):
+                text = template_loader.read_template(rel, SKILL)
                 self.assertIn("行数: N 字节: M", text)
                 self.assertIn("R1 回执", text)
                 self.assertIn("不一致=未完成", text)

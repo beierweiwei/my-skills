@@ -18,6 +18,8 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+import template_loader
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -522,7 +524,7 @@ class CtxGateTextTest(unittest.TestCase):
                       "三时间戳", "待回执", "不可复跑现场入口", "占用", "验收断言")
 
     def read(self, rel: str) -> str:
-        return (SKILL_DIR / rel).read_text(encoding="utf-8")
+        return template_loader.read_template(rel, SKILL_DIR)
 
     def test_worker_templates_use_40_60_gate(self):
         """worker 自身条款：>40% compact、≥60% 重建（替换旧 ≥30% 口径）。"""

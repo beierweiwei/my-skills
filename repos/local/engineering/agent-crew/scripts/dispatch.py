@@ -69,6 +69,8 @@ INSTANCE_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 TOKEN_RE = re.compile(r"\{\{([a-z0-9_]+)\}\}")
 RESIDUAL_TOKEN_RE = re.compile(r"\{\{[^{}\n]+\}\}")
+INCLUDE_LINE_RE = re.compile(r"^\{\{include:(?P<path>[^{}\n]+)\}\}[ \t]*$", re.MULTILINE)
+INCLUDE_MAX_DEPTH = 5
 DESCRIPTOR_RE = re.compile(r"<!--\s*crew-role\s*(\{.*?\})\s*-->", re.DOTALL)
 OVERLAY_SEPARATOR = "\n\n<!-- agent-crew:project-overlay -->\n\n"
 
@@ -269,6 +271,44 @@ def render_tokens(text: str, values: dict[str, str]) -> str:
         return values.get(match.group(1), match.group(0))
 
     return TOKEN_RE.sub(replace, text)
+
+
+def expand_includes(text: str, skill_root: Path, _depth: int = 0,
+                    _stack: tuple[str, ...] = ()) -> str:
+    """展开基类正文中的 `{{include:<技能根相对路径>}}` 行（S14b）。
+
+    仅技能源模板使用（项目覆盖层不展开）。路径须为技能根内已存在文件，
+    越界/绝对路径/缺失/循环一律抛 DispatchError，不静默。
+    """
+    if _depth > INCLUDE_MAX_DEPTH:
+        raise DispatchError(
+            f"include 嵌套过深（>{INCLUDE_MAX_DEPTH}）：{list(_stack)}")
+    root = skill_root.resolve()
+
+    def replace(match: re.Match) -> str:
+        rel = match.group("path").strip()
+        if not rel:
+            raise DispatchError("include 路径为空")
+        candidate = Path(rel)
+        if candidate.is_absolute():
+            raise DispatchError(f"include 不允许绝对路径：{rel}")
+        target = (root / candidate).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError as exc:
+            raise DispatchError(f"include 越出技能根：{rel}") from exc
+        if not target.is_file():
+            raise DispatchError(f"include 文件不存在：{rel}（技能根 {root}）")
+        if target.as_posix() in _stack:
+            raise DispatchError(f"include 循环引用：{rel}")
+        try:
+            inner = target.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise DispatchError(f"include 读取失败：{rel}：{exc}") from exc
+        return expand_includes(inner.rstrip("\n"), root, _depth=_depth + 1,
+                               _stack=_stack + (target.as_posix(),))
+
+    return INCLUDE_LINE_RE.sub(replace, text)
 
 
 def write_json_atomic(path: Path, data: object) -> None:
@@ -915,6 +955,11 @@ def _compose_render_base(outcome: ComposeOutcome, config: dict, parsed: dict,
                     f"Qoder 基类 frontmatter 无法表达：{unsupported}；"
                     "只支持 name/description/disallowedTools（不静默忽略）")
             outcome.disallowed_tools = parse_list(base_fm, "disallowedTools")
+        try:
+            base_body = expand_includes(base_body, outcome.skill_root)
+        except DispatchError as exc:
+            _compose_fail(outcome, str(exc))
+            return {}, True
         tokens = token_context(root, config, outcome.skill_root)
         outcome.rendered_base_body = render_tokens(base_body, tokens)
         outcome.rendered_overlay_body = render_tokens(parsed["overlay_body"], tokens)

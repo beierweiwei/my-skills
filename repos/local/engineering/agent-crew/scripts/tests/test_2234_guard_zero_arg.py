@@ -25,6 +25,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import template_loader
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -43,7 +45,7 @@ def load_module(name: str, filename: str):
 
 
 def read(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, REPO_ROOT)
 
 
 class ZeroArgHelmResolutionTest(unittest.TestCase):

@@ -63,7 +63,7 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name)
         self.skill = self.base / "skill"
-        for runtime in ("qoder", "opencode", "claude"):
+        for runtime in ("qoder", "opencode", "claude", "_shared"):
             shutil.copytree(
                 SKILL_DIR / "templates/agents" / runtime,
                 self.skill / "templates/agents" / runtime,

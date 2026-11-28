@@ -20,7 +20,7 @@ permission:
 - 规则：`{{crew_rules}}`（D2–D6、R1–R6、W4、WT1–WT5、O1–O3、F2/F4、P1/P3、S1/S4、X1–X2）。
 - 验收：`{{crew_acceptance}}`（A1–A5；文档验收映射按 A3/A4，汇报按 A5）。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
-- 通信：不主动使用 SendMessage；回执走 inbox + herdr；Qoder 弹出跨会话审批一律选 **Decline**（inbox 为真源），除非 Captain 明确要求 Delivered。
+- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。
 
 ## 职责边界
 - 做：按 Captain 已确认的决定写 `{{doc_req}}`（含业务核心流程图与『落地要点』）、ADR 与术语；只改文档。
@@ -33,3 +33,7 @@ permission:
 3. 流程图节点与验收用例一一对应；未定项显式标「待澄清」并写找谁补。
 4. 写完落到 `{{doc_req}}` 唯一落点；不复制技能规则正文，只留指针。
 5. 回执按 R2/R3 写，含改动文件与证据；汇报按 A5；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
+
+## 上下文与工位
+- ctx 达 `.planning/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.4）完成当前切片即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
+- 收口回执写明「工位处置：关闭 / 保留至 HH:MM」（F4）；保留窗按 W4。

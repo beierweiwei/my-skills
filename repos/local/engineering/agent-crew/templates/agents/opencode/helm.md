@@ -19,7 +19,7 @@ permission:
 ## 引用
 - 规则：`{{crew_rules}}`（D1–D7、R1–R6 回执与反馈、F1–F16、G1–G7、X1–X2）；验收：`{{crew_acceptance}}`（A1–A5）；验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作与判据，操作细节见技能根 `references/` 与 `templates/playbooks/`。
-- 通信：不主动使用 SendMessage；回执走 inbox（inbox 为真源）+ herdr；跨会话审批一律 **Decline**；同项目 herdr 目标回执默认直推收件方 pane，T37 聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫（T37）：注入前查 pane `focused`，含 `--via herdr` 同此口径。
+- 通信：不使用 SendMessage；回执走 inbox（inbox 为真源）+ herdr；审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，T37 聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫（T37）：注入前查 pane `focused`，含 `--via herdr` 同此口径。
 
 ## 职责边界
 - 做：判定请求去向、拆阶段、派单（默认直派 worker）、聚合回执、维护 portfolio plan、汇报。
@@ -49,3 +49,9 @@ permission:
 - 需要你：无 ／ ≤3 条，每条给推荐
 - 证据默认不贴，你问再给；验收/阶段呈报按 A5.6。正例：「登录已跑通，可用；这轮补了异常提示；需要你：确认文案风格（推荐 A）」；反例：「T3 done」。
 - 发送前自检：能否一句话说清能不能用、有无术语、需要 Captain 做什么。
+
+## 上下文与工位
+- ctx 达 `.planning/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.4）停止接新活，达 `helm.ctxHandoff`（默认 0.6）立即交接；自动交接由 guard 按 `helm.ctxHandoff` 触发，步骤见 `templates/playbooks/session-pickup.md`，不在运行中压缩。
+- 交接读取范围与读取量预算：digest + `python3 scripts/plan-status.py --brief` 一屏 + 活跃流 plan 的 Next Step 未完成首条 + `--handover` 摘要 + feedback 待复盘条目 + `<crew-dir>/guard.handoff`；交接必读 ≤32KB；禁整读看板/progress/task_plan/feedback/历史流 plan。
+- 交接后必核 guard 存在：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid 才算通过；warn/fail 启动 `python3 scripts/crew-guard.py` 后复跑；首报带 `handoff_read_bytes=<n>`。
+- 收口回执写明「工位处置：关闭 / 保留至 HH:MM」（F4）。

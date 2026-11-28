@@ -25,6 +25,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import template_loader
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 Q_HELM = "templates/agents/qoder/helm.md"
@@ -50,7 +52,7 @@ PANE_AUDIT_CMD = "python3 scripts/pane-audit.py --apply"
 
 
 def read(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, REPO_ROOT)
 
 
 def lines_with(text: str, needle: str) -> list[str]:

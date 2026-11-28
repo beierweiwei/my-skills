@@ -61,6 +61,13 @@ BUDGETS: tuple[tuple[str, int], ...] = (
     ("templates/agents/opencode/reviewer.md", 50),
     ("templates/agents/opencode/runner.md", 50),
     ("templates/agents/opencode/scout.md", 50),
+    ("templates/agents/_shared/helm.body.md", 80),
+    ("templates/agents/_shared/firstmate.body.md", 80),
+    ("templates/agents/_shared/builder.body.md", 50),
+    ("templates/agents/_shared/planner.body.md", 50),
+    ("templates/agents/_shared/reviewer.body.md", 50),
+    ("templates/agents/_shared/runner.body.md", 50),
+    ("templates/agents/_shared/scout.body.md", 50),
     ("templates/_templates/ticket.md", 15),
 )
 TEMPLATE_FILES = tuple(rel for rel, _ in BUDGETS)

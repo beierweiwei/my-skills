@@ -128,6 +128,8 @@ def make_skill(base: Path) -> Path:
         (OPENCODE_TEMPLATES, skill / "templates/agents/opencode"),
         (SKILL_DIR / "templates" / "agents" / "claude",
          skill / "templates/agents/claude"),
+        (SKILL_DIR / "templates" / "agents" / "_shared",
+         skill / "templates/agents/_shared"),
     ):
         if not src.is_dir():
             continue  # T57 前技能源无 claude 模板目录；缺目录时 fixture 跳过

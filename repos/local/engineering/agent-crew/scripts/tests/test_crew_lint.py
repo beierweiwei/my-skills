@@ -41,6 +41,15 @@ ROLE_FILES = (
     "templates/agents/opencode/runner.md",
     "templates/agents/opencode/scout.md",
 )
+SHARED_FILES = (
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/builder.body.md",
+    "templates/agents/_shared/planner.body.md",
+    "templates/agents/_shared/reviewer.body.md",
+    "templates/agents/_shared/runner.body.md",
+    "templates/agents/_shared/scout.body.md",
+)
 
 
 def rules_text() -> str:
@@ -87,6 +96,8 @@ class CrewLintTest(unittest.TestCase):
         self.write("templates/AGENTS-编排节.md", self.portable_agents())
         for rel in ROLE_FILES:
             self.write(rel, "# 角色\n\n规则：{{crew_rules}}（D1–D6）。\n")
+        for rel in SHARED_FILES:
+            self.write(rel, "## 引用\n\n规则：{{crew_rules}}（D1–D6）。\n")
         self.write(
             "templates/_templates/ticket.md",
             "# 工单\n\n## 目标\n目标。\n## 验收断言\n- 断言。\n"

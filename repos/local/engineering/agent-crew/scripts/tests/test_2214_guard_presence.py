@@ -23,6 +23,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import template_loader
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PHRASE = "必核 guard 存在"
 COMMAND = "runtime.guard"
@@ -59,7 +61,7 @@ FEATURE_HEADINGS = (
 
 
 def read(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, REPO_ROOT)
 
 
 def section(text: str, start: str, end: str) -> str:

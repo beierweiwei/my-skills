@@ -24,6 +24,8 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+
+import template_loader
 from unittest import mock
 
 SKILL = Path(__file__).resolve().parent.parent.parent
@@ -454,7 +456,7 @@ class TemplateClauseTest(unittest.TestCase):
     )
 
     def read(self, rel: str) -> str:
-        return (SKILL / rel).read_text(encoding="utf-8")
+        return template_loader.read_template(rel, SKILL)
 
     def test_old_wording_removed_everywhere(self):
         for path in TEMPLATES.rglob("*.md"):

@@ -140,6 +140,8 @@ class DispatchTest(unittest.TestCase):
         for src, dst in (
             (QODER_TEMPLATES, self.skill / "templates/agents/qoder"),
             (OPENCODE_TEMPLATES, self.skill / "templates/agents/opencode"),
+            (SKILL_DIR / "templates" / "agents" / "_shared",
+             self.skill / "templates/agents/_shared"),
         ):
             shutil.copytree(src, dst)
         for rel in (
@@ -380,7 +382,7 @@ class DispatchTest(unittest.TestCase):
         self.assertTrue(report["warnings"], report)
 
     def test_base_rule_pointers_required(self):
-        base = self.skill / "templates/agents/qoder/builder.md"
+        base = self.skill / "templates/agents/_shared/builder.body.md"
         text = base.read_text(encoding="utf-8")
         start = text.index("## 引用")
         end = text.index("## 职责边界")
@@ -663,9 +665,13 @@ class DispatchTest(unittest.TestCase):
             for path in sorted(base.glob("*.md")):
                 with self.subTest(path=f"{base.name}/{path.name}"):
                     text = path.read_text(encoding="utf-8")
-                    self.assertIn("不主动使用 SendMessage", text)
-                    self.assertIn("Decline", text)
                     self.assertIn("inbox", text)
+                    if base == QODER_TEMPLATES:
+                        self.assertIn("不主动使用 SendMessage", text)
+                        self.assertIn("Decline", text)
+                    else:
+                        self.assertIn("审批等人工处置", text)
+                        self.assertNotIn("Decline", text)
 
     def test_all_opencode_bases_disable_sendmessage(self):
         for path in sorted(OPENCODE_TEMPLATES.glob("*.md")):

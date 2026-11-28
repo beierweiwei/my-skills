@@ -12,6 +12,8 @@ import re
 import unittest
 from pathlib import Path
 
+import template_loader
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SKILL_MD = REPO_ROOT / "SKILL.md"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
@@ -30,7 +32,11 @@ FORBIDDEN_RUNTIME = re.compile(
 
 
 def read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    agents_dir = REPO_ROOT / "templates" / "agents"
+    if path.is_relative_to(agents_dir):
+        return template_loader.expand_includes(text, REPO_ROOT)
+    return text
 
 
 def changelog_section(version: str) -> str:

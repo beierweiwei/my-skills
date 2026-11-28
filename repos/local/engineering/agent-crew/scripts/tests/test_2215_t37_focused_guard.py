@@ -16,6 +16,8 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+import template_loader
 from unittest import mock
 
 SKILL_DIR = Path(__file__).resolve().parent.parent.parent
@@ -467,7 +469,7 @@ class TemplateSyncTest(unittest.TestCase):
         ]
         for rel in rels:
             with self.subTest(rel=rel):
-                text = (SKILL_DIR / rel).read_text(encoding="utf-8")
+                text = template_loader.read_template(rel, SKILL_DIR)
                 self.assertIn("聚焦守卫（T37）", text)
                 self.assertIn("inbox_fallback", text)
                 self.assertIn("含 `--via herdr`", text)

@@ -22,6 +22,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import template_loader
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 ACCEPTANCE = "references/crew-acceptance.md"
 RUNTIMES = ("qoder", "opencode")
@@ -32,7 +34,7 @@ REQUIRED_TERMS = ("首句", "业务术语", "技术明细")
 
 
 def read(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, REPO_ROOT)
 
 
 def a54_block() -> str:

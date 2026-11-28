@@ -19,6 +19,8 @@ import re
 import unittest
 from pathlib import Path
 
+import template_loader
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PERCENT_RE = re.compile(r"(?:30|40|50|60)%")
 
@@ -47,7 +49,7 @@ PROJECT_ROOT = project_root()
 
 
 def read(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, REPO_ROOT)
 
 
 def read_project(rel: str) -> str:

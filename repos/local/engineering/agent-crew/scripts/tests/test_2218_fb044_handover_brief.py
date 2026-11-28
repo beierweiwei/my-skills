@@ -18,6 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import template_loader
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _SPEC_PATH = REPO_ROOT / "scripts" / "plan-status.py"
 _spec = importlib.util.spec_from_file_location("plan_status_fb044", _SPEC_PATH)
@@ -36,7 +38,7 @@ BRIEF_FIRST_ITEM = "只读白名单＝`python3 scripts/plan-status.py --brief` �
 
 
 def read(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, REPO_ROOT)
 
 
 def make_repo(tmp: Path, plans: dict[str, str], progress: str | None = None) -> Path:

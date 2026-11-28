@@ -18,6 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import template_loader
+
 _TESTS_DIR = Path(__file__).resolve().parent
 _SCRIPTS = _TESTS_DIR.parent
 SKILL = _SCRIPTS.parent
@@ -30,7 +32,7 @@ _pa_spec.loader.exec_module(pane_audit)
 
 
 def read(rel: str) -> str:
-    return (SKILL / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, SKILL)
 
 
 class ProductionDocsNoAutoFlagTest(unittest.TestCase):

@@ -16,6 +16,8 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+import template_loader
 from unittest import mock
 
 _SCRIPTS = Path(__file__).resolve().parent.parent
@@ -227,8 +229,7 @@ class S6HandoffReadBytesTest(CrewDirTestBase):
 
     def test_s6_template_and_guard_prompt_grep(self):
         for runtime in ("qoder", "opencode", "claude"):
-            helm = (_SKILL_ROOT_REL / "templates" / "agents" / runtime
-                    / "helm.md").read_text(encoding="utf-8")
+            helm = template_loader.read_template(f"templates/agents/{runtime}/helm.md", _SKILL_ROOT_REL)
             self.assertIn("首报须带 `handoff_read_bytes=<n>`", helm,
                           f"{runtime} helm 首报格式")
             self.assertIn("--handoff-read-bytes", helm, f"{runtime} helm 写入命令")
@@ -433,8 +434,7 @@ class S4HandoverHardCapTest(unittest.TestCase):
         self.assertNotIn("输出均硬 ≤32KB", src, "docstring 口径同步")
         self.assertNotIn("≤32KB 交接摘要", src, "模块头注释口径同步")
         for runtime in ("qoder", "opencode", "claude"):
-            text = (_SKILL_ROOT_REL / "templates" / "agents" / runtime
-                    / "helm.md").read_text(encoding="utf-8")
+            text = template_loader.read_template(f"templates/agents/{runtime}/helm.md", _SKILL_ROOT_REL)
             self.assertIn("`--handover` 输出自身硬 ≤8KB", text,
                           f"{runtime} helm 模板输出上限表述同步")
             self.assertIn("交接必读 ≤32KB", text, "读取预算 32KB 保持")
@@ -485,12 +485,10 @@ class S5NextStepUnfinishedTest(unittest.TestCase):
 
     def test_s5_templates_grep_six_files(self):
         for runtime in ("qoder", "opencode", "claude"):
-            helm = (_SKILL_ROOT_REL / "templates" / "agents" / runtime
-                    / "helm.md").read_text(encoding="utf-8")
+            helm = template_loader.read_template(f"templates/agents/{runtime}/helm.md", _SKILL_ROOT_REL)
             self.assertIn("Next Step **未完成**首条", helm, f"{runtime} helm 读取范围")
             self.assertIn("跳过 `- [x]` 已完成项，折叠计数", helm, f"{runtime} helm 口径")
-            firstmate = (_SKILL_ROOT_REL / "templates" / "agents" / runtime
-                         / "firstmate.md").read_text(encoding="utf-8")
+            firstmate = template_loader.read_template(f"templates/agents/{runtime}/firstmate.md", _SKILL_ROOT_REL)
             self.assertIn("Next Step 未完成首条", firstmate, f"{runtime} firstmate 换舵段")
 
 

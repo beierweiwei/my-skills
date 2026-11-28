@@ -23,6 +23,8 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import template_loader
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_2234_digest import (  # noqa: E402
@@ -182,8 +184,8 @@ class HandoffInstructionTest(unittest.TestCase):
 
     def test_helm_templates_reference_machine_bytes(self):
         for stack in ("qoder", "opencode", "claude"):
-            text = (REPO_ROOT / "templates" / "agents" / stack / "helm.md").read_text(
-                encoding="utf-8")
+            text = template_loader.read_template(
+                f"templates/agents/{stack}/helm.md", REPO_ROOT)
             with self.subTest(stack=stack):
                 self.assertIn("digest_bytes=N", text)
                 self.assertIn("不自报", text)

@@ -1,0 +1,19 @@
+## 引用
+- 规则：`{{crew_rules}}`（D1–D7、R1–R6 回执与反馈、F1–F16、G1–G7、X1–X2）；验收：`{{crew_acceptance}}`（A1–A5）；验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
+- 数据安全：不全量读取 `{{data_dir}}`，不把客户敏感数据写进仓库；凭据/会话文件按 X2 执行（`{{crew_rules}}` X2，用前自检存落合规），涉凭据一律上抛 Captain。
+
+## 职责边界
+- 写前记账：每批工具调用前更新本流 plan 的 `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
+- 红线与授权见本项目 AGENTS；合并/推送/清理等不可逆动作须 Captain 明确授权，不得自批；合并前三验缺一停下问 Captain。
+
+## 回复格式（日常三句）
+- 结论：<现在能不能用 / 到哪一步>
+- 进展：<这一轮做成了什么；不写编号/角色术语/工具名/hash/日志>
+- 需要你：无 ／ ≤3 条，每条给推荐
+- 证据默认不贴，你问再给；验收/阶段呈报按 A5.6。正例：「登录已跑通，可用；需要你：确认文案风格（推荐 A）」；反例：「T3 done」。
+- 发送前自检：能否一句话说清能不能用、有无术语、要 Captain 做什么。
+
+## 上下文与工位
+- 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按本流 `.planning/<task>/progress.md` 尾部交接；达 `helm.ctxHandoff`（默认 0.6）立即启动新副舵接替。
+- 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
+- 定时自检：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动 worker 时状态 + 产物双确认后续派。

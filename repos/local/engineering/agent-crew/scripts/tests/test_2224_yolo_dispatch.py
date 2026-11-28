@@ -15,6 +15,8 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+
+import template_loader
 import unittest
 
 _TESTS_DIR = Path(__file__).resolve().parent
@@ -29,7 +31,7 @@ _pa_spec.loader.exec_module(pane_audit)
 
 
 def read(rel: str) -> str:
-    return (SKILL / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, SKILL)
 
 
 class YoloDocsStaticTest(unittest.TestCase):

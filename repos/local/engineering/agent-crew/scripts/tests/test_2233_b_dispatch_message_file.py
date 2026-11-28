@@ -15,13 +15,19 @@ import re
 import unittest
 from pathlib import Path
 
+import template_loader
+
 SKILL = Path(__file__).resolve().parent.parent.parent
 AGENTS = SKILL / "templates" / "agents"
 STACKS = ("qoder", "claude", "opencode")
 
 
 def read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    agents_dir = SKILL / "templates" / "agents"
+    if path.is_relative_to(agents_dir):
+        return template_loader.expand_includes(text, SKILL)
+    return text
 
 
 class DispatchMessageFileTest(unittest.TestCase):

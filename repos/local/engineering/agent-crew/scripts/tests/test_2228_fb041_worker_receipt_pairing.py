@@ -21,6 +21,8 @@ import re
 import unittest
 from pathlib import Path
 
+import template_loader
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 STACKS = ("qoder", "opencode", "claude")
@@ -30,7 +32,7 @@ NUMBERED_ITEM = re.compile(r"^(\d+)\. ", re.MULTILINE)
 
 
 def read(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    return template_loader.read_template(rel, REPO_ROOT)
 
 
 def action_item(text: str, number: str) -> str:

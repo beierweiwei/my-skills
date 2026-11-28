@@ -94,7 +94,7 @@ class DoctorRoleTest(unittest.TestCase):
         self.assertIn("residualSkillRootTokens", result.detail)
 
     def test_role_compose_base_pointer_missing_fail(self):
-        base = self.fx.skill / "templates/agents/qoder/builder.md"
+        base = self.fx.skill / "templates/agents/_shared/builder.body.md"
         text = base.read_text(encoding="utf-8")
         start = text.index("## 引用")
         end = text.index("## 职责边界")

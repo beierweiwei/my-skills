@@ -19,6 +19,8 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+
+import template_loader
 from unittest import mock
 
 _TESTS_DIR = Path(__file__).resolve().parent
@@ -338,7 +340,7 @@ class ClaudeWrapperTest(unittest.TestCase):
     def test_templates_use_unified_entry_only(self):
         for rel in UNIFIED_ENTRY_FILES:
             with self.subTest(doc=rel):
-                text = (SKILL / rel).read_text(encoding="utf-8")
+                text = template_loader.read_template(rel, SKILL)
                 self.assertIn("crew-claude.py run", text)
                 self.assertNotIn("claude -p", text)
                 lines = [line for line in text.splitlines()
