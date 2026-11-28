@@ -114,5 +114,5 @@ version: 2.2.34
 
 - 本技能是项目基础设施安装器；init 只写清单内路径，清单外零写入。
 - 原始数据不全量读取；init/upgrade/doctor/dispatch 不读取、不迁移业务数据，不执行项目脚本。
-- 合并/推送/worktree 清理/采购/合规/主数据口径/门禁签认属 Captain 决策，Agent 不得自批。
+- 合并/worktree 清理、花钱采购、客户数据与对接人、法律合规与风险确认、主数据/架构口径、范围与验收口径变更、验收效果最终确认属 Captain 决策，Agent 不得自批。
 - 版本与变更：`SKILL.md` frontmatter 的 `version`（`crew-lint.py --version` 可解析）与 `CHANGELOG.md` 同步；安装版记录在项目 `docs/crew/manifest.json`。

@@ -89,13 +89,14 @@ class HelmThresholdTest(unittest.TestCase):
         self.assertEqual(0.4, template["helm"]["ctxWarn"])
         self.assertEqual(0.6, template["helm"]["ctxHandoff"])
 
-    def test_helm_templates_declare_40_60(self):
+    def test_helm_templates_declare_config_keys(self):
         for runtime in RUNTIMES:
             text = read(f"templates/agents/{runtime}/helm.md")
             with self.subTest(runtime=runtime):
-                self.assertIn("≥40%", text)
-                self.assertIn("≥60% 立即交接", text)
-                self.assertIn("0.60", text)
+                self.assertIn("helm.ctxWarn", text)
+                self.assertIn("helm.ctxHandoff", text)
+                self.assertIn("0.4", text)
+                self.assertIn("0.6", text)
 
     def test_explicit_config_still_wins(self):
         guard_mod = load_module("guard_t2234_05", "scripts/crew-guard.py")

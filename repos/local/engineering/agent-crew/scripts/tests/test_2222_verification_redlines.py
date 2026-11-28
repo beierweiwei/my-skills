@@ -119,23 +119,22 @@ class VerificationRedlinesDocTest(unittest.TestCase):
 
 
 class AcceptanceWiringTest(unittest.TestCase):
-    """断言 4–5：A3.4 三分法落位、A3.1–A3.3 不变、A4/A5 只加指针。"""
+    """断言 4–5：A3.4 只留指针 + 强度判定、A3.1–A3.3 不变、A4/A5 只加指针。"""
 
-    def test_a34_three_tier_wording(self):
+    def test_a34_pointer_only(self):
         acceptance = read(ACCEPTANCE)
         a34 = line_with(acceptance, "- **A3.4 ")
         for phrase in (
             "证据层级与完成判定",
-            "①面向最终用户的业务功能交付（bug 修复/功能开发/原型）",
-            "②技能/规则/模板/提示词/文档类文本交付",
-            "③调研/评审/发布维护类交付",
-            "未列类型按最近似档判定并说明理由",
-            "按 F6 分级",
-            "证据层级（模拟/单点/全量用户路径，VR1）",
+            "verification-redlines.md",
+            "VR1 层级 / VR5 用户路径",
+            "证据层级（模拟/单点/全量用户路径）",
             "收口/完成/停止",
-            "VR5",
         ):
             self.assertIn(phrase, a34, f"A3.4 缺少：{phrase}")
+        for restatement in ("①面向最终用户的业务功能交付", "②技能/规则/模板",
+                            "③调研/评审/发布维护类交付"):
+            self.assertNotIn(restatement, a34, f"A3.4 仍逐句复述：{restatement}")
 
     def test_a31_to_a33_unchanged(self):
         """T53（2.2.33）：A3.1–A3.3 全行/整段快照断言（对齐 A3.3 已有锁定强度）。

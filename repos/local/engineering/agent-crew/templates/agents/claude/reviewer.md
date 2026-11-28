@@ -34,5 +34,5 @@ disallowedTools: [Write, Edit, SendMessage]
 10. 报告落盘（本角色无 Write/Edit）：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；claude 交互工位（本角色禁 Write/Edit）：报告正文在回复中完整给出（派单方抄录或派 runner 代写落盘；headless 通道走 crew-claude.py stdout；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`），无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测。
 
 ## 上下文与工位
-- ctx >40% 完成当前评审即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；≥60% 立即停（关闭重建）；运行中不压缩。
+- ctx 达 `helm.ctxWarn`（默认 0.4）完成当前评审即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
 - 收口回执写明「工位处置：关闭 / 保留至 HH:MM」（F4）；保留窗按 W4。

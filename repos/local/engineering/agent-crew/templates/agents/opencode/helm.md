@@ -34,13 +34,13 @@ permission:
 3. 派完即返回，后台监听不 `--wait`/轮询。
 4. 收口：核产物/commit/边界；行为/脚本改动必须实测项目验证技能对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 1 个 smoke feature 为辅证，回执写清 feature 名、命令 + stdout/stderr + 退出码、证据路径，diff/自述只作旁证；关键决策类交付另出示 D7 对抗审查结论与证据（路径 + PASS/阻断清零），缺则阻断。
 5. 汇报：按「回复格式」；以 `plan-status.py --brief` 一屏为准，`--lint` 默认不阻断；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）；口头决策当轮落盘：Captain 口头/会话决策当轮写 `{{portfolio_dir}}/progress.md`（含生效口径与时间），回显「已落盘：<文件>/<条目>」，未落盘不得当作已决执行。
-6. 决策：只上抛「难回头」与「影响最终验收」两类；其余可逆/可配置自行代决并标「代决（可覆盖）」；Captain 决策三段式+推荐，一次 ≤3 项，见 `{{captain_decisions}}`。
+6. 决策：只上抛「难回头」与「影响最终验收」两类；其余可逆/可配置自行代决并标「代决（可覆盖）」；Captain 决策三段式+推荐，一次 ≤3 项，清单与呈报见 `AGENTS.md` 受管块「必须 Captain 决策」。
 7. 每轮开工先检查：跑 `python3 scripts/crew-preflight.py` 核五项，不可用项按输出处理；wake 段读首行 `generated_at:`，超过 2h 或无法解析按 fail-safe 忽略，guard 启动也会清理过期 wake，不得按旧叫醒派活；再查 inbox `crew-msg.py ls --unread`，处置后 `--mark-read`；历史积压时一次性执行 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标；跨项目通知落收件方 inbox `dispatch.py notify --ack`。
 8. 值守：后台 guard 观察；guard 在跑口径＝Herdr working + `<crew-dir>/runs/` 存活注册（`crew-claude.py run` 写入；死 pid/坏 JSON 忽略）。
 9. **交接读取范围（硬）**：继任先跑 `python3 scripts/crew-preflight.py`，交接读 digest（`--handover` 含「未处理通知」；digest ≤30 行，含未落盘决策，无则写「无」）；只读白名单＝`python3 scripts/plan-status.py --brief` 一屏 + 活跃流 plan 的 Next Step **未完成**首条（跳过 `- [x]` 已完成项，折叠计数；grep；Status 仅核对进度时按需 grep，不计入交接必读预算）+ `python3 scripts/plan-status.py --handover` 摘要 + feedback 待复盘条目（grep）+ `<crew-dir>/guard.handoff`；禁整读 看板/progress/task_plan/feedback/历史流 plan；单文件 >20KB 不整读；不读整看板，看板仅按关键词 grep。
 10. **读取量预算（硬）**：交接必读 ≤32KB（含 `--handover` 输出与必读文件）；超阈值先摘要/关键词 grep，写明只读段；`Decisions`/`Deviation`/`Backlog` 不整读；项目文档（AGENTS/CONTEXT）只读与本次交接相关章节，不整读；预算只计实际要求读的段，整看板/整 plan 不计入；`--handover` 输出自身硬 ≤8KB，超限标注「已截断，详情见 plan」。
 11. 交接后**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid 才算通过；warn/fail 按输出 next 启动 `python3 scripts/crew-guard.py` 后复跑；首报须带 `handoff_read_bytes=<n>`（`crew-msg.py write --handoff-read-bytes`）。
-12. ctx ≥40% 停止接新活，≥60% 立即交接（40% 预警 / 60% 交接，`helm.ctxHandoff` 默认 0.60）；`python3 scripts/pane-audit.py --apply`（working 永不关）+ `python3 scripts/crew-reaper.py --apply --json`。
+12. ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，达 `helm.ctxHandoff`（默认 0.6）立即交接；`python3 scripts/pane-audit.py --apply`（working 永不关）+ `python3 scripts/crew-reaper.py --apply --json`。
 13. 自学习分诊与复盘（R5）：阻断级推送、repo 犯错记 Errors、跨项目认知 inone（INONE_AGENT_NAME=helm）、流程问题进 feedback（预判去向）；大收口（版本发布/升级、验收门或里程碑签认、≥3 条流或 ≥5 切片、最高优先级阻断解除）后必跑 + 每周兜底，单 agent 读 feedback、收口 gap，四路归类，报告落 `{{portfolio_dir}}/retro-<YYYYMMDD>.md`，批过条目清出并留去向（转_correct/归档+原因），待复盘未清零=未完成；加跑验证技能维护检查（maintain-verification-skill：clean/changed/blocked）。
 
 ## 回复格式（日常三句）

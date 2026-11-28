@@ -530,11 +530,12 @@ class CtxGateTextTest(unittest.TestCase):
             for role in self.WORKERS:
                 with self.subTest(stack=stack, role=role):
                     text = self.read(f"templates/agents/{stack}/{role}.md")
-                    self.assertIn(">40%", text, f"{stack}/{role} 缺 >40% 口径")
-                    self.assertIn("≥60%", text)
+                    self.assertIn("helm.ctxWarn", text,
+                                  f"{stack}/{role} 缺 ctxWarn 口径")
+                    self.assertIn("helm.ctxHandoff", text)
                     self.assertIn("保真清单", text)
-                    self.assertNotIn("ctx ≥30%", text,
-                                     f"{stack}/{role} 仍有旧 ≥30% worker 口径")
+                    self.assertNotIn("30%", text,
+                                     f"{stack}/{role} 仍有旧 30% worker 口径")
 
     def test_firstmate_helm_dispatch_clauses_updated(self):
         """firstmate/helm 监控 worker 的派前查 ctx 条款 → 40/60 + 保真清单全文。"""
@@ -548,17 +549,17 @@ class CtxGateTextTest(unittest.TestCase):
         for rel in targets:
             with self.subTest(rel=rel):
                 text = self.read(rel)
-                self.assertIn(">40%", text, f"{rel} 缺 >40% 口径")
+                self.assertIn("helm.ctxWarn", text, f"{rel} 缺 ctxWarn 口径")
                 for key in self.CHECKLIST_KEYS:
                     self.assertIn(key, text, f"{rel} 保真清单缺要素：{key}")
 
     def test_self_clauses_of_helm_firstmate_unchanged(self):
         """helm 自身交接阈值 40/60（2.2.34 工单 05 起）；副舵自身 30% 不动。"""
         for rel, needle in (
-            ("templates/agents/qoder/helm.md", "ctx ≥40% 停止接新活"),
-            ("templates/agents/claude/helm.md", "ctx ≥40% 停止接新活"),
-            ("templates/agents/qoder/firstmate.md", "副舵自身 ctx ≥30%"),
-            ("templates/agents/claude/firstmate.md", "副舵自身 ctx ≥30%"),
+            ("templates/agents/qoder/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活"),
+            ("templates/agents/claude/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活"),
+            ("templates/agents/qoder/firstmate.md", "副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）"),
+            ("templates/agents/claude/firstmate.md", "副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）"),
         ):
             with self.subTest(rel=rel):
                 self.assertIn(needle, self.read(rel))
@@ -567,8 +568,8 @@ class CtxGateTextTest(unittest.TestCase):
         """技能层派单前置剧本：派前查目标 ctx + 保真清单全文。"""
         text = self.read("templates/playbooks/dispatch-preflight.md")
         self.assertIn("ctx", text)
-        self.assertIn(">40%", text)
-        self.assertIn("≥60%", text)
+        self.assertIn("helm.ctxWarn", text)
+        self.assertIn("helm.ctxHandoff", text)
         for key in self.CHECKLIST_KEYS:
             self.assertIn(key, text, f"剧本保真清单缺要素：{key}")
 
@@ -581,7 +582,7 @@ class CtxGateTextTest(unittest.TestCase):
         交接）是合法保留，不在清零范围。
         """
         import re
-        legacy = re.compile(r"≥\s*30%")
+        legacy = re.compile(r"(?:30|40|50|60)%")
         prod_files = [
             "references/herdr-cheatsheet.md",
             "templates/skills/firstmate-dispatch/SKILL.md",
