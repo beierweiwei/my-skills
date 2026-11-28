@@ -50,16 +50,10 @@ F6_SNAPSHOT = (
     "（外部工程技能，需环境已安装；未安装则暂停该交付门并 ⏸ 上抛 Captain 记录缺口，"
     "不得跳过或用人肉清单替代），不以人工核对代替（pstack 原名 prove-it-works）。"
 )
-X4_SNAPSHOT = (
-    "- **X4 不碰客户业务数据与凭据**：原始数据不全量读取，只取必要列/行；证据脱敏或哈希；"
-    "客户敏感数据不得以原始形态入库。凭据/会话文件只允许存 `.scratch/`"
-    "（0600，用 `install -m 600` 或 `chmod 600` 落盘）或平台 env；"
-    "禁止复制进沙箱、平台（含平台数据目录）、共享目录、线程工作区、仓库、证据与对话；"
-    "「平台」指平台/CI 的密钥管理（环境变量或密钥服务）。"
-    "「涉凭据」＝复制/移动/持久化/新增凭据或修改权限，必须上抛 Captain，不得代决；"
-    "经 Captain 授权的平台 env 读取用于执行不算涉凭据。X4 优先于 F12。"
-    "能自动扫的凭据风险做成检查器；无执行器时以角色模板断言 + 测试兜底"
-    "（取舍：静态扫描只做技能源回归，不覆盖变量构造的运行时复制路径，行为靠模板自检覆盖）。"
+X2_SNAPSHOT = (
+    "- **X2 不可逆与凭据**：push、删除、覆盖既有产物、清理 worktree/分支/数据，"
+    "未经 Captain 授权不做；删除与覆盖前必须备份。凭据/会话文件只允许存 `.scratch/`（0600）"
+    "或平台 env，禁止复制进仓库、平台、共享目录、证据与对话；涉凭据操作上抛 Captain。"
 )
 
 # 字面量凭据文件名扫描（.example/.sample/.template 视为示例文件放行）。
@@ -233,34 +227,30 @@ class RootCauseDispatchTest(unittest.TestCase):
 class CredentialRedlineTest(unittest.TestCase):
     """D. FB-023：凭据存放边界、复制禁区、上抛与检查器取舍。"""
 
-    def test_x4_credential_clause(self):
+    def test_x2_credential_clause(self):
         text = read(RULES)
-        self.assertIn(X4_SNAPSHOT, text)
+        self.assertIn(X2_SNAPSHOT, text)
         for keyword in (
             "凭据/会话文件",
             ".scratch/",
             "0600",
-            "install -m 600",
-            "chmod 600",
-            "禁止复制进沙箱、平台（含平台数据目录）、共享目录、线程工作区、仓库、证据与对话",
-            "「平台」指平台/CI 的密钥管理",
-            "「涉凭据」＝复制/移动/持久化/新增凭据或修改权限",
-            "经 Captain 授权的平台 env 读取用于执行不算涉凭据",
-            "X4 优先于 F12",
-            "检查器",
+            "平台 env",
+            "禁止复制进仓库、平台、共享目录、证据与对话",
+            "涉凭据操作上抛 Captain",
+            "红线优先于 F12",
         ):
             self.assertIn(keyword, text, f"{RULES} 缺少：{keyword}")
 
     def test_firstmate_runner_credential_selfcheck(self):
-        """2.2.33/T51：凭据句纯指针化——模板不复述 X4 条款，只留指针+自检动作。"""
+        """凭据句纯指针化——模板不复述 X2 条款，只留指针+自检动作。"""
         for rel in FIRSTMATE_RUNNER:
             text = read(rel)
-            for keyword in ("凭据/会话文件按 X4 执行", "`{{crew_rules}}` X4",
+            for keyword in ("凭据/会话文件按 X2 执行", "`{{crew_rules}}` X2",
                             "用前自检存落合规", "涉凭据一律上抛"):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
-            # 复述句必须清除（X4 为唯一正文）
+            # 复述句必须清除（X2 为唯一正文）
             for zone in ("沙箱", "共享目录", "线程工作区"):
-                self.assertNotIn(zone, text, f"{rel} 残留 X4 落点复述：{zone}")
+                self.assertNotIn(zone, text, f"{rel} 残留 X2 落点复述：{zone}")
 
     def test_credential_copy_checker_flags_positive_examples(self):
         samples = (
@@ -410,6 +400,7 @@ class ModelSelectionTest(unittest.TestCase):
     """
 
     def test_helm_firstmate_model_selection_contract(self):
+        """2.2.34 角色瘦身：角色只留判据 + 指针；命令/通道细节在 README 与 cheatsheet。"""
         for rel in HELM_FIRSTMATE:
             text = read(rel)
             for keyword in (
@@ -417,17 +408,22 @@ class ModelSelectionTest(unittest.TestCase):
                 "剧本级角色 > 全局角色 > default",
                 "`model` 为空＝通道默认",
                 "不传 `--model`",
-                "`python3 scripts/dispatch.py start --model <model>`",
                 "剧本文本不得硬编码模型/后端",
                 "实际 backend/model 记录到回执/工位",
-                "backend=claude",
-                "`python3 scripts/crew-claude.py run ...`",
-                "不手拼 claude flag",
-                # T57 三栈：headless 通道不走 dispatch start；交互工位走 --runtime claude
-                "headless 通道",
-                "--runtime claude",
+                "templates/playbooks/README.md",
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
+        readme = read("templates/playbooks/README.md")
+        self.assertIn("`python3 scripts/dispatch.py start --model <model>`", readme)
+        cheatsheet = read("references/herdr-cheatsheet.md")
+        for keyword in (
+            "backend=claude",
+            "`python3 scripts/crew-claude.py run ...`",
+            "不手拼 claude flag",
+            "headless",
+            "--runtime claude",
+        ):
+            self.assertIn(keyword, cheatsheet, f"cheatsheet 缺少：{keyword}")
 
     def test_playbooks_readme_model_selection(self):
         text = read("templates/playbooks/README.md")
@@ -483,10 +479,7 @@ class NotifyActiveStateTest(unittest.TestCase):
         for keyword in (
             "notify 目标活跃态判定",
             "`idle/working`",
-            "`strip().lower()`",
-            "缺失/空白",
-            "done/unknown/blocked",
-            "`--agent` 显式指定",
+            "其余状态拒绝",
         ):
             self.assertIn(keyword, text, f"{RULES} 缺少：{keyword}")
 

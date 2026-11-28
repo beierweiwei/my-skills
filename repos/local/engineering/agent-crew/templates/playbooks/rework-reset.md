@@ -30,14 +30,14 @@
 
 ### Phase 4: 重开需求门
 - owner: firstmate
-- [ ] 口径/范围/流程图节点逐项重确认，歧义标「待澄清」并指明找谁补
+- [ ] 按 `dispatch-preflight.md` Phase 0/1/3 过原设计意图、依赖方向与优先级、需 Captain 决策前置项；口径/范围/流程图节点逐项重确认，歧义标「待澄清」并指明找谁补
 - [ ] Captain 签认重置范围与验收口径；签认前不进入切片重排
 - **Status:** pending
 
 ### Phase 5: 对抗审查或 arena
 - owner: reviewer
-- [ ] 关键需求用 interrogate 对抗审查；方向分歧大用 arena；默认经济档，升档记流 plan Decision
-- [ ] 阻断项清零才放行，建议项登记去向
+- [ ] 选板：关键需求走 `adversarial-review.md`（对抗审查），方向分歧大走 `arena.md`（多候选择优）；默认经济档，升档记流 plan Decision
+- [ ] 阻断项清零才放行，建议项登记去向（细则见所选剧本）
 - **Status:** pending
 
 ### Phase 6: 切片重排

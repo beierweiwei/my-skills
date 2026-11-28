@@ -14,6 +14,14 @@
     python3 scripts/plan-status.py --brief    # 一屏摘要（≤40 行）：活跃流表（流/阶段/阶段完成数+健康/
                                               # 下一步/待 Captain）+ 待 Captain 摘要 + 今日变化
                                               # （progress 今日条目 ≤3 行）；只读不写
+    python3 scripts/plan-status.py --reports  # 回执派生视图：每流一行（流/阶段/最新回执状态/
+                                              # 结果摘要/待决策数）；inbox + plan 派生，只读不注入
+    python3 scripts/plan-status.py --decisions
+                                              # 待 Captain 决策清单（全量，复用「待 Captain」节）；
+                                              # 只读，不新增数据源
+    python3 scripts/plan-status.py --promises # 承诺视图（全量）：portfolio Backlog C 行逐行
+                                              # 派生状态（已派/在跑/已实现/已验收/搁置/待派）
+                                              # + 证据指针 + 最后更新；只读，不写回 C 行
     python3 scripts/plan-status.py --playbooks <path>
                                               # 剧本库结构校验：path 为文件或目录（目录取 *.md、
                                               # 跳过 README.md）；每剧本 ≥1 个 ### Phase N:，
@@ -21,20 +29,31 @@
     python3 scripts/plan-status.py --selftest # 对当前 plan 跑一遍解析断言
     python3 scripts/plan-status.py --archive docs/历史/进度追踪-截至20260101.md --write
                                               # 一次性在看板头部写入归档链接（显式动作）
+    python3 scripts/plan-status.py --digest
+                                              # 交接摘要一屏（≤8KB，六部分）：brief + handover 摘要 +
+                                              # 未读回执（数量+最近 3）+ guard.handoff（phase/pid）+
+                                              # 待 Captain（数量+最近 3+指针）+ 承诺（数量+最近 3）；
+                                              # 只读不写
     python3 scripts/plan-status.py --handover
                                               # ≤49 行、≤8KB 交接摘要到 stdout（只读：Goal
                                               # ≤2 行/Next Step/活跃流一行/待 Captain ≤3 条+
                                               # 溢出/未处理通知/最近 3 条 progress 与完成/
                                               # 证据入口/看板新鲜；超限确定性截断并标注；
                                               # 预算封顶/超预算时另报封顶前原值，不低报必读）
-    python3 scripts/plan-status.py --rotate [--keep N] [--apply]
-                                              # portfolio progress 轮转：默认 dry-run 只打印
-                                              # before/after、保留区间与归档路径；--apply 才写
-                                              # `.planning/_archive/progress-<YYYYMMDD>.md`
+    python3 scripts/plan-status.py --rotate [--keep N] [--apply] [--rotate-scope SCOPE]
+                                              # portfolio 三台账轮转（SCOPE=progress|task_plan|
+                                              # feedback|all，缺省 progress 保持原行为）：默认
+                                              # dry-run 只打印 before/after、保留区间与归档路径；
+                                              # --apply 才写 `.planning/_archive/<台账>-<YYYYMMDD>.md`
                                               # （flock `.planning/.plan-rotate.lock` + 临时文件
-                                              # + os.replace；条目=`## 自动驾驶里程` 节内
-                                              # `- YYYY-MM-DD` 块含缩进续行；保留最近 N 条与
-                                              # 尾部非条目区块；只归档不删除）
+                                              # + os.replace；只归档不删除）
+                                              # progress：`## 自动驾驶里程` 节内 `- YYYY-MM-DD`
+                                              # 块含缩进续行，保留最近 N 条与尾部非条目区块；
+                                              # task_plan：`## 最近完成` 保留最近 N 条，已完成
+                                              # Phase 只留标题/- plan:/- owner:/**Status:** 骨架，
+                                              # Next Step/Backlog/Decisions/Deviation 永不动；
+                                              # feedback：全文件 `| FB-` 表行（跳过围栏代码块）
+                                              # 状态为已闭环/已改/已归档的移出，待复盘行永不归档
 
 刷新时机：收口回执后立即 --write；guard 每 5 分钟 --write；
 交接第 0 步 --write 后接 --check-fresh，再 --handover（必要时先 --rotate --apply）。
@@ -74,7 +93,6 @@ backlog.captainBlocks（T→C 阻塞映射）。
 from __future__ import annotations
 
 import argparse
-import fcntl
 import fnmatch
 import hashlib
 import json
@@ -88,6 +106,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -151,6 +170,21 @@ HANDOVER_BUDGET_PART_NAMES = (
     ("summary", "摘要"),
 )
 HANDOVER_TRUNCATED_MARK = "- …已截断，详情见 plan"
+# —— 交接 digest（2.2.34 工单 01-B）：一条命令给全交接摘要，总 ≤8KB ——
+# 五部分＝brief（速览）/ handover（摘要）/ 未读回执（inbox+游标）/ guard.handoff（phase+pid）/
+# 待 Captain（数量+最近 3 条+指针）；各段独立字节封顶，合计硬 ≤DIGEST_MAX_BYTES；缺数据
+# 降级标注、只读不写。角色模板 action 1 只读本输出，其余按编号/关键词 grep。
+DIGEST_MAX_BYTES = 8 * 1024
+DIGEST_BRIEF_MAX_BYTES = 2200
+DIGEST_HANDOVER_MAX_BYTES = 2600
+DIGEST_UNREAD_MAX_BYTES = 700
+DIGEST_GUARD_MAX_BYTES = 400
+DIGEST_CAPTAIN_MAX_BYTES = 1500
+DIGEST_PROMISE_MAX_BYTES = 400
+DIGEST_SHOW = 3
+DIGEST_HANDOVER_STREAMS = 3
+DIGEST_RECEIPT_LINE_MAX = 100
+DIGEST_TRUNCATED_MARK = "- …已截断，详情 grep plan"
 PROGRESS_TAIL_BYTES = 16384
 PROGRESS_RECENT_WINDOWS = (PROGRESS_TAIL_BYTES, 65536, None)  # 头窗不足 3 条时逐级扩大
 PROGRESS_SECTION = "自动驾驶里程"
@@ -158,9 +192,27 @@ PROGRESS_ENTRY_RE = re.compile(r"^- \d{4}-\d{2}-\d{2}")
 PROGRESS_WARN_BYTES = 40960
 PROGRESS_WARN_ENTRIES = 100
 ROTATE_DEFAULT_KEEP = 10
+ROTATE_SCOPES = ("progress", "task_plan", "feedback")
+ROTATE_SCOPE_ALL = "all"
 PROGRESS_NAME = "progress.md"
+TASK_PLAN_NAME = "task_plan.md"
+FEEDBACK_NAME = "feedback.md"
 ARCHIVE_DIR = ".planning/_archive"
 ROTATE_LOCK_REL = ".planning/.plan-rotate.lock"
+# task_plan：`## 最近完成` 条目（`- [x]`/`- [ ]` + 缩进续行）保留文件前 N 条（最近在顶部）；
+# 已完成 Phase 只留标题 + `- plan:`/`- owner:`/`- 依赖:`/`- 在途:` + `**Status:**` 骨架。
+RECENT_DONE_SECTION = "最近完成"
+PHASES_SECTION = "Phases"
+_TASK_PLAN_ITEM_RE = re.compile(r"^- \[[ xX]\]")
+_TASK_PLAN_SKELETON_RE = re.compile(r"^\s*-\s*(?:plan|owner|依赖|在途):\s*\S")
+# feedback：轮转全文件 `| FB-` 表格行（跳过围栏代码块；真实台账存在追加在章节外的行）；
+# 状态单元格精确命中闭环标记才归档，命中「待复盘」一律保留
+# （即使去向/正文提到「已闭环」，未复盘条目永不移出）。
+FEEDBACK_SECTION = "流程反馈"
+FEEDBACK_PENDING_MARK = "待复盘"
+FEEDBACK_CLOSED_MARKS = ("已闭环", "已改", "已归档")
+_FEEDBACK_STATUS_RE = re.compile(
+    r"^(待复盘|已闭环|已改|已归档)(?:[（(][^（()）]*[)）])?$")
 
 HEALTH_DONE, HEALTH_WIP, HEALTH_BLOCKED = "🟢", "🟡", "🔴"
 # 看板「当前阶段」自动推导（S7-b1 缺陷1）：一律取 Phases 中首个 Status≠complete 的阶段名，
@@ -439,6 +491,363 @@ def _captain_lines(plans: list[Plan], portfolio: Plan, cap_prefix: str,
     return lines
 
 
+# —— 承诺视图（2.2.34 工单 08）：portfolio Backlog C 行作登记，状态由证据派生 ——
+# 不建台账/状态库、不新增配置键（复用 backlog.captainPrefix/agentPrefix）；不自动改 C 行。
+# 派生优先级：已验收（C 行标记完成 + 签认记录）→ 搁置（⏸/待 Captain）→ 已实现
+# （done 回执且 evidence 非空）→ 在跑（活工位或相关 Phase in_progress）→ 已派
+# （ticket 工单文件或 T 行引用）→ 待派（兜底）。兼容 3–5 列：首列 ID、第二列目标、
+# 最后一列状态/阻塞；列数不足只告警不崩。
+PROMISE_STATES = ("已验收", "已实现", "在跑", "已派", "搁置", "待派")
+PROMISE_DONE_MARKS = ("已完成", "已验收", "✅")
+PROMISE_PAUSED_MARKS = ("⏸", "待 Captain", "待 C", "留 Captain")
+PROMISE_DONE_RE = re.compile(r"(?<![a-z])(?:complete|completed|done)(?![a-z])")
+PROMISE_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?")
+PROMISE_TS_FORMATS = ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S%z",
+                      "%Y-%m-%d %H:%M:%S", "%Y-%m-%d")
+
+
+@dataclass
+class PromiseRow:
+    ident: str
+    target: str
+    status: str
+    cells: list[str]
+    line: int
+
+
+def _promise_id_re(ident: str) -> re.Pattern:
+    """ID 精确匹配（防 C1 命中 C10/C1a）；中文/标点/空格边界均可。"""
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(ident)}(?![A-Za-z0-9])")
+
+
+def _promise_dt(day: str, clock: str | None) -> datetime:
+    fmt = "%Y-%m-%d %H:%M" if clock else "%Y-%m-%d"
+    return datetime.strptime(f"{day} {clock}" if clock else day, fmt)
+
+
+def _promise_parse_ts(value: str) -> datetime | None:
+    """回执/注册表时间戳解析（容忍 Z/时区/空格）；统一折算为本地 naive，
+    与 ticket mtime 的 `datetime.fromtimestamp` 同口径；失败返回 None 不崩。"""
+    text = (value or "").strip()
+    if not text:
+        return None
+    stamp: datetime | None = None
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        for fmt in PROMISE_TS_FORMATS:
+            try:
+                stamp = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+    if stamp is None:
+        return None
+    if stamp.tzinfo is not None:
+        stamp = stamp.astimezone().replace(tzinfo=None)
+    return stamp
+
+
+def _promise_rows(portfolio: Plan, cap_prefix: str) -> tuple[list[PromiseRow], list[str]]:
+    """解析 portfolio `## Backlog` 的 C 行（带行号供 lint）；列数 <3 只告警。
+
+    3 列＝ID/目标/状态；4 列＝ID/目标/…/状态；5 列＝ID/目标/P/依赖/状态。
+    最后一列恒为状态/阻塞，中间列不参与状态派生。
+    """
+    rows: list[PromiseRow] = []
+    warnings: list[str] = []
+    in_backlog, seen_header = False, False
+    try:
+        lines = portfolio.path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return rows, [f"portfolio plan 读取失败：{portfolio.rel}"]
+    for line_no, raw in enumerate(lines, 1):
+        text = raw.strip()
+        if text.startswith("## "):
+            in_backlog = _normalize_section(text[3:]) == "Backlog"
+            seen_header = False
+            continue
+        if not in_backlog or not (text.startswith("|") and text.endswith("|")):
+            continue
+        cells = [c.strip() for c in text.strip("|").split("|")]
+        if all(set(c) <= set("-: ") for c in cells):
+            continue
+        if not seen_header:
+            seen_header = True
+            continue
+        if not cells or not cells[0].startswith(cap_prefix):
+            continue
+        ident = cells[0]
+        if len(cells) < 2:
+            warnings.append(
+                f"C 行「{ident}」（第 {line_no} 行）只有 {len(cells)} 列，"
+                "格式不符（应为 ID/目标/…/状态），已按空目标/空状态降级")
+        elif len(cells) < 3:
+            warnings.append(
+                f"C 行「{ident}」（第 {line_no} 行）只有 2 列，"
+                "格式不符（应为 3–5 列），状态按空处理")
+        rows.append(PromiseRow(
+            ident=ident,
+            target=cells[1] if len(cells) >= 2 else "",
+            status=cells[-1] if len(cells) >= 3 else "",
+            cells=cells,
+            line=line_no,
+        ))
+    return rows, warnings
+
+
+def _promise_tickets(root: Path) -> list[dict]:
+    """`.scratch/<topic>/issues/*.md` 工单文件（ID↔ticket 的「工单文件」来源）。"""
+    tickets: list[dict] = []
+    try:
+        paths = sorted((root / ".scratch").glob("*/issues/*.md"))
+    except OSError:
+        return tickets
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8")
+            stamp = datetime.fromtimestamp(path.stat().st_mtime)
+        except (OSError, UnicodeDecodeError):
+            continue
+        tickets.append({
+            "rel": path.relative_to(root).as_posix(),
+            "topic": path.parent.parent.name,
+            "text": text,
+            "time": stamp,
+        })
+    return tickets
+
+
+def _promise_registry(root: Path) -> list[dict]:
+    """dispatch 注册表（现役工位）；缺失/损坏降级为空（在跑判定只看其他证据）。"""
+    try:
+        data = json.loads((crew_dir(root) / "dispatch-agents.json")
+                          .read_text(encoding="utf-8"))
+    except (CrewPathsError, OSError, ValueError):
+        return []
+    if isinstance(data, dict):
+        entries = list(data.values())
+    elif isinstance(data, list):
+        entries = data
+    else:
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def _promise_phase_blocks(plan: Plan) -> list[tuple[str, str, str]]:
+    """(Phase 名, status, 正文) —— 供「相关 Phase in_progress」派生。"""
+    blocks: list[tuple[str, str, str]] = []
+    name, status, buf = None, "pending", []
+    try:
+        lines = plan.path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return blocks
+
+    def flush() -> None:
+        if name is not None:
+            blocks.append((name, status, "\n".join(buf)))
+
+    for raw in lines:
+        head = PHASE_RE.match(raw)
+        if head:
+            flush()
+            name, status, buf = head.group(1), "pending", []
+            continue
+        if raw.startswith("## "):
+            flush()
+            name, status, buf = None, "pending", []
+            continue
+        if name is None:
+            continue
+        match = STATUS_RE.search(raw)
+        if match:
+            status = match.group(1)
+            continue
+        buf.append(raw)
+    flush()
+    return blocks
+
+
+def _promise_receipt_text(receipt: dict) -> str:
+    parts = [str(receipt.get(key) or "")
+             for key in ("task", "summary", "work_slot", "phase")]
+    for key in ("evidence", "findings"):
+        value = receipt.get(key)
+        if isinstance(value, list):
+            parts += [str(item) for item in value]
+    return "\n".join(parts)
+
+
+def _promise_done(cells: list[str]) -> bool:
+    text = " ".join(cells)
+    if any(mark in text for mark in PROMISE_DONE_MARKS):
+        return True
+    if any(re.search(r"\[[xX]\]", c) for c in cells):
+        return True
+    return bool(PROMISE_DONE_RE.search(text.lower()))
+
+
+def _promise_paused(cells: list[str]) -> bool:
+    return any(mark in " ".join(cells) for mark in PROMISE_PAUSED_MARKS)
+
+
+def _promise_signature(root: Path, cfg: dict, portfolio: Plan, ident: str,
+                       receipts: list[dict]) -> str:
+    """签认记录指针：回执 findings/summary、portfolio Decisions/最近完成、progress 头部。
+
+    C 行自身含「签认」由调用方判；此处找行外记录，返回可读指针，找不到返回空串。
+    """
+    id_re = _promise_id_re(ident)
+    for receipt in receipts:
+        text = _promise_receipt_text(receipt)
+        if id_re.search(text) and "签认" in text:
+            return f"receipt:{receipt.get('receipt_id')}"
+    for section in ("Decisions", "最近完成"):
+        for line in portfolio.sections.get(section, []):
+            if id_re.search(line) and "签认" in line:
+                return f"plan:{section}"
+    try:
+        head = _read_head(_progress_path(root, cfg), 32768)
+    except OSError:
+        head = ""
+    for line in head.splitlines():
+        if id_re.search(line) and "签认" in line:
+            return f"progress:{PROGRESS_NAME}"
+    return ""
+
+
+def _promise_last_update(times: list[tuple[datetime, str]]) -> tuple[datetime | None, str]:
+    if not times:
+        return None, ""
+    stamp, pointer = max(times, key=lambda item: item[0])
+    return stamp, pointer
+
+
+def _promise_stamp(stamp: datetime | None) -> str:
+    if stamp is None:
+        return "—"
+    if stamp.hour == 0 and stamp.minute == 0 and stamp.second == 0:
+        return stamp.strftime("%Y-%m-%d")
+    return stamp.strftime("%Y-%m-%d %H:%M")
+
+
+def derive_promises(root: Path, cfg: dict, plans: list[Plan]) -> tuple[list[dict], list[str]]:
+    """从 portfolio Backlog C 行派生承诺状态；返回 (条目, 格式告警)。
+
+    条目字段：id / target / state / evidence / last_update / last_pointer / line。
+    只读 .planning、`.scratch/*/issues/` 与 crew 运行时注册表（inbox/registry），不写文件。
+    """
+    pattern = cfg["portfolioMatch"]
+    portfolio = next((p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
+    if portfolio is None:
+        return [], ["未找到 portfolio plan，无法派生承诺视图"]
+    cap_prefix = cfg["backlog"]["captainPrefix"]
+    agt_prefix = cfg["backlog"]["agentPrefix"]
+    rows, warnings = _promise_rows(portfolio, cap_prefix)
+    if not rows:
+        return [], warnings
+    receipts = _report_receipts(root)
+    tickets = _promise_tickets(root)
+    registry = _promise_registry(root)
+    portfolio_t_rows = [
+        cells for cells in _tables(portfolio.sections.get("Backlog", []))
+        if cells and cells[0].startswith(agt_prefix)
+    ]
+    phase_blocks = [(plan, _promise_phase_blocks(plan)) for plan in plans]
+    items: list[dict] = []
+    for row in rows:
+        ident = row.ident
+        id_re = _promise_id_re(ident)
+        related_tickets = [ticket for ticket in tickets
+                           if id_re.search(ticket["rel"]) or id_re.search(ticket["text"])]
+        related_t_rows = [cells for cells in portfolio_t_rows
+                          if any(id_re.search(c) for c in cells)]
+        related_receipts = [receipt for receipt in receipts
+                            if id_re.search(_promise_receipt_text(receipt))]
+        times: list[tuple[datetime, str]] = []
+        for cell_text in row.cells:
+            match = PROMISE_DATE_RE.search(cell_text)
+            if match:
+                times.append((_promise_dt(match.group(1), match.group(2)),
+                              f"row:{row.line}"))
+                break
+        times += [(ticket["time"], f"ticket:{ticket['rel']}")
+                  for ticket in related_tickets]
+        for receipt in related_receipts:
+            stamp = _promise_parse_ts(str(receipt.get("ts") or ""))
+            if stamp is not None:
+                times.append((stamp, f"receipt:{receipt.get('receipt_id')}"))
+        slots: list[str] = []
+        for entry in registry:
+            name = str(entry.get("agent") or entry.get("name") or "")
+            if not name:
+                continue
+            if id_re.search(name) or any(
+                    ticket["topic"] and ticket["topic"] in name
+                    for ticket in related_tickets):
+                slots.append(name)
+                stamp = _promise_parse_ts(str(entry.get("startedAt") or ""))
+                if stamp is not None:
+                    times.append((stamp, f"workslot:{name}"))
+        active_phase = ""
+        for plan, blocks in phase_blocks:
+            for name, status, body in blocks:
+                if status != "in_progress":
+                    continue
+                if id_re.search(name) or id_re.search(body):
+                    active_phase = f"{plan.rel}#{name}"
+                    try:
+                        times.append((datetime.fromtimestamp(plan.path.stat().st_mtime),
+                                      f"phase:{active_phase}"))
+                    except OSError:
+                        pass
+                    break
+            if active_phase:
+                break
+
+        done = _promise_done(row.cells)
+        state, evidence = "", ""
+        if done and any("签认" in c for c in row.cells):
+            state, evidence = "已验收", f"row:{row.line}"
+        elif done:
+            signature = _promise_signature(root, cfg, portfolio, ident, related_receipts)
+            if signature:
+                state, evidence = "已验收", signature
+        if not state and _promise_paused(row.cells):
+            state, evidence = "搁置", row.status or f"row:{row.line}"
+        if not state:
+            implemented = next(
+                (receipt for receipt in related_receipts
+                 if str(receipt.get("status")) == "done" and receipt.get("evidence")),
+                None)
+            if implemented is not None:
+                state, evidence = "已实现", f"receipt:{implemented.get('receipt_id')}"
+        if not state and (active_phase or slots):
+            state = "在跑"
+            evidence = f"phase:{active_phase}" if active_phase else f"workslot:{slots[0]}"
+        if not state and (related_tickets or related_t_rows or related_receipts):
+            state = "已派"
+            if related_tickets:
+                evidence = f"ticket:{related_tickets[0]['rel']}"
+            elif related_t_rows:
+                evidence = f"row:{related_t_rows[0][0]}"
+            else:
+                evidence = f"receipt:{related_receipts[0].get('receipt_id')}"
+        if not state:
+            state, evidence = "待派", "-"
+        stamp, pointer = _promise_last_update(times)
+        items.append({
+            "id": ident,
+            "target": row.target,
+            "state": state,
+            "evidence": evidence,
+            "last_update": _promise_stamp(stamp),
+            "last_pointer": pointer,
+            "line": row.line,
+        })
+    return items, warnings
+
+
 def parse_plan(path: Path, root: Path) -> Plan:
     plan = Plan(path=path, root=root)
     section, phase = None, None
@@ -575,8 +984,12 @@ def check_fresh(root: Path, cfg: dict, plans: list[Plan]) -> int:
 # （文件头、节标题、尾部非条目区块、空行）原样保留；live 尾部追加一行 `> ` 归档指针
 # （非 `- ` 开头，不会被二次 rotate 计为条目）。
 
+def _portfolio_file(root: Path, cfg: dict, name: str) -> Path:
+    return root / str(cfg.get("portfolioDir") or ".planning/portfolio") / name
+
+
 def _progress_path(root: Path, cfg: dict) -> Path:
-    return root / str(cfg.get("portfolioDir") or ".planning/portfolio") / PROGRESS_NAME
+    return _portfolio_file(root, cfg, PROGRESS_NAME)
 
 
 def _entry_blocks(lines: list[str], *, fallback_stops_at_heading: bool = False
@@ -913,7 +1326,8 @@ def _handover_lines(root: Path, cfg: dict, plans: list[Plan], portfolio: Plan | 
         recent_done = ["—"]
     else:
         recent_done = [_clip(_todo_line(line.strip()), HANDOVER_FIELD_CLIP)
-                       for line in portfolio.sections.get("最近完成", []) if line.strip()
+                       for line in portfolio.sections.get("最近完成", [])
+                       if line.strip() and not line.strip().startswith(">")
                        ][:HANDOVER_RECENT] or ["—"]
 
     recent_progress = _recent_progress(_progress_path(root, cfg))
@@ -1064,6 +1478,288 @@ def handover(root: Path, cfg: dict, plans: list[Plan]) -> int:
     if len(text.encode("utf-8")) > HANDOVER_MAX_BYTES:  # 硬上限兜底（正常路径不可达）
         text = "\n".join(_hard_truncate(out, HANDOVER_TRUNCATED_MARK,
                                         HANDOVER_MAX_BYTES)) + "\n"
+    sys.stdout.write(text)
+    return 0
+
+
+def _pid_alive(pid: int) -> bool:
+    """pid 存活判定（与 doctor/preflight 同口径，坏 pid 不崩）。"""
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _unread_receipts(root: Path) -> tuple[list[dict], str, int]:
+    """inbox 未读回执（inbox 文件为真源，已读游标只扣减）：返回（未读条目, 诊断, 全量数）。
+
+    缺失/损坏一律降级：无 crew 目录/inbox 返回空列表与原因；游标损坏按全量未读计。
+    """
+    try:
+        crew = crew_dir(root)
+    except CrewPathsError as exc:
+        return [], f"crew 目录不可解析（{exc}）", 0
+    folder = crew / "inbox"
+    if not folder.is_dir():
+        return [], "inbox 目录不存在", 0
+    entries: list[dict] = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if str(data.get("kind") or "receipt") == "notification":
+            continue  # 跨项目通知随 handover「未处理通知」段，不重复计入未读回执
+        entries.append({
+            "receipt_id": str(data.get("receipt_id") or path.stem),
+            "status": str(data.get("status") or "-"),
+            "from": str(data.get("from") or "-"),
+            "task": str(data.get("task") or "-"),
+            "ts": str(data.get("ts") or ""),
+        })
+    read_ids: set[str] = set()
+    note = "游标未就绪（按 inbox 全部回执计未读）"
+    cursor = crew / "inbox-read-cursor.json"
+    if cursor.is_file():
+        try:
+            data = json.loads(cursor.read_text(encoding="utf-8"))
+            read = data.get("read") if isinstance(data, dict) else None
+        except (OSError, ValueError) as exc:
+            note = f"游标损坏，按全部回执计未读（{exc}）"
+        else:
+            if isinstance(read, dict):
+                read_ids = {str(key) for key in read}
+                note = f"游标已就绪（{len(read_ids)} 条已读）"
+            else:
+                note = "游标损坏，按全部回执计未读（缺 read 对象）"
+    entries.sort(key=lambda item: (item["ts"], item["receipt_id"]), reverse=True)
+    return [item for item in entries if item["receipt_id"] not in read_ids], note, len(entries)
+
+
+def _report_receipts(root: Path) -> list[dict]:
+    """inbox 全量回执（含已读；只读派生，不改文件、不删回执）。
+
+    缺 crew 目录/inbox/坏 JSON 一律跳过（视图降级，不崩）；`kind=notification`
+    的跨项目通知不计入。`decisions_needed` 只计数，不复制正文（正文回执为真源）。
+    """
+    try:
+        crew = crew_dir(root)
+    except CrewPathsError:
+        return []
+    folder = crew / "inbox"
+    if not folder.is_dir():
+        return []
+    receipts: list[dict] = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if str(data.get("kind") or "receipt") == "notification":
+            continue
+        decisions = data.get("decisions_needed")
+        evidence = data.get("evidence")
+        findings = data.get("findings")
+        receipts.append({
+            "receipt_id": str(data.get("receipt_id") or path.stem),
+            "status": str(data.get("status") or "—"),
+            "task": str(data.get("task") or ""),
+            "work_slot": str(data.get("work_slot") or ""),
+            "summary": str(data.get("summary") or ""),
+            "phase": str(data.get("phase") or ""),
+            "ts": str(data.get("ts") or ""),
+            "decisions": len(decisions) if isinstance(decisions, list) else 0,
+            # 承诺视图（2.2.34 工单 08）：done 回执 evidence 非空与签认/关联匹配用；
+            # 只读派生，不影响既有 --reports 字段口径。
+            "evidence": [str(item) for item in evidence]
+            if isinstance(evidence, list) else [],
+            "findings": [str(item) for item in findings]
+            if isinstance(findings, list) else [],
+        })
+    return receipts
+
+
+def _guard_handoff_line(root: Path) -> str:
+    """guard.handoff 的 phase + guard.lock 的 pid；缺失/坏文件标「未知」，不崩。"""
+    try:
+        crew = crew_dir(root)
+    except CrewPathsError:
+        return "phase=未知；pid=未知（crew 目录不可解析）"
+    phase = "未知"
+    try:
+        text = (crew / "guard.handoff").read_text(encoding="utf-8")
+    except OSError:
+        pass
+    else:
+        fields = {}
+        for line in text.splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                fields[key.strip()] = value.strip()
+        phase = fields.get("phase") or "未知"
+    pid = "未知"
+    try:
+        first = (crew / "guard.lock").read_text(encoding="utf-8").splitlines()[0]
+        pid = str(int(first.strip()))
+    except (OSError, ValueError, IndexError):
+        pass
+    if pid == "未知":
+        return f"phase={phase}；pid=未知（guard.lock 缺失/不可解析）"
+    return f"phase={phase}；pid={pid}（{'存活' if _pid_alive(int(pid)) else '不存活'}）"
+
+
+def _digest_cap(lines: list[str], limit: int) -> list[str]:
+    """按字节封顶（段头在前优先保留），超限追加统一截断标注。"""
+    if _text_bytes(lines) <= limit:
+        return lines
+    kept: list[str] = []
+    used = 0
+    reserve = len(DIGEST_TRUNCATED_MARK.encode("utf-8")) + 1
+    for line in lines:
+        cost = len(line.encode("utf-8")) + 1
+        if used + cost + reserve > limit:
+            break
+        kept.append(line)
+        used += cost
+    return kept + [DIGEST_TRUNCATED_MARK]
+
+
+def _drop_section(lines: list[str], header: str) -> list[str]:
+    """删掉 `## header` 起到下一个 `## ` 前的整段。"""
+    out: list[str] = []
+    skipping = False
+    for line in lines:
+        if line.startswith(header):
+            skipping = True
+            continue
+        if skipping and line.startswith("## "):
+            skipping = False
+        if not skipping:
+            out.append(line)
+    return out
+
+
+def _digest_stream_names(portfolio: Plan | None, plans: list[Plan]) -> dict[str, str]:
+    """plan 相对路径 → portfolio 流名（与 --brief / --handover 同口径）。"""
+    if portfolio is None:
+        return {}
+    index = {p.rel: p for p in plans}
+    names: dict[str, str] = {}
+    for name, lines in _iter_streams(portfolio):
+        ref = next((PLAN_REF_RE.match(l).group(1) for l in lines if PLAN_REF_RE.match(l)), "")
+        target = index.get(ref.split("#")[0])
+        if target is not None:
+            names[target.rel] = name
+    names.setdefault(portfolio.rel, "portfolio")
+    return names
+
+
+def digest(root: Path, cfg: dict, plans: list[Plan]) -> int:
+    """交接 digest 到 stdout（六部分，硬 ≤DIGEST_MAX_BYTES 字节）：brief 速览 +
+    handover 摘要（复用同一渲染口径）+ 未读回执（数量+最近 3）+ guard.handoff（phase/pid）+
+    待 Captain（数量+最近 3+指针）+ 承诺（数量+最近 3+指针）。只读 .planning 与 crew
+    inbox，不写任何文件；缺数据降级标注、超限截断标注「已截断，详情 grep plan」。"""
+    now = datetime.now()
+    pattern = cfg["portfolioMatch"]
+    portfolio = next((p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
+    pdir = str(cfg.get("portfolioDir") or ".planning/portfolio").rstrip("/")
+    out = [f"# 交接 digest（{now.strftime('%Y-%m-%d %H:%M')}）"]
+
+    brief_lines, _exceeded = _render_brief(root, cfg, plans)
+    brief_lines = [line for line in brief_lines
+                   if not line.startswith("# 进度速览")]
+    brief_lines = _drop_section(brief_lines, "## 待 Captain")
+    brief_lines = _digest_cap(["## 1. 速览（--brief）"] + brief_lines,
+                              DIGEST_BRIEF_MAX_BYTES)
+    out += brief_lines
+
+    handover_lines, _start, _count = _handover_lines(
+        root, cfg, plans, portfolio, pdir,
+        max_streams=DIGEST_HANDOVER_STREAMS, drop_recent_done=False,
+        progress_clip=HANDOVER_PROGRESS_CLIP, include_next_step=True,
+        goal_lines_count=1)
+    handover_lines = _drop_section(handover_lines, "## 待 Captain")
+    handover_lines = _digest_cap(
+        ["## 2. 交接摘要（--handover 口径）"] + handover_lines,
+        DIGEST_HANDOVER_MAX_BYTES)
+    out += handover_lines
+
+    unread, note, total = _unread_receipts(root)
+    receipt_lines = ["## 3. 未读回执",
+                     f"- {len(unread)} 条未读（inbox 回执共 {total} 条；{note}）"]
+    for item in unread[:DIGEST_SHOW]:
+        receipt_lines.append(
+            f"- {item['receipt_id']} status={item['status']} from={item['from']} "
+            f"task={item['task']}")
+    if len(unread) > DIGEST_SHOW:
+        receipt_lines.append(
+            f"- …另有 {len(unread) - DIGEST_SHOW} 条（`crew-msg.py ls --unread`）")
+    elif not unread:
+        receipt_lines.append("- 无")
+    receipt_lines = [_clip(line, DIGEST_RECEIPT_LINE_MAX) for line in receipt_lines]
+    receipt_lines = _digest_cap(receipt_lines, DIGEST_UNREAD_MAX_BYTES)
+    out += receipt_lines
+
+    guard_lines = _digest_cap(
+        ["## 4. guard.handoff", f"- {_guard_handoff_line(root)}"],
+        DIGEST_GUARD_MAX_BYTES)
+    out += guard_lines
+
+    if portfolio is None:
+        captain_lines = [
+            "## 5. 待 Captain（0 条）",
+            "- 未找到 portfolio plan，无法汇总待 Captain 条目",
+        ]
+    else:
+        all_captain = _captain_lines(
+            plans, portfolio, cfg["backlog"]["captainPrefix"],
+            _digest_stream_names(portfolio, plans))
+        captain_lines = [f"## 5. 待 Captain（{len(all_captain)} 条）"]
+        captain_lines += ([_clip(line, HANDOVER_CAPTAIN_LINE_MAX)
+                           for line in all_captain[:DIGEST_SHOW]] or ["- 无"])
+        hidden = len(all_captain) - DIGEST_SHOW
+        if hidden > 0:
+            captain_lines.append(f"- …另有 {hidden} 条")
+    captain_lines.append(
+        f"- 指针：`{pdir}/task_plan.md` Backlog 与 `.planning/*/task_plan.md`"
+        "（grep 编号 / `⏸` / 待 Captain）")
+    captain_lines = _digest_cap(captain_lines, DIGEST_CAPTAIN_MAX_BYTES)
+    out += captain_lines
+
+    # 6. 承诺：只带总数 + 最近 3 条 + 指针（全量用 --promises），不撞 8KB。
+    promise_items, _promise_warnings = derive_promises(root, cfg, plans)
+    dated = sorted((item for item in promise_items if item["last_update"] != "—"),
+                   key=lambda item: item["last_update"], reverse=True)
+    ordered = dated + [item for item in promise_items if item["last_update"] == "—"]
+    promise_lines = [f"## 6. 承诺（{len(promise_items)} 条）"]
+    if promise_items:
+        shown = "；".join(
+            f"{item['id']} {item['state']}"
+            + (f"（{item['last_update']}）" if item["last_update"] != "—" else "")
+            for item in ordered[:DIGEST_SHOW])
+        promise_lines.append(f"- 最近：{shown}")
+        hidden_promises = len(promise_items) - DIGEST_SHOW
+        if hidden_promises > 0:
+            promise_lines.append(f"- …另有 {hidden_promises} 条")
+    else:
+        promise_lines.append("- 无登记（portfolio Backlog C 行）")
+    promise_lines.append("- 指针：`python3 scripts/plan-status.py --promises`")
+    promise_lines = [_clip(line, DIGEST_RECEIPT_LINE_MAX) for line in promise_lines]
+    out += _digest_cap(promise_lines, DIGEST_PROMISE_MAX_BYTES)
+
+    if _text_bytes(out) > DIGEST_MAX_BYTES:  # 防御性兜底（正常路径不可达）
+        out = _hard_truncate(out, DIGEST_TRUNCATED_MARK, DIGEST_MAX_BYTES)
+    text = "\n".join(out) + "\n"
+    if len(text.encode("utf-8")) > DIGEST_MAX_BYTES:
+        text = "\n".join(_hard_truncate(
+            out, DIGEST_TRUNCATED_MARK, DIGEST_MAX_BYTES)) + "\n"
     sys.stdout.write(text)
     return 0
 
@@ -1259,29 +1955,128 @@ def brief(root: Path, cfg: dict, plans: list[Plan]) -> int:
     return 0
 
 
+REPORT_SUMMARY_CELL_MAX = 60
+REPORT_PHASE_CELL_MAX = 40
+REPORT_TABLE_HEADER = "| 流 | 阶段 | 状态 | 结果摘要 | 待决策 |"
+
+
+def reports(root: Path, cfg: dict, plans: list[Plan]) -> int:
+    """回执派生视图（只读，不注入、不打断）：每流一行 = 流名 / 阶段 / 最新回执状态 /
+    结果摘要 / decisions_needed 数；受看板同口径预算（120 行 / 24KB）约束。
+
+    数据来源＝inbox 回执 + 各流 plan（不新增真源）：流名取 portfolio Phase 名；
+    阶段优先最新回执自带 `phase`，缺失回退 plan `current_phase`；最新回执按流目录名
+    （`.planning/<dir>/`）匹配 task/work_slot 子串、ts 取最大；无对应回执标「未上报」。
+    `--decisions` 单独列待 Captain 项（plan 侧 ⏸ 节，不在此重复）。
+    """
+    now = datetime.now()
+    pattern = cfg["portfolioMatch"]
+    portfolio = next((p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
+    pdir = str(cfg.get("portfolioDir") or ".planning/portfolio").rstrip("/")
+    names = _digest_stream_names(portfolio, plans)
+    receipts = _report_receipts(root)
+    streams = [p for p in plans if p is not portfolio]
+
+    out = [
+        f"# 回执派生视图（{now.strftime('%Y-%m-%d %H:%M')}） · 只读 .planning + inbox",
+        "",
+        REPORT_TABLE_HEADER,
+        "|---|---|---|---|---|",
+    ]
+    for plan in streams:
+        key = plan.path.parent.name.lower()
+        matched = [r for r in receipts
+                   if key and (key in r["task"].lower() or key in r["work_slot"].lower())]
+        matched.sort(key=lambda r: (r["ts"], r["receipt_id"]))
+        latest = matched[-1] if matched else None
+        name = names.get(plan.rel) or plan.title or plan.path.parent.name
+        phase = (latest["phase"] if latest and latest["phase"]
+                 else current_phase(plan))
+        status = latest["status"] if latest else "未上报"
+        summary = (_clip(latest["summary"], REPORT_SUMMARY_CELL_MAX)
+                   if latest else "—")
+        decisions = latest["decisions"] if latest else 0
+        out.append(
+            f"| {cell(_clip(name, BRIEF_NEXT_STEP_CELL_MAX))} "
+            f"| {cell(_clip(phase, REPORT_PHASE_CELL_MAX))} "
+            f"| {cell(status)} | {cell(summary)} | {decisions} |")
+    if not streams:
+        out.append("| — | — | — | 无流 plan | 0 |")
+    out += [
+        "",
+        "> 派生口径：最新回执按 task/work_slot 含流目录名匹配；`待决策`＝该回执 "
+        "`decisions_needed` 条数；待 Captain 全量用 `--decisions`，未读回执用 "
+        "`crew-msg.py ls --unread`。",
+    ]
+    sys.stdout.write("\n".join(_fit_board(out, pdir)) + "\n")
+    return 0
+
+
+PROMISE_TARGET_CELL_MAX = 60
+PROMISE_TABLE_HEADER = "| ID | 目标 | 派生状态 | 证据指针 | 最后更新 |"
+
+
+def promises_view(root: Path, cfg: dict, plans: list[Plan]) -> int:
+    """承诺视图（全量，只读派生）：每个 portfolio Backlog C 行一行。
+
+    状态由证据派生（见 derive_promises），不写回 C 行、不建台账；格式不符只告警
+    （stderr）不崩。数据源缺失时降级为一句说明，rc=0。
+    """
+    now = datetime.now()
+    pdir = str(cfg.get("portfolioDir") or ".planning/portfolio").rstrip("/")
+    items, warnings = derive_promises(root, cfg, plans)
+    for warning in warnings:
+        print(f"[警告] {warning}", file=sys.stderr)
+    out = [f"# 承诺视图（{len(items)} 条，{now.strftime('%Y-%m-%d %H:%M')}） · 只读派生"]
+    if not items:
+        out += ["", "- 无登记：portfolio Backlog 无 C 行（或未找到 portfolio plan）。"]
+        sys.stdout.write("\n".join(out) + "\n")
+        return 0
+    out += ["", PROMISE_TABLE_HEADER, "|---|---|---|---|---|"]
+    for item in items:
+        out.append(
+            f"| {cell(item['id'])} "
+            f"| {cell(_clip(item['target'], PROMISE_TARGET_CELL_MAX))} "
+            f"| {cell(item['state'])} "
+            f"| {cell(_clip(item['evidence'], PROMISE_TARGET_CELL_MAX))} "
+            f"| {cell(item['last_update'])} |")
+    out += [
+        "",
+        "> 派生口径：已验收＝C 行完成且有签认记录；搁置＝⏸/待 Captain；"
+        "已实现＝done 回执且 evidence 非空；在跑＝活工位或相关 Phase in_progress；"
+        "已派＝有 ticket（`.scratch/*/issues/`）或 T 行引用；待派＝无证据。"
+        "格式告警见 stderr；真源仍是 " + f"`{pdir}/task_plan.md` Backlog。",
+    ]
+    sys.stdout.write("\n".join(_fit_board(out, pdir)) + "\n")
+    return 0
+
+
+def decisions(cfg: dict, plans: list[Plan]) -> int:
+    """待 Captain 决策清单（只读）：复用看板同一「待 Captain」节（portfolio C 前缀 /
+    Backlog ⏸ / 业务链 ⏸），全量展开，不截断到 3 条；不新增重复数据源。"""
+    now = datetime.now()
+    pattern = cfg["portfolioMatch"]
+    portfolio = next((p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
+    pdir = str(cfg.get("portfolioDir") or ".planning/portfolio").rstrip("/")
+    out = [f"# 待 Captain 决策（{now.strftime('%Y-%m-%d %H:%M')}） · 只读 plan"]
+    if portfolio is None:
+        out += ["", f"> 未找到 portfolio plan（`.planning/{pattern}/task_plan.md`），"
+                    "无法汇总待 Captain 条目。"]
+    else:
+        captain = _captain_lines(
+            plans, portfolio, cfg["backlog"]["captainPrefix"],
+            _digest_stream_names(portfolio, plans))
+        out += ["", f"## 待 Captain（{len(captain)} 条）"]
+        out += captain or ["- 无"]
+        out += ["", f"- 指针：`{pdir}/task_plan.md` Backlog 与 "
+                    "`.planning/*/task_plan.md`（grep ⏸ / 待 Captain）"]
+    sys.stdout.write("\n".join(_fit_board(out, pdir)) + "\n")
+    return 0
+
+
 def _atomic_write(path: Path, text: str, mode: int | None = None) -> None:
-    """同目录临时文件 + fsync + os.replace 原子替换；失败清理临时文件后原样抛出。
-    mode 缺省沿用目标现有权限（新建归档由调用方显式传源 progress 的 mode）。"""
-    if mode is None:
-        try:
-            mode = stat.S_IMODE(path.stat().st_mode)
-        except OSError:
-            mode = None
-    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-    try:
-        with open(tmp, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+    """原子替换（共享唯一实现）；mode 缺省沿用目标现有权限。"""
+    crew_util.atomic_write_text(path, text, mode=mode)
 
 
 def _rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
@@ -1359,22 +2154,266 @@ def _print_rotate_plan(plan: dict) -> None:
         print(f"  提示：未找到 `## {PROGRESS_SECTION}` 节，已按行首 `- YYYY-MM-DD` 兜底计条目。")
 
 
-def rotate(root: Path, cfg: dict, keep: int, apply: bool) -> int:
-    """progress 轮转：默认 dry-run 零写入；--apply 走 flock + 原子替换落盘。
-    apply 先取锁再计算轮转计划，避免「读旧 → 等锁 → 按旧计划写」竞态。"""
+def _heading_sections(lines: list[str]) -> list[tuple[str, int, int]]:
+    """`## ` 二级标题分区 [(名称, 标题行下标, 结束下标(独占))]；`### ` 不计入。"""
+    heads = [i for i, line in enumerate(lines) if line.startswith("## ")]
+    return [(lines[i][3:].strip(), i, heads[pos + 1] if pos + 1 < len(heads) else len(lines))
+            for pos, i in enumerate(heads)]
+
+
+def _archive_plan_common(root: Path, path: Path, source: str, new_live: str, date: str,
+                         boundary: str, body: str, title: str) -> dict:
+    """三台账共用归档头字段与守恒统计；archive_text/body 由各台账拼装。"""
+    archive_path = root / ARCHIVE_DIR / f"{title}-{date}.md"
+    archive_rel = archive_path.relative_to(root).as_posix()
+    before_lines, before_bytes = len(source.splitlines()), len(source.encode("utf-8"))
+    after_lines, after_bytes = len(new_live.splitlines()), len(new_live.encode("utf-8"))
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    role = os.environ.get("CREW_ROLE") or "unknown"
+    archive_text = (
+        f"# {title} 归档（{date[:4]}-{date[4:6]}-{date[6:]}）\n\n"
+        f"> 来源：`{path.relative_to(root).as_posix()}`\n"
+        f"> 归档日期：{datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+        f"> 截止边界：{boundary}；\n"
+        f"> 行数：{before_lines} → {after_lines}；字节：{before_bytes} → {after_bytes}\n"
+        f"> 源文件归档前 sha256：{digest}\n"
+        f"> 操作角色：{role}\n\n"
+    ) + body + "\n"
+    return {
+        "path": path, "rel": path.relative_to(root).as_posix(),
+        "before_lines": before_lines, "before_bytes": before_bytes,
+        "after_lines": after_lines, "after_bytes": after_bytes,
+        "archive_path": archive_path, "archive_rel": archive_rel,
+        "archive_text": archive_text, "new_live": new_live,
+        "digest": digest, "boundary": boundary,
+        "mode": stat.S_IMODE(path.stat().st_mode),
+    }
+
+
+def _task_plan_rotate_plan(root: Path, cfg: dict, keep: int) -> dict | None:
+    """task_plan 轮转计划（纯函数式，不落盘）：`## 最近完成` 保留文件前 keep 条
+    （最近在顶部），其余移出；已完成 Phase 只留标题/- plan:/- owner:/- 依赖:/- 在途:/
+    **Status:** 骨架，明细移出。Next Step/Backlog/Decisions/Deviation 等节永不触碰。"""
+    path = _portfolio_file(root, cfg, TASK_PLAN_NAME)
+    source = path.read_text(encoding="utf-8")
+    raw = source.splitlines(keepends=True)
+    lines = [line.rstrip("\r\n") for line in raw]
+    removed: set[int] = set()
+    recent_moved: list[str] = []
+    phase_moved: list[tuple[str, list[str]]] = []
+    recent_keep = 0
+    recent_total = 0
+    pointer_sections: dict[int, str] = {}
+
+    for name, head, end in _heading_sections(lines):
+        if name == RECENT_DONE_SECTION:
+            blocks, i = [], head + 1
+            while i < end:
+                if _TASK_PLAN_ITEM_RE.match(lines[i]):
+                    j = i + 1
+                    while j < end and lines[j][:1] in (" ", "\t"):
+                        j += 1
+                    blocks.append((i, j))
+                    i = j
+                else:
+                    i += 1
+            recent_total, recent_keep = len(blocks), min(keep, len(blocks))
+            for start, stop in blocks[keep:]:
+                removed.update(range(start, stop))
+                recent_moved.extend(raw[start:stop])
+            if recent_moved:
+                pointer_sections[end] = "recent"
+        elif name == PHASES_SECTION:
+            i = head + 1
+            while i < end:
+                m = PHASE_RE.match(lines[i])
+                if not m:
+                    i += 1
+                    continue
+                j = i + 1
+                while j < end and not PHASE_RE.match(lines[j]):
+                    j += 1
+                complete = any(
+                    (s := STATUS_RE.search(lines[k])) and s.group(1) == "complete"
+                    for k in range(i + 1, j))
+                if complete:
+                    detail_idx = [
+                        k for k in range(i + 1, j)
+                        if lines[k].strip()
+                        and not lines[k].lstrip().startswith(">")  # 归档指针不是明细
+                        and not STATUS_MARK_RE.search(lines[k])
+                        and not _TASK_PLAN_SKELETON_RE.match(lines[k])]
+                    if detail_idx:
+                        phase_moved.append((lines[i], [raw[k] for k in detail_idx]))
+                        removed.update(detail_idx)
+                i = j
+            if phase_moved:
+                pointer_sections[end] = "phases"
+
+    if not recent_moved and not phase_moved:
+        return None
+
+    date = datetime.now().strftime("%Y%m%d")
+    archive_rel = (root / ARCHIVE_DIR / f"portfolio-{TASK_PLAN_NAME[:-3]}-{date}.md"
+                   ).relative_to(root).as_posix()
+    pointers = {
+        "recent": (f"> {date[:4]}-{date[4:6]}-{date[6:]} 归档：{recent_total - recent_keep} "
+                   f"条「最近完成」已移入 `{archive_rel}`（--keep {keep}）。\n"),
+        "phases": (f"> {date[:4]}-{date[4:6]}-{date[6:]} 归档：{len(phase_moved)} 个已完成阶段"
+                   f"明细（{sum(len(d) for _, d in phase_moved)} 行）已移入 `{archive_rel}`。\n"),
+    }
+    parts: list[str] = []
+    if recent_moved:
+        parts.append(f"## {RECENT_DONE_SECTION}（归档 {recent_total - recent_keep} 条）\n\n"
+                     + "".join(recent_moved).rstrip("\n") + "\n")
+    if phase_moved:
+        parts.append(f"## {PHASES_SECTION} 已完成阶段明细"
+                     f"（归档 {len(phase_moved)} 个阶段 / "
+                     f"{sum(len(d) for _, d in phase_moved)} 行）\n")
+        for header, detail in phase_moved:
+            parts.append(f"{header}（明细归档）\n\n" + "".join(detail).rstrip("\n") + "\n")
+
+    out: list[str] = []
+    for i, line in enumerate(raw):
+        if i in pointer_sections:
+            out.append(pointers[pointer_sections[i]])
+        if i not in removed:
+            out.append(line)
+    if len(raw) in pointer_sections:
+        out.append(pointers[pointer_sections[len(raw)]])
+    new_live = "".join(out)
+    if new_live and not new_live.endswith("\n"):
+        new_live += "\n"
+
+    boundary = (f"{RECENT_DONE_SECTION}归档 {recent_total - recent_keep} 条"
+                f"（保留 {recent_keep}）；已完成阶段明细 "
+                f"{sum(len(d) for _, d in phase_moved)} 行（{len(phase_moved)} 个阶段）")
+    plan = _archive_plan_common(root, path, source, new_live, date, boundary,
+                                "\n".join(parts), f"portfolio-{TASK_PLAN_NAME[:-3]}")
+    plan.update({"recent_total": recent_total, "recent_keep": recent_keep,
+                 "recent_removed": recent_total - recent_keep,
+                 "phase_count": len(phase_moved),
+                 "phase_lines": sum(len(d) for _, d in phase_moved)})
+    return plan
+
+
+def _print_task_plan_plan(plan: dict) -> None:
+    print(f"[rotate] task_plan：{plan['rel']}")
+    print(f"  最近完成：{plan['recent_total']} → 保留 {plan['recent_keep']}，"
+          f"移出 {plan['recent_removed']}")
+    print(f"  已完成阶段明细：{plan['phase_count']} 个阶段 / {plan['phase_lines']} 行")
+    print(f"  行数：{plan['before_lines']} → {plan['after_lines']}；"
+          f"字节：{plan['before_bytes']} → {plan['after_bytes']}")
+    print(f"  归档：{plan['archive_rel']}")
+
+
+def _feedback_rotate_plan(root: Path, cfg: dict, keep: int | None = None) -> dict | None:
+    """feedback 轮转计划（纯函数式）：全文件 `| FB-` 表格行（跳过围栏代码块），
+    状态单元格精确命中已闭环/已改/已归档则移出；出现待复盘状态单元格的行一律保留。
+    表头、其他章节、BUG- 行与历史叙事不动。"""
+    path = _portfolio_file(root, cfg, FEEDBACK_NAME)
+    source = path.read_text(encoding="utf-8")
+    raw = source.splitlines(keepends=True)
+    lines = [line.rstrip("\r\n") for line in raw]
+    in_fence = False
+    removed: set[int] = set()
+    moved: list[str] = []
+    total = 0
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence or not stripped.startswith("| FB-"):
+            continue
+        total += 1
+        marks = [cell.strip() for cell in stripped.strip("|").split("|")
+                 if _FEEDBACK_STATUS_RE.match(cell.strip())]
+        if any(mark.startswith(FEEDBACK_PENDING_MARK) for mark in marks):
+            continue
+        if any(mark.startswith(closed) for mark in marks for closed in FEEDBACK_CLOSED_MARKS):
+            removed.add(i)
+            moved.append(raw[i])
+    if not moved:
+        return None
+
+    date = datetime.now().strftime("%Y%m%d")
+    new_live = "".join(line for i, line in enumerate(raw) if i not in removed)
+    if new_live and not new_live.endswith("\n"):
+        new_live += "\n"
+    body = f"## {FEEDBACK_SECTION}（归档 {len(moved)} 条）\n\n" + "".join(moved).rstrip("\n") + "\n"
+    boundary = f"流程反馈闭环条目归档 {len(moved)} 条（表内共 {total} 条，保留 {total - len(moved)}）"
+    plan = _archive_plan_common(root, path, source, new_live, date, boundary, body,
+                                f"portfolio-{FEEDBACK_NAME[:-3]}")
+    plan.update({"total": total, "removed": len(moved), "kept": total - len(moved)})
+    return plan
+
+
+def _print_feedback_plan(plan: dict) -> None:
+    print(f"[rotate] feedback：{plan['rel']}")
+    print(f"  条目：{plan['total']} → 保留 {plan['kept']}（含待复盘），移出 {plan['removed']}")
+    print(f"  行数：{plan['before_lines']} → {plan['after_lines']}；"
+          f"字节：{plan['before_bytes']} → {plan['after_bytes']}")
+    print(f"  归档：{plan['archive_rel']}（{plan['removed']} 条）")
+
+
+_SCOPE_FILES = {"progress": PROGRESS_NAME, "task_plan": TASK_PLAN_NAME,
+                "feedback": FEEDBACK_NAME}
+_SCOPE_PLANNERS = {"progress": _rotate_plan, "task_plan": _task_plan_rotate_plan,
+                   "feedback": _feedback_rotate_plan}
+_SCOPE_PRINTERS = {"progress": _print_rotate_plan, "task_plan": _print_task_plan_plan,
+                   "feedback": _print_feedback_plan}
+
+
+def _write_rotate_plan(plan: dict) -> None:
+    """归档追加（同日不覆盖、同批重试去重）后原子替换 live。"""
+    archive_path = plan["archive_path"]
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    archive_text = plan["archive_text"]
+    if archive_path.exists():
+        prior = archive_path.read_text(encoding="utf-8")
+        already = (f"源文件归档前 sha256：{plan['digest']}" in prior
+                   and f"截止边界：{plan['boundary']}；" in prior)
+        if already:
+            archive_text = None  # 同一批重试：归档已落，不重复追加
+        else:
+            # 同日另一次轮转：追加新段，绝不覆盖既有归档（只归档、不删除）
+            archive_text = prior.rstrip("\n") + "\n\n---\n\n" + archive_text
+    if archive_text is not None:
+        _atomic_write(archive_path, archive_text, mode=plan["mode"])
+    _atomic_write(plan["path"], plan["new_live"])
+
+
+def rotate(root: Path, cfg: dict, keep: int, apply: bool,
+           scope: str = "progress") -> int:
+    """portfolio 台账轮转：默认 dry-run 零写入；--apply 走 flock + 原子替换落盘。
+    scope=progress|task_plan|feedback|all。apply 先取锁再计算轮转计划，避免
+    「读旧 → 等锁 → 按旧计划写」竞态；逐文件原子（失败文件的 live 不变）。"""
     if keep < 1:
         print(f"--keep 必须 ≥1（收到 {keep}），不做任何写入。", file=sys.stderr)
         return 1
-    path = _progress_path(root, cfg)
-    if not path.is_file():
-        print(f"progress 不存在：{path}", file=sys.stderr)
+    scopes = list(ROTATE_SCOPES) if scope == ROTATE_SCOPE_ALL else [scope]
+    missing = [name for name in scopes
+               if not _portfolio_file(root, cfg, _SCOPE_FILES[name]).is_file()]
+    if missing:
+        print(f"{'、'.join(missing)} 不存在："
+              f"{_portfolio_file(root, cfg, _SCOPE_FILES[missing[0]])}", file=sys.stderr)
         return 1
+
+    def _plans() -> list[tuple[str, dict]]:
+        found = []
+        for name in scopes:
+            plan = _SCOPE_PLANNERS[name](root, cfg, keep)
+            if plan is not None:
+                _SCOPE_PRINTERS[name](plan)
+                found.append((name, plan))
+        return found
+
     if not apply:
-        plan = _rotate_plan(root, cfg, keep)
-        if plan is None:
-            print(f"progress 条目数 ≤ keep {keep}，无需轮转（零写入）。")
+        found = _plans()
+        if not found:
+            print(f"{'、'.join(scopes)} 条目均在保留范围内，无需轮转（零写入）。")
             return 0
-        _print_rotate_plan(plan)
         print("  提示：dry-run 未写入；--apply 才落盘（flock + 临时文件 + os.replace）。")
         return 0
 
@@ -1386,38 +2425,25 @@ def rotate(root: Path, cfg: dict, keep: int, apply: bool) -> int:
         return 1
     try:
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            crew_util.flock(lock_fd, blocking=False)
         except OSError:
             print(f"[rotate] 已有 rotate 在运行（锁 {ROTATE_LOCK_REL} 被占用），本次零写入。",
                   file=sys.stderr)
             return 2
-        plan = _rotate_plan(root, cfg, keep)
-        if plan is None:
-            print(f"progress 条目数 ≤ keep {keep}，无需轮转（零写入）。")
+        found = _plans()
+        if not found:
+            print(f"{'、'.join(scopes)} 条目均在保留范围内，无需轮转（零写入）。")
             return 0
-        _print_rotate_plan(plan)
-        try:
-            archive_path = plan["archive_path"]
-            archive_path.parent.mkdir(parents=True, exist_ok=True)
-            archive_text = plan["archive_text"]
-            if archive_path.exists():
-                prior = archive_path.read_text(encoding="utf-8")
-                already = (f"源文件归档前 sha256：{plan['digest']}" in prior
-                           and f"截止边界：{plan['boundary']}；" in prior)
-                if already:
-                    archive_text = None  # 同一批重试：归档已落，不重复追加
-                else:
-                    # 同日另一次轮转：追加新段，绝不覆盖既有归档（只归档、不删除）
-                    archive_text = prior.rstrip("\n") + "\n\n---\n\n" + archive_text
-            if archive_text is not None:
-                _atomic_write(archive_path, archive_text, mode=plan["mode"])
-            _atomic_write(plan["path"], plan["new_live"])
-        except OSError as exc:
-            print(f"[rotate] 写入失败（live progress 保持不变）：{exc}", file=sys.stderr)
-            return 1
+        for name, plan in found:
+            try:
+                _write_rotate_plan(plan)
+            except OSError as exc:
+                print(f"[rotate] 写入失败（live {name} 保持不变）：{exc}", file=sys.stderr)
+                return 1
     finally:
         lock_fd.close()
-    print(f"  已写入：{plan['rel']} + {plan['archive_rel']}（原始条目全部保留在归档）。")
+    for _name, plan in found:
+        print(f"  已写入：{plan['rel']} + {plan['archive_rel']}（原始内容全部保留在归档）。")
     return 0
 
 
@@ -1609,9 +2635,53 @@ def lint_plans(plans: list[Plan]) -> list[LintIssue]:
     return issues
 
 
-def run_lint(plans: list[Plan], strict: bool = False) -> int:
-    """结构 lint（rc=1）+ 内容卫生提醒（默认 rc=0，--strict 才 rc=1）。"""
+EVIDENCE_HINT_RE = re.compile(r"`[^`]+`|\b[0-9a-f]{7,40}\b")
+
+
+def _promise_lint_issues(root: Path, cfg: dict, plans: list[Plan]) -> list[LintIssue]:
+    """承诺 lint（2.2.34 工单 08）：C 行标「已完成」但无证据/回执 → 结构失败。
+
+    证据口径：C 行内出现「证据」/commit/反引号路径/哈希，或有关联回执
+    （task/summary/findings/evidence 含该 C 编号）且 evidence 非空。
+    行外签认记录不替代证据；不自动改状态。
+    """
+    pattern = cfg["portfolioMatch"]
+    portfolio = next((p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
+    if portfolio is None:
+        return []
+    rows, _warnings = _promise_rows(portfolio, cfg["backlog"]["captainPrefix"])
+    if not rows:
+        return []
+    receipts = _report_receipts(root)
+    issues: list[LintIssue] = []
+    for row in rows:
+        if not _promise_done(row.cells):
+            continue
+        id_re = _promise_id_re(row.ident)
+        row_evidence = any("证据" in cell_text or "commit" in cell_text.lower()
+                           or EVIDENCE_HINT_RE.search(cell_text)
+                           for cell_text in row.cells)
+        receipt_evidence = any(
+            id_re.search(_promise_receipt_text(receipt)) and receipt.get("evidence")
+            for receipt in receipts)
+        if row_evidence or receipt_evidence:
+            continue
+        issues.append(LintIssue(
+            portfolio.rel, row.line, "承诺证据",
+            f"C 行「{row.ident}」标已完成但无证据/回执（补证据/回执或改为搁置）"))
+    return issues
+
+
+def run_lint(plans: list[Plan], strict: bool = False,
+             root: Path | None = None, cfg: dict | None = None) -> int:
+    """结构 lint（rc=1）+ 内容卫生提醒（默认 rc=0，--strict 才 rc=1）。
+
+    root/cfg 提供时追加承诺 lint（C 行已完成须带证据，结构失败 rc=1）；
+    缺省跳过以兼容既有内部调用。
+    """
     issues = lint_plans(plans)
+    if root is not None and cfg is not None:
+        issues.extend(_promise_lint_issues(root, cfg, plans))
     hygiene = hygiene_issues(plans)
     for issue in issues:
         print(issue.format(), file=sys.stderr)
@@ -1960,7 +3030,9 @@ def render(plans: list[Plan], cfg: dict, archive: str | None = None) -> str:
         out.append("> 无活跃流（portfolio Phases 全部完成或未引用 plan）。")
 
     # 最近完成：只留最近 ≤5 条一行摘要；超出给指针，不导出全文。
-    recent = [l.strip() for l in portfolio.sections.get("最近完成", []) if l.strip()]
+    # `> ` 归档指针行不计入条目（rotate 后 live 尾部指针，非完成记录）。
+    recent = [l.strip() for l in portfolio.sections.get("最近完成", [])
+              if l.strip() and not l.strip().startswith(">")]
     out += ["", f"## 最近完成（最近 {BOARD_RECENT_MAX} 条）"]
     if recent:
         out += [_clip(_todo_line(l), BOARD_RECENT_LINE_MAX)
@@ -2110,6 +3182,32 @@ def main(argv: list[str] | None = None) -> int:
              "+ 待 Captain 摘要 + 今日变化（progress 今日条目 ≤3 行）；只读 .planning，不写文件",
     )
     parser.add_argument(
+        "--reports",
+        action="store_true",
+        help="回执派生视图（每流一行：流/阶段/最新回执状态/结果摘要/待决策数；"
+             "inbox + 各流 plan 派生，受 120 行/24KB 预算）；只读、不注入、不打断",
+    )
+    parser.add_argument(
+        "--decisions",
+        action="store_true",
+        help="待 Captain 决策清单（全量展开，复用看板「待 Captain」节：portfolio C 前缀 / "
+             "Backlog ⏸ / 业务链 ⏸）；只读，不新增数据源",
+    )
+    parser.add_argument(
+        "--promises",
+        action="store_true",
+        help="承诺视图（全量）：portfolio Backlog C 行逐行输出 ID/目标/派生状态/证据指针/"
+             "最后更新；状态由回执、ticket、工位、Phase 派生，不写回 C 行",
+    )
+    parser.add_argument(
+        "--digest",
+        action="store_true",
+        help=f"交接 digest（五部分一屏，硬 ≤{DIGEST_MAX_BYTES} 字节）：brief 速览 + "
+             "handover 摘要 + 未读回执（数量+最近 3）+ guard.handoff（phase/pid）+ "
+             "待 Captain（数量+最近 3+指针）；只读 .planning 与 crew inbox，不写文件；"
+             "缺数据降级、超限截断标注",
+    )
+    parser.add_argument(
         "--playbooks",
         metavar="PATH",
         help="剧本库结构校验：PATH 为文件或目录（目录取 *.md、跳过 README.md）；"
@@ -2133,15 +3231,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--rotate",
         action="store_true",
-        help="portfolio progress 轮转归档（默认 dry-run；--apply 才落盘；"
+        help="portfolio 三台账轮转归档（默认 dry-run；--apply 才落盘；"
              f"保留最近 --keep 条，默认 {ROTATE_DEFAULT_KEEP}；锁 {ROTATE_LOCK_REL}，"
              "flock 非阻塞，冲突 rc=2）",
+    )
+    parser.add_argument(
+        "--rotate-scope",
+        choices=ROTATE_SCOPES + (ROTATE_SCOPE_ALL,),
+        default=None,
+        help="--rotate 作用域：progress（缺省，保持原行为）/ task_plan / feedback / all"
+             "（task_plan 保留最近 N 条完成 + 已完成阶段骨架，feedback 归档已闭环条目，"
+             "待复盘永不归档）",
     )
     parser.add_argument(
         "--keep",
         type=int,
         default=ROTATE_DEFAULT_KEEP,
-        help=f"--rotate 保留最近条目数（默认 {ROTATE_DEFAULT_KEEP}；N<1 拒绝 rc=1）",
+        help=f"--rotate 保留最近条目数（progress 条目 / task_plan 最近完成；"
+             f"默认 {ROTATE_DEFAULT_KEEP}；N<1 拒绝 rc=1）",
     )
     parser.add_argument(
         "--apply",
@@ -2151,7 +3258,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.apply and not args.rotate:
-        print("--apply 只能与 --rotate 一起使用（progress 轮转落盘）。", file=sys.stderr)
+        print("--apply 只能与 --rotate 一起使用（台账轮转落盘）。", file=sys.stderr)
+        return 1
+    if args.rotate_scope is not None and not args.rotate:
+        print("--rotate-scope 只能与 --rotate 一起使用。", file=sys.stderr)
         return 1
     if args.strict and not args.lint:
         print("--strict 只能与 --lint 一起使用（把内容卫生提醒升为失败）。", file=sys.stderr)
@@ -2165,8 +3275,17 @@ def main(argv: list[str] | None = None) -> int:
         return lint_playbooks(target)
     cfg = load_config(root)
     if args.rotate:
-        return rotate(root, cfg, args.keep, args.apply)
+        return rotate(root, cfg, args.keep, args.apply,
+                      args.rotate_scope or "progress")
     plans = load_plans(root)
+    if args.reports:
+        return reports(root, cfg, plans)
+    if args.decisions:
+        return decisions(cfg, plans)
+    if args.promises:
+        return promises_view(root, cfg, plans)
+    if args.digest:
+        return digest(root, cfg, plans)
     if args.handover:
         return handover(root, cfg, plans)
     if args.brief:
@@ -2175,7 +3294,7 @@ def main(argv: list[str] | None = None) -> int:
         selftest(plans, cfg)
         return 0
     if args.lint:
-        return run_lint(plans, strict=args.strict)
+        return run_lint(plans, strict=args.strict, root=root, cfg=cfg)
     if args.check_fresh:
         return check_fresh(root, cfg, plans)
 

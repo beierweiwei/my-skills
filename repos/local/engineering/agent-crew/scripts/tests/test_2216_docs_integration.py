@@ -125,11 +125,9 @@ class ReceiptCursorIntegrationTest(unittest.TestCase):
     def test_r1_documents_unread_cursor(self):
         line = next(line for line in read(RULES).splitlines() if "**R1 " in line)
         for phrase in (
-            "python3 scripts/crew-msg.py ls --unread",
-            "--mark-read <receipt_id>...",
-            "inbox-read-cursor.json",
+            "crew-msg.py ls --unread",
+            "--mark-read",
             "不改回执状态、不删回执文件",
-            "唯一真源",
         ):
             self.assertIn(phrase, line, f"R1 缺少游标口径：{phrase}")
 
@@ -235,7 +233,7 @@ class PaneAuditIntegrationTest(unittest.TestCase):
         line = next(line for line in read(RULES).splitlines() if "**W5 " in line)
         for phrase in (
             "空 pane",
-            "自动关",
+            "只关",
             "working",
             "白名单",
             "总舵 tab 只允许 1 个 pane",

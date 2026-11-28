@@ -2,7 +2,8 @@
 """2.2.17 / FB-039：回执到达即唤醒（同项目默认直推）+ S3 游标历史时间戳。
 
 覆盖：
-① 同项目 + 非聚焦 → `herdr agent prompt` 注入，delivery=herdr；
+① 同项目 + 非聚焦 + blocked → `herdr agent prompt` 注入，delivery=herdr；
+    done 回执默认 notification 不注入（2.2.34 回执即报告），显式 --via herdr 仍注入；
 ② 同项目 + 聚焦 → 不注入，delivery=inbox_fallback（T37 守卫保留）；
 ③ 同项目 + 聚焦无法判定（pane list 失败/缺 focused 字段）→ inbox_fallback；
 ④ 跨项目 → notification 且未调用 prompt（T28 语义不破）；
@@ -44,7 +45,7 @@ def make_receipt(**overrides) -> dict:
         from_="patch-2217-fb039-builder",
         runtime="qoder",
         task="patch-2217/FB-039",
-        status="done",
+        status="blocked",
         summary="回执到达即唤醒",
         commit="",
         changed_files=["scripts/crew-msg.py"],
@@ -112,8 +113,9 @@ class WakeOnReceiptTest(unittest.TestCase):
 
     def run_write(self, fake: FakeHerdr, *, receipt_id: str = "r-fb039-1",
                   to: str = TARGET, target_runtime: str = "auto",
-                  via: str = "auto", runtime: str = "qoder"):
-        receipt = make_receipt(receipt_id=receipt_id, runtime=runtime)
+                  via: str = "auto", runtime: str = "qoder",
+                  status: str = "blocked"):
+        receipt = make_receipt(receipt_id=receipt_id, runtime=runtime, status=status)
         with mock.patch.object(cm.subprocess, "run", side_effect=fake), \
                 mock.patch.object(
                     cm, "notify",
@@ -234,15 +236,54 @@ class WakeOnReceiptTest(unittest.TestCase):
         self.assertEqual([], fake.prompt_calls())
         self.assertEqual("sendmessage-delegate", data["delivery"])
 
+    def test_done_receipt_defaults_to_notification_without_injection(self):
+        """2.2.34/工单10：done 默认只落 inbox + 通知，不注入 pane（回执即报告）。"""
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": False}])
+        result, data = self.run_write(fake, status="done", receipt_id="r-done-1")
+
+        push = result["push"]
+        self.assertEqual("notification", push["delivery"])
+        self.assertTrue(push["ok"])
+        self.assertTrue(push["notified"])
+        self.assertIn("status=done", push["note"])
+        self.assertEqual([], fake.prompt_calls())
+        self.assertEqual("notification", data["delivery"])
+        self.assertEqual(1, len(self.notify_calls))
+        self.assertTrue(Path(result["path"]).exists(), "done 回执仍须落 inbox")
+
+    def test_done_receipt_explicit_via_herdr_still_injects(self):
+        """显式 --via herdr 保留旧行为开关：done 仍可注入。"""
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": False}])
+        result, data = self.run_write(
+            fake, status="done", via="herdr", receipt_id="r-done-herdr")
+
+        push = result["push"]
+        self.assertEqual("herdr", push["delivery"])
+        self.assertEqual(1, len(fake.prompt_calls()))
+        self.assertEqual("herdr", data["delivery"])
+
+    def test_blocked_receipt_still_injects(self):
+        """blocked 回执维持注入（不静默重要事项）。"""
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": False}])
+        result, _data = self.run_write(fake, status="blocked", receipt_id="r-blocked-1")
+        self.assertEqual("herdr", result["push"]["delivery"])
+        self.assertEqual(1, len(fake.prompt_calls()))
+
     def test_cli_write_default_auto_wakes_same_project_target(self):
-        """CLI 不传 --target-runtime（默认 auto）也直推同项目 herdr 目标。"""
+        """CLI 不传 --target-runtime（默认 auto）也直推同项目 herdr 目标（blocked）。"""
         fake = FakeHerdr(
             [self.target_agent()],
             [{"pane_id": "wQ:p1", "focused": False}])
         argv = [
             "write", "--crew-dir", str(self.crew), "--json",
             "--from", "patch-2217-fb039-builder", "--runtime", "qoder",
-            "--task", "patch-2217/FB-039", "--status", "done",
+            "--task", "patch-2217/FB-039", "--status", "blocked",
             "--summary", "回执到达即唤醒", "--receipt-id", "r-cli-auto",
             "--to", TARGET,
         ]

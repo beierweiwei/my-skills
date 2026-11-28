@@ -78,6 +78,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
+import crew_util  # noqa: E402  # 原子写唯一实现
 
 EXIT_OK = 0
 EXIT_LOCAL = 1
@@ -178,21 +179,10 @@ def display_path(path: Path, root: Path) -> str:
 
 
 def write_bytes_atomic(path: Path, data: bytes) -> None:
-    tmp = path.with_name(path.name + ".tmp")
     try:
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        crew_util.atomic_write_bytes(path, data)
     except OSError as exc:
         raise EnvError(f"写证据失败：{path}（{exc}）") from exc
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
 
 
 def kill_group(proc: subprocess.Popen) -> None:
@@ -227,18 +217,8 @@ def register_run(root: Path, role: str, backend: str, model: str,
             "root": str(root),
             "command": "crew-claude.py run",
         }
-        tmp = path.with_name(path.name + ".tmp")
-        try:
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, ensure_ascii=False)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
-        finally:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+        crew_util.atomic_write_text(
+            path, json.dumps(payload, ensure_ascii=False))
         return path
     except (CrewPathsError, OSError, RuntimeError, ValueError) as exc:
         print(f"crew-claude: warning: 运行注册失败（run 继续，guard 将看不到本次运行）："

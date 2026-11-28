@@ -17,8 +17,12 @@
 from __future__ import annotations
 
 import json
-import subprocess
+import sys
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 
 DEFAULT_CAPACITY_WARN = 7
 DEFAULT_CAPACITY_HARD = 10
@@ -50,23 +54,7 @@ def load_capacity_config(root: Path) -> dict:
 
 def project_roots(root: Path) -> set[Path]:
     """本仓 + linked worktree 根集合（cwd 圈定用；git 不可用回退本仓单根）。"""
-    roots = {Path(root).resolve()}
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "worktree", "list", "--porcelain"],
-            text=True, capture_output=True, check=False, timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return roots
-    if proc.returncode != 0:
-        return roots
-    for line in proc.stdout.splitlines():
-        if line.startswith("worktree "):
-            try:
-                roots.add(Path(line[len("worktree "):].strip()).resolve())
-            except (OSError, ValueError):
-                continue
-    return roots
+    return {Path(root).resolve()} | crew_gitops.git_worktree_roots(root)
 
 
 def _cwd_in_project(agent: dict, roots: set[Path]) -> bool:

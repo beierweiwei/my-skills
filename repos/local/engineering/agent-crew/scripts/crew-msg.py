@@ -33,6 +33,9 @@
   或显式 `--target-runtime herdr` 时只写文件 + Herdr 通知（`delivery=notification`，
   note 写明未注入）。auto 已判定同项目后，二次 `herdr agent list` 失败或目标从列表
   消失按 cheatsheet A-1 情形③处理（`delegate ok=false` + 退出码 3，note 写明原因）。
+- 回执即报告（2.2.34）：`status=done` 默认不注入目标 pane——只落 inbox + Herdr 通知
+  （`delivery=notification`）；需要显式注入用 `--via herdr`（或显式
+  `--target-runtime <runtime>`）。`blocked`/`captain` 维持注入，不静默重要事项。
 - 审计：投递成功后把 `delivery` 写回本地回执副本（`herdr` / `inbox_fallback` /
   `sendmessage-delegate` / `notification` 等）；收件方副本不含该字段。
 
@@ -77,14 +80,12 @@ registry.json 结构：
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import re
 import secrets
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -98,7 +99,8 @@ try:  # 2.2.21：注入前审批等待检测；模块缺失时保持旧行为（
     from crew_approvals import pending_approvals
 except Exception:  # noqa: BLE001
     pending_approvals = None
-from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+from crew_paths import CrewPathsError, crew_dir, peer_inbox  # noqa: E402
+import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 
 SENDER_RUNTIMES = ("qoder", "opencode", "claude", "codex")
 VIA_MODES = ("auto", "herdr", "sendmessage")
@@ -191,6 +193,8 @@ def build_receipt(
     ts: str | None = None,
     handoff_read_bytes: int | None = None,
     to: str = "",
+    decisions_needed: list[str] | None = None,
+    phase: str = "",
 ) -> dict:
     if runtime not in SENDER_RUNTIMES:
         raise CrewMsgError(f"未知 runtime: {runtime!r}（可选: {', '.join(SENDER_RUNTIMES)}）")
@@ -210,6 +214,14 @@ def build_receipt(
         )
     rid = receipt_id or make_receipt_id(from_)
     validate_receipt_id(rid)
+    # 2.2.34/工单10：可选上报字段（旧回执无该字段同样可读；缺失不报错）。
+    if decisions_needed is not None:
+        if not isinstance(decisions_needed, list) or any(
+                not isinstance(item, str) for item in decisions_needed):
+            raise CrewMsgError(
+                f"--decisions-needed 须为字符串数组，收到: {decisions_needed!r}")
+    if not isinstance(phase, str):
+        raise CrewMsgError(f"--phase 须为字符串，收到: {phase!r}")
     receipt = {
         "receipt_id": rid,
         "from": from_,
@@ -230,6 +242,10 @@ def build_receipt(
         receipt["to"] = to.strip()
     if handoff_read_bytes is not None:
         receipt["handoff_read_bytes"] = handoff_read_bytes
+    if decisions_needed is not None:
+        receipt["decisions_needed"] = list(decisions_needed)
+    if isinstance(phase, str) and phase.strip():
+        receipt["phase"] = phase.strip()
     return receipt
 
 
@@ -245,22 +261,7 @@ def validate_receipt(receipt: dict) -> None:
 
 
 def atomic_write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
-        raise
+    crew_util.atomic_write_json(path, data)
 
 
 def read_receipt(crew_dir: Path, receipt_id: str) -> dict:
@@ -412,30 +413,26 @@ def mark_receipts_read(crew_dir: Path, receipt_ids: list[str],
     marked_ids = list(dict.fromkeys(canonical.values()))
     crew.mkdir(parents=True, exist_ok=True)
     try:
-        with open(crew / CURSOR_LOCK_FILENAME, "a+", encoding="utf-8") as handle:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-                current, warning = load_read_cursor(crew)
-                if warning:
-                    # 游标诊断不覆盖键冲突告警（4b①）；两者都非空时拼接。
-                    result["warning"] = (
-                        f"{result['warning']}；{warning}"
-                        if result.get("warning") else warning)
-                result["marked"] = [rid for rid in marked_ids if rid not in current]
-                result["already_read"] = [rid for rid in marked_ids if rid in current]
-                if result["marked"]:
-                    now = utc_now()
-                    for receipt_id in result["marked"]:
-                        current.setdefault(receipt_id, now)
-                    atomic_write_json(
-                        cursor,
-                        {
-                            "version": CURSOR_VERSION,
-                            "read": {rid: current[rid] for rid in sorted(current)},
-                        },
-                    )
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        with crew_util.file_lock(crew / CURSOR_LOCK_FILENAME):
+            current, warning = load_read_cursor(crew)
+            if warning:
+                # 游标诊断不覆盖键冲突告警（4b①）；两者都非空时拼接。
+                result["warning"] = (
+                    f"{result['warning']}；{warning}"
+                    if result.get("warning") else warning)
+            result["marked"] = [rid for rid in marked_ids if rid not in current]
+            result["already_read"] = [rid for rid in marked_ids if rid in current]
+            if result["marked"]:
+                now = utc_now()
+                for receipt_id in result["marked"]:
+                    current.setdefault(receipt_id, now)
+                atomic_write_json(
+                    cursor,
+                    {
+                        "version": CURSOR_VERSION,
+                        "read": {rid: current[rid] for rid in sorted(current)},
+                    },
+                )
     except OSError as exc:
         raise CrewMsgError(
             f"已读游标不可写（{cursor}）：{exc}；本次未标记任何回执"
@@ -537,6 +534,10 @@ def format_message(receipt: dict) -> str:
         lines.append(f"work_slot: {receipt['work_slot']}")
     if receipt.get("findings"):
         lines.append("findings: " + "；".join(map(str, receipt["findings"])))
+    if receipt.get("phase"):
+        lines.append(f"phase: {receipt['phase']}")
+    if receipt.get("decisions_needed"):
+        lines.append("decisions_needed: " + "；".join(map(str, receipt["decisions_needed"])))
     if receipt.get("status") == "captain":
         lines.append("status=captain 表示 ⏸ 待 Captain")
     return "\n".join(lines)
@@ -769,19 +770,12 @@ def _resolve_peer_inbox(to: str | None,
     cwd = str(entry.get("cwd") or entry.get("foreground_cwd") or "").strip()
     if not cwd or not Path(cwd).is_dir():
         return None, f"目标 {name} 缺可用 cwd", names, "no_cwd"
-    try:
-        proc = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--git-common-dir"],
-            text=True, capture_output=True, check=False, timeout=timeout,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"git 调用失败：{exc}", names, "git_failed"
-    if proc.returncode != 0 or not proc.stdout.strip():
+    inbox, code, detail = peer_inbox(cwd, timeout=timeout)
+    if inbox is None:
+        if code == "git_failed":
+            return None, f"git 调用失败：{detail}", names, "git_failed"
         return None, f"目标 {name} 不是 git 仓库（cwd={cwd}）", names, "not_git"
-    common = Path(proc.stdout.strip())
-    if not common.is_absolute():
-        common = (Path(cwd) / common).resolve()
-    return common / "crew" / "inbox", "", names, "ok"
+    return inbox, "", names, "ok"
 
 
 def mirror_receipt_to_peer_inbox(
@@ -1019,6 +1013,21 @@ def deliver_receipt(
                 f"与 --target-runtime={runtime} 冲突"
             )
 
+    # 2.2.34/工单10：回执即报告——status=done 默认不向目标 pane 注入（任务完成不应
+    # 打断对方对话），只落 inbox + Herdr 通知（delivery=notification）。闸门只拦
+    # pane 注入链（同项目直推 inject / qoder 直推），opencode 队列、跨产品与占位通道
+    # 语义不变。显式 --via herdr / --via sendmessage 或显式 --target-runtime 保留
+    # 原有投递行为；blocked/captain 维持注入，不静默重要事项。
+    if (receipt.get("status") == "done" and via == "auto"
+            and target_runtime in (None, "auto")
+            and runtime in ("inject", "qoder")):
+        result = _notify_result(
+            receipt, crew_dir, runtime,
+            "status=done 默认不注入（回执即报告）：只落 inbox + Herdr 通知；"
+            "需注入用 --via herdr")
+        result["target"] = to
+        return finish(result)
+
     if runtime == "inject":
         # B1：同项目回执到达即注入。显式跳过下方跨产品 runtime 检查（仅同项目
         # 目标；显式 --target-runtime 的跨产品/跨项目请求仍走 notification，安全
@@ -1242,6 +1251,8 @@ def _cmd_write(args, crew_dir: Path) -> int:
         receipt_id=args.receipt_id,
         handoff_read_bytes=args.handoff_read_bytes,
         to=args.to or "",
+        decisions_needed=args.decisions_needed,
+        phase=args.phase or "",
     )
     try:
         result = write_receipt(
@@ -1402,8 +1413,11 @@ def build_parser() -> argparse.ArgumentParser:
     epilog = """\
 回执字段：receipt_id / from / runtime / task / status(done|blocked|captain) / commit /
 changed_files[] / evidence[] / work_slot / findings[] / summary / ts；to（可选，2.2.32/T76：
---to 落进回执留存，guard 兜底桶据此精确归属收件工位）。
+--to 落进回执留存，guard 兜底桶据此精确归属收件工位）；phase / decisions_needed[]
+（可选，2.2.34：旧回执无该字段同样可读，供 plan-status --reports 派生）。
 status=captain 表示 ⏸ 待 Captain。回执先原子落盘，推送失败不影响回执成立。
+回执即报告（2.2.34）：status=done 默认不向目标 pane 注入（只落 inbox + Herdr 通知，
+delivery=notification）；显式 --via herdr 保留注入；blocked/captain 维持注入。
 
 推送边界（2.2.17；2.2.32/T76/B1 同项目放宽——任意 runtime 同项目 auto 默认
 herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
@@ -1470,6 +1484,15 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
     )
     write.add_argument("--receipt-id", help="默认按时间+发送方自动生成")
     write.add_argument(
+        "--phase", default="", help="可选：当前阶段（字符串；缺失不报错）")
+    write.add_argument(
+        "--decisions-needed",
+        action="append",
+        default=None,
+        metavar="TEXT",
+        help="可选：待 Captain 决策项（可重复；缺失不报错；供 --reports 派生）",
+    )
+    write.add_argument(
         "--handoff-read-bytes",
         type=int,
         default=None,
@@ -1488,7 +1511,8 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
         "--via",
         choices=VIA_MODES,
         default="auto",
-        help="推送方式：auto=qoder 默认 herdr；herdr 强制；sendmessage 保留 DELEGATE 并告警",
+        help="推送方式：auto=qoder 默认 herdr（status=done 只通知不注入）；herdr 强制注入；"
+             "sendmessage 保留 DELEGATE 并告警",
     )
     write.add_argument("--timeout", type=float, default=10.0, help="HTTP/herdr 推送超时秒数")
 
@@ -1536,7 +1560,8 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
         "--via",
         choices=VIA_MODES,
         default="auto",
-        help="推送方式：auto=qoder 默认 herdr；herdr 强制；sendmessage 保留 DELEGATE 并告警",
+        help="推送方式：auto=qoder 默认 herdr（status=done 只通知不注入）；herdr 强制注入；"
+             "sendmessage 保留 DELEGATE 并告警",
     )
     push.add_argument("--timeout", type=float, default=10.0, help="HTTP/herdr 推送超时秒数")
 

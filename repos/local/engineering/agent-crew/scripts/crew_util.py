@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""共享小工具（唯一实现）：ctx 解析、原子写、flock。
+
+本模块只依赖 stdlib，不 import 任何本地模块（避免循环依赖）；各脚本原实现
+的参数/输出/退出码/文件格式保持不变，仅把重复函数体收敛到此处。
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import stat
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import IO, Iterator
+
+# --- ctx 解析（crew-guard / dispatch / crew-preflight 共用） ---
+CTX_RE = re.compile(
+    r"ctx\s*\(?\s*(?:"
+    r"(?P<used>\d+(?:\.\d+)?)\s*k\s*/\s*(?P<total>\d+(?:\.\d+)?)\s*(?P<unit>[kKmM])"
+    r"|(?P<percent>\d+(?:\.\d+)?)\s*%"
+    r")\s*\)?",
+    re.IGNORECASE,
+)
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def parse_ctx_k(text: str) -> float | None:
+    """从 `herdr pane read` 文本解析 ctx，统一折算为每 1M 的 k 值。
+
+    兼容 `ctx (412k/1M)`、`ctx 75.4k/1M`（小数）、`ctx ( 75.4k / 1M )`、
+    `ctx 62.3%`（百分比折算为 623）；多行取最后一个匹配。解析失败
+    （含 `ctx unknown`、空串、缺总量 `ctx 75.4k`）返回 None，不抛异常。
+    """
+    if not isinstance(text, str):
+        return None
+    matches = list(CTX_RE.finditer(ANSI_RE.sub("", text)))
+    if not matches:
+        return None
+    match = matches[-1]
+    percent = match.group("percent")
+    if percent is not None:
+        return float(percent) * 10.0
+    used = float(match.group("used"))
+    total = float(match.group("total"))
+    if total <= 0:
+        return None
+    total_k = total * (1000.0 if match.group("unit").lower() == "m" else 1.0)
+    return used / total_k * 1000.0
+
+
+# --- 原子写（同目录临时文件 + fsync + os.replace） ---
+def _existing_mode(path: Path) -> int | None:
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        return None
+
+
+def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None,
+                       sync_dir: bool = False) -> None:
+    """同目录临时文件 + fsync + os.replace；异常时清理临时文件。
+
+    mode 缺省沿用目标现有权限（目标不存在时保持 mkstemp 的 0600）。
+    sync_dir=True 额外 fsync 父目录（plan-archive 归档持久性口径）。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if mode is None:
+        mode = _existing_mode(path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    if sync_dir:
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
+
+def atomic_write_text(path: Path, text: str, *, mode: int | None = None,
+                      sync_dir: bool = False) -> None:
+    atomic_write_bytes(path, text.encode("utf-8"), mode=mode, sync_dir=sync_dir)
+
+
+def atomic_write_json(path: Path, data, *, mode: int | None = None) -> None:
+    atomic_write_text(
+        path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=mode)
+
+
+# --- flock（持有/释放 + 非阻塞探测） ---
+def flock(handle: IO, *, exclusive: bool = True, blocking: bool = True) -> None:
+    """对已打开文件取 flock；非阻塞冲突抛 OSError。"""
+    flags = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    if not blocking:
+        flags |= fcntl.LOCK_NB
+    fcntl.flock(handle.fileno(), flags)
+
+
+def funlock(handle: IO) -> None:
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def file_lock(path: Path, *, exclusive: bool = True,
+              blocking: bool = True) -> Iterator[None]:
+    """打开/创建锁文件并持锁；退出释放。非阻塞冲突抛 OSError。"""
+    with open(Path(path), "a+", encoding="utf-8") as handle:
+        flock(handle, exclusive=exclusive, blocking=blocking)
+        try:
+            yield
+        finally:
+            funlock(handle)
+
+
+def lock_held(path: Path) -> tuple[bool, str]:
+    """非阻塞探测文件是否被 flock 持有；返回 (held, error)。
+
+    只读打开：锁文件在 is_file 与 open 之间被删时返回 (False, 原因)，
+    不会留下空锁文件污染后续判断。
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            try:
+                flock(handle, blocking=False)
+            except OSError:
+                return True, ""
+            funlock(handle)
+            return False, ""
+    except OSError as exc:
+        return False, str(exc)

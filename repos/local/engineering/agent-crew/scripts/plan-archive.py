@@ -41,13 +41,15 @@ progress 两种形态（技能流实际存在）：
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
-import os
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 
 # —— 阈值（§5.2 口径；与 plan-status PROGRESS_WARN 一致）——
 PROGRESS_MAX_BYTES = 40960   # progress ≥40KB 触发
@@ -81,17 +83,7 @@ def read_bytes(path: Path) -> bytes:
 
 
 def atomic_write(path: Path, data: bytes) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)  # 原子写（P3）
-    dir_fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(dir_fd)
-    finally:
-        os.close(dir_fd)
+    crew_util.atomic_write_bytes(path, data, sync_dir=True)
 
 
 def split_sections(lines: list[str]) -> list[tuple[str | None, list[str]]]:
@@ -384,7 +376,7 @@ def run(args: argparse.Namespace) -> int:
         try:
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             lock_fh = open(lock_path, "w")
-            fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            crew_util.flock(lock_fh, blocking=False)
         except OSError as exc:
             return fail(f"锁 {LOCK_REL} 被占用（写者活跃禁止 apply，§5.2）：{exc}")
     try:

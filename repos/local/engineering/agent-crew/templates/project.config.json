@@ -23,6 +23,9 @@
     "helm.tabLabel": "{{helm_tab_label}}（总舵 tab 标签）",
     "helm.expectedModel": "{{helm_expected_model}}（总舵期望模型；空=只提示实测值）",
     "helm.agentName": "空=start-helm 派生 helm-<projectName slug>（同机全局唯一）",
+    "helm.ctxWarn": "总舵 ctx 预警阈值（默认 0.4；写 guard.handoff phase=warn）",
+    "helm.ctxHandoff": "总舵 ctx 自动交接阈值（默认 0.6；须大于 ctxWarn）",
+    "guard.wakeMode": "guard 叫醒档位 silent|notify|interrupt（默认 notify；只控是否 prompt/注入）",
     "topic": "{{topic}}（工单主题 slug 模板；未配置时渲染为字面 <topic>）"
   },
   "schemaVersion": 1,
@@ -55,7 +58,7 @@
     "法律合规与风险确认",
     "主数据/架构口径",
     "范围与验收口径变更",
-    "三道人工门签认",
+    "项目门禁签认",
     "验收效果最终确认"
   ],
   "redLines": [
@@ -67,11 +70,16 @@
   "helm": {
     "tabLabel": "总舵",
     "expectedModel": "",
-    "agentName": ""
+    "agentName": "",
+    "ctxWarn": 0.4,
+    "ctxHandoff": 0.6
   },
   "retro": {
     "enabled": true,
     "periodDays": 7
+  },
+  "guard": {
+    "wakeMode": "notify"
   },
   "roles": {
     "enabled": ["helm", "firstmate", "builder", "planner", "reviewer", "runner", "scout"],

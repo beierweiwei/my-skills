@@ -66,8 +66,8 @@
 ### Phase 7: 发布后维护循环（验证技能）
 - owner: firstmate
 - [ ] 触发：发布执行完成（最终收口回执前）当轮启动，最迟下一个工作会话；每周复盘兜底；outcome 写入 Phase 8 回执
-- [ ] 范围：完整执行 `maintain-verification.md` Phase 1–6；发布后下限 source wave + live pass，不替代该剧本的不可跳过项；运行记录 covered / unreachable / drift / outcome 落 `.scratch/` 不提交，outcome 证据落 `.planning/<task>/evidence/release/maintain-verification.txt`
-- [ ] 检查点：Outcome 三选一（clean/changed/blocked）必须明说；changed 交付＝一次本地 commit（不自行 push）；产品回归只报不修（D6；编辑/驱动由 builder/runner 按剧本 owner 执行，firstmate 只编排与收口）
+- [ ] 范围：完整执行 `maintain-verification.md` Phase 1–6，不替代该剧本的不可跳过项（退出条件、Outcomes 与运行记录以该剧本为准，本剧本不复述）；outcome 证据落 `.planning/<task>/evidence/release/maintain-verification.txt`
+- [ ] 检查点：outcome 按 `maintain-verification.md` Outcomes 三选一（clean/changed/blocked）明说；changed 交付＝一次本地 commit（不自行 push）；产品回归只报不修（D6；编辑/驱动由 builder/runner 按剧本 owner 执行，firstmate 只编排与收口）
 - [ ] 结论落点：outcome 与证据路径写入 Phase 8 收口回执与复盘记录；流程/提示词问题记 `feedback.md`（R5），产品缺陷转产品流；blocked 写明卡点与已覆盖范围
 - **Status:** pending
 
@@ -84,5 +84,5 @@
 ## 跳过规则
 
 - 跳过任何步骤必须留痕：`- [x] <步骤>（跳过：<原因>）`，禁止直接删行。
-- 可跳过：无发布动作的纯文档版本可跳过 push 以外的同步步骤（原因写清）；不可跳过：版本一致校验、全量测试与静态检查、验证技能交付门（安装后）、升级后重启与可交接检查、证据落盘、发布后维护循环（完整执行 `maintain-verification.md` Phase 1–6；source wave + live pass 是下限，不替代不可跳过项）。
+- 可跳过：无发布动作的纯文档版本可跳过 push 以外的同步步骤（原因写清）；不可跳过：版本一致校验、全量测试与静态检查、验证技能交付门（安装后）、升级后重启与可交接检查、证据落盘、发布后维护循环（完整执行 `maintain-verification.md` Phase 1–6；不替代该剧本的不可跳过项）。
 - 跳过与阶段顺序调整记入该流 plan 的 `## Decisions Made`。

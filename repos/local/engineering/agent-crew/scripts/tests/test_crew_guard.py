@@ -132,6 +132,22 @@ def write_file(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+# 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本文件回归的是注入通道机制，
+# 夹具统一钉 interrupt 档，避免既有叫醒语义测试被静默档改变。缺省档位与
+# silent/notify 行为由 test_2234_wakemode.py 覆盖。
+LEGACY_WAKE_CONFIG = {"guard": {"wakeMode": "interrupt"}}
+
+
+def merge_config(base: dict, extra: dict) -> dict:
+    out = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = merge_config(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
 class GuardTestBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -199,11 +215,11 @@ class GuardTestBase(unittest.TestCase):
     ) -> None:
         write_file(self.root / ".planning" / "flow-a" / "task_plan.md", stream)
         write_file(self.root / ".planning" / "portfolio" / "task_plan.md", portfolio)
-        if config is not None:
-            write_file(
-                self.root / ".planning" / "orchestration.json",
-                json.dumps(config, ensure_ascii=False),
-            )
+        write_file(
+            self.root / ".planning" / "orchestration.json",
+            json.dumps(merge_config(LEGACY_WAKE_CONFIG, config or {}),
+                       ensure_ascii=False),
+        )
 
     def make_guard(self, **overrides) -> "cg.Guard":
         kwargs = dict(
@@ -387,7 +403,8 @@ class WakeConditionTest(GuardTestBase):
         # 2.2.21：pending 重复叫醒另受 pendingHeartbeatMinutes 约束；本用例只测
         # 10 分钟冷却边界，显式把心跳对齐到 10 分钟。
         write_file(self.root / ".planning" / "orchestration.json",
-                   json.dumps({"guard": {"pendingHeartbeatMinutes": 10}}))
+                   json.dumps({"guard": {"pendingHeartbeatMinutes": 10,
+                                         "wakeMode": "interrupt"}}))
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
         guard = self.make_guard()
 
@@ -727,12 +744,14 @@ class BlockedSlaTest(GuardTestBase):
         self.assertIn("应关闭工位或升级 Captain", message)
 
     def test_load_config_guard_defaults_and_clamps(self):
+        # 夹具钉了 interrupt 档，本用例校验 config 缺省：移除配置文件后取默认。
+        (self.root / ".planning" / "orchestration.json").unlink()
         self.assertEqual(
             {"blockedRepeatMinutes": 15, "blockedGraceMinutes": 30,
              "approvalWaitMinutes": 15, "approvalRepeatMinutes": 30,
              "approvalGraceMinutes": 60, "approvalMaxAgeMinutes": 240,
              "wakeCooldownMinutes": 10, "pendingHeartbeatMinutes": 15,
-             "idleWakeRounds": 0},
+             "idleWakeRounds": 0, "wakeMode": "notify"},
             cg.load_config(self.root)["guard"],
         )
         cases = (
@@ -1239,7 +1258,7 @@ class HandoffTest(GuardTestBase):
         self.assertIsNone(cg.parse_ctx_k(""))
 
     def test_warn_threshold_marks_and_notifies_once(self):
-        self.prepare_handoff(ctx_k=320)
+        self.prepare_handoff(ctx_k=420)
         guard = self.make_guard()
 
         first = guard.run_once()
@@ -1249,7 +1268,7 @@ class HandoffTest(GuardTestBase):
         self.assertEqual("helm-1", fields["old"])
         self.assertEqual(self.OLD_PANE, fields["oldPane"])
         self.assertEqual("wX:tOLD", fields["oldTab"])
-        self.assertIn("30%", fields["reason"])
+        self.assertIn("40%", fields["reason"])
         self.assertEqual([], self.dispatch_calls)
         self.assertTrue(any("准备交接" in body for _, body in self.notify_calls))
 
@@ -1382,7 +1401,7 @@ class HandoffTest(GuardTestBase):
         self.assertEqual("started", self.handoff_fields()["phase"])
 
     def test_warn_round_does_not_rotate(self):
-        self.prepare_handoff(ctx_k=320)
+        self.prepare_handoff(ctx_k=420)
         self.make_guard().run_once()
         self.assertEqual([], self.rotate_calls)
         self.assertEqual("warn", self.handoff_fields()["phase"])
@@ -1900,8 +1919,8 @@ class Fb008CtxHandoffTest(GuardTestBase):
             with self.subTest(text=text):
                 self.assertIsNone(cg.parse_ctx_k(text))
 
-    def test_threshold_boundaries_29_30_49_50(self):
-        self.prepare(ctx="ctx 290k/1M")
+    def test_threshold_boundaries_39_40_59_60(self):
+        self.prepare(ctx="ctx 390k/1M")
         guard = self.make_guard()
 
         none = guard.run_once()
@@ -1910,35 +1929,35 @@ class Fb008CtxHandoffTest(GuardTestBase):
         self.assertEqual([], self.dispatch_calls)
         self.assertEqual([], self.notify_calls)
 
-        self.pane_outputs[self.OLD_PANE] = "ctx 300k/1M"
+        self.pane_outputs[self.OLD_PANE] = "ctx 400k/1M"
         warn = guard.run_once()
         self.assertEqual("warn", warn["handoff"]["action"])
         self.assertEqual("warn", self.handoff_fields()["phase"])
         self.assertEqual(1, len(self.notify_calls))
-        self.assertIn("30%", self.handoff_fields()["reason"])
+        self.assertIn("40%", self.handoff_fields()["reason"])
 
-        self.pane_outputs[self.OLD_PANE] = "ctx 490k/1M"
+        self.pane_outputs[self.OLD_PANE] = "ctx 590k/1M"
         still = guard.run_once()
         self.assertEqual("none", still["handoff"]["action"])
         self.assertEqual("warn", self.handoff_fields()["phase"])
         self.assertEqual(1, len(self.notify_calls))
         self.assertEqual([], self.dispatch_calls)
 
-        self.pane_outputs[self.OLD_PANE] = "ctx 500k/1M"
+        self.pane_outputs[self.OLD_PANE] = "ctx 600k/1M"
         started = guard.run_once()
         self.assertEqual("started", started["handoff"]["action"])
         self.assertEqual("started", self.handoff_fields()["phase"])
-        self.assertIn("50%", self.handoff_fields()["reason"])
+        self.assertIn("60%", self.handoff_fields()["reason"])
         self.assertEqual(
             1, len([c for c in self.dispatch_calls if c[:2] == ["tab", "create"]]))
         self.assertEqual(
             [], [c for c in self.dispatch_calls if c[:2] == ["pane", "split"]])
 
-    def test_threshold_510k_still_triggers(self):
-        self.prepare(ctx="ctx 510k/1M")
+    def test_threshold_610k_still_triggers(self):
+        self.prepare(ctx="ctx 610k/1M")
         result = self.make_guard().run_once()
         self.assertEqual("started", result["handoff"]["action"])
-        self.assertIn("50%", self.handoff_fields()["reason"])
+        self.assertIn("60%", self.handoff_fields()["reason"])
 
     def test_done_phase_warns_on_successor_ctx(self):
         self.write_fixture(stream=EMPTY_STREAM, portfolio=EMPTY_PORTFOLIO)
@@ -1947,7 +1966,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-1-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "workspace_id": "wX", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.NEW_PANE] = "ctx 320k/1M"
+        self.pane_outputs[self.NEW_PANE] = "ctx 420k/1M"
         guard = self.make_guard()
 
         result = guard.run_once()
@@ -1956,7 +1975,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
         self.assertEqual("warn", fields["phase"])
         self.assertEqual("helm-1-2", fields["old"])
         self.assertEqual(self.NEW_PANE, fields["oldPane"])
-        self.assertTrue(any("320k/1M" in body for _, body in self.notify_calls))
+        self.assertTrue(any("420k/1M" in body for _, body in self.notify_calls))
         self.assertEqual([], self.dispatch_calls)
 
         guard.run_once()
@@ -2020,7 +2039,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-1-renamed", "pane_id": self.OLD_PANE,
              "tab_id": "wX:tOLD", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.OLD_PANE] = "ctx 320k/1M"
+        self.pane_outputs[self.OLD_PANE] = "ctx 420k/1M"
         guard = self.make_guard()
 
         result = guard.run_once()
@@ -2044,7 +2063,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "agent_status": "idle"},
         ]
-        self.pane_outputs[self.NEW_PANE] = "ctx 320k/1M"
+        self.pane_outputs[self.NEW_PANE] = "ctx 420k/1M"
         guard = self.make_guard()
 
         result = guard.run_once()
@@ -2132,7 +2151,7 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
         self.write_handoff(
             f"phase=started\nold={old}\noldPane={self.OLD_PANE}\noldTab=wX:tOLD\n"
             f"new={new}\nnewPane={self.NEW_PANE}\nnewTab=wX:tNEW\n"
-            "time=2026-11-10T16:18:00Z\nreason=ctx 650k/1M >= 50% 交接阈值\n"
+            "time=2026-11-10T16:18:00Z\nreason=ctx 650k/1M >= 60% 交接阈值\n"
             f"result=ok\nsuccessorWasWorking={successor_was_working}\n"
         )
 
@@ -2211,7 +2230,7 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
         self.write_handoff(
             "phase=warn\nold=helm-1-2\noldPane=wX:pNEW\noldTab=wX:tNEW\n"
             "new=helm-1-2\nnewPane=wX:pNEW\nnewTab=wX:tNEW\n"
-            "time=2026-11-10T16:40:00Z\nreason=ctx 320k/1M >= 30% 预警阈值\n"
+            "time=2026-11-10T16:40:00Z\nreason=ctx 320k/1M >= 40% 预警阈值\n"
             "result=ok\nsuccessorWasWorking=1\n"
         )
         self.write_registry({

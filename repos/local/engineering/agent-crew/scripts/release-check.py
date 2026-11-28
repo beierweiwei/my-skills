@@ -318,17 +318,8 @@ def resolve_my_skills(ctx: Context) -> tuple[Path | None, str]:
             return path, f"{MY_SKILLS_ENV}={path}"
         return None, f"{MY_SKILLS_ENV}={path} 不是目录"
     if ctx.source is not None:
-        try:
-            proc = subprocess.run(
-                ["git", "-C", str(ctx.source), "rev-parse", "--git-common-dir"],
-                capture_output=True, text=True, check=False, timeout=ctx.timeout,
-                encoding="utf-8", errors="replace")
-        except (OSError, subprocess.SubprocessError):
-            proc = None
-        if proc is not None and proc.returncode == 0:
-            common = Path(proc.stdout.strip())
-            if not common.is_absolute():
-                common = (ctx.source / common).resolve()
+        common = crew_paths.git_common_dir(ctx.source, timeout=ctx.timeout)
+        if common is not None:
             host = common.parent
             try:
                 same_as_source = host.resolve() == ctx.source.resolve()

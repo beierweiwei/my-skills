@@ -7,7 +7,7 @@
 - <可现场复现的通过条件 1>
 - <可现场复现的通过条件 2>
 ## 边界规则
-<保护资产、单写者、最小改动、AMEND、发现清单；派单/工位变更只走 python3 scripts/dispatch.py；引用 D3–D6、X1–X5。>
+<保护资产、单写者、最小改动、AMEND、发现清单；派单/工位变更只走 python3 scripts/dispatch.py；引用 D3–D6、X1–X2。>
 ## 回执要求
 报告落盘（统一口径）：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测。
 <按 R1–R6 落盘：status、changed_files、evidence、findings、work_slot、summary；证据用 `python3 scripts/crew-evidence.py --out <file> -- <命令>` 采集（命令/rc/stdout/stderr/时间/git status），缺该工具时手写落盘仍有效。评审/终验类：报告落盘后必须发回执，回执含报告路径、结论（PASS/BLOCK/阻断+建议数）、工位处置；缺回执或报告与回执不成对视为未完成，收口退回补发。>

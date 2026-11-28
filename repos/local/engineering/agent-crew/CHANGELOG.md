@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.2.34 — 2026-11-28
+
+2.2.34 编排简化与可靠性（经 6 路独立对抗审查后实施；本地 commit，未 push）：
+
+> **口径变更**
+> - **门禁项目化**：技能不再内置「三道人工门」清单；门清单由项目 `AGENTS.md` 定义。技能只保留两条原则：人工门不可由 Agent 自批、门禁签认属 Captain。init 渲染 AGENTS 块给出缺省三门模板（项目可改，不得静默无门）；doctor 新增 `agents.gates`（无声明 warn）。
+> - **编排默认直派**：Helm 默认直接派 worker；FirstMate 仅 ≥2 活跃流或 Captain 要求并行值守时创建；流 plan 由 owner 写、非 owner 只发回执。
+> - **交接阈值**：`ctxWarn/ctxHandoff` 默认 0.4/0.6（原 0.3/0.5 回退值）。
+> - **done 回执默认不注入**：`crew-msg` 的 done 只落 inbox + Herdr 通知；blocked/captain 恒注入。新增 `guard.wakeMode = silent|notify|interrupt`（缺省 notify；silent 仍写 wake+未读计数并超时升级）。
+
+- **交接 digest**：`plan-status --digest` 一条命令输出 brief/handover/未读回执/guard.handoff/待 Captain/承诺六段，总 ≤8KB；三栈 helm/firstmate action 1 改为只读 digest + grep，删除「读 portfolio 三文件」。
+- **三台账 rotate**：`--rotate-scope progress|task_plan|feedback|all`，保留活跃流/Backlog/Next Step/未落盘决策/未复盘条目，历史归档 `.planning/_archive/`。
+- **回执即报告**：回执新增 `decisions_needed[]`/`phase`；`plan-status --reports/--decisions` 从 inbox+plan 派生。
+- **承诺视图**：`plan-status --promises` 按证据派生 C 行五态；guard 只报两类漂移；lint 拦「已完成无证据」；digest 加承诺计数。不建台账/状态库。
+- **worktree 生命周期**：`worktree-watch.py` 新增 `--status/--pre-merge/--abandon/--squash/--cleanup --dry-run`（git 真源、repo_key 跨仓拒绝、实删拒绝）；`dispatch.py worktree create` 为唯一创建入口（调 herdr、base 三级解析、登记 sidecar）。
+- **角色瘦身**：三栈 helm/firstmate 基类 15–16KB → ≤8.3KB；操作细节改 playbook 指针。
+- **L2 收敛**：worktree roots/ctx 解析/git-common-dir/原子写/flock 五组重复实现收敛到 `crew_util.py`/`crew_paths.py`/`crew_gitops.py`。
+- **L3 去重**：剧本交叉引用（release↔maintain、rework↔preflight 等）+ 角色公共段（遇阻/收口/ctx）改引用规则编号。
+- **X 红线重构**：X1–X5 → X1 红线真源 / X2 不可逆与凭据，20+ 引用同步。
+- **L1 规则瘦身**：crew-rules 清版本号/补丁号，精简 §0/D8/R1/R5/R6/G2/G3/G4/G7/W5/F11。
+- **L2 历史脚本删除**：移除 `herdr-events.py`/`swap-to-v2.sh`/`rollback-v1.sh` 与孤儿模板（受管清单 28→27，后因 crew_util.py 回 28）。
+
 ## 2.2.33 — 2026-11-14
 
 2.2.33 小批（FB-063 事故防复发 + FB-064 派单写法文档漂移 + 文本收敛）：

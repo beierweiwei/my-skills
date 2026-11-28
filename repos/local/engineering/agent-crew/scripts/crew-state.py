@@ -39,7 +39,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import sys
@@ -50,6 +49,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+import crew_util  # noqa: E402  # flock / 原子写唯一实现
 
 TASK_FLOW = {
     "backlog": {"ready", "cancelled"},
@@ -111,12 +111,8 @@ class Crew:
     @contextmanager
     def locked(self, exclusive: bool):
         self.dir.mkdir(parents=True, exist_ok=True)
-        with open(self.lock, "a+", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-            try:
-                yield
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        with crew_util.file_lock(self.lock, exclusive=exclusive):
+            yield
 
 
 def event_error(obj) -> str | None:
@@ -200,23 +196,14 @@ def append_event(crew: Crew, event: dict) -> None:
 
 def rewrite_log(crew: Crew, events: list[dict]) -> None:
     crew.dir.mkdir(parents=True, exist_ok=True)
-    tmp = crew.log.with_name(crew.log.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        for ev in events:
-            fh.write(json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, crew.log)
+    text = "".join(
+        json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n"
+        for ev in events)
+    crew_util.atomic_write_text(crew.log, text)
 
 
 def write_json_atomic(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    crew_util.atomic_write_json(path, data)
 
 
 def load_json_map(path: Path, label: str, nested_key: str) -> dict:

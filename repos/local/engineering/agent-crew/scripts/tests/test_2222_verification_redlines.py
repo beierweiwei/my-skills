@@ -4,8 +4,8 @@
 覆盖工单 VR-doc 验收断言 1–8：
 ① VR 文件存在、VR1–VR6 六块齐全、每块含「映射：」且引用 A/F/X 编号；
 ② 不含 CASE 特有词（3000 / QQ / req2. / SempClaw / FDE / thread workspace / UI 100%）；
-③ 凭据正文唯一在 X4：VR4 不含 X4 原句（0600 / install -m 600 / 平台 env）；
-   X4 含句级 pattern「仓库、证据与对话」与「平台（含平台数据目录）」消歧；
+③ 凭据正文唯一在 X2：VR4 不含 X2 原句（0600 / install -m 600 / 平台 env）；
+   X2 含句级禁止位置清单；
 ④ A3.4 三分法措辞与 plan 一致；A3.1–A3.3 文案不变（T53/2.2.33 起为全行/整段快照锁定）；
 ⑤ A4/A5 只新增指针行，六维表与 A5 模板不动；
 ⑥ F6 只加指针、G6/R5 无改动、VR 不复述 A3/F6 全文、VR5 末句与 A3.4 一致；
@@ -31,9 +31,8 @@ ACCEPTANCE = "references/crew-acceptance.md"
 SKILL = "SKILL.md"
 
 CASE_TERMS = ("3000", "QQ", "req2.", "SempClaw", "FDE", "thread workspace", "UI 100%")
-X4_BANNED_IN_VR4 = ("0600", "install -m 600", "平台 env")
-X4_LOCATIONS = "仓库、证据与对话"
-X4_PLATFORM = "平台（含平台数据目录）"
+X2_BANNED_IN_VR4 = ("0600", "install -m 600", "平台 env")
+X2_LOCATIONS = "禁止复制进仓库、平台、共享目录、证据与对话"
 MAPPING_RE = re.compile(r"^映射：(?P<refs>.+)$", re.MULTILINE)
 AFX_REF_RE = re.compile(r"(?<![A-Za-z0-9])(?:A\d+(?:\.\d+)?|F\d+(?:\.\d+)?|X\d+(?:\.\d+)?)(?![A-Za-z0-9])")
 
@@ -48,8 +47,8 @@ A31_SNAPSHOT = (
     "  4. **未竟项列出**：未做、未验、待 Captain 的逐条列；没有写「无」。\n"
 )
 A32_SNAPSHOT = (
-    "- **A3.2 验收门**：呈报包 = 四要素 + 抽验表 + doctor 结果；缺一不得声明完成，"
-    "也不得请 Captain 签验收门。验收文档与人工签认仍按项目门禁执行。"
+    "- **A3.2 项目验收门（按项目 AGENTS）**：呈报包 = 四要素 + 抽验表 + doctor 结果；"
+    "缺一不得声明完成，也不得请 Captain 签项目验收门。验收文档与人工签认仍按项目门禁执行。"
 )
 A33_SNAPSHOT = (
     "- **A3.3 关键决策证据**：涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策交付，"
@@ -83,7 +82,7 @@ def section(text: str, start: str, end: str | None = "\n## ") -> str:
 
 
 class VerificationRedlinesDocTest(unittest.TestCase):
-    """断言 1–3：VR 文档结构、无项目特有词、凭据正文唯一在 X4。"""
+    """断言 1–3：VR 文档结构、无项目特有词、凭据正文唯一在 X2。"""
 
     @classmethod
     def setUpClass(cls):
@@ -110,14 +109,13 @@ class VerificationRedlinesDocTest(unittest.TestCase):
         for term in CASE_TERMS:
             self.assertNotIn(term, self.text, f"VR 正文混入 CASE 特有词：{term}")
 
-    def test_credential_rule_lives_only_in_x4(self):
+    def test_credential_rule_lives_only_in_x2(self):
         vr4 = section(self.text, "## VR4 ", "\n## ")
-        self.assertIn("X4", vr4, "VR4 未指向 X4")
-        for banned in X4_BANNED_IN_VR4:
-            self.assertNotIn(banned, vr4, f"VR4 复制了 X4 原句：{banned}")
-        x4 = line_with(read(RULES), "- **X4 ")
-        self.assertIn(X4_LOCATIONS, x4, "X4 缺少句级禁止位置「仓库、证据与对话」")
-        self.assertIn(X4_PLATFORM, x4, "X4 缺少「平台」消歧（含平台数据目录）")
+        self.assertIn("X2", vr4, "VR4 未指向 X2")
+        for banned in X2_BANNED_IN_VR4:
+            self.assertNotIn(banned, vr4, f"VR4 复制了 X2 原句：{banned}")
+        x2 = line_with(read(RULES), "- **X2 ")
+        self.assertIn(X2_LOCATIONS, x2, "X2 缺少句级禁止位置清单")
 
 
 class AcceptanceWiringTest(unittest.TestCase):

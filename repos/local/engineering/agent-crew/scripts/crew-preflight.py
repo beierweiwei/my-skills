@@ -22,7 +22,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -35,6 +34,9 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
+import crew_gitops  # noqa: E402  # worktree roots 唯一实现
+import crew_util  # noqa: E402  # ctx 解析 / flock 探测唯一实现
+from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 PLAN_STATUS = Path(__file__).resolve().parent / "plan-status.py"
@@ -51,15 +53,6 @@ HERDR_TIMEOUT = 10.0
 PLAN_STATUS_TIMEOUT = 60.0
 
 WAKE_GENERATED_RE = re.compile(r"^generated_at:\s*(\S+)\s*$")
-# 与 crew-guard.py 同口径（勿单侧变更；tests 里做了两实现逐样本比对）
-CTX_RE = re.compile(
-    r"ctx\s*\(?\s*(?:"
-    r"(?P<used>\d+(?:\.\d+)?)\s*k\s*/\s*(?P<total>\d+(?:\.\d+)?)\s*(?P<unit>[kKmM])"
-    r"|(?P<percent>\d+(?:\.\d+)?)\s*%"
-    r")\s*\)?",
-    re.IGNORECASE,
-)
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 TITLES = {
     "wake": "guard.wake 新鲜度",
@@ -94,25 +87,6 @@ def parse_wake_generated_at(text: str) -> datetime | None:
     if generated.tzinfo is None:
         generated = generated.replace(tzinfo=timezone.utc)
     return generated.astimezone(timezone.utc)
-
-
-def parse_ctx_k(text: str) -> float | None:
-    """从 pane 文本解析 ctx（每 1M 的 k 值）；百分比折算，多行取最后匹配。"""
-    if not isinstance(text, str):
-        return None
-    matches = list(CTX_RE.finditer(ANSI_RE.sub("", text)))
-    if not matches:
-        return None
-    match = matches[-1]
-    percent = match.group("percent")
-    if percent is not None:
-        return float(percent) * 10.0
-    used = float(match.group("used"))
-    total = float(match.group("total"))
-    if total <= 0:
-        return None
-    total_k = total * (1000.0 if match.group("unit").lower() == "m" else 1.0)
-    return used / total_k * 1000.0
 
 
 def _check(check_id: str, *, available: bool, ok: bool, value: str,
@@ -281,28 +255,8 @@ def _herdr_pane_ctx(herdr_bin: str, pane: str) -> str:
 
 
 def _git_worktree_roots(root: Path) -> list[Path]:
-    """`git worktree list --porcelain` 的 linked worktree 路径；失败返回空表不崩。"""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "worktree", "list", "--porcelain"],
-            text=True, capture_output=True, check=False, timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if proc.returncode != 0:
-        return []
-    roots: list[Path] = []
-    for line in proc.stdout.splitlines():
-        if not line.startswith("worktree "):
-            continue
-        value = line[len("worktree "):].strip()
-        if not value:
-            continue
-        try:
-            roots.append(Path(value).expanduser().resolve())
-        except (OSError, RuntimeError):
-            continue
-    return roots
+    """`git worktree list --porcelain` 的 linked worktree 路径（共享实现）。"""
+    return sorted(crew_gitops.git_worktree_roots(root))
 
 
 def check_capacity(root: Path, herdr_bin: str = "herdr") -> dict:
@@ -437,21 +391,8 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _lock_held(path: Path) -> tuple[bool, str]:
-    """flock 探测：guard 存活时持有 guard.lock；返回 (held, error)。
-
-    只读打开：guard.lock 在 is_file 与 open 之间被删时返回 (False, 原因)，
-    不会留下空锁文件污染后续判断。
-    """
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                return True, ""
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            return False, ""
-    except OSError as exc:
-        return False, str(exc)
+    """flock 探测：guard 存活时持有 guard.lock；返回 (held, error)（共享实现）。"""
+    return crew_util.lock_held(path)
 
 
 def _proc_cmdline(pid: int) -> str:

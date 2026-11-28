@@ -198,13 +198,13 @@ class G2RulesTextTest(unittest.TestCase):
 
     def test_g2_has_diff_edge_wake_clause(self):
         g2 = self.read_g2()
-        self.assertIn("差集", g2, "G2 须写明完成差集边沿语义")
-        self.assertIn("无待办", g2, "G2 须写明无待办也触发（去「且有待办」前提）")
+        self.assertIn("从 working 消失", g2, "G2 须写明完成差集边沿语义")
+        self.assertIn("不要求有待办", g2, "G2 须写明无待办也触发（去「且有待办」前提）")
 
-    def test_g2_idle_wake_rounds_default_aligned_with_code(self):
+    def test_g2_idle_wake_rounds_points_to_config(self):
         g2 = self.read_g2()
-        self.assertNotIn("默认 5", g2, "G2 的 idleWakeRounds 旧默认值（5≈10 分钟）已漂移，须为 30≈60")
-        self.assertIn("30", g2, "G2 须写 idleWakeRounds 默认 30≈60 分钟（T64 口径）")
+        self.assertIn("idleWakeRounds", g2, "G2 须保留空闲兜底开关")
+        self.assertIn("crew-guard.py --help", g2, "G2 参数默认值须指向可查来源")
 
 
 if __name__ == "__main__":

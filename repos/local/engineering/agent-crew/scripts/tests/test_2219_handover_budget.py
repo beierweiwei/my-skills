@@ -519,8 +519,7 @@ class TemplateRulesSyncTest(unittest.TestCase):
                         "必读预算 ≤32KB", "已截断，详情见 plan"):
             self.assertIn(keyword, discipline, f"§5.1.4 缺少：{keyword}")
         f11 = next(line for line in read(RULES).splitlines() if "**F11 " in line)
-        for keyword in ("实际要求读的段", "整看板/整 plan 不计入",
-                        "输出硬 ≤8KB", "必读预算 ≤32KB", "已截断"):
+        for keyword in ("读取量预算", "≤32KB", "plan-discipline.md"):
             self.assertIn(keyword, f11, f"F11 缺少：{keyword}")
 
     def test_status_grep_not_billed_in_discipline_and_helm(self):

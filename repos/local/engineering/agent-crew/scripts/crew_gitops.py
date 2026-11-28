@@ -5,7 +5,8 @@ S3 主信号（claude session JSONL 增量）+ S1 兜底（.git/logs/HEAD reflog
 只观测、只告警、不阻断、不注入、不 wake、不进 reason_parts（BLK-3）；状态独立
 `<crew-dir>/guard.gitops.json` 原子写（BLK-2）；S1 告警必须标注 stash 假阳性（BLK-4）；
 首次基线=文件末尾不回溯、offset>size 重置并记日志、删除文件清键（BLK-6）；
-纯 stdlib，路径/时钟可注入，离线可单测（BLK-5）。常量集中顶部，不加配置键（REC-2）。
+只依赖 stdlib 与同目录 crew_paths/crew_util（均 stdlib-only），路径/时钟可注入，
+离线可单测（BLK-5）。常量集中顶部，不加配置键（REC-2）。
 
 已知限制（D7 §5）：qoder 工位与人工终端的 checkout --/clean/stash drop 无覆盖；
 引号内文本（如 echo "git reset --hard"）是已知假阳性，以「疑似+原文」兜底。
@@ -17,8 +18,14 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew_paths  # noqa: E402  # common-dir 解析唯一实现
+import crew_util  # noqa: E402  # 原子写唯一实现
 
 # --- 四类破坏性操作匹配（D7 §2.3；GITFLAGS 吸收 git -C <path>/--no-pager/多空格）---
 # 注意：D7 草案 `[^|;&\n]*\b--hard\b` 的 \b 在「空格+--hard」处永不成立（- 非词字符），
@@ -100,10 +107,9 @@ def _read_state(crew_dir: Path) -> dict:
 
 
 def _write_state(crew_dir: Path, state: dict) -> None:
-    tmp = crew_dir / (STATE_REL.name + ".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, sort_keys=True) + "\n",
-                   encoding="utf-8")
-    tmp.replace(crew_dir / STATE_REL)  # 原子写（P3/BLK-2）
+    crew_util.atomic_write_text(
+        crew_dir / STATE_REL,
+        json.dumps(state, ensure_ascii=False, sort_keys=True) + "\n")
 
 
 def _append_events(crew_dir: Path, events: list[dict]) -> None:
@@ -252,25 +258,27 @@ def find_transcript_dirs(projects_dir: Path, roots: set[Path]) -> list[Path]:
 
 
 def git_common_dir(root: Path) -> Path | None:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
-            capture_output=True, text=True, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    common = Path(proc.stdout.strip())
-    if not common.is_absolute():
-        common = (root / common).resolve()
-    return common
+    """git common dir（crew_paths 唯一实现；这里保留薄包装供本模块/测试调用）。"""
+    return crew_paths.git_common_dir(root, timeout=10)
+
+
+def parse_worktree_paths(output: str) -> set[Path]:
+    """`git worktree list --porcelain` 输出 → 工作树根集合（纯函数，唯一实现）。"""
+    roots: set[Path] = set()
+    for line in output.splitlines():
+        if line.startswith("worktree "):
+            value = line[len("worktree "):].strip()
+            if not value:
+                continue
+            try:
+                roots.add(Path(value).expanduser().resolve())
+            except (OSError, RuntimeError):
+                continue
+    return roots
 
 
 def git_worktree_roots(root: Path) -> set[Path]:
-    """与 crew-guard.git_worktree_roots 同口径（`git worktree list --porcelain`）。
-
-    guard 文件名含连字符不可 import，此处独立实现保持行为一致（D7 §3 只读共享）。
-    """
+    """`git worktree list --porcelain` 的 linked worktree 根集合（唯一实现）。"""
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "worktree", "list", "--porcelain"],
@@ -279,14 +287,7 @@ def git_worktree_roots(root: Path) -> set[Path]:
         return set()
     if proc.returncode != 0:
         return set()
-    roots: set[Path] = set()
-    for line in proc.stdout.splitlines():
-        if line.startswith("worktree "):
-            try:
-                roots.add(Path(line[len("worktree "):].strip()).resolve())
-            except (OSError, RuntimeError):
-                continue
-    return roots
+    return parse_worktree_paths(proc.stdout)
 
 
 def observe(guard, projects_dir: Path | None = None) -> None:

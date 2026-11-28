@@ -3,7 +3,8 @@
 
 B1（D7 验收断言，fake herdr 端到端）：
 - claude→claude / claude→qoder 同项目回执到达即注入（delivery=herdr、
-  runtime=same-project、delivery_runtime=herdr-prompt）；
+  runtime=same-project、delivery_runtime=herdr-prompt；2.2.34 起 done 默认
+  仅通知不注入，本节用 blocked 验证注入链，done 另测）；
 - 收件方聚焦 → inbox_fallback 不注入（守卫不回归）；
 - 跨产品/跨项目 → 仍 notification（不超放宽）。
 to 字段（补强）：--to 落进回执留存；guard 归属优先 to 精确命中，无 to 回退
@@ -47,7 +48,7 @@ def make_receipt(**overrides) -> dict:
         from_="patch-2232-crewmate",
         runtime="claude",
         task="patch-2232/03-C",
-        status="done",
+        status="blocked",
         summary="回执到达即唤醒",
         commit="",
         changed_files=[],
@@ -156,6 +157,14 @@ class SameProjectInjectTest(unittest.TestCase):
         result = self._push(fake, make_receipt(runtime="qoder"))
         self.assertEqual("herdr", result["delivery"])
         self.assertEqual(1, len(fake.prompt_calls()))
+
+    def test_done_receipt_same_project_notifies_without_injection(self):
+        """2.2.34 回执即报告：done 默认只落 inbox + 通知，不注入 pane。"""
+        fake = FakeHerdr([self._agent()])
+        result = self._push(fake, make_receipt(status="done"))
+        self.assertEqual("notification", result["delivery"], result)
+        self.assertEqual([], fake.prompt_calls())
+        self.assertTrue(result["ok"])
 
 
 # —— to 字段：写入与归属 ——

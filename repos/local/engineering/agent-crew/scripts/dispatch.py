@@ -9,6 +9,9 @@
            （Qoder `.qoder/agents/crew/<role>` / opencode `crew-<role>` /
            claude `.claude/agents/crew-<role>`）→ agent-log。
   prompt / notify / close / status / list / tab / pane  生命周期与工位操作（写 agent-log）。
+  worktree create  worktree 创建唯一入口：调 `herdr worktree create`（保留
+           workspace/tab 关联）→ 校验 base/分支挂载/目标路径 → 成功后写
+           `<crew-dir>/worktrees.json` 登记（sidecar 读写复用 worktree-watch）。
   prompt   注入安全矩阵（2.2.21）：目标有未闭合 permission-ask → 拒绝注入（rc=2），
            agent-log 记 delivery=inbox_fallback，并推送 Herdr 通知。
   notify   跨项目通知：解析收件方 cwd/git common dir，先原子落盘收件方
@@ -35,6 +38,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -56,7 +60,9 @@ try:  # 2.2.21：prompt 注入前审批等待检测；模块缺失时保持旧�
     from crew_approvals import pending_approvals
 except Exception:  # noqa: BLE001
     pending_approvals = None
-from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+from crew_paths import CrewPathsError, crew_dir, peer_inbox  # noqa: E402
+import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
+from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 ROLE_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 INSTANCE_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
@@ -267,10 +273,7 @@ def render_tokens(text: str, values: dict[str, str]) -> str:
 
 
 def write_json_atomic(path: Path, data: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    crew_util.atomic_write_json(path, data)
 
 
 def load_json(path: Path) -> object:
@@ -964,6 +967,150 @@ def run_herdr(argv: list[str], timeout: int | None = None) -> str:
     return proc.stdout
 
 
+# ---------------------------------------------------------------------------
+# worktree create（2.2.34 工单 09-B）
+# ---------------------------------------------------------------------------
+
+_WORKTREE_WATCH: object | None = None
+
+
+def _worktree_watch():
+    """复用 worktree-watch 的登记 sidecar 读写（与 --status/--cleanup 同一语义）。"""
+    global _WORKTREE_WATCH
+    if _WORKTREE_WATCH is not None:
+        return _WORKTREE_WATCH
+    path = Path(__file__).resolve().with_name("worktree-watch.py")
+    spec = importlib.util.spec_from_file_location("worktree_watch_shared", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - 安装损坏才触发
+        raise DispatchError(f"无法加载 worktree-watch.py：{path}", 3)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("worktree_watch_shared", module)
+    spec.loader.exec_module(module)
+    _WORKTREE_WATCH = module
+    return module
+
+
+def git_at(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args],
+                          capture_output=True, text=True, check=False)
+
+
+def worktree_is_linked(root: Path, ww) -> bool:
+    """当前 root 是否为 linked worktree（主 worktree = worktree list 首项）。"""
+    top = git_at(root, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        raise DispatchError(f"不在 git 工作树内：{root}")
+    items = ww.parse_worktrees(root)
+    main = items[0].get("worktree") if items else None
+    if not main:
+        return False
+    return Path(main).resolve() != Path(top.stdout.strip()).resolve()
+
+
+def mounted_worktree_branches(root: Path, ww) -> dict[str, str]:
+    mounted: dict[str, str] = {}
+    for item in ww.parse_worktrees(root):
+        name = ww.branch_name(item)
+        if name != "(detached)":
+            mounted[name] = item.get("worktree", "")
+    return mounted
+
+
+def herdr_worktrees_directory() -> Path:
+    """herdr worktrees.directory：`[worktrees] directory`；缺省 ~/.herdr/worktrees。"""
+    directory = "~/.herdr/worktrees"
+    config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        lines = (config_dir / "herdr/config.toml").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    section = ""
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+            continue
+        key, sep, value = line.partition("=")
+        if section == "worktrees" and sep and key.strip() == "directory":
+            value = value.strip().strip('"').strip("'")
+            if value:
+                directory = value
+    return Path(directory).expanduser()
+
+
+def branch_path_slug(branch: str) -> str:
+    """与 herdr src/worktree.rs `branch_to_path_slug` 同规则。"""
+    slug: list[str] = []
+    last_was_dash = False
+    for char in branch:
+        if char.isascii() and char.isalnum():
+            slug.append(char.lower())
+            last_was_dash = False
+        elif not last_was_dash:
+            slug.append("-")
+            last_was_dash = True
+    trimmed = "".join(slug).strip("-")
+    return trimmed or "worktree"
+
+
+def default_worktree_path(root: Path, branch: str) -> Path:
+    """herdr 无 --path 时的默认落点：<worktrees.directory>/<repo>/<branch-slug>。"""
+    top = git_at(root, "rev-parse", "--show-toplevel").stdout.strip()
+    repo_name = Path(top).name if top else root.name
+    return herdr_worktrees_directory() / repo_name / branch_path_slug(branch)
+
+
+def resolve_worktree_base(root: Path, explicit: str | None) -> tuple[str, str]:
+    """base 三级解析：--base > 配置 worktree.baseBranch > symbolic-ref。"""
+    if explicit and explicit.strip():
+        base, source = explicit.strip(), "flag"
+    else:
+        base, source = "", ""
+        config_path = root / ".planning/orchestration.json"
+        if config_path.is_file():
+            try:
+                config = load_json(config_path)
+            except (OSError, ValueError) as exc:
+                raise DispatchError(f"配置读取失败：{config_path}：{exc}") from exc
+            section = config.get("worktree") if isinstance(config, dict) else None
+            configured = section.get("baseBranch") if isinstance(section, dict) else None
+            if isinstance(configured, str) and configured.strip():
+                base, source = configured.strip(), "config"
+        if not base:
+            proc = git_at(root, "symbolic-ref", "--short", "HEAD")
+            base = proc.stdout.strip()
+            if proc.returncode != 0 or not base:
+                raise DispatchError(
+                    "无法解析 base：当前仓库处于 detached HEAD，且未指定 --base "
+                    "或配置 worktree.baseBranch")
+            source = "symbolic-ref"
+    verify = git_at(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
+    if verify.returncode != 0:
+        raise DispatchError(f"base ref 不存在：{base}（来源 {source}）")
+    return base, source
+
+
+def register_worktree(root: Path, entry: dict) -> tuple[str | None, list[str]]:
+    """写登记 sidecar；失败只告警（worktree 已创建，不回滚）。"""
+    ww = _worktree_watch()
+    try:
+        path = ww.sidecar_path(root)
+        data, _ = ww.load_sidecar(path)
+        key = ww.repo_key_of(root)
+        refused = ww.cross_repo_error(data, key)
+        if refused:
+            return None, [refused]
+        data.setdefault("repo_key", key)
+        entries = [item for item in ww.sidecar_entries(data)
+                   if item.get("path") != entry["path"]]
+        entries.append(entry)
+        data["worktrees"] = entries
+        ww.save_sidecar(path, data)
+        return str(path), []
+    except Exception as exc:  # noqa: BLE001 - 登记失败不得回滚已建 worktree
+        return None, [f"登记 sidecar 写入失败：{exc}"]
+
+
 HERDR_LOCKED_TIMEOUT = 15
 
 
@@ -989,13 +1136,12 @@ def registry_lock(root: Path):
     独立锁文件——禁止复用 guard.lock（guard 单实例锁）或 crew-state 锁；
     第三方持 guard.lock 不影响本锁。LOCK_NB 快速失败，锁忙错误与容量拒建
     可区分（rc=3 + 「锁忙」文案）。flock 随进程退出自动释放仅作兜底。"""
-    import fcntl
     path = crew_dir(root) / "registry.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("w")
     try:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            crew_util.flock(handle, blocking=False)
         except OSError as exc:
             raise DispatchError(
                 "工位注册表锁忙（registry.lock 被其它 dispatch start/close 持有），"
@@ -1039,38 +1185,6 @@ COMPACT_CHECKLIST = (
     "当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/"
     "待核收、证据路径、占用/工位、验收断言；compact 后先读回 plan/progress/"
     "findings 再继续。")
-CTX_RE = re.compile(
-    r"ctx\s*\(?\s*(?:"
-    r"(?P<used>\d+(?:\.\d+)?)\s*k\s*/\s*(?P<total>\d+(?:\.\d+)?)\s*(?P<unit>[kKmM])"
-    r"|(?P<percent>\d+(?:\.\d+)?)\s*%"
-    r")\s*\)?",
-    re.IGNORECASE,
-)
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
-
-
-def parse_ctx_k(text: str) -> float | None:
-    """从 `herdr pane read` 文本解析 ctx，统一折算为每 1M 的 k 值。
-
-    与 crew-guard.py 同一口径（正则同源，两侧测试锁定）：兼容
-    `ctx (412k/1M)`、`ctx 75.4k/1M`、`ctx 62.3%`；多行取最后一个匹配；
-    解析失败（含 `ctx unknown`、空串、缺总量）返回 None。
-    """
-    if not isinstance(text, str):
-        return None
-    matches = list(CTX_RE.finditer(ANSI_RE.sub("", text)))
-    if not matches:
-        return None
-    match = matches[-1]
-    percent = match.group("percent")
-    if percent is not None:
-        return float(percent) * 10.0
-    used = float(match.group("used"))
-    total = float(match.group("total"))
-    if total <= 0:
-        return None
-    total_k = total * (1000.0 if match.group("unit").lower() == "m" else 1.0)
-    return used / total_k * 1000.0
 
 
 def worker_ctx_ratio(name: str) -> tuple[float | None, str]:
@@ -1101,9 +1215,9 @@ def check_worker_ctx(name: str, role: str | None,
     """T69① worker ctx 硬门；超阈/未知时抛 DispatchError（rc=1）。
 
     helm/firstmate（编排角色，非切片 worker）不走本门：其 ctx 归角色纪律与
-    总舵监督——helm 交接阈值 30% warn/50% 交接由 guard 管理（helm.ctxWarn/
+    总舵监督——helm 交接阈值 40% warn/60% 交接由 guard 管理（helm.ctxWarn/
     helm.ctxHandoff），firstmate 交接口径见角色模板；4c③ 更正此前「由 guard
-    交接机制管理」的不实表述（guard 30/50 只作用 helm）。ctx 解析不出
+    交接机制管理」的不实表述（guard 40/60 只作用 helm）。ctx 解析不出
     fail-closed 拒派（plan Decisions），逃生门 --allow-unknown-ctx 显式放行。
     通过时返回 (ratio, reason) 供 log 记录。
     """
@@ -1334,19 +1448,12 @@ def resolve_peer_inbox(entry: dict | None) -> tuple[Path | None, str]:
         return None, "herdr agent list 缺 cwd"
     if not Path(cwd).is_dir():
         return None, f"目标 cwd 不存在：{cwd}"
-    try:
-        proc = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--git-common-dir"],
-            capture_output=True, text=True, check=False, timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"git 调用失败：{exc}"
-    if proc.returncode != 0 or not proc.stdout.strip():
+    inbox, code, detail = peer_inbox(cwd, timeout=10)
+    if inbox is None:
+        if code == "git_failed":
+            return None, f"git 调用失败：{detail}"
         return None, f"目标不是 git 仓库（cwd={cwd}）"
-    common = Path(proc.stdout.strip())
-    if not common.is_absolute():
-        common = (Path(cwd) / common).resolve()
-    return common / "crew" / "inbox", ""
+    return inbox, ""
 
 
 def notification_id_for(source: str, target: str, message: str,
@@ -2477,6 +2584,91 @@ def cmd_capacity(args: argparse.Namespace, root: Path) -> int:
     return 0
 
 
+def cmd_worktree(args: argparse.Namespace, root: Path) -> int:
+    """worktree create：校验 → herdr worktree create → 成功才写登记 sidecar。"""
+    if args.worktree_command != "create":
+        raise DispatchError(f"未知 worktree 子命令：{args.worktree_command}")
+    ww = _worktree_watch()
+    if worktree_is_linked(root, ww):
+        raise DispatchError(
+            "拒绝建树：当前根是 linked worktree；只在主仓根创建 worktree（WT1）")
+    mounted = mounted_worktree_branches(root, ww)
+    if args.branch in mounted:
+        raise DispatchError(
+            f"拒绝建树：分支 {args.branch} 已挂载于 {mounted[args.branch] or '其它 worktree'}")
+    target = (Path(args.path).expanduser().resolve() if args.path
+              else default_worktree_path(root, args.branch))
+    if target.exists():
+        raise DispatchError(f"拒绝建树：目标路径已存在：{target}")
+    base, base_source = resolve_worktree_base(root, args.base)
+
+    argv = ["herdr", "worktree", "create", "--cwd", str(root),
+            "--branch", args.branch, "--base", base]
+    if args.path:
+        argv.extend(["--path", str(target)])
+    if args.label:
+        argv.extend(["--label", args.label])
+    output = run_herdr(argv)
+    try:
+        payload = json.loads(output)
+    except ValueError as exc:
+        raise DispatchError(
+            f"herdr worktree create 输出非 JSON：{output.strip()!r}", 3) from exc
+    result = payload.get("result") if isinstance(payload, dict) else None
+    if not isinstance(result, dict) or result.get("type") != "worktree_created":
+        raise DispatchError(
+            f"herdr worktree create 未返回 worktree_created：{output.strip()!r}", 3)
+    worktree = result.get("worktree")
+    worktree = worktree if isinstance(worktree, dict) else {}
+    workspace = result.get("workspace")
+    workspace = workspace if isinstance(workspace, dict) else {}
+    pane = result.get("root_pane")
+    pane = pane if isinstance(pane, dict) else {}
+    path = str(worktree.get("path") or "")
+    if not path:
+        raise DispatchError(
+            f"herdr worktree create 未返回 worktree.path：{output.strip()!r}", 3)
+    workspace_id = str(workspace.get("workspace_id") or "")
+    pane_id = str(pane.get("pane_id") or "")
+
+    entry = {
+        "path": path,
+        "branch": args.branch,
+        "stream": args.stream,
+        "base": base,
+        "owner": (args.owner or sender_agent_name()),
+        "workspace": workspace_id,
+        "pane": pane_id,
+        "created_at": utc_now(),
+    }
+    sidecar, warnings = register_worktree(root, entry)
+    try:
+        append_log(root, {
+            "ts": utc_now(), "action": "worktree", "op": "create",
+            "stream": args.stream, "branch": args.branch, "base": base,
+            "baseSource": base_source, "path": path,
+            "workspace": workspace_id, "pane": pane_id,
+            "owner": entry["owner"], "result": "ok" if sidecar else "partial",
+        })
+    except OSError as exc:
+        warnings.append(f"agent-log 写入失败：{exc}")
+    for warning in warnings:
+        print(f"dispatch: warning: {warning}", file=sys.stderr)
+    report = {
+        "ok": True, "path": path, "branch": args.branch, "base": base,
+        "baseSource": base_source, "stream": args.stream, "owner": entry["owner"],
+        "workspace": workspace_id, "pane": pane_id,
+        "sidecar": sidecar, "warnings": warnings,
+    }
+    if args.json:
+        print_json(report)
+    else:
+        print(f"worktree 已创建：{path}（分支 {args.branch}，base {base}"
+              f"（{base_source}），workspace {workspace_id or '-'}，"
+              f"pane {pane_id or '-'}）")
+    return 0
+
+
 def cmd_status(args: argparse.Namespace, root: Path) -> int:
     try:
         state_dir = crew_dir(root)
@@ -2792,7 +2984,7 @@ def cmd_pane(args: argparse.Namespace, root: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dispatch.py",
-        description="唯一派单入口：compose/start/prompt/close/notify/status/list/tab/pane",
+        description="唯一派单入口：compose/start/prompt/close/notify/status/list/tab/pane/worktree",
     )
     parser.add_argument("--root", default=".", help="项目仓根（默认 cwd）")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2929,6 +3121,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="关闭方归因（FB-061）：dispatch|pane-audit|crew-reaper|guard 等，"
              "原样透传进 agent-log；缺省按环境变量 CREW_CALLER，再缺省记 dispatch")
     pane_close.set_defaults(func=cmd_pane)
+
+    wt_p = sub.add_parser(
+        "worktree",
+        help="worktree 创建唯一入口（herdr worktree create + 登记 sidecar）")
+    wt_sub = wt_p.add_subparsers(dest="worktree_command", required=True)
+    wt_create = wt_sub.add_parser("create")
+    wt_create.add_argument("--stream", required=True, help="所属流（登记字段）")
+    wt_create.add_argument("--branch", required=True)
+    wt_create.add_argument("--base", help="基线 ref（缺省取配置 worktree.baseBranch > symbolic-ref）")
+    wt_create.add_argument("--path", help="目标 checkout 路径（缺省按 herdr 规则 <worktrees.directory>/<repo>/<branch-slug>）")
+    wt_create.add_argument("--label", help="Herdr workspace 标签（透传 herdr）")
+    wt_create.add_argument("--owner", help="登记 owner（缺省取当前 agent 名）")
+    wt_create.add_argument("--json", action="store_true")
+    wt_create.set_defaults(func=cmd_worktree)
 
     return parser
 

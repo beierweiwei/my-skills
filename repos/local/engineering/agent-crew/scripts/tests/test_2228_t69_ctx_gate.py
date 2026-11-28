@@ -295,6 +295,10 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
                     "# T\n\n## Phases\n")
         self._write(self.root / ".planning" / "portfolio" / "task_plan.md",
                     "# P\n\n## Backlog\n\n| # | 目标 | P | 依赖 | 阻塞 |\n|---|---|---|---|---|\n")
+        # 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本用例回归注入通道，
+        # 夹具钉 interrupt 档（缺省/silent/notify 见 test_2234_wakemode.py）。
+        self._write(self.root / ".planning" / "orchestration.json",
+                    json.dumps({"guard": {"wakeMode": "interrupt"}}))
 
     def _pane_read(self, pane: str, lines: int = 80) -> str:
         self.reads.append(pane)
@@ -549,10 +553,10 @@ class CtxGateTextTest(unittest.TestCase):
                     self.assertIn(key, text, f"{rel} 保真清单缺要素：{key}")
 
     def test_self_clauses_of_helm_firstmate_unchanged(self):
-        """helm/firstmate 自身交接阈值（30% warn/50% 交接 / 副舵 30%）不动。"""
+        """helm 自身交接阈值 40/60（2.2.34 工单 05 起）；副舵自身 30% 不动。"""
         for rel, needle in (
-            ("templates/agents/qoder/helm.md", "ctx ≥30% 停止接新活"),
-            ("templates/agents/claude/helm.md", "ctx ≥30% 停止接新活"),
+            ("templates/agents/qoder/helm.md", "ctx ≥40% 停止接新活"),
+            ("templates/agents/claude/helm.md", "ctx ≥40% 停止接新活"),
             ("templates/agents/qoder/firstmate.md", "副舵自身 ctx ≥30%"),
             ("templates/agents/claude/firstmate.md", "副舵自身 ctx ≥30%"),
         ):

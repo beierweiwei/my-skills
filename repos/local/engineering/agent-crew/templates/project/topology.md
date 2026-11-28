@@ -34,7 +34,7 @@ flowchart LR
 
 {{red_lines}}
 
-- 三道人工门签认人：<Captain 或指定角色>。
+- 项目门禁签认人：<Captain 或指定角色>。
 
 ## 5. 指针
 

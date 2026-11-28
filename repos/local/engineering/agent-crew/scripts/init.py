@@ -28,7 +28,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import fnmatch
 import hashlib
 import json
@@ -37,7 +36,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -46,6 +44,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__（doctor runtime.worktree）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 
 try:  # dispatch 与 init 同目录安装；缺失时用内置角色表兜底
     import dispatch as dispatch_lib  # noqa: E402
@@ -58,7 +57,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.33"
+SKILL_VERSION_FALLBACK = "2.2.34"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -103,6 +102,7 @@ SCRIPT_MANIFEST = [
     "doctor.py",
     "upgrade.py",
     "crew_paths.py",
+    "crew_util.py",  # 2.2.34/N：ctx 解析/原子写/flock 共用（多脚本 import 依赖）
     "crew_approvals.py",
     "crew_capacity.py",  # 2.2.31 工单 07B：容量计数/配置共用（dispatch 依赖）
     "start-agent.sh",
@@ -110,7 +110,6 @@ SCRIPT_MANIFEST = [
     "helm_agent_name.py",
     "agent-watch.py",
     "worktree-watch.py",
-    "herdr-events.py",
     "plan-status.py",
     "crew-state.py",
     "crew-guard.py",
@@ -173,7 +172,7 @@ DEFAULT_CONFIG: dict = {
         "法律合规与风险确认",
         "主数据/架构口径",
         "范围与验收口径变更",
-        "三道人工门签认",
+        "项目门禁签认",
         "验收效果最终确认",
     ],
     "redLines": [
@@ -182,8 +181,12 @@ DEFAULT_CONFIG: dict = {
     ],
     "dataDir": "data/raw/",
     "aopReference": "",
-    "helm": {"tabLabel": "总舵", "expectedModel": "", "agentName": ""},
+    "helm": {"tabLabel": "总舵", "expectedModel": "", "agentName": "",
+             "ctxWarn": 0.4, "ctxHandoff": 0.6},
     "retro": {"enabled": True, "periodDays": 7},
+    # 2.2.34/10-B：guard 叫醒档位（silent|notify|interrupt），crew-guard 每轮
+    # 重读；缺省 notify（写 guard.wake + 通知，不注入）。
+    "guard": {"wakeMode": "notify"},
     # 工位容量硬检查（2.2.31 工单 07B，Captain 直令 7/10）：warn 警告、
     # hard 强制回收+拒建；夹取 warn≥1、hard≥warn；doctor >warn=warn >hard=fail
     "capacity": {"warn": 7, "hard": 10},
@@ -338,20 +341,7 @@ def linked_worktree_root(path: Path) -> Path | None:
 
 
 def atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+    crew_util.atomic_write_bytes(path, data, mode=mode)
 
 
 def atomic_write_text(path: Path, text: str, mode: int | None = None) -> None:
@@ -694,7 +684,7 @@ def init_lock(root: Path):
     handle = lock_path.open("a+", encoding="utf-8")
     try:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            crew_util.flock(handle, blocking=False)
         except OSError as exc:
             raise InitLocked(str(exc)) from exc
         yield

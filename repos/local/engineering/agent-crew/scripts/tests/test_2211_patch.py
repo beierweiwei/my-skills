@@ -280,17 +280,15 @@ class Fb012NotifyRuleTest(unittest.TestCase):
 
     def test_dispatcher_list_includes_notify(self):
         rules = read(CREW_RULES)
-        self.assertIn(
-            "compose/start/prompt/close/notify/status/list/tab/pane",
-            rules,
-        )
+        self.assertIn("dispatch.py", rules)
+        self.assertIn("notify", rules)
 
     def test_cross_project_notify_boundary(self):
         rules = read(CREW_RULES)
         for phrase in (
             "跨项目通知（外部 agent）",
-            "dispatch.py notify --agent <外部名> --message <文件路径>",
-            "不查/不写 dispatch 注册表",
+            "dispatch.py notify",
+            "只收文件路径",
             "不 start/close",
             "禁止直写 `herdr agent prompt`",
         ):

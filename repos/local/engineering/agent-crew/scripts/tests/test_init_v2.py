@@ -68,7 +68,7 @@ class InitV2Test(unittest.TestCase):
             "法律合规与风险确认",
             "主数据/架构口径",
             "范围与验收口径变更",
-            "三道人工门签认",
+            "项目门禁签认",
             "验收效果最终确认",
         ], template["captainDecisions"])
 

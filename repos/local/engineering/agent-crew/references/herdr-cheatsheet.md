@@ -106,10 +106,10 @@ python3 scripts/dispatch.py --root . pane close --pane <pane_id>
 
 - TUI 里 `Ctrl+B` 然后 `Q` detach；Agent 继续在后台跑，重新 `herdr` 回来。
 - guard 值守（G1–G7）：`python3 scripts/crew-guard.py --helm <当前舵> --interval 120` 长驻；在跑 worker = Herdr `working` + `<crew-dir>/runs/` 存活注册（`crew-claude.py run` 写入；死 pid/坏 JSON 忽略），`--once --json` 输出含 `claudeRuns`。
-- 上下文：看 CLI 状态栏的 `ctx` 用量。运行中的会话**不压缩**；worker（Builder/Reviewer/Scout）>40% 不再接新切片，先 `/compact`（compact 前按保真清单写全 plan/progress/findings），完成当前切片后停止；≥60% 立即停止（关闭重建）；压缩摘要即交接，不单独写 handoff；主控/Planner 交接阈值（30% warn/50% 交接）不动，下一轮开始前压缩/重建。Herdr 只保活进程，不保存对话上下文。
+- 上下文：看 CLI 状态栏的 `ctx` 用量。运行中的会话**不压缩**；worker（Builder/Reviewer/Scout）>40% 不再接新切片，先 `/compact`（compact 前按保真清单写全 plan/progress/findings），完成当前切片后停止；≥60% 立即停止（关闭重建）；压缩摘要即交接，不单独写 handoff；主控/Planner 交接阈值（40% warn/60% 交接）不动，下一轮开始前压缩/重建。Herdr 只保活进程，不保存对话上下文。
 - 后台监听：`python3 scripts/agent-watch.py --interval 15`（可加 `--workspace` / `--agent`）轮询 `herdr agent list`，状态变化发 Herdr 通知；不要前台 `--wait` 长时间阻塞。`worktree-watch.py` 只监控 worktree，不监控 Agent。状态去重文件默认 `.git/agent-watch.state`（全 worktree 共用一份，键为 `workspace/agent`，可用 `--state-file` 另指）；手工抽查用 `python3 scripts/agent-watch.py --once --no-notify --state-file /tmp/aw-check.state`，不要污染常驻监听的基线；通知只在 `HERDR_ENV=1`（Herdr 内）生效，Herdr 外只打印不通知。
 - 后台建 tab / 启动 Agent 用 `--no-focus`，不要抢当前输入；dispatch 的 prompt 不抢焦点，但目标 pane 聚焦时不注入（见 §5 聚焦守卫）。
-- worktree：`python3 scripts/worktree-watch.py` 看未合并/未提交；常驻监控用 `--interval 60`，状态变化会发 Herdr 通知。合并与清理必须经 Captain 同意，由大副执行。
+- worktree：创建只走 `python3 scripts/dispatch.py worktree create --stream <流> --branch <分支> [--base <base>]`（调 herdr、base 三级解析、登记 sidecar，拒绝重复分支/已存在路径/linked 内建树）。检查：`worktree-watch.py --status` 全局状态（git 真源、跨仓拒绝）、`--pre-merge` 未合并清单、`--cleanup --dry-run` 只列将删项、`--whereami` 归属校验、`--check-merge` 合并三验、`--env-diff` 环境差异；常驻监控 `--interval 60`。合并与清理必须经 Captain 同意，由大副执行。
 - 批量切模型：`python3 scripts/crew-model.py settings|panes --runtime qoder|claude --model <id> [--apply]`（默认 dry-run，写/注入须显式 `--apply`）。settings 改 qoder `agents.overrides` / claude 顶层 `model`（opencode 拒绝）；panes 只处理本 workspace，`working` 跳过、未见提示符不硬切、切换后回读核验，转 idle 后重跑补切。
 - 不要裸跑 `herdr` 做命令发现，它会启动 TUI；用 `herdr <命令组>` 看帮助。
 

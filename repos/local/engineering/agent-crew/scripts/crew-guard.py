@@ -7,6 +7,11 @@
 查 `herdr pane list` 的 focused）或聚焦状态无法判定（fail-safe）时改为写
 <crew-dir>/guard.wake + Herdr 通知。每 5 分钟顺带执行 plan-status.py --write；
 叫醒时执行 plan-status.py --check-fresh 并把结果带进叫醒消息。
+叫醒档位 `guard.wakeMode`（2.2.34/10-B，每轮重读，切换记 guard.log）：notify
+（缺省）＝写 guard.wake + 通知、不注入；silent＝写 guard.wake + 未读完成计数、
+不通知不注入（未读完成超 `guard.pendingHeartbeatMinutes` 通知一次，超 30 分钟
+仍未消费 prompt 一次）；interrupt＝旧行为注入；blocked/等待审批恒注入，非法值
+fail-safe 到 notify 并记日志。
 guard.wake 首行 `generated_at: <ISO8601 Z>`（兼容旧格式裸 ISO 首行）；超过 2h
 （7200s）或首行无法解析的遗留 wake 在每轮开始时删除并记 guard.log（fail-safe），
 新鲜文件保留不动；wake 读写异常不中断值守。
@@ -62,7 +67,7 @@ Backlog ⏸ 两态（AMEND）：含外部条件语义
 兼容小数与百分比（`ctx 75.4k/1M`、`ctx 62.3%`）；pane 先按 agent 名解析，
 名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json（按名或最近 role=helm 条目反查，
 反查关系不可解释时 fail-safe），解析不到则 fail-safe 不动作。按 config
-`helm.ctxWarn`（默认 0.30）/`helm.ctxHandoff`（默认 0.50）写 <crew-dir>/guard.handoff
+`helm.ctxWarn`（默认 0.40）/`helm.ctxHandoff`（默认 0.60）写 <crew-dir>/guard.handoff
 并通知；≥交接阈值一次性新建 tab/继任/首报后关旧 pane 与旧 tab，失败只通知不循环；
 `tab create` 后按 pane list 校验新 tab pane 数=1，多出的明确空 pane 经
 `dispatch pane close` 关闭并记 guard.log（FB-038）；取数/关闭失败只告警不中断交接。
@@ -91,14 +96,12 @@ rotate 失败或异常只写 guard.log 告警，继续原交接流程（不阻�
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -112,6 +115,9 @@ try:  # 审批等待检测器缺失时仍保留旧值守能力（fail-soft，启
 except Exception:  # noqa: BLE001
     pending_approvals = None
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
+import crew_gitops  # noqa: E402  # worktree roots 唯一实现
+import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
+from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
 STATUS_RE = re.compile(r"\*\*Status:\*\*\s+(pending|in[ _]progress|complete)")
@@ -128,16 +134,8 @@ PID_MAX_VALID = 2 ** 31 - 1
 # 交接启动前 progress 轮转保留条数（与 plan-status.py --rotate 默认一致；显式常量便于审计）
 ROTATE_KEEP = 10
 PROBE_NAME_PREFIXES = ("s9-", "probe-", "test-")
-CTX_RE = re.compile(
-    r"ctx\s*\(?\s*(?:"
-    r"(?P<used>\d+(?:\.\d+)?)\s*k\s*/\s*(?P<total>\d+(?:\.\d+)?)\s*(?P<unit>[kKmM])"
-    r"|(?P<percent>\d+(?:\.\d+)?)\s*%"
-    r")\s*\)?",
-    re.IGNORECASE,
-)
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
-DEFAULT_CTX_WARN = 0.30
-DEFAULT_CTX_HANDOFF = 0.50
+DEFAULT_CTX_WARN = 0.40
+DEFAULT_CTX_HANDOFF = 0.60
 # 交接等待有界：继任缺失/blocked/idle 无首报，或旧舵持续未收口满 N 轮
 # → phase=done result=failed
 HANDOFF_STALL_ROUNDS = 3
@@ -166,6 +164,14 @@ APPROVAL_MAX_AGE_MAX = 1440
 # pending 真 idle 周期心跳与全局叫醒冷却（原硬编码 600s 配置化）。
 DEFAULT_WAKE_COOLDOWN_MINUTES = 10
 DEFAULT_PENDING_HEARTBEAT_MINUTES = 15
+# 2.2.34 工单 10-B：wakeMode 只控「是否 prompt/注入」，不改变叫醒记录与升级路径。
+# notify（缺省）：写 guard.wake + 通知，不注入；silent：写 guard.wake + 未读计数，
+# 不通知不注入，未读完成超 pendingHeartbeatMinutes 通知一次、超 30 分钟仍未消费
+# prompt 一次（不打断但不漏）；interrupt：旧行为（注入）。blocked/待决策恒注入，
+# 非法值 fail-safe 到 notify 并记日志。
+DEFAULT_WAKE_MODE = "notify"
+WAKE_MODES = ("silent", "notify", "interrupt")
+SILENT_WAKE_PROMPT_MINUTES = 30
 # 2.2.26 T63 空闲兜底叫醒：连续 N 轮全仓安静（无 pending/无在跑/无卡住）且 helm
 # idle/done → 报平安 + Backlog 全量清单（含 ⏸ 条目）。2.2.31（guard-noise 流）：
 # 默认 0＝状态变化驱动接管（盲区两桶 Backlog 暂停/排队到期指纹 diff，安静期变化
@@ -224,6 +230,70 @@ DEFAULT_WAKE_TTL_SECONDS = 7200
 WAKE_GENERATED_RE = re.compile(r"^generated_at:\s*(\S+)\s*$")
 # 同一 task 回执达到该数量时写一条非阻断「返工提醒」（不叫醒、不改 plan、不删回执）
 REWORK_RECEIPT_THRESHOLD = 3
+
+# —— 承诺漂移巡检（2.2.34 工单 08）：只报两类，不自动改 C 行、不新增叫醒逻辑 ——
+# ① status=captain 回执无对应 portfolio Backlog C 行；
+# ② C 行（未完成/未搁置）48h 无 ticket 且无状态变化（回执/工位/行内日期均无）。
+PROMISE_STALE_HOURS = 48
+PROMISE_DRIFT_CAPTAIN = "captain-receipt-without-promise"
+PROMISE_DRIFT_STALE = "promise-stale"
+PROMISE_DONE_MARKS = ("已完成", "已验收", "✅")
+PROMISE_PAUSED_MARKS = ("⏸", "待 Captain", "待 C", "留 Captain")
+PROMISE_DONE_RE = re.compile(r"(?<![a-z])(?:complete|completed|done)(?![a-z])")
+PROMISE_ID_RE = re.compile(r"(?<![A-Za-z0-9])(C\d+)(?![A-Za-z0-9])")
+PROMISE_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?")
+
+
+def _promise_cell_rows(lines: list[str], prefix: str) -> list[list[str]]:
+    """Backlog 行中首列前缀命中的行（复用 _table_rows 的 header/分隔行跳过）。"""
+    return [cells for cells in _table_rows(lines)
+            if cells and cells[0].startswith(prefix) and len(cells) >= 2]
+
+
+def _promise_row_done(cells: list[str]) -> bool:
+    text = " ".join(cells)
+    if any(mark in text for mark in PROMISE_DONE_MARKS):
+        return True
+    if any(re.search(r"\[[xX]\]", cell_text) for cell_text in cells):
+        return True
+    return bool(PROMISE_DONE_RE.search(text.lower()))
+
+
+def _promise_row_paused(cells: list[str]) -> bool:
+    return any(mark in " ".join(cells) for mark in PROMISE_PAUSED_MARKS)
+
+
+def _promise_stamp(value: str) -> float | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _promise_day_stamp(value: str) -> float | None:
+    match = PROMISE_DATE_RE.search(value or "")
+    if not match:
+        return None
+    text = match.group(1) + (f" {match.group(2)}" if match.group(2) else "")
+    try:
+        return datetime.strptime(
+            text, "%Y-%m-%d %H:%M" if match.group(2) else "%Y-%m-%d"
+        ).replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def _promise_receipt_text(data: dict) -> str:
+    parts = [str(data.get(key) or "")
+             for key in ("task", "summary", "work_slot", "phase")]
+    for key in ("evidence", "findings"):
+        value = data.get(key)
+        if isinstance(value, list):
+            parts += [str(item) for item in value]
+    return "\n".join(parts)
 
 # T57：runtime 三栈；交接 start_args 按现役舵 runtime 组装（R2）
 HANDOFF_RUNTIMES = ("qoder", "opencode", "claude")
@@ -377,58 +447,16 @@ def registry_age_seconds(started_at: str, now: float) -> float | None:
     return (datetime.fromtimestamp(now, timezone.utc) - started).total_seconds()
 
 
-def parse_ctx_k(text: str) -> float | None:
-    """从 `herdr pane read` 文本解析总舵 ctx，统一折算为每 1M 的 k 值。
-
-    兼容 `ctx (412k/1M)`、`ctx 75.4k/1M`（小数）、`ctx ( 75.4k / 1M )`、
-    `ctx 62.3%`（百分比折算为 623）；多行取最后一个匹配。解析失败
-    （含 `ctx unknown`、空串、缺总量 `ctx 75.4k`）返回 None，不抛异常。
-    """
-    if not isinstance(text, str):
-        return None
-    matches = list(CTX_RE.finditer(ANSI_RE.sub("", text)))
-    if not matches:
-        return None
-    match = matches[-1]
-    percent = match.group("percent")
-    if percent is not None:
-        return float(percent) * 10.0
-    used = float(match.group("used"))
-    total = float(match.group("total"))
-    if total <= 0:
-        return None
-    total_k = total * (1000.0 if match.group("unit").lower() == "m" else 1.0)
-    return used / total_k * 1000.0
-
-
-def parse_worktree_paths(output: str) -> set[Path]:
-    roots: set[Path] = set()
-    for line in output.splitlines():
-        if line.startswith("worktree "):
-            value = line[len("worktree "):].strip()
-            if value:
-                roots.add(Path(value).expanduser().resolve())
-    return roots
-
-
-def git_worktree_roots(root: Path) -> set[Path]:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "worktree", "list", "--porcelain"],
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    return parse_worktree_paths(proc.stdout) if proc.returncode == 0 else set()
+# ctx 解析 / worktree roots 均为共享唯一实现（crew_util / crew_gitops）；
+# 保留模块级名字供既有调用与测试使用。
+parse_worktree_paths = crew_gitops.parse_worktree_paths
+git_worktree_roots = crew_gitops.git_worktree_roots
 
 
 def load_config(root: Path) -> dict:
     config = {
         "portfolioDir": ".planning/portfolio",
-        "backlog": {"agentPrefix": "T"},
+        "backlog": {"agentPrefix": "T", "captainPrefix": "C"},
         "helm": {
             "ctxWarn": DEFAULT_CTX_WARN,
             "ctxHandoff": DEFAULT_CTX_HANDOFF,
@@ -445,6 +473,7 @@ def load_config(root: Path) -> dict:
             "wakeCooldownMinutes": DEFAULT_WAKE_COOLDOWN_MINUTES,
             "pendingHeartbeatMinutes": DEFAULT_PENDING_HEARTBEAT_MINUTES,
             "idleWakeRounds": DEFAULT_IDLE_WAKE_ROUNDS,
+            "wakeMode": DEFAULT_WAKE_MODE,
         },
     }
     path = root / ".planning" / "orchestration.json"
@@ -462,6 +491,9 @@ def load_config(root: Path) -> dict:
         prefix = backlog.get("agentPrefix")
         if isinstance(prefix, str) and prefix:
             config["backlog"]["agentPrefix"] = prefix
+        cap_prefix = backlog.get("captainPrefix")
+        if isinstance(cap_prefix, str) and cap_prefix:
+            config["backlog"]["captainPrefix"] = cap_prefix
     helm = data.get("helm")
     if isinstance(helm, dict):
         for key, default in (("ctxWarn", DEFAULT_CTX_WARN),
@@ -496,6 +528,13 @@ def load_config(root: Path) -> dict:
             value = guard.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
                 config["guard"][key] = max(low, min(high, value))
+        # wakeMode（2.2.34/10-B）：非法/缺失 fail-safe 到 notify，非法原值留给
+        # guard 首见记一次日志（不静默吞配置错误）。
+        mode = guard.get("wakeMode")
+        if isinstance(mode, str) and mode.strip().lower() in WAKE_MODES:
+            config["guard"]["wakeMode"] = mode.strip().lower()
+        elif "wakeMode" in guard:
+            config["guard"]["wakeModeInvalid"] = mode
     return config
 
 
@@ -888,7 +927,7 @@ def acquire_lock(crew_dir: Path):
     crew_dir.mkdir(parents=True, exist_ok=True)
     handle = (crew_dir / "guard.lock").open("a+", encoding="utf-8")
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        crew_util.flock(handle, blocking=False)
     except OSError:
         handle.close()
         return None
@@ -899,22 +938,7 @@ def acquire_lock(crew_dir: Path):
     return handle
 
 
-def atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
-        raise
+atomic_write_text = crew_util.atomic_write_text
 
 
 def read_handoff_state(crew_dir: Path) -> dict[str, str]:
@@ -1098,6 +1122,13 @@ class Guard:
     idle_quiet_rounds: int = field(default=0, init=False)
     last_wake_at: float | None = field(default=None, init=False)
     last_pending_wake_at: float | None = field(default=None, init=False)
+    # 2.2.34/10-B：wakeMode 每轮从配置重读；silent 升级按「未读完成 episode」
+    # 去重（最老未读回执 id + 数量变化即新 episode），进程内一次。
+    wake_mode: str = field(default="", init=False)
+    wake_mode_invalid_logged: set[str] = field(default_factory=set, init=False)
+    silent_episode_key: str = field(default="", init=False)
+    silent_notified: bool = field(default=False, init=False)
+    silent_prompted: bool = field(default=False, init=False)
     last_write_at: float | None = field(default=None, init=False)
     blocked_since: dict[str, float] = field(default_factory=dict, init=False)
     blocked_last_wake: dict[str, float] = field(default_factory=dict, init=False)
@@ -1127,6 +1158,7 @@ class Guard:
     capacity_escalated_signature: str = field(default="", init=False)
     rework_logged: set[str] = field(default_factory=set, init=False)
     rework_skipped: set[str] = field(default_factory=set, init=False)
+    promise_logged: set[str] = field(default_factory=set, init=False)
     project_roots: set[Path] | None = None
     roots_cache: set[Path] | None = field(default=None, init=False)
 
@@ -1288,6 +1320,194 @@ class Guard:
                      "建议评估是否触发 rework-reset（需人签）")
         return rework
 
+    # —— 承诺漂移巡检（2.2.34 工单 08）：只报两类，不自动改 C 行、不改叫醒逻辑 ——
+
+    def _promise_receipts(self) -> list[tuple[str, dict]]:
+        """inbox 回执全量（文件真源，已读不回执状态，不进游标）。"""
+        out: list[tuple[str, dict]] = []
+        try:
+            paths = sorted((self.crew_dir / "inbox").glob("*.json"))
+        except OSError:
+            return out
+        for path in paths:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (isinstance(data, dict)
+                    and str(data.get("kind") or "receipt") != "notification"):
+                out.append((path.name, data))
+        return out
+
+    def _promise_tickets(self) -> list[dict]:
+        """`.scratch/<topic>/issues/*.md` 工单文件（C 行↔ticket 的「工单文件」来源）。"""
+        tickets: list[dict] = []
+        try:
+            paths = sorted((self.root / ".scratch").glob("*/issues/*.md"))
+        except OSError:
+            return tickets
+        for path in paths:
+            try:
+                text = path.read_text(encoding="utf-8")
+                stamp = path.stat().st_mtime
+            except (OSError, UnicodeDecodeError):
+                continue
+            tickets.append({
+                "rel": path.relative_to(self.root).as_posix(),
+                "topic": path.parent.parent.name,
+                "text": text,
+                "time": stamp,
+            })
+        return tickets
+
+    def _promise_registry(self) -> list[dict]:
+        try:
+            data = json.loads((self.crew_dir / "dispatch-agents.json")
+                              .read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if isinstance(data, dict):
+            entries = list(data.values())
+        elif isinstance(data, list):
+            entries = data
+        else:
+            return []
+        return [entry for entry in entries if isinstance(entry, dict)]
+
+    def _promise_in_progress_phases(self) -> list[tuple[str, float]]:
+        """所有 plan 中 Status=in_progress 的 Phase 块正文 + plan mtime（相关 Phase 证据）。"""
+        phases: list[tuple[str, float]] = []
+        try:
+            paths = sorted((self.root / ".planning").glob("*/task_plan.md"))
+        except OSError:
+            return phases
+        for path in paths:
+            try:
+                text = path.read_text(encoding="utf-8")
+                mtime = path.stat().st_mtime
+            except (OSError, UnicodeDecodeError):
+                continue
+            for chunk in re.split(r"(?m)^###\s+[Pp]hase\s+\d+", text)[1:]:
+                status = STATUS_RE.search(chunk)
+                if status and status.group(1) in ("in_progress", "in progress"):
+                    phases.append((chunk, mtime))
+        return phases
+
+    def _promise_last_activity(self, ident: str, cells: list[str],
+                               tickets: list[dict],
+                               receipts: list[tuple[str, dict]],
+                               t_rows: list[list[str]],
+                               registry: list[dict],
+                               phases: list[tuple[str, float]]) -> float | None:
+        """C 行最近活动时间（epoch）：行内日期 / 关联 ticket mtime / 关联回执 ts /
+        引用该 C 编号的 T 行日期 / 关联 topic 的现役工位 startedAt / 相关
+        in_progress Phase 的 plan mtime；全无返回 None。"""
+        id_re = re.compile(rf"(?<![A-Za-z0-9]){re.escape(ident)}(?![A-Za-z0-9])")
+        stamps: list[float] = []
+        for cell_text in cells:
+            stamp = _promise_day_stamp(cell_text)
+            if stamp is not None:
+                stamps.append(stamp)
+                break
+        for body, mtime in phases:
+            if id_re.search(body):
+                stamps.append(mtime)
+        topics: set[str] = set()
+        for ticket in tickets:
+            if id_re.search(ticket["rel"]) or id_re.search(ticket["text"]):
+                stamps.append(ticket["time"])
+                topics.add(ticket["topic"])
+        for _name, data in receipts:
+            if id_re.search(_promise_receipt_text(data)):
+                stamp = _promise_stamp(str(data.get("ts") or ""))
+                if stamp is not None:
+                    stamps.append(stamp)
+        for row in t_rows:
+            if any(id_re.search(cell_text) for cell_text in row):
+                for cell_text in row:
+                    stamp = _promise_day_stamp(cell_text)
+                    if stamp is not None:
+                        stamps.append(stamp)
+                        break
+        for entry in registry:
+            name = str(entry.get("agent") or entry.get("name") or "")
+            if not name:
+                continue
+            if id_re.search(name) or any(topic and topic in name for topic in topics):
+                stamp = _promise_stamp(str(entry.get("startedAt") or ""))
+                if stamp is not None:
+                    stamps.append(stamp)
+        return max(stamps) if stamps else None
+
+    def _scan_promise_drifts(self, now: float) -> list[dict]:
+        """只报两类承诺漂移（不自动改 C 行、不叫醒、不进 reason）：
+
+        ① `status=captain` 回执引用的 C 编号在 portfolio Backlog 无对应 C 行；
+           未引用 C 编号也报（无法核对登记）；
+        ② 未完成且未搁置的 C 行 48h 无 ticket/无状态变化（行内日期、ticket mtime、
+           关联回执 ts、现役工位 startedAt 全无或均超窗）。
+
+        同一进程每项只记一次 guard.log；返回结构进 `--once --json` 的 `promiseDrifts`。
+        """
+        config = load_config(self.root)
+        cap_prefix = config["backlog"]["captainPrefix"]
+        agent_prefix = config["backlog"]["agentPrefix"]
+        portfolio = (self.root / config["portfolioDir"] / "task_plan.md").resolve()
+        try:
+            backlog_lines = _section_lines(portfolio, "Backlog")
+        except (OSError, UnicodeDecodeError, ValueError):
+            return []
+        rows = _promise_cell_rows(backlog_lines, cap_prefix)
+        if not rows:
+            return []
+        by_id = {cells[0]: cells for cells in rows}
+        receipts = self._promise_receipts()
+        tickets = self._promise_tickets()
+        t_rows = _promise_cell_rows(backlog_lines, agent_prefix)
+        registry = self._promise_registry()
+        phases = self._promise_in_progress_phases()
+        drifts: list[dict] = []
+        for path_name, data in receipts:
+            if str(data.get("status")) != "captain":
+                continue
+            ids = sorted(set(PROMISE_ID_RE.findall(_promise_receipt_text(data))))
+            if ids and all(ident in by_id for ident in ids):
+                continue
+            receipt_id = str(data.get("receipt_id") or path_name)
+            drifts.append({
+                "kind": PROMISE_DRIFT_CAPTAIN,
+                "receipt": receipt_id,
+                "promises": ids,
+                "detail": (f"回执 {receipt_id}（status=captain）引用 C 编号无对应 C 行："
+                           + "/".join(ids)) if ids else
+                          (f"回执 {receipt_id}（status=captain）未引用 C 编号，无法核对登记"),
+            })
+        for ident, cells in by_id.items():
+            if _promise_row_done(cells) or _promise_row_paused(cells):
+                continue
+            last = self._promise_last_activity(
+                ident, cells, tickets, receipts, t_rows, registry, phases)
+            if last is not None and now - last <= PROMISE_STALE_HOURS * 3600:
+                continue
+            if last is None:
+                detail = f"C 行 {ident} 48h 无 ticket/无状态变化（无任何活动记录）"
+            else:
+                hours = max(1, int((now - last) / 3600))
+                detail = f"C 行 {ident} 48h 无 ticket/无状态变化（最近 {hours}h 前）"
+            drifts.append({
+                "kind": PROMISE_DRIFT_STALE,
+                "id": ident,
+                "hours": None if last is None else max(1, int((now - last) / 3600)),
+                "detail": detail,
+            })
+        for drift in drifts:
+            key = f"{drift['kind']}|{drift.get('receipt') or drift.get('id')}"
+            if key in self.promise_logged:
+                continue
+            self.promise_logged.add(key)
+            self.log(f"承诺漂移：{drift['detail']}")
+        return drifts
+
     # —— 2.2.32/T76/B2 未消费唤醒桶（兜底：refused 复投 / unrouted 后建 /
     # done 残留未读；跨项目不注入为既定安全取舍，由收件方舵轮询兜底） ——
 
@@ -1335,6 +1555,11 @@ class Guard:
                 continue
             out.append(data)
         return out
+
+    def _unread_done_receipts(self) -> list[dict]:
+        """未读 `status=done` 回执（silent 档「未读完成 N」与升级判定口径）。"""
+        return [receipt for receipt in self._unread_inbox_receipts()
+                if str(receipt.get("status") or "") == "done"]
 
     @staticmethod
     def _match_unconsumed_owner(receipt: dict, name: str) -> bool:
@@ -3118,9 +3343,92 @@ class Guard:
             return None, f"pane {pane_id} 缺 focused 字段"
         return focused, ""
 
+    def _apply_wake_mode(self, guard_cfg: dict) -> None:
+        """每轮应用 wakeMode：非法值 fail-safe notify（首见记一次），切换留审计。"""
+        if "wakeModeInvalid" in guard_cfg:
+            raw = json.dumps(guard_cfg.get("wakeModeInvalid"), ensure_ascii=False)
+            if raw not in self.wake_mode_invalid_logged:
+                self.wake_mode_invalid_logged.add(raw)
+                self.log(f"wakeMode 非法值 {raw}，fail-safe 到 {DEFAULT_WAKE_MODE}")
+        mode = str(guard_cfg.get("wakeMode") or DEFAULT_WAKE_MODE)
+        if mode == self.wake_mode:
+            return
+        previous = self.wake_mode or "（初始）"
+        self.wake_mode = mode
+        self.log(f"wakeMode 生效/切换：{previous} → {mode}")
+
+    def _silent_escalate(self, agents: list[dict], now: float,
+                         guard_cfg: dict) -> None:
+        """silent 档升级：未读完成超 pendingHeartbeatMinutes 通知一次；超
+        SILENT_WAKE_PROMPT_MINUTES 仍未消费（回执未标记读）则 prompt 一次。
+        episode＝最老未读回执 id + 未读数量，变化后重开；prompt 走 _wake 安全矩阵，
+        总舵聚焦/自身有审批时不打断，退化为 guard.wake + 通知（不漏）。"""
+        if self.wake_mode != "silent":
+            return
+        unread = self._unread_done_receipts()
+        dated = [(stamp, receipt) for receipt in unread
+                 if (stamp := _promise_stamp(str(receipt.get("ts") or ""))) is not None]
+        if not dated:
+            self.silent_episode_key = ""
+            self.silent_notified = False
+            self.silent_prompted = False
+            return
+        oldest_ts, oldest = min(dated, key=lambda item: item[0])
+        episode = f"{oldest.get('receipt_id') or oldest.get('ts')}|{len(unread)}"
+        if episode != self.silent_episode_key:
+            self.silent_episode_key = episode
+            self.silent_notified = False
+            self.silent_prompted = False
+        age = now - oldest_ts
+        heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
+        prompt_after = SILENT_WAKE_PROMPT_MINUTES * 60
+        if not self.silent_prompted and age >= prompt_after:
+            self.silent_prompted = True
+            self.silent_notified = True  # prompt 已升级，不再补通知
+            minutes = int(age // 60)
+            message = (
+                f"guard 静默升级：{len(unread)} 条完成回执未读已 {minutes} 分钟"
+                f"（wakeMode=silent），请查收 `python3 scripts/crew-msg.py ls --unread`；"
+                f"最早 {oldest.get('receipt_id') or '?'}。")
+            try:
+                self._wake(message, agents, now, urgent=True)
+            except Exception as exc:  # noqa: BLE001 - 升级失败不阻断值守
+                self.log(f"静默升级叫醒失败：{type(exc).__name__}: {exc}")
+            self.log(f"静默升级（未读完成 {len(unread)} 条，{minutes} 分钟）："
+                     "prompt 一次")
+        elif not self.silent_notified and age >= heartbeat:
+            self.silent_notified = True
+            minutes = int(age // 60)
+            try:
+                self.notify(
+                    "guard 静默未读提醒",
+                    f"{len(unread)} 条完成回执未读 {minutes} 分钟"
+                    "（wakeMode=silent；`crew-msg.py ls --unread`）")
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"静默未读通知失败：{exc}")
+            self.log(f"静默未读提醒（未读完成 {len(unread)} 条，{minutes} 分钟）通知一次")
+
     def _wake(self, message: str, agents: list[dict],
-              now: float | None = None) -> str:
+              now: float | None = None, urgent: bool = False) -> str:
         current = self.clock() if now is None else now
+        mode = self.wake_mode or DEFAULT_WAKE_MODE
+        if mode != "interrupt" and not urgent:
+            if mode == "silent":
+                unread = len(self._unread_done_receipts())
+                message = (f"{message}\n未读完成：{unread} 条"
+                           "（`python3 scripts/crew-msg.py ls --unread`）")
+                self._write_wake_file(message)
+                self.log(f"叫醒（wakeMode=silent，写 guard.wake，不注入/不通知；"
+                         f"未读完成 {unread} 条）：{message.splitlines()[0]}")
+                return "wake-file"
+            self._write_wake_file(message)
+            try:
+                self.notify("guard 叫醒", message)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"guard 通知失败：{exc}")
+            self.log(f"叫醒（wakeMode=notify，写 guard.wake + 通知，不注入）："
+                     f"{message.splitlines()[0]}")
+            return "wake-file"
         helm_agent = next(
             (agent for agent in agents if str(agent.get("name") or "") == self.helm),
             None,
@@ -3168,7 +3476,15 @@ class Guard:
 
     def run_once(self) -> dict:
         now = self.clock()
+        guard_cfg = load_config(self.root)["guard"]  # 每轮重读（wakeMode 热切换）
+        self._apply_wake_mode(guard_cfg)
         rework = self._scan_rework()
+        # 2.2.34 工单 08：承诺漂移巡检（只记日志/输出，不叫醒、不进 reason_parts）
+        try:
+            promise_drifts = self._scan_promise_drifts(now)
+        except Exception as exc:  # noqa: BLE001 - 巡检失败不阻断值守
+            self.log(f"承诺漂移巡检异常：{type(exc).__name__}: {exc}")
+            promise_drifts = []
         self._consume_stale_wake(now)
         self._periodic_write(now)
         self._maybe_run_reaper()
@@ -3184,7 +3500,8 @@ class Guard:
             agents = self.list_agents()
         except Exception as exc:  # noqa: BLE001 - Herdr 故障时不误判“无在跑”
             self.log(f"herdr agent list 失败：{type(exc).__name__}: {exc}")
-            return {"error": str(exc), "woke": False, "rework": rework}
+            return {"error": str(exc), "woke": False, "rework": rework,
+                    "promises": promise_drifts}
 
         workers = [
             agent for agent in agents
@@ -3207,6 +3524,11 @@ class Guard:
             self._scan_unconsumed_wake(workers, now)
         except Exception as exc:  # noqa: BLE001
             self.log(f"未消费唤醒扫描异常：{type(exc).__name__}: {exc}")
+        # 2.2.34/10-B：silent 档升级（通知一次 / 30 分钟未消费 prompt 一次）。
+        try:
+            self._silent_escalate(agents, now, guard_cfg)
+        except Exception as exc:  # noqa: BLE001 - 升级失败不阻断值守
+            self.log(f"静默升级检测异常：{type(exc).__name__}: {exc}")
         # 2.2.32/T79/D：继任 helm 接手窗口 ctx 观测（只观测不叫醒，失败不阻断）
         try:
             self._ctx_observe(agents, now)
@@ -3230,7 +3552,6 @@ class Guard:
         self._log_residual_approvals(residual)
         self._note_abnormal_call_ids(stuck)
         self._track_approvals(stuck, extra_active=residual_keys)
-        guard_cfg = load_config(self.root)["guard"]
         approval_due, approval_repeat_due = self._approval_due(now, stuck, guard_cfg)
         pending, residual, paused = scan_todos(self.root)
 
@@ -3355,6 +3676,7 @@ class Guard:
             "reason": reason,
             "planPath": plan_path,
             "rework": rework,
+            "promises": promise_drifts,
             "workers": [
                 {"name": str(agent.get("name") or ""),
                  "status": str(agent.get("agent_status") or "")}
@@ -3497,7 +3819,9 @@ class Guard:
         lines.append("请接手编排。")
         message = "\n".join(lines)
         try:
-            self._wake(message, agents, now)
+            # blocked/等待审批恒注入（urgent），不受 wakeMode 静默档影响。
+            self._wake(message, agents, now,
+                       urgent=bool(blocked or stuck or approval_due))
         except Exception as exc:  # noqa: BLE001
             self.log(f"叫醒失败：{type(exc).__name__}: {exc}")
         self.last_wake_at = now
@@ -3572,12 +3896,19 @@ Captain」；guard 不自动关闭/杀 agent。配置位于 .planning/orchestrat
 guard.pendingHeartbeatMinutes（默认 15，夹取 1–240）重复叫醒，受全局冷却约束；
 与 blocked/awaiting_approval 同轮只发一条叫醒。
 
+叫醒档位 guard.wakeMode（2.2.34/10-B，每轮重读、切换记 guard.log）：
+notify（缺省）＝写 guard.wake + Herdr 通知、不注入；silent＝写 guard.wake +
+未读完成计数、不通知不注入，未读完成超 guard.pendingHeartbeatMinutes 通知一次、
+超 30 分钟仍未消费（回执未标记读）prompt 一次（总舵聚焦/自身有审批时不打断，
+退化为 guard.wake + 通知）；interrupt＝旧行为注入。blocked/等待审批恒注入，
+不受档位影响；配置缺失/非法 fail-safe 到 notify 并记 guard.log。
+
 自动交接：每轮 `herdr pane read <pane> --lines 80` 解析总舵 `ctx`，兼容
 `ctx (412k/1M)`、`ctx 75.4k/1M`（小数）、`ctx 62.3%`（百分比折算），多行取最后；
 pane 先按 agent 名解析，名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json
 （按名或最近 role=helm 条目反查；关系不可解释或解析不到时 fail-safe 不动作）。
-ctxWarn（默认 30%）写 <crew-dir>/guard.handoff phase=warn 并通知；
-ctxHandoff（默认 50%）一次性 `dispatch.py tab create` 新 tab（配置 helm.tabLabel
+ctxWarn（默认 40%）写 <crew-dir>/guard.handoff phase=warn 并通知；
+ctxHandoff（默认 60%）一次性 `dispatch.py tab create` 新 tab（配置 helm.tabLabel
 默认「总舵」）→ `start --name <继任>` → `prompt` → 首报后 close 旧 pane，确认旧 tab
 无剩余 pane 后 close 旧 tab；guard.handoff 记录 oldTab/newTab（旧文件缺字段时只关旧 pane）；
 总舵 tab 永不 split。旧舵按 handoff old 身份判定且不杀：working 时保持 started 等待；
@@ -3660,6 +3991,7 @@ def main(argv: list[str] | None = None) -> int:
                     "wake": bool(result.get("woke")),
                     "handoff": result.get("handoff", {}),
                     "rework": result.get("rework", []),
+                    "promiseDrifts": result.get("promises", []),
                 }
                 print(json.dumps(payload, ensure_ascii=False))
             return 0

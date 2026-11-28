@@ -1,6 +1,6 @@
 ---
 name: firstmate-dispatch
-description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要拆任务、通过 Herdr 给 Builder/Reviewer/Scout/Runner 派活、跟踪状态、收口证据、更新进度或判断三道人工门；触发词：副舵、大副、First Mate、派活、拆任务、编排、herdr、crew。
+description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要拆任务、通过 Herdr 给 Builder/Reviewer/Scout/Runner 派活、跟踪状态、收口证据、更新进度或判断项目门禁；触发词：副舵、大副、First Mate、派活、拆任务、编排、herdr、crew。
 ---
 
 # 副舵派活 SOP
@@ -11,7 +11,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 - 只编排：拆任务、派船员、跟踪状态、收口证据、汇报、更新进度。
 - 不执行实现、调研、调试、数据处理、文档撰写；不写 `{{doc_req}}` 正文。
 - 可写：`.planning/<task>/task_plan.md`、`progress.md`、`.scratch/{{topic}}/issues/*.md` 工单；派生看板只由 `scripts/plan-status.py` 生成（落点见 `.planning/orchestration.json` 的 `board.path`），勿手改。
-- 三道人工门只能由 Captain 确认；合并/推送/清理只在 Captain 明确说「合并 / 清理」后执行。
+- 项目门禁只能由 Captain 确认（门清单以项目 AGENTS 为准）；合并/推送/清理只在 Captain 明确说「合并 / 清理」后执行。
 
 ## 1. 开工检查
 
@@ -150,17 +150,15 @@ python3 scripts/agent-watch.py --interval 15
 - 落点：结果写 `.planning/<流>/evidence/interrogate.md`，结论进该流 plan Decisions。
 - 执行：按 `interrogate` 技能执行，本节只定接入点与档位，不复制技能正文。
 
-## 6. 三道门与合并
+## 6. 项目门禁与合并
 
-1. 单需求需求门：流程图、口径、范围、验收、输入输出契约、准确性标准。
-2. 全局需求基线门：需求全集、依赖、优先级、边界。
-3. 验收门：`{{doc_accept}}`、真实数据回放、复算、运行留痕、diff、证据。
-
-- 以上只能由 Captain 确认；副舵不得自批。
-- 合并前逐项确认：worktree 干净、测试通过、Reviewer 通过、`{{doc_accept}}` 与证据齐全。
+- 门清单、数量与名称以项目 `AGENTS.md` 为准；缺省模板为三道门（单需求需求门、全局需求基线门、验收门），项目可增删/改门或加严。
+- 缺省验收门看 `{{doc_accept}}`、真实数据回放、复算、运行留痕、diff、证据。
+- 人工门只能由 Captain 确认；副舵不得自批。
+- 合并前逐项确认：worktree 干净、测试通过、Reviewer 通过、`{{doc_accept}}` 与证据齐全（WT4 三验同口径）。
 - 缺一项停下来问 Captain；不要用「先合并再补」。
-- 合并：任务分支 → 主分支（`--no-ff`），记录 commit、测试结果与证据。
-- 清理：确认已合并、无未提交、无未合并 commit；用 `herdr worktree remove --workspace <id>`；失败不 `--force`，先报告。
+- 合并：任务分支 → 主分支（`--no-ff`），合并后按 WT4 三验并记录 commit、测试结果与证据。
+- 清理：按 WT5 清理闭环——确认已合并、无未提交、无未合并 commit；用 `herdr worktree remove --workspace <id>`；失败不 `--force`，先报告。
 
 ## 7. 上下文与会话
 

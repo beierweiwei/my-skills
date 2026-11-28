@@ -7,7 +7,7 @@
 
 | 术语 | 释义 | 备注 |
 |---|---|---|
-| Captain | 项目的人类负责人（唯一决策人）；三道人工门与合并/推送只由 Captain 确认 | |
+| Captain | 项目的人类负责人（唯一决策人）；项目门禁与合并/推送只由 Captain 确认 | |
 | Herdr | 终端原生多 Agent 运行时：workspace/tab/pane、Agent 互调、worktree、远程常驻 | |
 | 总舵（Helm） | Captain 唯一对话入口的编排 Agent：拆解、派发副舵、聚合进度与上抛决策；不执行实现 | 仅 Qoder 栈提供 |
 | 大副（First Mate） | 只编排不执行的副手：拆任务、派船员、跟踪进度、收口汇报 | opencode 栈为主控入口 |
@@ -17,7 +17,7 @@
 | portfolio plan | 多流总览 plan：Goal/Phases(活跃流)/Decisions/Errors/Backlog/Deviation | 落点见 `.planning/orchestration.json` 的 `portfolioDir` |
 | 流 plan | 单条流的 task_plan：Goal/Next Step/Current Phase/Phases/Decisions/Errors | 与 portfolio 同骨架，无 Backlog/Deviation |
 | 派生看板 | 由 `scripts/plan-status.py --write` 从 plan 生成的进度视图，勿手改 | 落点见配置 `board.path` |
-| 三道人工门 | 单需求需求门、全局需求基线门、验收门；人工确认，不可由 Agent 自批 | |
+| 项目门禁 | 由本项目 AGENTS 定义的人工检查点（缺省三门：单需求需求门、全局需求基线门、验收门）；人工确认，不可由 Agent 自批 | |
 | YOLO 模式 | worker/副舵启动时放宽权限确认（qoder/claude：由配置 `agents.permissionMode` 解析自动补传，手传被拒 rc=2；opencode：角色模板 `permission` 块） | 不放宽合并/推送/清理与数据安全门禁 |
 
 ## 业务术语

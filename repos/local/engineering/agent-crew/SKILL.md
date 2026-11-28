@@ -1,14 +1,14 @@
 ---
 name: agent-crew
 description: 多 agent 编排体系一键启用与日常编排（Herdr 运行时 + 角色船员 + plan 工作记忆 + 派生看板）。Use when 需要在目标项目启用多 agent 协作编排、初始化角色与总舵、拆任务派活收口、维护 portfolio 多流 plan、生成进度看板，或搭建 Captain/总舵/大副/船员分工体系；触发词：编排、总舵、大副、副舵、船员、crew、herdr、派活、看板、portfolio。
-version: 2.2.33
+version: 2.2.34
 ---
 
-# agent-crew：多 Agent 编排体系（v2.2.33）
+# agent-crew：多 Agent 编排体系（v2.2.34）
 
 把「一人 + 多 Agent 船员」的协作编排放进目标项目：7 个核心角色的技能基类（Qoder / opencode 两套 runtime）、唯一 dispatcher、Herdr 运行时封装、plan 工作记忆与派生看板、安装/升级/体检脚本。安装后项目只保留配置、指针与项目自有文件；通用规则/验收/机制只在技能源一份。
 
-**读哪里**：规则正文 `references/crew-rules.md`（D/R/W/O/F/P/G/S/X）；验收与呈报 `references/crew-acceptance.md`（A1–A5）；验证红线 `references/verification-redlines.md`（VR1–VR6，真动作/证据层级/顶层验证）；机制与拓扑 `references/orchestration-guide.md`；plan 纪律 `references/plan-discipline.md`；剧本库（派活选板）`templates/playbooks/README.md`（技能层通用剧本，项目层 `.planning/playbooks/` 同名覆盖）；Herdr 速查 `references/herdr-cheatsheet.md`；复盘报告骨架 `templates/_templates/retro.md`。角色基类在 `templates/agents/<runtime>/`；项目不复制这些正文。
+**读哪里**：规则正文 `references/crew-rules.md`（D/R/W/WT/O/F/P/G/S/X）；验收与呈报 `references/crew-acceptance.md`（A1–A5）；验证红线 `references/verification-redlines.md`（VR1–VR6，真动作/证据层级/顶层验证）；机制与拓扑 `references/orchestration-guide.md`；plan 纪律 `references/plan-discipline.md`；剧本库（派活选板）`templates/playbooks/README.md`（技能层通用剧本，项目层 `.planning/playbooks/` 同名覆盖）；Herdr 速查 `references/herdr-cheatsheet.md`；复盘报告骨架 `templates/_templates/retro.md`。角色基类在 `templates/agents/<runtime>/`；项目不复制这些正文。
 
 ## 何时用 / 不适用
 
@@ -52,14 +52,15 @@ version: 2.2.33
 
 | 命令 | 作用 |
 |---|---|
-| `python3 scripts/dispatch.py compose/start/prompt/close/status/list/tab/pane` | **唯一** Agent 生命周期与工位入口；`start-*.sh` 只是薄包装 |
+| `python3 scripts/dispatch.py compose/start/prompt/close/status/list/tab/pane/worktree` | **唯一** Agent 生命周期、工位与 worktree 创建入口（`worktree create`）；`start-*.sh` 只是薄包装 |
 | `python3 scripts/init.py [--check\|--dry-run\|--yes\|--refresh-block --confirm]` | 安装、bootstrap、AGENTS 受管块重渲染 |
 | `python3 scripts/upgrade.py --diff\|--apply --confirm\|--rollback <id>` | 受管脚本升级与逐字节回滚 |
 | `python3 scripts/doctor.py --root . --profile release --strict --json` | 只读体检：manifest/AGENTS/指针/角色/发现/运行时 |
 | `python3 scripts/crew_paths.py --print` | 状态目录单一解析（git common dir / 非 git 回退） |
-| `python3 scripts/plan-status.py --write\|--check-fresh\|--selftest\|--lint` | 派生看板与 plan 结构校验 |
+| `python3 scripts/plan-status.py --write\|--check-fresh\|--selftest\|--lint\|--digest\|--reports\|--decisions\|--promises\|--rotate-scope` | 派生看板 / 结构校验 / 交接摘要 / 回执与承诺视图 / 台账轮转 |
 | `python3 scripts/crew-state.py` / `crew-msg.py` / `crew-ticket.py` / `crew-guard.py` | 状态机 / 回执 / 占用与收口 / 值守叫醒 |
 | `python3 scripts/pane-audit.py` | 工位巡检（dry-run 默认，`--apply` 才关） |
+| `python3 scripts/worktree-watch.py [--once\|--interval N\|--whereami\|--check-merge\|--env-diff\|--status\|--pre-merge\|--cleanup --dry-run]` | worktree 告警 / 归属校验 / 合并三验 / 环境差异 / 全局状态 / 漏合清单 / 安全清理预览 |
 | `python3 scripts/crew-lint.py --root <技能仓> [--purity]` | 技能资产自检（行数/编号/指针/重复句/纯净度）；不安装到项目 |
 
 - 禁止在角色文件、项目文档、项目脚本里直写 `herdr agent start/prompt/close`、`herdr tab/pane` 变更或 runtime `--agent` 直启；只读 `agent list`/`tab list`/`pane list`/`status` 允许。

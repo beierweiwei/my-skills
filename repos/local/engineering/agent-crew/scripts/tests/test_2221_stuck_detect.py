@@ -328,6 +328,10 @@ class GuardHarness(unittest.TestCase):
         self.prompt_ok = True
         self.approvals: list[dict] = []
         self.approval_fn = None
+        # 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本文件回归注入/安全矩阵
+        # 语义，夹具钉 interrupt 档（缺省档与 silent/notify 见 test_2234_wakemode）。
+        write_file(self.root / ".planning" / "orchestration.json",
+                   json.dumps({"guard": {"wakeMode": "interrupt"}}))
 
     @staticmethod
     def agent_entry(agent: dict) -> dict:
@@ -357,8 +361,10 @@ class GuardHarness(unittest.TestCase):
                    EMPTY_PORTFOLIO)
 
     def write_guard_config(self, **guard) -> None:
+        merged = {"wakeMode": "interrupt"}
+        merged.update(guard)
         write_file(self.root / ".planning" / "orchestration.json",
-                   json.dumps({"guard": guard}, ensure_ascii=False))
+                   json.dumps({"guard": merged}, ensure_ascii=False))
 
     def make_guard(self, **overrides) -> "cg.Guard":
         kwargs = dict(

@@ -43,6 +43,10 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew_util  # noqa: E402  # 原子写唯一实现
+
 # 每运行时保留的备份份数上限（防无界堆积；改前仍逐次备份）
 BACKUP_KEEP = 5
 # 切换后等待回显刷新秒数；测试用环境变量覆盖
@@ -111,11 +115,7 @@ def load_json(path: Path) -> dict:
 
 
 def dump_json(path: Path, data: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)  # 原子写（P3）
+    crew_util.atomic_write_json(path, data)
 
 
 # ---------- settings 子命令 ----------

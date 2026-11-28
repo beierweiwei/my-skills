@@ -404,7 +404,7 @@ class GuardHookContractTest(unittest.TestCase):
         init_text = (_SCRIPTS / "init.py").read_text(encoding="utf-8")
         match = re.search(r"SCRIPT_MANIFEST = \[(.*?)\]", init_text, re.DOTALL)
         names = re.findall(r'"([^"]+)"', match.group(1))
-        self.assertEqual(28, len(names), f"受管清单应 28 项，实际 {len(names)}")
+        self.assertEqual(28, len(names), f"受管清单应 28 项（2.2.34 移除 herdr-events、新增 crew_util），实际 {len(names)}")
         self.assertIn("crew_gitops.py", names)
 
 

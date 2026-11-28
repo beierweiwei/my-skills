@@ -1,21 +1,57 @@
 #!/usr/bin/env python3
-"""只读监控 Git worktree 的未合并/未提交状态。
+"""只读监控 Git worktree，并提供 WT 规则的检查命令。
 
-状态变化时通过 Herdr 发通知；不执行合并、不删除 worktree。
+默认：监控未合并/未提交状态，状态变化时通过 Herdr 发通知；不执行合并、不删除。
+检查：
+  --whereami [--expect-path P] [--expect-branch B]   当前 cwd 归属校验（WT2）
+  --check-merge <source> [--base <target>]           合并后三验（WT4）
+  --env-diff                                         主仓有、worktree 缺的本地配置/依赖（WT3）
+  --status                                            git + 登记 sidecar 并集（只读）
+  --pre-merge [--base <target>]                       未合并分支清单（非空 rc=1）
+  --abandon <branch>                                  核销未合并分支（只改状态，不删除）
+  --squash <commit>                                   核销已 squash 的 commit（只改状态）
+  --cleanup --dry-run                                 列出将清理项（实删拒绝，rc=2）
+
+真源：git worktree list + git branch --no-merged；登记 sidecar
+`<crew-dir>/worktrees.json` 可选，缺失只告警。跨仓（repo_key 不符）一律拒绝。
+
+sidecar 结构（可手写，也可由 --abandon/--squash 递增）：
+  {"repo_key": "<git-common-dir 真实路径>",
+   "worktrees": [{"path": "...", "branch": "...", "owner": "...", "workspace": "..."}],
+   "abandoned": ["task/old"], "squashed": ["<full-sha>"]}
+
 用法：
   python3 scripts/worktree-watch.py --once
   python3 scripts/worktree-watch.py --interval 60
+  python3 scripts/worktree-watch.py --whereami --expect-branch task/foo --json
+  python3 scripts/worktree-watch.py --check-merge task/foo --base master
+  python3 scripts/worktree-watch.py --env-diff
+  python3 scripts/worktree-watch.py --status --json
+  python3 scripts/worktree-watch.py --pre-merge --base master
+  python3 scripts/worktree-watch.py --abandon task/old
+  python3 scripts/worktree-watch.py --cleanup --dry-run
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.dont_write_bytecode = True  # 不在技能 scripts/ 留 __pycache__
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from crew_paths import crew_dir, git_common_dir  # noqa: E402
+import crew_util  # noqa: E402  # 原子写唯一实现
+
+# WT3 环境就绪弱检查白名单：只查顶层存在性，不递归、不判定失败。
+ENV_PATTERNS = (".env", ".env.*", ".venv", "node_modules", "vendor", "config.local.*")
+
+SIDECAR_NAME = "worktrees.json"
 
 
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -24,8 +60,14 @@ def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     )
 
 
-def parse_worktrees() -> list[dict[str, str]]:
-    out = git("worktree", "list", "--porcelain").stdout
+def rev_parse(*args: str) -> str:
+    return git("rev-parse", *args).stdout.strip()
+
+
+def parse_worktrees(at: Path | None = None) -> list[dict[str, str]]:
+    """worktree 清单；at 指定时按该仓解析（dispatch worktree create 复用）。"""
+    out = (git("-C", str(at), "worktree", "list", "--porcelain") if at
+           else git("worktree", "list", "--porcelain")).stdout
     items: list[dict[str, str]] = []
     current: dict[str, str] = {}
     for line in out.splitlines():
@@ -39,6 +81,13 @@ def parse_worktrees() -> list[dict[str, str]]:
     if current:
         items.append(current)
     return items
+
+
+def branch_name(wt: dict[str, str]) -> str:
+    branch = wt.get("branch", "")
+    if branch.startswith("refs/heads/"):
+        branch = branch[len("refs/heads/"):]
+    return branch or "(detached)"
 
 
 def inspect(path: Path, branch: str, base: str) -> tuple[str, bool, bool]:
@@ -71,16 +120,630 @@ def notify(title: str, body: str) -> None:
     )
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--interval", type=int, default=0, help="0=只跑一次；>0 循环秒数")
-    parser.add_argument("--base", default="master", help="合并目标分支（默认 master）")
-    parser.add_argument("--no-notify", action="store_true")
-    parser.add_argument("--state-file", help="通知去重状态文件")
-    args = parser.parse_args()
+# ---------- 仓库标识 / 登记 sidecar（status、pre-merge、cleanup 共用） ----------
 
+def repo_key_of(path: Path) -> str | None:
+    """worktree/目录所属仓库的真实 common-dir；非 git 返回 None。"""
+    common = git_common_dir(path)
+    return str(common.resolve()) if common is not None else None
+
+
+def is_merged(at: Path, ref: str, base: str) -> bool:
+    return (
+        git("-C", str(at), "merge-base", "--is-ancestor", ref, base, check=False).returncode
+        == 0
+    )
+
+
+def sidecar_path(root: Path) -> Path:
+    return crew_dir(root) / SIDECAR_NAME
+
+
+def load_sidecar(path: Path, strict: bool = False) -> tuple[dict, list[str]]:
+    if not path.is_file():
+        return {}, [f"未找到登记 sidecar {path}（可选，按无登记处理）"]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        if strict:
+            raise ValueError(f"登记 sidecar 无法解析：{path}：{exc}") from exc
+        return {}, [f"登记 sidecar 无法解析：{exc}（按无登记处理）"]
+    if not isinstance(data, dict):
+        if strict:
+            raise ValueError(f"登记 sidecar 顶层必须是对象：{path}")
+        return {}, [f"登记 sidecar 顶层不是对象（按无登记处理）：{path}"]
+    return data, []
+
+
+def save_sidecar(path: Path, data: dict) -> None:
+    """原子写（P3）：半份 sidecar 不会被读者看到。"""
+    crew_util.atomic_write_json(path, data)
+
+
+def sidecar_entries(data: dict) -> list[dict]:
+    raw = data.get("worktrees")
+    return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+
+
+def string_list(data: dict, key: str) -> list[str]:
+    raw = data.get(key)
+    return [item for item in raw if isinstance(item, str)] if isinstance(raw, list) else []
+
+
+def cross_repo_error(data: dict, key: str | None) -> str | None:
+    """sidecar 声明的 repo_key 或登记的 worktree 路径与当前仓不符时返回拒绝原因。"""
+    declared = data.get("repo_key")
+    if declared:
+        actual = str(Path(str(declared)).resolve())
+        if actual != key:
+            return f"跨仓拒绝：sidecar repo_key={actual} 与实际 repo_key={key} 不符"
+    for entry in sidecar_entries(data):
+        raw = entry.get("path")
+        if not raw:
+            continue
+        path = Path(str(raw))
+        if not path.exists():
+            continue
+        actual = repo_key_of(path)
+        if actual is not None and actual != key:
+            return f"跨仓拒绝：{path} 属于 {actual}，与本仓 repo_key={key} 不符"
+    return None
+
+
+def squash_waived(tip: str, squashed: list[str]) -> bool:
+    return bool(tip) and any(
+        tip == sha or tip.startswith(sha) or sha.startswith(tip) for sha in squashed
+    )
+
+
+# ---------- WT2：当前 cwd 归属校验 ----------
+
+def whereami(args: argparse.Namespace) -> int:
+    try:
+        top = Path(rev_parse("--show-toplevel")).resolve()
+    except subprocess.CalledProcessError:
+        print("error: 当前目录不在 git 工作树内", file=sys.stderr)
+        return 1
+    common = git_common_dir(top)
+    if common is None:
+        print("error: 无法解析 git-common-dir", file=sys.stderr)
+        return 1
+    branch = rev_parse("--abbrev-ref", "HEAD")
+    worktrees = parse_worktrees()
+    main = worktrees[0].get("worktree") if worktrees else None
+    main_path = Path(main).resolve() if main else None
+
+    checks: dict[str, bool] = {}
+    if args.expect_path:
+        checks["expect_path"] = Path(args.expect_path).resolve() == top
+    if args.expect_branch:
+        checks["expect_branch"] = branch == args.expect_branch
+    ok = all(checks.values())
+
+    info = {
+        "toplevel": str(top),
+        "common_dir": str(common),
+        "branch": branch,
+        "main_worktree": str(main_path) if main_path else None,
+        "is_linked": main_path is not None and top != main_path,
+        "checks": checks,
+        "ok": ok,
+    }
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+    else:
+        print(f"toplevel:   {top}")
+        print(f"common-dir: {common}")
+        print(f"branch:     {branch}")
+        print(f"主 worktree: {main_path}")
+        print(f"类型:       {'linked worktree' if info['is_linked'] else '主 worktree'}")
+        for name, passed in checks.items():
+            print(f"{name}: {'PASS' if passed else 'FAIL'}")
+        print(f"结论: {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+# ---------- WT4：合并后三验 ----------
+
+def check_merge(args: argparse.Namespace) -> int:
+    root = Path(rev_parse("--show-toplevel")).resolve()
+    source = args.check_merge
+    base = args.base
+
+    merged = (
+        git("-C", str(root), "merge-base", "--is-ancestor", source, base, check=False).returncode
+        == 0
+    )
+
+    source_wt: Path | None = None
+    for wt in parse_worktrees():
+        if branch_name(wt) == source:
+            source_wt = Path(wt["worktree"])
+            break
+    if source_wt is not None and source_wt.exists():
+        source_dirty = bool(
+            git("-C", str(source_wt), "status", "--porcelain", check=False).stdout.strip()
+        )
+        source_note = str(source_wt)
+    else:
+        source_dirty = False
+        source_note = "未找到源分支的 worktree（按无未提交处理）"
+
+    main_dirty = bool(
+        git("-C", str(root), "status", "--porcelain", check=False).stdout.strip()
+    )
+
+    report = {
+        "source": source,
+        "base": base,
+        "merged": merged,
+        "source_worktree": source_note,
+        "source_clean": not source_dirty,
+        "main_clean": not main_dirty,
+        "tests": "未执行（需按项目验证技能复跑）",
+        "ok": merged and not source_dirty and not main_dirty,
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"源: {source}  目标: {base}")
+        print(f"① 目标含源全部 commit: {'PASS' if merged else 'FAIL'}")
+        print(f"② 源 worktree 无未提交: {'PASS' if not source_dirty else 'FAIL'}（{source_note}）")
+        print(f"③ 主仓工作区干净:       {'PASS' if not main_dirty else 'FAIL'}")
+        print("④ 测试复跑:             需人工/验证技能执行")
+        print(f"结论: {'PASS' if report['ok'] else 'FAIL'}")
+    return 0 if report["ok"] else 1
+
+
+# ---------- WT3：环境就绪弱检查 ----------
+
+def local_entries(path: Path) -> set[str]:
+    entries: set[str] = set()
+    if not path.exists():
+        return entries
+    for pattern in ENV_PATTERNS:
+        for item in path.glob(pattern):
+            entries.add(item.name)
+    return entries
+
+
+def env_diff(args: argparse.Namespace) -> int:
+    worktrees = parse_worktrees()
+    if not worktrees:
+        print("没有 worktree 记录")
+        return 0
+    main = Path(worktrees[0]["worktree"])
+    expected = local_entries(main)
+    rows: list[dict[str, object]] = []
+    for wt in worktrees[1:]:
+        path = Path(wt["worktree"])
+        missing = sorted(expected - local_entries(path))
+        rows.append({"worktree": str(path), "branch": branch_name(wt), "missing": missing})
+
+    if args.json:
+        print(json.dumps({"main": str(main), "rows": rows}, ensure_ascii=False, indent=2))
+    else:
+        print(f"主 worktree: {main}")
+        if not expected:
+            print("  主仓未发现白名单本地配置/依赖，无需比对")
+        for row in rows:
+            missing = row["missing"]
+            status = "OK" if not missing else f"缺 {', '.join(missing)}"
+            print(f"  {row['branch']:24} {status}  {row['worktree']}")
+        print("提示：本检查只报告，不复制、不判定失败（WT3 就绪证据以回执为准）")
+    return 0
+
+
+# ---------- 生命周期检查：status / pre-merge / 核销 / cleanup ----------
+
+def branch_exists(root: Path, branch: str) -> bool:
+    return (
+        git(
+            "-C", str(root), "rev-parse", "--verify", "--quiet",
+            f"refs/heads/{branch}", check=False,
+        ).returncode
+        == 0
+    )
+
+
+def status(args: argparse.Namespace) -> int:
+    root = Path(rev_parse("--show-toplevel")).resolve()
+    key = repo_key_of(root)
+    if key is None:
+        print("error: 无法解析 git-common-dir", file=sys.stderr)
+        return 1
+    side_path = sidecar_path(root)
+    side, warnings = load_sidecar(side_path)
+    refused = cross_repo_error(side, key)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 1
+
+    base = args.base
+    items: list[dict] = []
+    for wt in parse_worktrees():
+        raw = wt.get("worktree")
+        if not raw:
+            continue
+        path = Path(raw)
+        exists = path.exists()
+        if not exists:
+            warnings.append(f"worktree 路径不存在（可考虑 prune）：{path}")
+        dirty = exists and bool(
+            git("-C", str(path), "status", "--porcelain", check=False).stdout.strip()
+        )
+        items.append(
+            {
+                "path": str(path.resolve()),
+                "branch": branch_name(wt),
+                "base": base,
+                "merged": is_merged(path, "HEAD", base) if exists else False,
+                "dirty": dirty,
+                "registered": False,
+                "owner": None,
+            }
+        )
+
+    branch_proc = git(
+        "-C", str(root), "branch", "--no-merged", base,
+        "--format=%(refname:short)", check=False,
+    )
+    if branch_proc.returncode != 0:
+        print(
+            f"error: 无法列出相对 {base} 的未合并分支：{branch_proc.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return 1
+    known = {item["branch"] for item in items}
+    for branch in branch_proc.stdout.split():
+        if branch in known:
+            continue
+        items.append(
+            {
+                "path": None,
+                "branch": branch,
+                "base": base,
+                "merged": is_merged(root, f"refs/heads/{branch}", base),
+                "dirty": False,
+                "registered": False,
+                "owner": None,
+            }
+        )
+
+    for entry in sidecar_entries(side):
+        entry_branch = entry.get("branch")
+        entry_path = entry.get("path")
+        resolved = str(Path(str(entry_path)).resolve()) if entry_path else None
+        match = next(
+            (
+                item for item in items
+                if (entry_branch and item["branch"] == entry_branch)
+                or (resolved and item["path"] == resolved)
+            ),
+            None,
+        )
+        if match is not None:
+            match["registered"] = True
+            match["owner"] = entry.get("owner")
+            continue
+        path = Path(str(entry_path)) if entry_path else None
+        exists = path is not None and path.exists()
+        if path is not None and not exists:
+            warnings.append(f"登记路径不存在：{path}")
+        if not entry_branch and not entry_path:
+            warnings.append(f"登记条目缺少 branch/path：{entry}")
+        items.append(
+            {
+                "path": resolved,
+                "branch": entry_branch or "(未知登记)",
+                "base": base,
+                "merged": bool(entry_branch)
+                and branch_exists(root, entry_branch)
+                and is_merged(root, f"refs/heads/{entry_branch}", base),
+                "dirty": exists
+                and bool(
+                    git("-C", str(path), "status", "--porcelain", check=False).stdout.strip()
+                ),
+                "registered": True,
+                "owner": entry.get("owner"),
+            }
+        )
+
+    report = {
+        "repo_key": key,
+        "root": str(root),
+        "base": base,
+        "sidecar": str(side_path),
+        "items": items,
+        "warnings": warnings,
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"repo_key: {key}")
+        print(f"root:     {root}")
+        print(f"base:     {base}")
+        print(f"sidecar:  {side_path}")
+        for item in items:
+            print(
+                f"  {item['branch']:24}"
+                f" merged={'yes' if item['merged'] else 'no':3}"
+                f" dirty={'yes' if item['dirty'] else 'no':3}"
+                f" registered={'yes' if item['registered'] else 'no':3}"
+                f" owner={item['owner'] or '-'}  {item['path'] or '-'}"
+            )
+        for warning in warnings:
+            print(f"warning: {warning}")
+    return 0
+
+
+def pre_merge(args: argparse.Namespace) -> int:
+    root = Path(rev_parse("--show-toplevel")).resolve()
+    key = repo_key_of(root)
+    side, warnings = load_sidecar(sidecar_path(root))
+    refused = cross_repo_error(side, key)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 1
+    base = args.base
+
+    proc = git(
+        "-C", str(root), "branch", "--no-merged", base,
+        "--format=%(refname:short)", check=False,
+    )
+    if proc.returncode != 0:
+        print(
+            f"error: 无法列出相对 {base} 的未合并分支：{proc.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return 1
+    unmerged = proc.stdout.split()
+    abandoned = set(string_list(side, "abandoned"))
+    squashed = string_list(side, "squashed")
+    waived: list[dict] = []
+    blocking: list[str] = []
+    for branch in unmerged:
+        tip = git(
+            "-C", str(root), "rev-parse", f"refs/heads/{branch}", check=False
+        ).stdout.strip()
+        if branch in abandoned:
+            waived.append({"branch": branch, "reason": "abandoned"})
+        elif squash_waived(tip, squashed):
+            waived.append({"branch": branch, "reason": "squashed"})
+        else:
+            blocking.append(branch)
+
+    report = {
+        "base": base,
+        "repo_key": key,
+        "unmerged": unmerged,
+        "blocking": blocking,
+        "waived": waived,
+        "ok": not blocking,
+        "warnings": warnings,
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"目标基线: {base}")
+        print(f"未合并分支: {len(unmerged)}")
+        for branch in blocking:
+            print(f"  - {branch}")
+        if waived:
+            print("已核销（不计入阻塞）:")
+            for row in waived:
+                print(f"  - {row['branch']} ({row['reason']})")
+        for warning in warnings:
+            print(f"warning: {warning}")
+        print(
+            f"结论: {'PASS（全部已合并/已核销）' if report['ok'] else 'FAIL（先合并或核销）'}"
+        )
+    return 0 if report["ok"] else 1
+
+
+def sidecar_for_write(root: Path, key: str | None) -> tuple[Path, dict] | None:
+    path = sidecar_path(root)
+    try:
+        data, _ = load_sidecar(path, strict=True)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
+    refused = cross_repo_error(data, key)
+    if refused:
+        print(refused, file=sys.stderr)
+        return None
+    data.setdefault("repo_key", key)
+    data.setdefault("worktrees", [])
+    data.setdefault("abandoned", [])
+    data.setdefault("squashed", [])
+    return path, data
+
+
+def abandon(args: argparse.Namespace) -> int:
+    root = Path(rev_parse("--show-toplevel")).resolve()
+    branch = args.abandon
+    if not branch_exists(root, branch):
+        print(f"error: 分支不存在：{branch}", file=sys.stderr)
+        return 1
+    loaded = sidecar_for_write(root, repo_key_of(root))
+    if loaded is None:
+        return 1
+    path, data = loaded
+    abandoned = string_list(data, "abandoned")
+    if branch not in abandoned:
+        abandoned.append(branch)
+    data["abandoned"] = abandoned
+    save_sidecar(path, data)
+
+    report = {
+        "action": "abandon",
+        "branch": branch,
+        "ok": True,
+        "sidecar": str(path),
+        "abandoned": abandoned,
+        "note": "仅更新状态，不删除分支/worktree",
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"已核销（abandoned）: {branch}（仅更新状态，不删除分支；sidecar={path}）")
+    return 0
+
+
+def squash(args: argparse.Namespace) -> int:
+    root = Path(rev_parse("--show-toplevel")).resolve()
+    proc = git(
+        "-C", str(root), "rev-parse", "--verify", "--quiet",
+        f"{args.squash}^{{commit}}", check=False,
+    )
+    sha = proc.stdout.strip()
+    if proc.returncode != 0 or not sha:
+        print(f"error: commit 不存在：{args.squash}", file=sys.stderr)
+        return 1
+    loaded = sidecar_for_write(root, repo_key_of(root))
+    if loaded is None:
+        return 1
+    path, data = loaded
+    squashed = string_list(data, "squashed")
+    if sha not in squashed:
+        squashed.append(sha)
+    data["squashed"] = squashed
+    save_sidecar(path, data)
+
+    report = {
+        "action": "squash",
+        "commit": sha,
+        "ok": True,
+        "sidecar": str(path),
+        "squashed": squashed,
+        "note": "仅更新状态，不删除分支/worktree",
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"已核销（squashed）: {sha}（仅更新状态，不删除分支；sidecar={path}）")
+    return 0
+
+
+def cleanup(args: argparse.Namespace) -> int:
+    if not args.dry_run:
+        print(
+            "拒绝：cleanup 只允许 --dry-run；实删须 Captain 授权并手工执行（未删除任何内容）",
+            file=sys.stderr,
+        )
+        return 2
+
+    root = Path(rev_parse("--show-toplevel")).resolve()
+    key = repo_key_of(root)
+    side, warnings = load_sidecar(sidecar_path(root))
+    refused = cross_repo_error(side, key)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 1
+    base = args.base
+    if not branch_exists(root, base):
+        print(f"error: 基线分支不存在：{base}", file=sys.stderr)
+        return 1
+
+    abandoned = set(string_list(side, "abandoned"))
+    squashed = string_list(side, "squashed")
+    worktrees = parse_worktrees()
+
+    worktree_rows: list[dict] = []
+    for wt in worktrees[1:]:
+        raw = wt.get("worktree")
+        if not raw:
+            continue
+        path = Path(raw)
+        branch = branch_name(wt)
+        tip = (
+            git("-C", str(root), "rev-parse", f"refs/heads/{branch}", check=False)
+            .stdout.strip()
+            if branch != "(detached)"
+            else ""
+        )
+        if not path.exists():
+            reason = "stale"
+        elif branch in abandoned:
+            reason = "abandoned"
+        elif squash_waived(tip, squashed):
+            reason = "squashed"
+        elif is_merged(path, "HEAD", base):
+            reason = "merged"
+        else:
+            continue
+        worktree_rows.append({"path": str(path.resolve()), "branch": branch, "reason": reason})
+
+    checked_out = {branch_name(wt) for wt in worktrees}
+    branch_rows: list[dict] = []
+    proc = git("-C", str(root), "for-each-ref", "--format=%(refname:short)", "refs/heads/", check=False)
+    for branch in proc.stdout.split():
+        if branch == base or branch in checked_out:
+            continue
+        tip = git(
+            "-C", str(root), "rev-parse", f"refs/heads/{branch}", check=False
+        ).stdout.strip()
+        if branch in abandoned:
+            reason = "abandoned"
+        elif squash_waived(tip, squashed):
+            reason = "squashed"
+        elif is_merged(root, f"refs/heads/{branch}", base):
+            reason = "merged"
+        else:
+            continue
+        branch_rows.append({"branch": branch, "reason": reason})
+
+    ignored_proc = git("-C", str(root), "status", "--ignored", "--porcelain", check=False)
+    ignored = [
+        line[3:]
+        for line in ignored_proc.stdout.splitlines()
+        if line.startswith("!! ")
+    ]
+
+    backup_dir = crew_dir(root) / "backups"
+    backups = sorted(item.name for item in backup_dir.iterdir()) if backup_dir.is_dir() else []
+    backup_hint = (
+        "删除前请先建备份点：git branch backup/<branch> <sha> 或 git stash；"
+        "实删须 Captain 授权并手工执行"
+    )
+
+    report = {
+        "dry_run": True,
+        "repo_key": key,
+        "base": base,
+        "worktrees": worktree_rows,
+        "branches": branch_rows,
+        "ignored": ignored,
+        "backups": backups,
+        "backup_hint": backup_hint,
+        "warnings": warnings,
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"cleanup dry-run（不删除任何内容）  base={base}")
+        print(f"拟清理 worktree: {len(worktree_rows)}")
+        for row in worktree_rows:
+            print(f"  - {row['branch']:24} [{row['reason']}]  {row['path']}")
+        print(f"拟清理分支: {len(branch_rows)}")
+        for row in branch_rows:
+            print(f"  - {row['branch']:24} [{row['reason']}]")
+        print(f"git status --ignored 未跟踪文件: {len(ignored)}")
+        for item in ignored:
+            print(f"  - {item}")
+        print(f"已有备份点: {', '.join(backups) if backups else '无'}")
+        print(f"备份提示: {backup_hint}")
+        for warning in warnings:
+            print(f"warning: {warning}")
+        print("结论: dry-run 完成（0 删除）")
+    return 0
+
+
+# ---------- 默认：只读监控 ----------
+
+def watch(args: argparse.Namespace) -> int:
     root = Path(git("rev-parse", "--show-toplevel").stdout.strip())
-    common = Path(git("rev-parse", "--git-common-dir").stdout.strip())
+    common = git_common_dir(root) or Path(".")
     state = Path(args.state_file) if args.state_file else common / "worktree-watch.state"
 
     while True:
@@ -90,10 +753,7 @@ def main() -> int:
             path = Path(wt.get("worktree", ""))
             if not path or path.resolve() == root.resolve():
                 continue
-            branch = wt.get("branch", "")
-            if branch.startswith("refs/heads/"):
-                branch = branch[len("refs/heads/"):]
-            branch = branch or "(detached)"
+            branch = branch_name(wt)
             status, _, _ = inspect(path, branch, args.base)
             rows.append((branch, status, str(path)))
             if status != "MERGED":
@@ -123,6 +783,48 @@ def main() -> int:
         if args.interval <= 0:
             return 0
         time.sleep(args.interval)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--interval", type=int, default=0, help="0=只跑一次；>0 循环秒数")
+    parser.add_argument("--once", action="store_true", help="只跑一次（默认即一次）")
+    parser.add_argument("--base", default="master", help="合并目标分支（默认 master）")
+    parser.add_argument("--no-notify", action="store_true")
+    parser.add_argument("--state-file", help="通知去重状态文件")
+    parser.add_argument("--whereami", action="store_true", help="校验当前 cwd 归属（WT2）")
+    parser.add_argument("--expect-path", help="期望的 worktree 路径")
+    parser.add_argument("--expect-branch", help="期望的当前分支")
+    parser.add_argument("--check-merge", metavar="SOURCE", help="合并后三验（WT4）")
+    parser.add_argument("--env-diff", action="store_true", help="本地配置/依赖差异（WT3）")
+    parser.add_argument("--status", action="store_true", help="worktree 状态并集（只读）")
+    parser.add_argument(
+        "--pre-merge", action="store_true", help="未合并分支清单（非空 rc=1）"
+    )
+    parser.add_argument("--abandon", metavar="BRANCH", help="核销未合并分支（只改状态）")
+    parser.add_argument("--squash", metavar="COMMIT", help="核销已 squash 的 commit")
+    parser.add_argument("--cleanup", action="store_true", help="清理检查（必须配 --dry-run）")
+    parser.add_argument("--dry-run", action="store_true", help="cleanup 只列将删项")
+    parser.add_argument("--json", action="store_true", help="检查命令输出 JSON")
+    args = parser.parse_args()
+
+    if args.whereami:
+        return whereami(args)
+    if args.check_merge:
+        return check_merge(args)
+    if args.env_diff:
+        return env_diff(args)
+    if args.status:
+        return status(args)
+    if args.pre_merge:
+        return pre_merge(args)
+    if args.abandon:
+        return abandon(args)
+    if args.squash:
+        return squash(args)
+    if args.cleanup:
+        return cleanup(args)
+    return watch(args)
 
 
 if __name__ == "__main__":

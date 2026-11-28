@@ -31,11 +31,12 @@ import shlex
 import signal
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew_util  # noqa: E402  # 原子写唯一实现
 
 EXIT_TIMEOUT = 124
 EXIT_WRITE_FAILED = 1
@@ -61,23 +62,8 @@ def utc_now() -> str:
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    """同目录临时文件 + fsync + os.replace；异常时清理临时文件。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
-        raise
+    """同目录临时文件 + fsync + os.replace；异常时清理临时文件（共享实现）。"""
+    crew_util.atomic_write_text(path, text)
 
 
 def git_status_snapshot(root: Path) -> str:

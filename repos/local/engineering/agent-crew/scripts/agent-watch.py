@@ -26,6 +26,10 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from crew_paths import git_common_dir  # noqa: E402  # common-dir 唯一实现
+
 # --edge-only 的关注边沿：进入 working/done/blocked；新状态 None=消失。
 EDGE_STATUSES = frozenset({"working", "done", "blocked"})
 
@@ -182,13 +186,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.state_file:
         state_path = state_path_for(None, args.state_file)
     else:
-        common = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"],
-            text=True,
-            capture_output=True,
-            check=False,
-        ).stdout.strip()
-        state_path = state_path_for(common, None)
+        common = git_common_dir(Path.cwd())
+        state_path = state_path_for(str(common) if common else None, None)
 
     while True:
         try:

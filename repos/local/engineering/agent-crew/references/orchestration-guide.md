@@ -12,11 +12,12 @@
 | 派单 | crew-rules.md **D1–D6** |
 | 回执 | crew-rules.md **R1–R6** |
 | 工位 | crew-rules.md **W1–W5** |
+| 工作树 | crew-rules.md **WT1–WT5** |
 | 占用与并发 | crew-rules.md **O1–O3、P1–P3** |
 | 收口 | crew-rules.md **F1–F16** |
 | 值守 | crew-rules.md **G1–G7** |
 | 状态机与放行条件 | crew-rules.md **S1–S4** |
-| 边界红线 | crew-rules.md **X1–X5** |
+| 边界红线 | crew-rules.md **X1–X2** |
 | 逐节点抽验 / 关键交互物自验 / 完成声明 / AOP 六维 | crew-acceptance.md **A1–A4** |
 | 向 Captain 汇报 | crew-acceptance.md **A5** |
 | plan 三文件字段、看板派生、归档 | [plan-discipline.md](plan-discipline.md) |
@@ -71,13 +72,13 @@
 | 仓库文档 | 需求/进度/决策/术语真源；handoff 载体 | 运行时状态、进程管理 |
 | 远端 Issue/MR（可选） | Issue/MR/CI/审计与合并 | Agent 运行时、编排调度 |
 
-**与 AOP 六维的边界**：AOP 六维（目标与结果验证、可观测、可验证、I/O 契约+状态+幂等、可审计可干预、可进化）由需求文档、技能、平台切面和人工门共同承担，编排工具不替代其中任何一维。Herdr 只提供运行时状态、输出与人工干预入口，可作为「可观测 / 可审计可干预」的证据来源；业务目标的验证、I/O 契约、幂等、可进化仍必须写进需求文档（含『落地要点』），并由脚本、切面或人工门落实。所以需求门检查 AOP 六维时，不能以「Herdr 已支持」作为答案。
+**与 AOP 六维的边界**：AOP 六维（目标与结果验证、可观测、可验证、I/O 契约+状态+幂等、可审计可干预、可进化）由需求文档、技能、平台切面和人工门共同承担，编排工具不替代其中任何一维。Herdr 只提供运行时状态、输出与人工干预入口，可作为「可观测 / 可审计可干预」的证据来源；业务目标的验证、I/O 契约、幂等、可进化仍必须写进需求文档（含『落地要点』），并由脚本、切面或人工门落实。所以需求类门（若项目设置）检查 AOP 六维时，不能以「Herdr 已支持」作为答案。
 
 ## 3. 角色
 
 | 角色 | 输入 | 产出 | 边界 |
 |---|---|---|---|
-| Captain（人） | 会议/沟通输入、工单 | 口径/方案/验收确认 | 三道门签认；合并/推送授权 |
+| Captain（人） | 会议/沟通输入、工单 | 口径/方案/验收确认 | 项目门禁签认；合并/推送授权 |
 | 总舵 Helm | portfolio 与各流 plan | 拆解、派发副舵、聚合汇报 | 只编排，不执行；深读即派 |
 | 大副 First Mate | portfolio/流 plan、工单、进度摘要 | 工单、派活、进度汇报 | 只编排，不执行；不参与需求盘问；不写正文 |
 | Planner | 需求材料、`{{doc_context}}` | `{{doc_req}}`（含『落地要点』）、ADR、术语 | 必须与 Captain 实时对话 |
@@ -101,7 +102,7 @@
 - **一条流一个 workspace；一个角色一个 tab；默认一个 tab 一个 pane、一个 Agent**。用 tab 切换视角，用侧边栏或 `herdr agent list` 看全局状态。
 - 为什么 tab-per-role：tab 是上下文与身份的边界——读什么、写什么、权限多大，都能从所属 tab 与角色判断；常驻分屏会让角色与窗格错位，交接和回收时容易误关。只有临时同屏对照才在 tab 内分 pane，用完即关。
 - 命名：tab 与 Agent 用 `<task>-<角色>`；总舵 agent 名由 `.planning/orchestration.json` 的 `helm.agentName` 派生（同机全局唯一）。工位标签、容量与回收见 W1–W5。
-- **多条流并行**：一条流一个 workspace/worktree；文档真源留在主 worktree，代码 worktree 只读需求文档与工单。这样代码隔离与文档单一真源同时成立。
+- **多条流并行**：一条流一个 workspace/worktree（WT1 一树一归属）；文档真源留在主 worktree，代码 worktree 只读需求文档与工单。这样代码隔离与文档单一真源同时成立。
 - **工位生命周期**：新建、复用、容量、标签、回收窗与巡检属于 W1–W5；回收的机制解释见 §5.10。
 
 ### 4.1 双栈（Qoder / opencode）
@@ -112,7 +113,7 @@
 
 ## 5. 端到端流程（机制）
 
-五个阶段，三道人工门插在中间。每个阶段有唯一 owner 与唯一产物落点；门只看产物，不看过程。派单、收口与状态放行的可执行规则分别见 D1–D6、F1–F16、S1–S4。
+五个阶段，人工门禁插在中间。门清单与数量由项目 `AGENTS.md` 定义（缺省模板给三门，见 §6）；每个阶段有唯一 owner 与唯一产物落点；门只看产物，不看过程。派单、收口与状态放行的可执行规则分别见 D1–D6、F1–F16、S1–S4。
 
 ### 5.1 需求入口
 
@@ -123,13 +124,13 @@
 - 盘问由 Captain 与 Planner 完成，编排者不参与每轮。原因：需求口径只能由人拍板；编排者提前介入，会把「能不能做」混进「要什么」，也会提前耗尽编排注意力。
 - 产物写进 `{{doc_req}}`：背景、业务核心流程图、范围、口径、验收、输入输出契约、澄清记录；流程图节点与验收用例一一对应。盘问/建模技能是可选上游技能。
 - Scout 只在批量读料时开，只读调研，完成即关；Builder/Reviewer 在需求阶段不介入。
-- **门禁 1（单需求需求门）** 的意义见 §6。
+- **需求门（缺省模板第一道）** 的意义与不可自批原则见 §6。
 
 ### 5.2.1 全局需求基线
 
-- 所有需求逐一过单需求门后，才梳理全集、依赖、共享数据/系统、优先级与边界。原因：单需求门只能保证「这一份说得清」，全局门回答的是「合在一起有没有漏、有没有撞」。
+- 所有需求逐一过需求门后，才梳理全集、依赖、共享数据/系统、优先级与边界。原因：单需求门只能保证「这一份说得清」，全局基线门回答的是「合在一起有没有漏、有没有撞」。
 - 基线材料写跨需求视图（业务链、数据流、共享数据/系统/接口、共享 AOP 设计、实施顺序），单需求细节不重复。
-- **门禁 2（全局需求基线门）** 的意义见 §6。
+- **全局需求基线门（缺省模板第二道）** 的意义与不可自批原则见 §6。
 
 ### 5.3 基线材料与拆解
 
@@ -139,7 +140,7 @@
 
 ### 5.4 实现（Builder）
 
-- Builder 由 `dispatch.py start --role builder` 启动（技能基类 + 项目 overlay 组合），在独立 worktree/分支实现，按该工位的工作流技能（TDD 等）执行；改动范围与扩围边界按 D4–D5 执行。
+- Builder 由 `dispatch.py start --role builder` 启动（技能基类 + 项目 overlay 组合），在独立 worktree/分支实现（建树、环境就绪与操作前校验按 WT1–WT3），按该工位的工作流技能（TDD 等）执行；改动范围与扩围边界按 D4–D5 执行。
 - 单写者与占用（O1–O3、P1）解决同一个问题：多个 Agent 同时写同一文件时，谁的动作算数。没有占用声明，冲突事后无法判定。
 - 提交到任务分支，并按 F3 更新对应 plan 的阶段状态与证据指针。
 
@@ -148,13 +149,13 @@
 - 两轴评审：Standards（`AGENTS.md` 的编码守则与上下文契约节）+ Spec（`{{doc_req}}`（含『落地要点』）与工单）。
 - Reviewer 独立于 Builder，只读 diff 与需求/工单，不直接改代码；Builder 自检不能替代评审。
 - 越界 diff 的处理，以及收口方只看结果与证据、不看实现细节的边界，见 F5。
-- **门禁 3（验收门）** 的意义见 §6；抽验、自验、完成声明与六维证据的要求见 crew-acceptance.md A1–A4，本文不复述。
+- **验收门（缺省模板第三道）** 的意义与不可自批原则见 §6；抽验、自验、完成声明与六维证据的要求见 crew-acceptance.md A1–A4，本文不复述。
 
 ### 5.6 验收与合并
 
-- 三道门通过且 Captain 明确说「合并 / 清理」后，才可合并与清理 worktree；合并、推送、清理属 Captain 授权动作（X1–X2）。
+- 项目门禁（含验收门）通过且 Captain 明确说「合并 / 清理」后，才可合并与清理 worktree；合并、推送、清理属 Captain 授权动作（X2 不可逆动作需授权）。
 - 合并前核对的前提可以概括成一句：**要合的东西必须就是被验过的东西**（worktree 干净、测试通过、评审通过、验收证据齐全）。验收以真实数据回放，演示样例不算。
-- 合并后把 commit、测试结果与证据记回需求/进度；未合并/未提交 worktree 由 worktree-watch 监控——它只是提醒，不自动合并或清理。
+- 合并后按 WT4 三验（目标含源 commit、测试复跑通过、主仓干净），再按 WT5 清理现场并把 commit、测试结果与证据记回需求/进度；未合并/未提交 worktree 由 worktree-watch 监控——它只是提醒，不自动合并或清理。
 
 ### 5.7 决策分流（当前 vs 将来）
 
@@ -165,7 +166,7 @@
 ### 5.8 自动驾驶模式
 
 - 目的：Captain 不在场时，副手按红线自主推进到当日目标；只有不可逆或超授权事项才最小范围暂停，其余独立任务继续。
-- 红线不因自动驾驶放宽：项目红线、用户交互、证据与验收、数据安全（X1–X5 与 `AGENTS.md` 编排节）。
+- 红线不因自动驾驶放宽：项目红线、用户交互、证据与验收、数据安全（X1–X2 与 `AGENTS.md` 编排节）。
 - 每个决定/暂停/跳过写「自动驾驶里程」，Captain 回来可复查、可推翻。
 - 上下文纪律：副手到达阈值时由新副舵接替，交接以 plan 文件为唯一凭据。阈值、换舵步骤与启动命令见 `AGENTS.md` 编排节与 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
 
@@ -193,13 +194,13 @@
 - **done 后残留回收**：`phase=done` 后对残留旧 helm 做一次有界回收（仅 idle/done、非现役 pane/tab、非聚焦、非白名单；working/blocked/unknown 不关、只记日志）；结果写 handoff `reclaim` 标记，guard 重启不重复。
 - **周期对账**：guard 周期调用 `crew-reaper.py --apply --json`（失败只记 guard.log、不阻断值守）；一键入口、对账三源与安全边界见 §5.12。
 
-### 5.11.2 guard 卡死检测与周期心跳（2.2.21）
+### 5.11.2 guard 卡死检测与周期心跳
 
 - **数据源（只读）**：`scripts/crew_approvals.py` 按 `agent_session.value` 定位 `~/.qoder-cn/logs/sessions/*/<session>/segments/*.jsonl` 最新 → run_id → `~/.qoder-cn/logs/runs/<run_id>/qodercli.log` 尾部（≤1MB），解析 `[permission-ask] prompt/settle` 并按 callId 配对；缺 session/run 日志时用 `herdr pane process-info --pane <pane>` 取 pid，扫近 7 天 run 的 `manifest.json` 回退。日志不可读/缺会话 fail-soft（返回空并记原因），不中断 guard。
 - **判定**：未闭合 ask 年龄 ≥ `guard.approvalWaitMinutes`（默认 15，夹取 1–240）视为「等待审批卡住」，即使 `agent_status=working` 也叫醒；重复叫醒按 agent+callId 去重、间隔 `guard.approvalRepeatMinutes`（默认 30，夹取 1–240），≥ `guard.approvalGraceMinutes`（默认 60，夹取 1–240）附 A/B/C 建议，≥ `guard.approvalMaxAgeMinutes`（默认 240，夹取 1–1440）停止重复并记日志；ask 消失即清除年龄。`--once --json` 输出 `stuck` 列表与 `ageMinutes`。
 - **周期心跳**：`guard.wakeCooldownMinutes`（默认 10，夹取 1–240）替换原硬编码 600s 冷却；`guard.pendingHeartbeatMinutes`（默认 15，夹取 1–240）控制 pending 且真 idle（无 working/blocked/awaiting_approval）时的重复叫醒；working 永不催，同轮 blocked/awaiting_approval/pending 只发一条叫醒（reason 合并）。
 - **安全矩阵（硬）**：guard `_wake`、`crew-msg.py write --to` 的 herdr 直推、`dispatch.py prompt` 注入前都检查目标未闭合 ask；有则只落 inbox/wake 文件 + Herdr 通知，不注入（注入会被审批对话框消费为「批准」，FB-046 事故 07:41:31 已实证）。绝不向等待审批的 worker pane 注入文本/按键；不自动 close，打断走 Captain/总舵 `close + 新 start`。
-- **claude 工位过渡口径（T57）**：审批检测数据链只解析 qodercli 日志，claude 交互工位（`--kind claude`）的权限对话框**检测不到**——`pending_approval_for` 对 claude 工位返回空 ≠ 无审批。过渡规则：claude 工位 prompt 注入前由派单方/人工确认无审批对话框挂起（claude 角色模板提示词已写入该口径）；数据链后置接入 claude transcripts（TODO，独立票），接入前 guard 对 claude 工位的审批等待态按「检测不到」处理，不得当作「无审批」放宽注入。
+- **claude 工位过渡口径**：审批检测数据链只解析 qodercli 日志，claude 交互工位（`--kind claude`）的权限对话框**检测不到**——`pending_approval_for` 对 claude 工位返回空 ≠ 无审批。过渡规则：claude 工位 prompt 注入前由派单方/人工确认无审批对话框挂起（claude 角色模板提示词已写入该口径）；数据链后置接入 claude transcripts（TODO，独立票），接入前 guard 对 claude 工位的审批等待态按「检测不到」处理，不得当作「无审批」放宽注入。
 
 ### 5.12 窗口对账回收（crew-reaper）
 
@@ -211,20 +212,20 @@
 - **用法**：默认 dry-run 只报告；`--apply` 才执行；`--json` 输出 `current_helm/source/findings/actions` 供机器读取；`--snapshot` 注入 fixture（不调用 herdr，空 pane 一律按无法确认只报告）。退出码 0＝成功/无可回收/无法判定；1＝参数或数据错误；2＝参数互斥（--snapshot 与 --apply 不可同用）；dispatch 调用失败只记录并继续其余安全项。
 - **周期接线**：guard 周期调用 `crew-reaper.py --apply --json`（失败只记 guard.log，不阻断值守）；人工一键用 `python3 scripts/crew-reaper.py --apply`。角色模板的定时自检清单由模板 owner 统一维护，本文只给口径。
 
-## 6. 三道人工门（为什么不可自批）
+## 6. 人工门禁（项目定义，不可自批）
 
-三道门各回答一个不同的问题，顺序不能省：
+技能不规定门的数量、名称与清单：门禁由项目 `AGENTS.md` 定义。init 渲染 AGENTS 块时给出「缺省三门」作为可修改的兜底模板（清单见模板「决策与门禁」）；项目可增删/改门或加严，但不得静默无门。缺省门与各阶段产物的对应关系由项目 AGENTS 声明，本文不复述清单。
 
-| 门 | 回答的问题 | 看的产物 |
-|---|---|---|
-| 1 单需求需求门 | 这一份需求说清楚了吗？ | 业务核心流程图、口径、范围、验收、输入输出契约 |
-| 2 全局需求基线门 | 合在一起完整吗，有没有漏、有没有撞？ | 需求全集、依赖、优先级、边界、跨需求基线材料 |
-| 3 验收门 | 做出来的东西真的能用吗？ | 逐节点抽验、关键交互物自验、完成声明、AOP 六维证据 |
+技能只保留两条通用原则：
 
-- **不可由 Agent 自批**：Agent 产出是概率性的，且天然倾向「报告完成」；门是外部校验点，必须有人承担责任。
+- **人工门不可由 Agent 自批**：Agent 产出是概率性的，且天然倾向「报告完成」；门是外部校验点，必须有人承担责任。
+- **门禁签认属 Captain**：门的通过只由 Captain 签认，Agent 只能准备证据与呈报。
+
+补充口径：
+
 - **只看产物与证据**：没有证据的「做完了」不算数；门不因解释、态度或过程辛苦而放宽。
-- 验收门的执行标准见 [crew-acceptance.md](crew-acceptance.md)：A1 逐节点抽验、A2 关键交互物自验、A3 完成声明四要素、A4 AOP 六维最小验收；验收文档 `{{doc_accept}}` 与呈报包按 A3。汇报按 A5。
-- 验收门同时按「用户交互原则」核验：面向用户的功能不得以手敲命令为主路径，按「普通用户不求助能否完成」判定。
+- 验收类门的执行标准见 [crew-acceptance.md](crew-acceptance.md)：A1 逐节点抽验、A2 关键交互物自验、A3 完成声明四要素、A4 AOP 六维最小验收；验收文档 `{{doc_accept}}` 与呈报包按 A3。汇报按 A5。
+- 验收类门同时按「用户交互原则」核验：面向用户的功能不得以手敲命令为主路径，按「普通用户不求助能否完成」判定。
 
 ## 7. 上下文契约（防散落）
 
@@ -234,7 +235,7 @@
 - 一份事实只有一个落点：需求正文只写 `{{doc_req}}`；任务状态只写 `.planning/<task>/` 三文件；运行时路由与回执只写 `.git/crew/`。
 - 工单只写任务与依赖，不写需求全文；权威状态与冲突裁决见 §2.1。
 - 单写者、写前读、写后更新 plan：见 P1、O1、F3。
-- 数据安全：`{{data_dir}}` 不入库、不全量读取；证据脱敏或哈希（X4）。产出溯源与置信度标注见 `AGENTS.md`「交付纪律」。
+- 数据安全：`{{data_dir}}` 不入库、不全量读取；证据脱敏或哈希（X2）。产出溯源与置信度标注见 `AGENTS.md`「交付纪律」。
 - 核心不是格式，而是**任何角色都能从文件重建事实**——上下文一旦散落，Agent 就无法判断哪份是当前版本，而「以聊天为准」在重启后必然丢失。
 
 ### 7.2 Herdr 与 plan-with-files 的协作原理

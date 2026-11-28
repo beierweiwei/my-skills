@@ -345,6 +345,7 @@ class ProjectFixture:
                 "## 协作编排",
                 f"- 规则：`{self.skill}/references/crew-rules.md`（D1–D6）。",
                 f"- 验收：`{self.skill}/references/crew-acceptance.md`（A1–A5）。",
+                "- 项目门禁：需求门/验收门不可由 Agent 自批，由 Captain 签认。",
                 "- 通用规则见技能源；项目决策只写本文件。",
             ])
         (self.root / "AGENTS.md").write_text(

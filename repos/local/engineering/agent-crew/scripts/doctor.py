@@ -893,6 +893,20 @@ class Doctor:
         return Result("agents.pending", "fail", "无标记块且无 pending 文件",
                       next="跑 init 生成 pending 块")
 
+    def check_agents_gates(self) -> Result:
+        """门禁项目化：AGENTS 声明项目门禁即 pass，无声明只 warn（不阻断）。"""
+        agents = self.root / "AGENTS.md"
+        if not agents.is_file():
+            return Result("agents.gates", "skip", "AGENTS.md 不存在（由 agents.markers 负责）")
+        text = read_text(agents)
+        if text is None:
+            return Result("agents.gates", "skip", "AGENTS.md 不可读（由 agents.markers 负责）")
+        if any(token in text for token in ("项目门禁", "人工门")):
+            return Result("agents.gates", "pass", "AGENTS.md 已声明项目门禁")
+        return Result(
+            "agents.gates", "warn", "AGENTS.md 未声明项目门禁（不阻断）",
+            next="在 AGENTS.md 写明项目门禁；可跑 python3 scripts/init.py --refresh-block --confirm 恢复缺省三门模板")
+
     # ================= C. docs =================
 
     def check_docs_pointers(self) -> Result:
@@ -2548,7 +2562,7 @@ CHECKS = [
     "manifest.schema", "manifest.hash.file", "manifest.hash.block", "manifest.config",
     "manifest.roleStubs", "manifest.orphan",
     "agents.markers", "agents.block", "agents.drift", "agents.budget", "agents.duplicate", "agents.pending",
-    "agents.config",
+    "agents.gates", "agents.config",
     "context.baseline",
     "docs.duplicate", "docs.pointers", "skill.source", "docs.links",
     "config.schema", "config.paths", "config.identity", "config.git_clean",
@@ -2578,6 +2592,7 @@ METHODS = {
     "agents.budget": "check_agents_budget",
     "agents.duplicate": "check_agents_duplicate",
     "agents.pending": "check_agents_pending",
+    "agents.gates": "check_agents_gates",
     "agents.config": "check_agents_config",
     "context.baseline": "check_context_baseline",
     "docs.duplicate": "check_docs_duplicate",

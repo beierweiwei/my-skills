@@ -90,42 +90,45 @@ class RuleNumberRegressionTest(unittest.TestCase):
 
 
 class Fb008CtxThresholdRegressionTest(unittest.TestCase):
-    """FB-008 AMEND1：guard 交接阈值 0.50 与文案防回退（29/30/49/50/51 由 guard 测试覆盖）。"""
+    """2.2.34 工单 05 起 guard 交接阈值 0.40/0.60（原 FB-008 的 0.30/0.50 已被取代）。
 
-    def test_references_and_templates_have_no_60_handoff_wording(self):
+    防回退：模板与 help 不得回到 0.30/0.50；边界由 guard 测试覆盖（39/40/59/60）。
+    """
+
+    def test_templates_have_no_legacy_30_50_handoff_wording(self):
         paths = sorted((REPO_ROOT / "references").glob("*.md"))
         paths += sorted((REPO_ROOT / "templates").rglob("*.md"))
         self.assertTrue(paths)
         offenders = [
             str(path.relative_to(REPO_ROOT))
             for path in paths
-            if "30% 预警 / 60% 交接" in read(path)
-            or "ctxHandoff` 默认 0.60" in read(path)
+            if "30% 预警 / 50% 交接" in read(path)
+            or "ctxHandoff` 默认 0.50" in read(path)
         ]
         self.assertEqual([], offenders)
 
-    def test_helm_templates_declare_30_warn_50_handoff(self):
+    def test_helm_templates_declare_40_warn_60_handoff(self):
         for path in (HELM_QODER, HELM_OPENCODE):
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
                 text = read(path)
-                self.assertIn("30% 预警 / 50% 交接", text)
-                self.assertIn("`helm.ctxHandoff` 默认 0.50", text)
+                self.assertIn("40% 预警 / 60% 交接", text)
+                self.assertIn("`helm.ctxHandoff` 默认 0.60", text)
 
-    def test_helm_templates_use_only_50_immediate_handoff(self):
-        """D1：helm 自身上下文行只写 ≥50% 立即交接；worker 级 ≥60% 立即停不在此断言。"""
+    def test_helm_templates_use_only_60_immediate_handoff(self):
+        """D1：helm 自身上下文行只写 ≥60% 立即交接；worker 级 ≥60% 立即停不在此断言。"""
         for path in (HELM_QODER, HELM_OPENCODE):
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
                 text = read(path)
-                self.assertNotIn("≥60% 立即交接", text)
-                self.assertIn("≥50% 立即交接", text)
+                self.assertNotIn("≥50% 立即交接", text)
+                self.assertIn("≥60% 立即交接", text)
 
     def test_guard_default_thresholds_and_help(self):
         text = read(CREW_GUARD)
-        self.assertIn("DEFAULT_CTX_WARN = 0.30", text)
-        self.assertIn("DEFAULT_CTX_HANDOFF = 0.50", text)
-        self.assertNotIn("DEFAULT_CTX_HANDOFF = 0.60", text)
-        self.assertIn("ctxHandoff（默认 50%）", text)
-        self.assertNotIn("ctxHandoff（默认 60%）", text)
+        self.assertIn("DEFAULT_CTX_WARN = 0.40", text)
+        self.assertIn("DEFAULT_CTX_HANDOFF = 0.60", text)
+        self.assertNotIn("DEFAULT_CTX_HANDOFF = 0.50", text)
+        self.assertIn("ctxHandoff（默认 60%）", text)
+        self.assertNotIn("ctxHandoff（默认 50%）", text)
 
 
 if __name__ == "__main__":

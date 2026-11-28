@@ -84,16 +84,10 @@ class RulesDeliveryAndRunsTest(unittest.TestCase):
     def test_r1_documents_receipt_delivery_semantics(self):
         line = line_with(read(RULES), "**R1 ", RULES)
         for phrase in (
-            "crew-msg.py write --to <同项目 herdr agent>",
-            "默认直推收件方 pane",
-            "delivery=herdr",
-            "T37",
-            "delivery=inbox_fallback",
-            "跨项目",
-            "delivery=notification",
-            "--target-runtime herdr",
-            "情形③",
-            "delegate ok=false",
+            "crew-msg.py ls --unread",
+            "--mark-read",
+            "已读≠已处置",
+            "herdr-cheatsheet.md",
         ):
             self.assertIn(phrase, line, f"R1 缺少投递语义：{phrase}")
 
@@ -102,11 +96,8 @@ class RulesDeliveryAndRunsTest(unittest.TestCase):
         for phrase in (
             "Herdr `agent_status=working`",
             "<crew-dir>/runs/` 存活注册",
-            "crew-claude.py run",
             "死 pid",
             "坏 JSON",
-            "注册失败只告警",
-            "blocked",
             "idle/done/unknown 不算在跑",
         ):
             self.assertIn(phrase, line, f"G4 缺少在跑口径：{phrase}")

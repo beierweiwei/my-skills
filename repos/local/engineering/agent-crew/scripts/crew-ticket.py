@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import fcntl
 import json
 import os
 import posixpath
@@ -48,6 +47,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+import crew_util  # noqa: E402  # flock / 原子写唯一实现
 
 EXIT_OK, EXIT_REJECT, EXIT_FAIL = 0, 2, 3
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".planning"}
@@ -86,12 +86,8 @@ class Context:
     @contextmanager
     def locked(self):
         self.crew.mkdir(parents=True, exist_ok=True)
-        with open(self.lock, "a+", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        with crew_util.file_lock(self.lock):
+            yield
 
 
 def run_git(ctx: Context, args: list[str], *, binary: bool = False):
@@ -110,13 +106,7 @@ def run_git(ctx: Context, args: list[str], *, binary: bool = False):
 
 
 def write_json_atomic(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    crew_util.atomic_write_json(path, data)
 
 
 def normalize_rel(value: str) -> str:

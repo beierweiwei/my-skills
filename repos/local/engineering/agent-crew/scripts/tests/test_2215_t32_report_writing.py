@@ -11,7 +11,8 @@ stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用
 - `templates/playbooks/maintain-verification.md`：运行记录段落；
 - `templates/_templates/ticket.md`：回执要求段落（派单写明落盘方式）；
 - `templates/agents/{qoder,opencode}/{firstmate,reviewer,runner}.md`：动作清单
-  （reviewer 只读、无 Write，口径额外给出分段写/helper 代写退路）。
+  （reviewer 只读、无 Write，口径额外给出分段写/helper 代写退路；
+  2.2.34 起 firstmate 改为指向 maintain-verification 单一正文 + 关键签名，防模板重复膨胀）。
 
 反向断言：目标文档不得引入示例性无引号 heredoc（含注释），只允许
 单引号 heredoc 口径的文字描述，不提供代码示例。
@@ -54,6 +55,13 @@ ROLE_TARGETS = (
     "templates/agents/opencode/reviewer.md",
     "templates/agents/opencode/runner.md",
 )
+FIRSTMATE_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("firstmate.md"))
+CLAUSE_POINTER = "templates/playbooks/maintain-verification.md"
+CLAUSE_SIGNATURES = (
+    "禁止正文进 Bash 命令文本",
+    "crew-write.py --from-transcript",
+    "审批等待不可自救",
+)
 
 # 无引号 heredoc 模式（定界符未加引号）；加引号定界符属允许口径，不匹配。
 UNQUOTED_HEREDOC = re.compile("<" + r"<-?\s*([A-Za-z_][A-Za-z0-9_]*)")
@@ -81,8 +89,16 @@ class ReportWritingClauseTest(unittest.TestCase):
 
     def test_each_target_has_clause(self):
         for rel in TARGETS:
+            text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn(CLAUSE, read(rel), f"{rel} 缺少落盘口径")
+                if rel in FIRSTMATE_TARGETS:
+                    # 2.2.34 角色基类瘦身：正文单一真源留在 maintain-verification，
+                    # firstmate 只保留指针与关键签名（防模板重复膨胀）。
+                    self.assertIn(CLAUSE_POINTER, text, f"{rel} 缺少落盘口径指针")
+                    for signature in CLAUSE_SIGNATURES:
+                        self.assertIn(signature, text, f"{rel} 缺少落盘签名：{signature}")
+                else:
+                    self.assertIn(CLAUSE, text, f"{rel} 缺少落盘口径")
 
     def test_release_exit_condition_has_clause(self):
         lines = [
@@ -115,7 +131,13 @@ class ReportWritingClauseTest(unittest.TestCase):
             text = read(rel)
             chunk = section(text, "## 动作清单", "## 上下文与工位" if "## 上下文与工位" in text else None)
             with self.subTest(rel=rel):
-                self.assertIn(CLAUSE, chunk, f"{rel} 动作清单缺少落盘口径")
+                if rel in FIRSTMATE_TARGETS:
+                    self.assertIn(CLAUSE_POINTER, chunk, f"{rel} 动作清单缺少落盘口径指针")
+                    for signature in CLAUSE_SIGNATURES:
+                        self.assertIn(signature, chunk,
+                                      f"{rel} 动作清单缺少落盘签名：{signature}")
+                else:
+                    self.assertIn(CLAUSE, chunk, f"{rel} 动作清单缺少落盘口径")
 
     def test_no_unquoted_heredoc_examples(self):
         for rel in TARGETS:

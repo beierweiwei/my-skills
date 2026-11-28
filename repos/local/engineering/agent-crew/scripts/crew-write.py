@@ -44,10 +44,11 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew_util  # noqa: E402  # 原子写唯一实现
 
 EXIT_REJECT = 1
 EXIT_USAGE = 2
@@ -315,23 +316,8 @@ def read_source_file(source: str, root: Path) -> str:
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """同目录临时文件 + fsync + os.replace；异常时清理临时文件。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
-        raise
+    """同目录临时文件 + fsync + os.replace；异常时清理临时文件（共享实现）。"""
+    crew_util.atomic_write_bytes(path, data)
 
 
 def _transcript_body(args: argparse.Namespace) -> str:
