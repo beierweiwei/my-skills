@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import os
@@ -117,6 +118,12 @@ RUNTIME_DIRECT_PATTERNS = (
 THIRD_PARTY_DIRS = frozenset({".venv", "site-packages", "node_modules"})
 ARCHIVED_DOCS_PREFIX = "docs/历史/"
 PLAYBOOK_SEEDS = ("autonomous-run.md", "babysit.md", "session-pickup.md", "investigation.md")
+# 项目层剧本与技能层同名文件的相似度阈值（整篇复制 → warn，建议只写增量）
+PLAYBOOK_DRIFT_RATIO = 0.90
+
+
+def _playbook_similarity_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
 
 
 utc_now = crew_util.utc_now
@@ -2555,6 +2562,44 @@ class Doctor:
         return Result("playbooks.library", "pass",
                       f"两层剧本库结构合法（{'；'.join(summary)}；README 齐全）")
 
+    def check_playbooks_drift(self) -> Result:
+        project_dir = self.root / ".planning/playbooks"
+        if not project_dir.is_dir():
+            return Result("playbooks.drift", "skip",
+                          "项目层无 .planning/playbooks，跳过剧本漂移比对")
+        skill_root = self.skill_root()
+        if skill_root is None:
+            return Result("playbooks.drift", "skip",
+                          self._config_error or "配置缺 skillRoot，跳过剧本漂移比对")
+        skill_dir = skill_root / "templates/playbooks"
+        if not skill_dir.is_dir():
+            return Result("playbooks.drift", "skip",
+                          "技能层无 templates/playbooks，跳过剧本漂移比对")
+        duplicated: list[str] = []
+        compared = 0
+        for path in sorted(project_dir.glob("*.md")):
+            base = skill_dir / path.name
+            if not base.is_file():
+                continue
+            compared += 1
+            ratio = difflib.SequenceMatcher(
+                None,
+                _playbook_similarity_text(read_text(path) or ""),
+                _playbook_similarity_text(read_text(base) or ""),
+            ).ratio()
+            if ratio > PLAYBOOK_DRIFT_RATIO:
+                duplicated.append(f"{path.name} {ratio:.0%}")
+        if duplicated:
+            shown = "、".join(duplicated[:5])
+            more = f" 等 {len(duplicated)} 个" if len(duplicated) > 5 else ""
+            return Result(
+                "playbooks.drift", "warn",
+                f"项目层剧本与技能层同名文件相似度 >90%{more}：{shown}",
+                evidence={"duplicated": duplicated, "compared": compared},
+                next="项目层只写增量：通用内容留在技能层，同名覆盖只写差异段，勿整篇复制")
+        return Result("playbooks.drift", "pass",
+                      f"项目层 {compared} 个剧本无整篇复制（技能层同名比对）")
+
 
 _pid_alive = crew_util.pid_alive
 
@@ -2581,7 +2626,7 @@ CHECKS = [
     "hooks.schema", "hooks.gates", "hooks.scripts",
     "install.log", "install.version", "install.scripts_source", "upgrade.scripts",
     "skill.purity", "skill.lint",
-    "playbooks.library",
+    "playbooks.library", "playbooks.drift",
 ]
 METHODS = {
     "manifest.schema": "check_manifest_schema",
@@ -2642,6 +2687,7 @@ METHODS = {
     "skill.purity": "check_skill_purity",
     "skill.lint": "check_skill_lint",
     "playbooks.library": "check_playbooks_library",
+    "playbooks.drift": "check_playbooks_drift",
 }
 
 

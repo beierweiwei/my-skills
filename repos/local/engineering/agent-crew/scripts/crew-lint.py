@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
-"""技能资产静态校验：行数预算 / 规则编号引用 / 指针写法 / 跨文档重复句 / 纯净度。
+"""技能资产静态校验：行数预算 / 悬空编号 / 三栈角色一致 / 指针写法 / 跨文档重复句 / 纯净度。
 
 检查项：
   1. budget    行数预算：
                templates/AGENTS-编排节.md ≤150；qoder/opencode helm/firstmate ≤80；
                qoder/opencode worker（builder/planner/reviewer/runner/scout）≤50；
                工单模板 ≤15。
-  2. rule-ref  模板/角色里引用的 D/R/W/O/F/P/G/S/X 与 A 编号必须在
-               references/crew-rules.md / crew-acceptance.md 中有定义；
-               区间（如 D2–D6、A1–A5）逐号校验，含端点与中间号。
-  3. pointer   角色模板（templates/agents/**）禁止裸写 references/crew-rules.md /
+  2. rule-ref  references/ 与 templates/ 下出现的规则编号（D/R/W/WT/O/F/P/G/S/X、
+               A1–A5、VR1–VR6）必须在对应正文（crew-rules / crew-acceptance /
+               verification-redlines）中有定义；区间（如 D2–D6、A1–A5、VR1–VR6）
+               逐号校验，含端点与中间号；悬空编号聚合为一条输出（前 5 项 + 计数）。
+  3. role-parity  qoder 与 claude 同一角色：展开 include 后、运行时补充段之前的正文
+               逐行必须相同（该段及其后动作清单标注含运行时差异，不参与比对）；
+               opencode 独立正文，但不得出现 Qoder/Decline 字样。聚合输出。
+  4. pointer   角色模板（templates/agents/**）禁止裸写 references/crew-rules.md /
                crew-acceptance.md，必须使用 {{crew_rules}} / {{crew_acceptance}} token；
                AGENTS 受管块模板相反：只写技能根相对名，禁止
                {{skill_root}} / {{crew_rules}} / {{crew_acceptance}} 等绝对路径 token，
                且必须含技能根锚点 .planning/orchestration.json + skillRoot（防回退）。
-  4. duplicate 跨文档按归一化整行比对，≥30 字的重复行报出；
+  5. duplicate 跨文档按归一化整行比对，≥30 字的重复行报出；
                排除标题、表格分隔、代码块（含围栏与围栏内内容）。
                角色文件之间共用同构骨架（qoder/opencode 镜像与公共段落）不互比；
                角色/模板与文档正文之间的重复仍报出。
-  5. purity    --purity：templates/、references/、scripts/ 零绝对路径
+  6. purity    --purity：templates/、references/、scripts/ 零绝对路径
                （家目录与 Windows 盘符）；项目名/业务词来自维护者本地未跟踪
                denylist `<root>/purity.denylist`（每行一个词，# 注释），
                denylist 不随技能发布。scripts/tests/ 与 __pycache__ 不扫描。
@@ -75,18 +79,35 @@ EXTRA_DOCS = ("references/crew-rules.md", "references/crew-acceptance.md",
               "references/verification-redlines.md", "SKILL.md")
 RULES_FILE = "references/crew-rules.md"
 ACCEPTANCE_FILE = "references/crew-acceptance.md"
+REDLINES_FILE = "references/verification-redlines.md"
 
+REF_PREFIXES = r"WT|VR|D|R|W|O|F|P|G|S|X|A"
 RANGE_RE = re.compile(
-    r"([ADRWOFPGSX])(\d+)(?:\.(\d+))?\s*[–—\-]\s*([ADRWOFPGSX])?(\d+)(?:\.(\d+))?"
+    rf"({REF_PREFIXES})(\d+)(?:\.(\d+))?\s*[–—\-]\s*"
+    rf"((?:{REF_PREFIXES}))?(\d+)(?:\.(\d+))?"
 )
-SINGLE_RE = re.compile(r"(?<![A-Za-z0-9])([ADRWOFPGSX])(\d+)(?:\.(\d+))?(?![A-Za-z0-9])")
+SINGLE_RE = re.compile(
+    rf"(?<![A-Za-z0-9\[])({REF_PREFIXES})(\d+)(?:\.(\d+))?(?![A-Za-z0-9])"
+)
+DANGLING_SCAN_DIRS = ("references", "templates")
+# [P0] 等优先级标记不是规则编号（规则并发编号从 P1 起）
+PRIORITY_IGNORES = {"P0"}
 BARE_POINTER_RE = re.compile(r"references/crew-(?:rules|acceptance)\.md")
 AGENTS_TEMPLATE = "templates/AGENTS-编排节.md"
 AGENTS_ABS_TOKEN_RE = re.compile(r"\{\{(?:skill_root|crew_rules|crew_acceptance)\}\}")
 SKILL_ROOT_ANCHORS = (".planning/orchestration.json", "skillRoot")
-BOLD_ID_RE = re.compile(r"^\s*(?:[-*+]\s+)?\*\*([DRWOFPGSX]\d+(?:\.\d+)?)\s", re.MULTILINE)
+BOLD_ID_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?\*\*((?:WT|D|R|W|O|F|P|G|S|X)\d+(?:\.\d+)?)\s", re.MULTILINE)
 A_HEADING_RE = re.compile(r"^#{1,6}\s+(A\d+(?:\.\d+)?)\s", re.MULTILINE)
-A_BOLD_RE = re.compile(r"^\s*(?:[-*+]\s+)?\*\*(A\d+(?:\.\d+)?)\s", re.MULTILINE)
+# 验收子项在行内以 **A1.5 ...** 定义，不能只看行首
+A_BOLD_RE = re.compile(r"\*\*(A\d+(?:\.\d+)?)\s")
+VR_HEADING_RE = re.compile(r"^#{1,6}\s+(VR\d+(?:\.\d+)?)\s", re.MULTILINE)
+VR_BOLD_RE = re.compile(r"\*\*(VR\d+(?:\.\d+)?)\s")
+INCLUDE_LINE_RE = re.compile(
+    r"^\{\{include:(?P<path>[^{}\n]+)\}\}[ \t]*$", re.MULTILINE)
+INCLUDE_MAX_DEPTH = 5
+RUNTIME_SECTION_RE = re.compile(r"^##\s+运行时补充")
+RUNTIME_MARKER_RE = re.compile(r"\s*·\s*(?:qoder|claude)\s*")
 
 
 class Failure(Exception):
@@ -108,16 +129,23 @@ def is_role(rel: str) -> bool:
     return rel.startswith(ROLE_PREFIX)
 
 
-def parse_defined_ids(root: Path) -> tuple[set[str], set[str]]:
+def parse_defined_ids(root: Path) -> tuple[set[str], set[str], set[str]]:
     rules_path = root / RULES_FILE
     acceptance_path = root / ACCEPTANCE_FILE
     if not rules_path.is_file() or not acceptance_path.is_file():
         missing = [str(p) for p in (rules_path, acceptance_path) if not p.is_file()]
         raise Failure("missing rule source: " + ", ".join(missing))
     rules = set(BOLD_ID_RE.findall(read_text(rules_path)))
-    acceptance = set(A_HEADING_RE.findall(read_text(acceptance_path)))
-    acceptance.update(A_BOLD_RE.findall(read_text(acceptance_path)))
-    return rules, acceptance
+    acceptance_text = read_text(acceptance_path)
+    acceptance = set(A_HEADING_RE.findall(acceptance_text))
+    acceptance.update(A_BOLD_RE.findall(acceptance_text))
+    redlines: set[str] = set()
+    redlines_path = root / REDLINES_FILE
+    if redlines_path.is_file():
+        redlines_text = read_text(redlines_path)
+        redlines.update(VR_HEADING_RE.findall(redlines_text))
+        redlines.update(VR_BOLD_RE.findall(redlines_text))
+    return rules, acceptance, redlines
 
 
 def check_budget(root: Path, issues: list[tuple[str, int, str, str]]) -> None:
@@ -153,16 +181,35 @@ def expand_range(match: re.Match) -> tuple[list[str], str | None]:
     return [first, last], None
 
 
+def _pool_for(ident: str, rules: set[str], acceptance: set[str],
+              redlines: set[str]) -> tuple[set[str], str]:
+    if ident.startswith("VR"):
+        return redlines, REDLINES_FILE
+    if ident.startswith("A"):
+        return acceptance, ACCEPTANCE_FILE
+    return rules, RULES_FILE
+
+
+def _scan_docs(root: Path) -> list[Path]:
+    docs: list[Path] = []
+    for name in DANGLING_SCAN_DIRS:
+        base = root / name
+        if base.is_dir():
+            docs.extend(sorted(base.rglob("*.md")))
+    return docs
+
+
 def check_rule_refs(
     root: Path,
     rules: set[str],
     acceptance: set[str],
+    redlines: set[str],
     issues: list[tuple[str, int, str, str]],
 ) -> None:
-    for rel in TEMPLATE_FILES:
-        path = root / rel
-        if not path.is_file():
-            continue
+    """references/ 与 templates/ 内引用的编号必须在对应规则正文中有定义；聚合输出。"""
+    dangling: list[str] = []
+    for path in _scan_docs(root):
+        rel = rel_posix(path, root)
         in_code = False
         for lineno, line in enumerate(read_text(path).splitlines(), 1):
             stripped = line.strip()
@@ -175,7 +222,7 @@ def check_rule_refs(
             for match in RANGE_RE.finditer(line):
                 ids, error = expand_range(match)
                 if error:
-                    issues.append((rel, lineno, "rule-ref", error))
+                    dangling.append(f"{rel}:{lineno} {error}")
                     continue
                 for ident in ids:
                     referenced.setdefault(ident, match.group(0).strip())
@@ -185,12 +232,106 @@ def check_rule_refs(
                     ident += "." + match.group(3)
                 referenced.setdefault(ident, ident)
             for ident in sorted(referenced):
-                pool = acceptance if ident.startswith("A") else rules
+                if ident in PRIORITY_IGNORES:
+                    continue
+                pool, source = _pool_for(ident, rules, acceptance, redlines)
                 if ident not in pool:
-                    source = ACCEPTANCE_FILE if ident.startswith("A") else RULES_FILE
-                    issues.append(
-                        (rel, lineno, "rule-ref", f"{ident} not defined in {source}")
-                    )
+                    dangling.append(f"{rel}:{lineno} {ident} not defined in {source}")
+    if dangling:
+        shown = "；".join(dangling[:5])
+        more = f"；另 {len(dangling) - 5} 处" if len(dangling) > 5 else ""
+        issues.append((
+            "references/templates", 1, "rule-ref",
+            f"{len(dangling)} 处悬空编号：{shown}{more}",
+        ))
+
+
+def expand_includes(text: str, root: Path, _depth: int = 0) -> str:
+    """展开 `{{include:<技能根相对路径>}}`（与 dispatch 同语义，lint 本地实现）。"""
+    if _depth > INCLUDE_MAX_DEPTH:
+        raise ValueError(f"include 嵌套过深（>{INCLUDE_MAX_DEPTH}）")
+
+    def replace(match: re.Match) -> str:
+        rel = match.group("path").strip()
+        target = root / rel
+        if not target.is_file():
+            raise ValueError(f"include 文件不存在：{rel}")
+        inner = target.read_text(encoding="utf-8").rstrip("\n")
+        return expand_includes(inner, root, _depth + 1)
+
+    return INCLUDE_LINE_RE.sub(replace, text)
+
+
+def _role_body(path: Path, root: Path) -> list[str]:
+    """展开 include 后、运行时补充段之前的正文（运行时差异段不参与比对）。"""
+    text = expand_includes(read_text(path), root)
+    if "-->\n" in text:
+        text = text.split("-->\n", 1)[1]
+    lines: list[str] = []
+    for line in text.splitlines():
+        if RUNTIME_SECTION_RE.match(line):
+            break
+        lines.append(RUNTIME_MARKER_RE.sub("", line).rstrip())
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def check_role_parity(root: Path,
+                      issues: list[tuple[str, int, str, str]]) -> None:
+    """qoder 与 claude 同角色正文一致；opencode 不得含 Qoder/Decline 字样。"""
+    qoder = root / "templates/agents/qoder"
+    claude = root / "templates/agents/claude"
+    if qoder.is_dir() and claude.is_dir():
+        roles = sorted({path.stem for path in qoder.glob("*.md")}
+                       & {path.stem for path in claude.glob("*.md")})
+        diffs: list[str] = []
+        for role in roles:
+            try:
+                left = _role_body(qoder / f"{role}.md", root)
+                right = _role_body(claude / f"{role}.md", root)
+            except ValueError as exc:
+                diffs.append(f"{role}: {exc}")
+                continue
+            if left == right:
+                continue
+            for lineno, (one, other) in enumerate(zip(left, right), 1):
+                if one != other:
+                    diffs.append(
+                        f"{role}:{lineno} qoder={one!r} claude={other!r}")
+                    break
+            else:
+                longer = left if len(left) > len(right) else right
+                extra = next(
+                    (line for line in longer[min(len(left), len(right)):] if line),
+                    "")
+                diffs.append(
+                    f"{role}: 行数不同 qoder={len(left)} claude={len(right)}；"
+                    f"首个多出行={extra!r}")
+        if diffs:
+            shown = "；".join(diffs[:5])
+            more = f"；另 {len(diffs) - 5} 个角色" if len(diffs) > 5 else ""
+            issues.append((
+                "templates/agents", 1, "role-parity",
+                f"{len(diffs)} 个角色 qoder/claude 不一致：{shown}{more}",
+            ))
+    opencode = root / "templates/agents/opencode"
+    if opencode.is_dir():
+        hits: list[str] = []
+        for path in sorted(opencode.glob("*.md")):
+            text = read_text(path)
+            for word in ("Qoder", "Decline"):
+                if word in text:
+                    hits.append(f"{path.name}:{word}")
+        if hits:
+            shown = "；".join(hits[:5])
+            more = f"；另 {len(hits) - 5} 处" if len(hits) > 5 else ""
+            issues.append((
+                "templates/agents/opencode", 1, "role-parity",
+                f"{len(hits)} 处 opencode 运行时字样：{shown}{more}",
+            ))
 
 
 def check_pointers(root: Path, issues: list[tuple[str, int, str, str]]) -> None:
@@ -481,14 +622,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(f"crew-lint: purity ok ({len(purity_files(root))} files)")
             return 0
-        rules, acceptance = parse_defined_ids(root)
+        rules, acceptance, redlines = parse_defined_ids(root)
     except Failure as exc:
         print(f"crew-lint: {exc}", file=sys.stderr)
         return 3
 
     issues: list[tuple[str, int, str, str]] = []
     check_budget(root, issues)
-    check_rule_refs(root, rules, acceptance, issues)
+    check_rule_refs(root, rules, acceptance, redlines, issues)
+    check_role_parity(root, issues)
     check_pointers(root, issues)
     check_duplicates(root, issues)
     project_root = find_project_root(root, args.project)
