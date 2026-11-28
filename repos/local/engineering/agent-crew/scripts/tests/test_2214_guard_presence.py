@@ -48,7 +48,7 @@ FIRSTMATE_FILES = (
     "templates/agents/claude/firstmate.md",
 )
 PROJECT_GUIDE = "docs/crew/使用指南-新增技能与编排.md"
-VERIFY_FEATURE = ".qoder/skills/verify-crew/features/doctor-guard-presence.md"
+VERIFY_FEATURE = ".qoder/skills/verify-crew/features/doctor-runtime.md"
 VERIFY_README = ".qoder/skills/verify-crew/features/README.md"
 FEATURE_HEADINGS = (
     "## Sub-features",
@@ -250,8 +250,8 @@ class ProjectChecklistTest(unittest.TestCase):
 
     def test_verify_readme_indexes_feature(self):
         text = self.read_project(VERIFY_README)
-        self.assertIn("doctor-guard-presence.md", text)
-        self.assertIn("doctor runtime.guard", text)
+        self.assertIn("doctor-runtime.md", text)
+        self.assertIn("runtime.guard", text)
 
 
 if __name__ == "__main__":

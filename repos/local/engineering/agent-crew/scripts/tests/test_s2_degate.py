@@ -83,7 +83,7 @@ class ProjectDegateTest(unittest.TestCase):
         ".qoder/agents/runner.md",
         ".opencode/agent/firstmate.md",
         ".qoder/skills/verify-crew/features/worker-ctx-gate.md",
-        ".qoder/skills/verify-crew/features/doctor-guard-presence.md",
+        ".qoder/skills/verify-crew/features/doctor-runtime.md",
         ".qoder/skills/verify-crew/features/release-check.md",
     ]
 

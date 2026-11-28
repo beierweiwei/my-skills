@@ -182,17 +182,15 @@ class Fb014ReleaseRestartTest(unittest.TestCase):
         text = read(GUIDE)
         for phrase in (
             "### 5.11 发布后重启与可交接检查",
-            "先无锁取证、再启动 guard",
-            "无 guard 持锁时跑",
+            "无 guard 持锁",
             "非空 JSON",
             "不得作为证据",
-            "guard.lock",
             "--once",
             "长驻角色",
             "compose 在启动时快照",
-            "可交接性实测",
-            "evidence/release/",
-            "不得报发布",
+            "可交接性",
+            "release.md",
+            "Phase 6",
         ):
             self.assertIn(phrase, text)
 

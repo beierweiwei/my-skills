@@ -138,8 +138,10 @@ class DecisionListConsistencyTest(unittest.TestCase):
             self.assertIn(item, skill_line, f"SKILL 缺：{item}")
 
         ug_block = section(read_project("docs/crew/使用指南-新增技能与编排.md"),
-                           "## 四、什么时候必须你拍板", "## 五、")
-        self.assertEqual(expected, bullet_set(ug_block), "使用指南清单不一致")
+                           "## 4. 必须你拍板", "## 5.")
+        ug_bullets = bullet_set(ug_block)
+        self.assertTrue(expected <= ug_bullets, f"使用指南缺配置项：{expected - ug_bullets}")
+        self.assertNotIn("合并、推送、清理临时工作副本（worktree）", ug_block)
 
         # S5 起覆盖层只留指针：决策清单单一源仍是配置/AGENTS 受管块。
         overlay = read_project(".qoder/agents/helm.md")

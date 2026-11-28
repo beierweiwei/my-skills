@@ -159,58 +159,47 @@
 
 ### 5.7 决策分流（当前 vs 将来）
 
-- 判据只有一条：不决策会不会阻塞当前交付、工单或验收。会阻塞的必须当前解决；不阻塞的登记后交给 `future-<主题>` worker 与 Captain 多轮对齐，不占当前决策名额。
-- 为什么分流：把「现在必须拍板」和「以后可以想清楚」混在一起，Captain 的注意力会被非关键项淹没，当前进度也会被远期议题拖住。
-- 呈报格式、份数上限与代决范围见项目 `AGENTS.md` 编排节；决策落点见 [plan-discipline.md](plan-discipline.md)。
+- 判据：不决策会不会阻塞当前交付/工单/验收。会阻塞的当前解决；不阻塞的交 `future-<主题>` worker 与 Captain 多轮对齐，不占当前决策名额。
+- 呈报格式、推荐与代决范围见 `AGENTS.md` 编排节与 [plan-discipline.md](plan-discipline.md)。
 
 ### 5.8 自动驾驶模式
 
-- 目的：Captain 不在场时，副手按红线自主推进到当日目标；只有不可逆或超授权事项才最小范围暂停，其余独立任务继续。
-- 红线不因自动驾驶放宽：项目红线、用户交互、证据与验收、数据安全（X1–X2 与 `AGENTS.md` 编排节）。
-- 每个决定/暂停/跳过写「自动驾驶里程」，Captain 回来可复查、可推翻。
-- 上下文纪律：副手到达阈值时由新副舵接替，交接以 plan 文件为唯一凭据。阈值、换舵步骤与启动命令见 `AGENTS.md` 编排节与 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
+- Captain 不在场时按红线推进到当日目标；只有不可逆/超授权事项最小范围暂停，其余继续；红线不因自动驾驶放宽。
+- 每个决定/暂停/跳过写「自动驾驶里程」；副手到阈值由新副舵接替，交接以 plan 为唯一凭据。阈值与换舵见 `AGENTS.md` 与 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
 
 ### 5.9 编排效率的机制
 
-体系里最贵的资源不是 token，而是注意力与往返：每次派活、每次评审、每次交接都在消耗 Captain 与编排者的上下文。效率原则（`AGENTS.md` 编排节「编排效率原则」）都是围绕这一点做的经济选择——减少返工、减少确认往返、减少重复重建上下文。具体条目、问题升级门槛与需求完成度判定（流程图节点法）见 `AGENTS.md` 编排节，本文不复述。
+最贵的是注意力与往返，不是 token：少返工、少确认往返、少重建上下文。具体条目、问题升级门槛与需求完成度节点法见 `AGENTS.md` 编排节与项目 `role-ext.md`，本文不复述。
 
 ### 5.10 工位回收的机制
 
-- 工位是消耗品，不是资产：残留的 Agent 占进程与注意力，过期标签会让编排者误判「还在跑」。回收窗口因此存在。
-- 回收按工位类型与「同资产是否还有下一件」判断，工位处置必须随收口回执一起给出（F4）——没有这一项，就无法判断该不该关。
-- 判定窗口、标签、容量与巡检口径见 W1–W5；巡检工具只做报告与安全关闭，命令用法见 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
+工位是消耗品：残留 Agent 占进程与注意力。回收窗口、标签、容量与巡检口径见 W1–W5；命令见 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
 
 ### 5.11 发布后重启与可交接检查
 
-- **触发**：技能版本发布/升级后（用户目录刷新、项目 `upgrade`/`init` 之后）。发布不是 push 完就结束，升级后的运行时必须验证确实载入了新代码与新模板。
-- **① 先无锁取证、再启动 guard（新代码）**：guard 是独立长驻进程，升级不会热更新已运行实例。找旧进程并停（记录旧 pid/cmdline）→ **启动长驻实例前，先在无 guard 持锁时跑 `python3 scripts/crew-guard.py --once --json` 取证**（stdout 必须为非空 JSON，空输出不算通过）→ 启动 `python3 scripts/crew-guard.py`（零参数；helm 读配置 `helm.agentName`，间隔默认 120s；换舵后可显式 `--helm <名>` 覆盖） → **必核 guard 存在**：跑 `python3 scripts/doctor.py --only runtime.guard`，status=pass 且 detail 带 pid 才算通过，warn/fail 按输出 `next` 重启后再核 → 验证 `<crew-dir>/guard.lock` / pid / cmdline、新代码生效探针（如 wake 写 `generated_at:`、`--help` 出现新子命令）；长驻实例持锁时第二实例静默 rc=0、不产生任何输出，**不得作为证据**；任一失败即停，不得报发布完成。
-- **② 长驻角色**：compose 在启动时快照（agent 启动时组合基类与项目角色），升级不会热更新已运行会话——helm 需换舵（新 tab 新舵、首报后关旧）；firstmate 需重建/重派；one-shot worker 下次启动自动取新模板。发布回执必须写明该事实与处置。
-- **③ 可交接性实测**：真实 pane ctx 读取（`herdr pane read <helm pane> --lines 80` 可见 `ctx Nk/1M`）、① 无锁窗口采集的 `python3 scripts/crew-guard.py --once --json`（stdout 为非空 JSON；长驻持锁时静默 rc=0 不算）、继任组合只读校验 `python3 scripts/dispatch.py compose --role helm --json` rc=0；机器件落 `.planning/<task>/evidence/release/`（doctor/guard JSON、配置快照、upgrade 输出），人读汇总合并为 `release-evidence.md`。三 runtime 判读（T57 起 qoder/opencode/claude 三栈一等公民）：多 runtime 并存时 compose 按 `<crew-dir>/dispatch-agents.json` 中同 role 最新 `startedAt` 记录自动解析现役 runtime（输出 `runtimeResolvedFrom=registry:<agent>`；T57 前手工过渡记录 `runtime=qoder + actualRuntime=claude` 读作 claude，actualRuntime 仅此 backwards 兼容，doctor `runtime.legacy-registry` warn 提示清理）；显式 `--runtime` 始终优先且不读注册表；无现役记录或最新记录并列时拒绝，按提示确认现役总舵/该角色实际运行的 runtime 后补 `--runtime qoder|opencode|claude`，解析来源记入回执或 plan。
-- **④ 红线**：上述任一未完成或无证据、或未核 guard 存在（`python3 scripts/doctor.py --only runtime.guard` 非 pass 或 detail 无 pid），不得报发布收口。
+- **触发**：技能发布/升级后（用户目录刷新、项目 upgrade/init 之后）。发布不是 push 完就结束，升级后的运行时必须验证确实载入新代码与新模板。
+- **机制要点**：guard 是独立长驻进程，升级不热更新已运行实例；启动长驻前先无 guard 持锁跑 `crew-guard.py --once --json` 取证（stdout 必须为非空 JSON），启动后**必核 guard 存在**——`python3 scripts/doctor.py --only runtime.guard` 需 status=pass 且 detail 带 pid，未过不得报发布收口；长驻实例持锁时第二实例静默 rc=0，不得作为证据。命令见 `templates/playbooks/release.md` Phase 6。
+- **长驻角色**：compose 在启动时快照，升级不热更新已运行会话——helm 换舵、firstmate 重建/重派、one-shot worker 下次启动自动取新模板；发布回执写明处置。
+- **可交接性**：真实 pane ctx 可读、无锁 `--once --json` 非空、`compose --role helm --json` rc=0；机器件与人读汇总口径见 release 剧本。
 
 ### 5.11.1 自动交接（guard.handoff）
 
-- **oldPane 反查**：交接操作前以 `oldPane` 反查 `oldTab`（`pane list` 权威、`agent list` 兜底）；缺失/不一致以反查为准关闭并写回 `<crew-dir>/guard.handoff`（`tabCheck`）并告警；反查不到（pane/agent 消失）fail-soft，不按未验证 `oldTab` 关 tab。
-- **done 后残留回收**：`phase=done` 后对残留旧 helm 做一次有界回收（仅 idle/done、非现役 pane/tab、非聚焦、非白名单；working/blocked/unknown 不关、只记日志）；结果写 handoff `reclaim` 标记，guard 重启不重复。
-- **周期对账**：guard 周期调用 `crew-reaper.py --apply --json`（失败只记 guard.log、不阻断值守）；一键入口、对账三源与安全边界见 §5.12。
+- 交接前以 `oldPane` 反查 `oldTab`（pane list 权威、agent list 兜底）；缺失/不一致以反查为准并写回 handoff，反查不到 fail-soft，不按未验证 oldTab 关 tab。
+- `phase=done` 后对残留旧 helm 做一次有界回收（仅 idle/done、非现役、非聚焦、非白名单），结果写 `reclaim` 标记，重启不重复。
+- 周期对账由 guard 调用 `crew-reaper.py --apply --json`，失败只记日志不阻断；对账与回收口径见 §5.12 与 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
 
 ### 5.11.2 guard 卡死检测与周期心跳
 
-- **数据源（只读）**：`scripts/crew_approvals.py` 按 `agent_session.value` 定位 `~/.qoder-cn/logs/sessions/*/<session>/segments/*.jsonl` 最新 → run_id → `~/.qoder-cn/logs/runs/<run_id>/qodercli.log` 尾部（≤1MB），解析 `[permission-ask] prompt/settle` 并按 callId 配对；缺 session/run 日志时用 `herdr pane process-info --pane <pane>` 取 pid，扫近 7 天 run 的 `manifest.json` 回退。日志不可读/缺会话 fail-soft（返回空并记原因），不中断 guard。
-- **判定**：未闭合 ask 年龄 ≥ `guard.approvalWaitMinutes`（默认 15，夹取 1–240）视为「等待审批卡住」，即使 `agent_status=working` 也叫醒；重复叫醒按 agent+callId 去重、间隔 `guard.approvalRepeatMinutes`（默认 30，夹取 1–240），≥ `guard.approvalGraceMinutes`（默认 60，夹取 1–240）附 A/B/C 建议，≥ `guard.approvalMaxAgeMinutes`（默认 240，夹取 1–1440）停止重复并记日志；ask 消失即清除年龄。`--once --json` 输出 `stuck` 列表与 `ageMinutes`。
-- **周期心跳**：`guard.wakeCooldownMinutes`（默认 10，夹取 1–240）替换原硬编码 600s 冷却；`guard.pendingHeartbeatMinutes`（默认 15，夹取 1–240）控制 pending 且真 idle（无 working/blocked/awaiting_approval）时的重复叫醒；working 永不催，同轮 blocked/awaiting_approval/pending 只发一条叫醒（reason 合并）。
-- **安全矩阵（硬）**：guard `_wake`、`crew-msg.py write --to` 的 herdr 直推、`dispatch.py prompt` 注入前都检查目标未闭合 ask；有则只落 inbox/wake 文件 + Herdr 通知，不注入（注入会被审批对话框消费为「批准」，FB-046 事故 07:41:31 已实证）。绝不向等待审批的 worker pane 注入文本/按键；不自动 close，打断走 Captain/总舵 `close + 新 start`。
-- **claude 工位过渡口径**：审批检测数据链只解析 qodercli 日志，claude 交互工位（`--kind claude`）的权限对话框**检测不到**——`pending_approval_for` 对 claude 工位返回空 ≠ 无审批。过渡规则：claude 工位 prompt 注入前由派单方/人工确认无审批对话框挂起（claude 角色模板提示词已写入该口径）；数据链后置接入 claude transcripts（TODO，独立票），接入前 guard 对 claude 工位的审批等待态按「检测不到」处理，不得当作「无审批」放宽注入。
+- **数据源（只读）**：`scripts/crew_approvals.py` 按 agent session 定位 qoder run 日志尾部，解析 `[permission-ask] prompt/settle` 并按 callId 配对；日志不可读/缺会话 fail-soft，不中断 guard。
+- **阈值与节奏**：等待审批/重复叫醒/grace/max、全局冷却与 pending 心跳均以配置 `guard.approval*` / `guard.wakeCooldownMinutes` / `guard.pendingHeartbeatMinutes` 为准（默认与夹取见 `crew-guard.py --help`）；`--once --json` 输出 stuck 列表与年龄。
+- **安全矩阵（硬）**：目标有未闭合审批时，guard `_wake`/`crew-msg.py write --to`/`dispatch.py prompt` 一律不注入，只落 inbox/wake 文件 + Herdr 通知；绝不向等待审批的 worker pane 注入文本/按键；不自动 close，打断走 Captain/总舵 `close + 新 start`（FB-046 事故实证）。
+- **claude 工位过渡**：审批数据链只解析 qodercli 日志，claude 交互工位检测不到 ≠ 无审批；注入前由派单方/人工确认无审批对话框挂起，接入 claude transcripts 前不得放宽。
 
 ### 5.12 窗口对账回收（crew-reaper）
 
-- **问题**：换舵/交接后可能残留多个「总舵」tab（旧舵 idle、现役 working）。pane-audit 只做单 tab 巡检，不知道「现役总舵是谁」，无法判定多个总舵 tab 该保留哪个。
-- **对账三源**：dispatch 注册表（`<crew-dir>/dispatch-agents.json`）、现役总舵（`<crew-dir>/guard.handoff` 优先，`phase=warn` 取 old、`started/done` 取 new、`done+failed` 视为无法判定而不回退 registry，避免把失败继任误认现役；registry 中 role=helm 的最新 `startedAt` 次选）、herdr 的 tab/pane/agent 现状。报告写明现役判定来源（`handoff:new` / `handoff:old` / `registry:<agent>` / `unknown`）。
-- **回收口径**：多个总舵 tab 只保留现役（现役 pane 所在 tab，或 handoff newPane/newTab）；其余仅在全部 pane 为空或 registry agent idle/done、无 working/blocked/unknown、tab 非聚焦、tab 非白名单时，先 `dispatch pane close` 再 `dispatch tab close`。旧 helm agent 残留（handoff.old / registry 中非现役 helm）按同一口径回收；现役总舵 tab 永不关闭。无法判定现役（缺 handoff、registry 无 helm、多候选并列、两源矛盾或字段不一致）→ 只报告，零关闭。herdr 列表是全局的：能定位现役总舵 workspace 时只对账该 workspace，其它项目的 tab/agent 一律不触碰；定位不到 workspace（快照/字段缺失）时同样零关闭、只报告。
-- **best-effort 边界**：回收基于本轮快照，关闭前不重新取数/二次复检（快照与关闭之间被人工开始使用的 pane/tab 仍可能被关）；dispatch 失败只记录并继续其余安全项。先跑 dry-run 核对再 `--apply`。
-- **与 pane-audit 分工**：pane-audit 负责一般空 pane / 空 tab / 完成流 tab 巡检回收；reaper 只负责总舵 tab 与旧 helm 残留。本批新增的总舵/旧 helm 回收（reaper、guard reclaim、pane-audit 总舵检查）统一走 `dispatch.py`；pane-audit 既有的一般空 pane / 空 tab / 完成流 tab 回收仍直写 herdr（存量行为，本批不迁移），排障时按此区分。
-- **用法**：默认 dry-run 只报告；`--apply` 才执行；`--json` 输出 `current_helm/source/findings/actions` 供机器读取；`--snapshot` 注入 fixture（不调用 herdr，空 pane 一律按无法确认只报告）。退出码 0＝成功/无可回收/无法判定；1＝参数或数据错误；2＝参数互斥（--snapshot 与 --apply 不可同用）；dispatch 调用失败只记录并继续其余安全项。
-- **周期接线**：guard 周期调用 `crew-reaper.py --apply --json`（失败只记 guard.log，不阻断值守）；人工一键用 `python3 scripts/crew-reaper.py --apply`。角色模板的定时自检清单由模板 owner 统一维护，本文只给口径。
+- **对账三源**：dispatch 注册表、`guard.handoff`（现役判定优先；`done+failed` 视为无法判定）、herdr tab/pane/agent 现状；报告写明现役判定来源。
+- **回收口径**：多个总舵 tab 只保留现役；旧总舵/旧 helm 仅在 idle/done、非聚焦、非白名单、workspace 一致时经 dispatch 先关 pane 再关 tab。无法判定现役一律零关闭、只报告；herdr 列表是全局的，只对账本仓 workspace。
+- **边界与用法**：回收基于本轮快照（best-effort），先 dry-run 再 `--apply`；pane-audit 负责一般空 pane/空 tab/完成流，reaper 只管总舵 tab 与旧 helm；命令、参数、退出码与 `--snapshot` 见 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
 
 ## 6. 红线与授权（项目定义，不可代批）
 
@@ -242,17 +231,14 @@
 
 ### 7.2 Herdr 与 plan-with-files 的协作原理
 
-- **分工**：Herdr 管「活的」——进程、pane、workspace、worktree、互调与状态；plan-with-files 管「记得的」——目标、阶段、决策、错误、Next Step。Herdr 只保活进程，不保存对话上下文；重启或换机后靠文件恢复。
-- **桥**：回执把运行时事件固化成文件（R1–R6）；编排者按回执收口、更新 plan（F1–F16），再由 plan 派生看板。运行时状态目录统一由 `scripts/crew_paths.py` 解析为 `<git-common-dir>/crew/`（linked worktree 取主仓 common dir；非 git 用 `<root>/.crew`）。
-- **恢复顺序**：`{{doc_context}}` → 工单 → `{{doc_req}}` → plan/进度；不依赖旧聊天或自动记忆。这样换人、换机、重启后都能接上。
-- 这条分工也解释了为什么「派活/等结果/读输出」走 Herdr，而「做到哪、为什么这样做」永远写 plan：前者是瞬时协调，后者是持久事实。
+- Herdr 管「活的」（进程/pane/workspace/worktree/状态），plan-with-files 管「记得的」（目标/阶段/决策/错误/Next Step）；Herdr 不保存对话上下文，重启靠文件恢复。
+- 回执把运行时事件固化成文件（R1–R6），编排者据此收口并更新 plan（F1–F16），再由 plan 派生看板；运行时目录由 `scripts/crew_paths.py` 统一解析。
+- 恢复顺序：`{{doc_context}}` → 工单 → `{{doc_req}}` → plan/进度；派活/等结果走 Herdr，做到哪/为什么写 plan。
 
 ### 7.3 记忆策略
 
-- **共享事实只存仓库**：`{{doc_context}}`、`{{doc_req}}`（含『落地要点』）、plan、`docs/adr/` 是所有角色的共同记忆，按需读取，不各自复制。
-- **角色规则固化**：Builder / Reviewer 的职责写在角色文件里，属静态规则，不是记忆。
-- **不建 per-role 自动记忆**：自动记忆按项目/用户隔离，不按 Agent 隔离；多角色共写会互相污染。保持默认关闭。
-- **handoff 显式化**：完成报告、评审结论写工单或进度，不靠记忆传递。若启用自动记忆，只用于用户偏好或外部资料位置，项目事实仍以仓库文档为准。
+- 共享事实只存仓库（`{{doc_context}}`、`{{doc_req}}`、plan、`docs/adr/`）；角色规则固化在角色文件；不建 per-role 自动记忆（多角色共写易污染，默认关闭）。
+- 完成报告、评审结论写工单/进度，不靠记忆传递；自动记忆只用于用户偏好或外部资料位置。
 
 ### 7.4 上下文生命周期
 
