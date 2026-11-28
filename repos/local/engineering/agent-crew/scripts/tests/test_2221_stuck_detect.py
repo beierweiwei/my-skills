@@ -390,6 +390,7 @@ class GuardHarness(unittest.TestCase):
             run_rotate=lambda root: (0, ""),
             run_reaper=lambda root, crew: (0, "ok"),
             pane_read=lambda pane, lines: "",
+            pause=lambda _seconds: None,
             dispatch=lambda root, args: (0, "", ""),
             log_fn=self.logs.append,
             stuck_detect=self.fake_stuck,
@@ -421,7 +422,9 @@ class StuckGuardTest(GuardHarness):
         self.assertIn("worker-1", message)
         self.assertIn("16 分钟", message)
         self.assertIn("call_01", message)
-        self.assertIn("不会向等待审批的 pane 注入", message)
+        # 2026-11-29：唤醒一句话，安全矩阵说明不再附正文
+        self.assertEqual(1, len(message.splitlines()))
+        self.assertNotIn("不会向等待审批的 pane 注入", message)
         self.assertEqual(1, len(result["stuck"]))
         self.assertEqual(16, result["stuck"][0]["ageMinutes"])
         self.assertEqual("call_01", result["stuck"][0]["callId"])
@@ -490,14 +493,13 @@ class StuckGuardTest(GuardHarness):
         self.assertTrue(guard.run_once()["woke"])
         self.assertEqual(2, len(self.prompt_calls))
 
-        # ≥grace（默认 60 分钟）：叫醒消息带 A/B/C 建议
+        # ≥grace（默认 60 分钟）：仍叫醒一次（正文只留一句话，建议不再附）
         self.now[0] += 31 * 60
         self.assertTrue(guard.run_once()["woke"])
         self.assertEqual(3, len(self.prompt_calls))
         message = self.prompt_calls[-1][1]
-        self.assertIn("A 人工批准", message)
-        self.assertIn("B 关闭重派", message)
-        self.assertIn("C 继续等待", message)
+        self.assertEqual(1, len(message.splitlines()))
+        self.assertNotIn("A 人工批准", message)
 
     def test_over_max_age_stops_repeat_and_logs(self):
         self.write_fixture()

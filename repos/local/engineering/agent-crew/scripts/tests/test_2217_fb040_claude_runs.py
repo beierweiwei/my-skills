@@ -241,6 +241,7 @@ class GuardClaudeRunsTest(unittest.TestCase):
             notify=lambda title, body: (
                 self.notify_calls.append((title, body)) or True),
             pane_read=lambda pane, lines=80: "",
+            pause=lambda _seconds: None,
             dispatch=lambda root, args: (0, "", ""),
             run_status=lambda root, flag: (0, "看板新鲜"),
             log_fn=self.logs.append,
@@ -308,7 +309,7 @@ class GuardClaudeRunsTest(unittest.TestCase):
             "started_at": "2026-11-12T00:00:00Z"})
         result = guard.run_once()
         self.assertTrue(result["woke"], "herdr worker 完成边沿必须叫醒")
-        self.assertIn("worker 完成待核收：w", self.prompt_calls[0][1])
+        self.assertIn("worker 完成待核收（1 条）", self.prompt_calls[0][1])
         # 4c⑤：claude runs key 带 role，总舵可对应工位；名单不含 claude 项
         self.assertNotIn(f"claude:adversary:{child.pid}", self.prompt_calls[0][1])
         self.assertEqual({f"claude:adversary:{child.pid}"}, guard.prev_working)

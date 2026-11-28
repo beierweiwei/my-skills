@@ -128,6 +128,7 @@ class GuardFixture(unittest.TestCase):
             prompt=lambda name, message: True,
             notify=lambda title, body: True,
             pane_read=lambda pane, lines: self.pane_outputs.get(pane, ""),
+            pause=lambda _seconds: None,
             dispatch=self.fake_dispatch,
             run_status=lambda root, flag: (0, "看板新鲜"),
             run_rotate=lambda root: (0, "无需轮转"),

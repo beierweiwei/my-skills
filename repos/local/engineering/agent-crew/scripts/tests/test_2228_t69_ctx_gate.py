@@ -327,11 +327,12 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
             run_rotate=lambda root: (0, ""),
             run_reaper=lambda root, crew: (0, "ok"),
             pane_read=self._pane_read,
+            pause=lambda _seconds: None,
             dispatch=lambda root, args: (0, "", ""),
             log_fn=self.logs.append,
         )
 
-    def test_over_40_worker_alerted_with_compact_directive(self):
+    def test_over_40_worker_alerted_one_line(self):
         self.agents = [{"name": "builder-1", "agent_status": "working"}]
         self.pane_text = "ctx 450k/1M"
         guard = self.make_guard()
@@ -339,18 +340,19 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.assertTrue(result["woke"], "纯 ctx 告警也必须独立触发叫醒（不静默）")
         self.assertIn("worker ctx 超阈值", result["reason"])
         self.assertIn("builder-1 45%", result["reason"])
-        self.assertIn("/compact", self.prompt_calls[0][1])
-        self.assertIn("compact 保真清单", self.prompt_calls[0][1])
-        self.assertIn("Decisions", self.prompt_calls[0][1], "保真清单原文完整")
+        # 2026-11-29：唤醒只留一句话，不再附 compact 指令/清单
+        message = self.prompt_calls[0][1]
+        self.assertEqual("guard 叫醒：worker ctx 超阈值：builder-1 45%", message)
+        self.assertNotIn("/compact", message)
+        self.assertNotIn("保真清单", message)
 
-    def test_over_60_worker_gets_rebuild_advice(self):
+    def test_over_60_worker_reported_in_reason(self):
         self.agents = [{"name": "builder-1", "agent_status": "idle"}]
         self.pane_text = "ctx 650k/1M"
         guard = self.make_guard()
         result = guard.run_once()
         self.assertTrue(result["woke"])
-        self.assertIn("≥60%", result["reason"])
-        self.assertIn("关闭该工位并重建", result["reason"])
+        self.assertIn("builder-1 65%", result["reason"])
 
     def test_under_40_no_alert(self):
         self.agents = [{"name": "builder-1", "agent_status": "working"}]
@@ -487,9 +489,8 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
                     "# P\n\n## Backlog\n\n| # | 目标 | P | 依赖 | 阻塞 |\n"
                     "|---|---|---|---|---|\n")
 
-    def test_compact_checklist_matches_dispatch(self):
-        """两侧保真清单常量同文本（Captain 硬要求原文，防漂移）。"""
-        self.assertEqual(dispatch_mod.COMPACT_CHECKLIST, cg.COMPACT_CHECKLIST)
+    def test_ctx_thresholds_match_dispatch(self):
+        """阈值同值（2026-11-29 起 guard 唤醒不再附 compact 清单，常量只在 dispatch）。"""
         self.assertEqual(dispatch_mod.WORKER_CTX_COMPACT, cg.WORKER_CTX_COMPACT)
         self.assertEqual(dispatch_mod.WORKER_CTX_REBUILD, cg.WORKER_CTX_REBUILD)
 

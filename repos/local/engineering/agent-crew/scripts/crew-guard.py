@@ -237,11 +237,11 @@ CALL_ID_NORMAL_RE = re.compile(r"call_\d")
 # 另一机制 helm.ctxWarn/helm.ctxHandoff，只作用 helm）。
 WORKER_CTX_COMPACT = 0.40
 WORKER_CTX_REBUILD = 0.60
-COMPACT_CHECKLIST = (
-    "compact 保真清单（compact 前确保 plan/progress/findings 写全）：目标、"
-    "当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/"
-    "待核收、证据路径、占用/工位、验收断言；compact 后先读回 plan/progress/"
-    "findings 再继续。")
+# T92：ctx 读取瞬态修复——默认源读失败/缺状态行时 ~1.5s 内再试 2 次，
+# 仍失败回退 `--source visible`；连续 N 轮不可观测 → 一句话告警（不注入总舵）。
+CTX_RETRY_ATTEMPTS = 3
+CTX_RETRY_SLEEP_SECONDS = 0.5
+CTX_FAIL_ALERT_ROUNDS = 5
 WAKE_FILE_NAME = "guard.wake"
 DEFAULT_WAKE_TTL_SECONDS = 7200
 WAKE_GENERATED_RE = re.compile(r"^generated_at:\s*(\S+)\s*$")
@@ -1043,6 +1043,9 @@ class Guard:
     prompt: Callable[[str, str], bool] = herdr_prompt
     notify: Callable[[str, str], bool] = herdr_notify
     pane_read: Callable[[str, int], str] = herdr_pane_read
+    # T92：面板重绘瞬间快照可能缺状态行；重试 + visible 回退（可注入免真睡）。
+    pane_read_visible: Callable[[str, int], str] = herdr_cli.pane_read_visible
+    pause: Callable[[float], None] = time.sleep
     dispatch: Callable[[Path, list[str]], tuple[int, str, str]] = run_dispatch
     run_status: Callable[[Path, str], tuple[int, str]] = run_plan_status
     run_rotate: Callable[[Path], tuple[int, str]] | None = None
@@ -1099,6 +1102,9 @@ class Guard:
     # worker 回执已全部标读时不重复叫（进程内记忆；重启后无 prev_working 边沿）。
     woken_completion: dict[str, dict] = field(default_factory=dict, init=False)
     prev_completion_seq: dict[str, int] = field(default_factory=dict, init=False)
+    # T92：ctx 连续不可观测轮数 / 已告警 pane（成功即复位）。
+    ctx_fail_rounds: dict[str, int] = field(default_factory=dict, init=False)
+    ctx_fail_alerted: set[str] = field(default_factory=set, init=False)
     handoff_wait_rounds: int = field(default=0, init=False)
     handoff_close_rounds: int = field(default=0, init=False)
     reaper_rounds: int = field(default=0, init=False)
@@ -1509,19 +1515,6 @@ class Guard:
         return [data for data in self._inbox_receipts()
                 if str(data.get("receipt_id") or "") not in read_ids]
 
-    def _wake_receipt_ids(self, workers: set[str]) -> list[str]:
-        """唤醒正文的 receipt 段：只列未读且未经 herdr 直投（已投递不重复列）的回执。"""
-        ids: list[str] = []
-        for receipt in self._unread_inbox_receipts():
-            if str(receipt.get("delivery") or "") == "herdr":
-                continue
-            if workers and str(receipt.get("from") or "") not in workers:
-                continue
-            rid = str(receipt.get("receipt_id") or "")
-            if rid:
-                ids.append(rid)
-        return sorted(dict.fromkeys(ids))
-
     def _worker_receipts_all_read(self, name: str) -> bool:
         """该 worker 名下回执全部已标读（无回执时返回 False，不据此抑制叫醒）。"""
         read_ids = self._read_cursor_ids()
@@ -1930,20 +1923,52 @@ class Guard:
             )
         return None
 
+    def _read_ctx_retry(self, pane: str) -> tuple[float | None, str]:
+        """T92：默认源重试 2 次（各 0.5s）→ visible 回退；失败返回 (None, 原因)。"""
+        last = "快照缺 ctx 状态行"
+        for attempt in range(CTX_RETRY_ATTEMPTS):
+            try:
+                text = self.pane_read(pane, 80)
+            except Exception as exc:  # noqa: BLE001 - 单次失败按瞬态重试
+                last = f"pane read 失败：{type(exc).__name__}: {exc}"
+            else:
+                ctx_k = parse_ctx_k(text)
+                if ctx_k is not None:
+                    return ctx_k, ""
+                last = "快照缺 ctx 状态行"
+            if attempt < CTX_RETRY_ATTEMPTS - 1:
+                self.pause(CTX_RETRY_SLEEP_SECONDS)
+        try:
+            ctx_k = parse_ctx_k(self.pane_read_visible(pane, 40))
+        except Exception as exc:  # noqa: BLE001
+            return None, f"{last}；visible 回退失败：{type(exc).__name__}: {exc}"
+        if ctx_k is None:
+            return None, f"{last}；visible 回退仍不可解析"
+        return ctx_k, ""
+
+    def _track_ctx_read(self, pane: str, reason: str) -> None:
+        """记录一次 ctx 读取失败；连续 ≥CTX_FAIL_ALERT_ROUNDS 轮告警一次（不注入）。"""
+        rounds = self.ctx_fail_rounds.get(pane, 0) + 1
+        self.ctx_fail_rounds[pane] = rounds
+        if rounds < CTX_FAIL_ALERT_ROUNDS or pane in self.ctx_fail_alerted:
+            return
+        self.ctx_fail_alerted.add(pane)
+        line = (f"guard ctx 告警：{pane} 连续 {rounds} 轮不可观测（{reason}）")
+        self._notify_logged("guard ctx 告警", line, "ctx 不可观测")
+        self.log(line + "（已通知，不注入总舵）")
+
     def _ctx_for_helm(self, agents: list[dict]) -> tuple[float, str, str] | None:
         resolved = self._resolve_helm_pane(agents)
         if resolved is None:
             return None
         pane, helm_name = resolved
-        try:
-            text = self.pane_read(pane, 80)
-        except Exception as exc:  # noqa: BLE001 - 读 pane 失败不动作
-            self.log(f"pane read 失败（{pane}）：{type(exc).__name__}: {exc}")
-            return None
-        ctx_k = parse_ctx_k(text)
+        ctx_k, reason = self._read_ctx_retry(pane)
         if ctx_k is None:
-            self.log(f"ctx 解析失败（{pane}），本轮不动作")
+            self._track_ctx_read(pane, reason)
+            self.log(f"ctx 不可观测（{pane}）：{reason}；本轮不动作")
             return None
+        self.ctx_fail_rounds.pop(pane, None)
+        self.ctx_fail_alerted.discard(pane)
         return ctx_k, pane, helm_name
 
     def _helm_runtime(self) -> str:
@@ -2842,16 +2867,13 @@ class Guard:
             if not pane:
                 unresolved.append(f"{name}（缺 pane_id）")
                 continue
-            try:
-                text = self.pane_read(pane, 80)
-            except Exception as exc:  # noqa: BLE001 - 读失败不误报但可见
-                self.log(f"worker ctx 读取失败（{name}，pane {pane}）："
-                         f"{type(exc).__name__}: {exc}")
-                continue
-            ctx_k = parse_ctx_k(text)
+            ctx_k, reason = self._read_ctx_retry(pane)
             if ctx_k is None:
                 unresolved.append(f"{name}（pane {pane}）")
+                self._track_ctx_read(pane, reason)
                 continue
+            self.ctx_fail_rounds.pop(pane, None)
+            self.ctx_fail_alerted.discard(pane)
             self.ctx_unresolved_logged.discard(name)
             ratio = ctx_k / 1000.0
             if ratio > WORKER_CTX_COMPACT:
@@ -2941,21 +2963,6 @@ class Guard:
                 due.append(agent)
                 repeat_due = True
         return due, repeat_due
-
-    def _blocked_wake_lines(self, now: float, blocked: list[dict],
-                            since_map: dict[str, float],
-                            grace_seconds: int) -> list[str]:
-        lines: list[str] = []
-        for agent in blocked:
-            key = self._blocked_key(agent)
-            since = since_map.get(key, now) if key else now
-            text = (f"- {self._blocked_label(agent)}："
-                    f"已 blocked {self._blocked_minutes(now, agent, since_map)} 分钟")
-            if now - since >= grace_seconds:
-                text += ("（按 R6 处置（re-task / close / escalate），"
-                         "应关闭工位或升级 Captain；guard 不自动关闭/杀 agent）")
-            lines.append(text)
-        return lines
 
     def _approval_log(self, message: str) -> None:
         """检测原因按消息去重，避免每轮为同一 agent 重复写 guard.log。"""
@@ -3133,29 +3140,6 @@ class Guard:
                 due.append(entry)
                 repeat_due = True
         return due, repeat_due
-
-    def _approval_wake_lines(
-        self,
-        approvals: list[dict],
-        guard_cfg: dict,
-    ) -> list[str]:
-        grace = guard_cfg["approvalGraceMinutes"] * 60
-        lines: list[str] = []
-        for entry in approvals:
-            age = self._approval_age(entry)
-            text = (f"- {self._approval_label(entry)}：等待审批 {age // 60} 分钟"
-                    f"（callId {entry.get('call_id') or '?'}"
-                    f"，tool={entry.get('tool') or '?'}）{self._call_id_note(entry)}")
-            preview = str(entry.get("command_preview") or "").strip()
-            if preview:
-                text += f"；命令预览：{preview}"
-            if age >= grace:
-                text += ("\n  处置建议：A 人工批准（到 pane 处理对话框） / "
-                         "B 关闭重派（close + 新 start） / C 继续等待")
-            lines.append(text)
-        lines.append("安全矩阵：guard 不会向等待审批的 pane 注入任何文本/按键，"
-                     "也不会自动关闭/杀 agent；处置由 Captain/总舵决策。")
-        return lines
 
     @staticmethod
     def _stuck_payload(approvals: list[dict]) -> list[dict]:
@@ -3921,8 +3905,13 @@ class Guard:
         reason_parts: list[str] = []
         blocked, stuck = ctx["blocked"], ctx["stuck"]
         if blocked:
-            names = ", ".join(str(agent.get("name") or agent.get("pane_id") or "?")
-                              for agent in blocked)
+            def _blocked_label(agent: dict) -> str:
+                label = str(agent.get("name") or agent.get("pane_id") or "?")
+                since = ctx["blocked_since"].get(self._blocked_key(agent))
+                if since is None:
+                    return label
+                return f"{label}（已 blocked {int(max(0, now - since) // 60)} 分钟）"
+            names = ", ".join(_blocked_label(agent) for agent in blocked)
             reason_parts.append(f"worker 卡住（blocked）：{names}")
         if stuck:
             detail = ", ".join(
@@ -3932,22 +3921,17 @@ class Guard:
             reason_parts.append(f"worker 等待审批（awaiting_approval）：{detail}")
         if not reason_parts:
             if ctx["fast_wake"]:
+                # T86 追加：只报计数，工位名单与细节去 inbox 查
                 reason_parts.append(
-                    f"worker 完成待核收：{', '.join(sorted(ctx['finished']))}")
+                    f"worker 完成待核收（{len(ctx['finished'])} 条）")
             elif ctx["pending_idle"] and self.consecutive >= 2:
                 reason_parts.append(
                     f"有待办 {len(ctx['pending'])} 条且无在跑 worker"
                     f"（连续 {self.consecutive} 轮）")
         ctx_alerts = self._scan_worker_ctx(ctx["workers"], now)
         if ctx_alerts:
-            parts = []
-            for item in ctx_alerts:
-                text = f"{item['name']} {item['ratio']:.0%}"
-                if item["ratio"] >= WORKER_CTX_REBUILD:
-                    text += "（≥60%，建议关闭该工位并重建）"
-                else:
-                    text += "（>40%，请 /compact，compact 前按保真清单写全 plan/progress/findings）"
-                parts.append(text)
+            parts = [f"{item['name']} {item['ratio']:.0%}"
+                     for item in ctx_alerts]
             reason_parts.append("worker ctx 超阈值：" + "；".join(parts))
         return "；".join(reason_parts), ctx_alerts
 
@@ -4124,41 +4108,12 @@ class Guard:
 
     def _wake_message(self, ctx: dict, reason: str,
                       ctx_alerts: list[dict], now: float) -> str:
-        """T86：正文压成一行 `guard 叫醒：<原因> | worker=… | receipt=…`。
+        """T86 追加（Captain 2026-11-29）：正文**恰好一句话**。
 
-        多条未消费合并到同一行（worker/回执 id 逗号连接）；按需附：blocked/审批
-        时长、ctx 告警的 compact 保真清单、待办清单；看板新鲜不写、无待办不写
-        「请接手编排」；已 herdr 直投的回执不再列入（`_wake_receipt_ids`）。
+        只留 `guard 叫醒：<一句话原因>`；回执编号、操作指示、看板新鲜、
+        「请接手编排」等固定尾巴一律删除，细节去 inbox（`ls --unread`）查。
         """
-        workers = set(ctx["finished"]) if ctx["fast_wake"] else set()
-        worker_label = ", ".join(sorted(workers)) if workers else "-"
-        receipts = self._wake_receipt_ids(workers)
-        receipt_label = ", ".join(receipts) if receipts else "-"
-        lines = [f"guard 叫醒：{reason} | worker={worker_label} | "
-                 f"receipt={receipt_label}"]
-        if ctx["blocked"]:
-            lines.append("已 blocked 时长：")
-            lines.extend(self._blocked_wake_lines(
-                now, ctx["blocked"], ctx["blocked_since"],
-                ctx["guard_cfg"]["blockedGraceMinutes"] * 60))
-        if ctx["approval_due"]:
-            lines.append("等待审批时长：")
-            lines.extend(self._approval_wake_lines(ctx["approval_due"],
-                                                   ctx["guard_cfg"]))
-        if ctx_alerts:
-            lines.append(COMPACT_CHECKLIST)
-        if ctx["pending"]:
-            lines.append(f"待办（前 {min(5, len(ctx['pending']))} 条）：")
-            lines.extend(f"- {todo.label}" for todo in ctx["pending"][:5])
-            lines.append("请接手编排。")
-        if workers:
-            lines.append("请核收：查收对应工位 inbox 回执"
-                         "（`crew-msg.py ls --unread` → `read --mark-read <id>`）"
-                         "与 pane 终态；工位处置按 F4。")
-        freshness = self._freshness_note()
-        if freshness:
-            lines.append(freshness)
-        return "\n".join(lines)
+        return f"guard 叫醒：{reason}"
 
     def run_once(self) -> dict:
         now = self.clock()

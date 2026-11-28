@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""T86：唤醒去重与话术瘦身。
+"""T86（含 2026-11-29 追加）：唤醒正文恰好一句话 + 完成边沿去重。
 
-金标正文：
-- 一行 `guard 叫醒：<原因> | worker=… | receipt=…`；多条合并为一条（列 id）；
-- ctx 告警才附 compact 保真清单；看板新鲜不写；无待办不写「请接手编排」；
-- 已 herdr 直投的回执不再列入；同一 completion_seq 已叫且回执已标读不重复叫。
+金标：
+- `guard 叫醒：<一句话原因>` 恰好一行；完成只报计数「（N 条）」；
+- 不出现回执编号、read 指示、「看板新鲜」「请接手编排」等尾巴；
+- ctx 告警也只留原因（不带 compact 清单/操作建议）；
+- 同一 completion_seq 已叫且回执已标读不重复叫。
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from test_crew_guard import EMPTY_PORTFOLIO, EMPTY_STREAM, GuardTestBase, cg
+from test_crew_guard import EMPTY_PORTFOLIO, EMPTY_STREAM, GuardTestBase
 
 
 class WakeTextGoldenTest(GuardTestBase):
@@ -31,71 +32,38 @@ class WakeTextGoldenTest(GuardTestBase):
         base.update(overrides)
         return base
 
-    def receipt(self, receipt_id: str, sender: str, **overrides) -> None:
-        data = {"receipt_id": receipt_id, "from": sender, "status": "done",
-                "task": "T-1", "delivery": "notification", "summary": "完成"}
-        data.update(overrides)
-        path = self.crew / "inbox" / f"{receipt_id}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    def assert_one_line(self, message: str, expected: str) -> None:
+        self.assertEqual([expected], message.splitlines())
+        for token in ("receipt=", "read --mark-read", "看板", "请接手编排",
+                      "please", "ls --unread", "worker="):
+            self.assertNotIn(token, message, f"正文不得含 {token!r}")
 
-    def test_normal_completion_is_one_line(self):
-        message = self.guard._wake_message(
-            self.ctx(finished={"w-1"}, fast_wake=True),
-            "worker 完成待核收：w-1", [], 0)
-        lines = message.splitlines()
-        self.assertEqual(
-            "guard 叫醒：worker 完成待核收：w-1 | worker=w-1 | receipt=-",
-            lines[0])
-        self.assertEqual(1, sum(line.startswith("guard 叫醒：") for line in lines))
-        self.assertIn("请核收", message)
-        self.assertNotIn("请接手编排", message)
-        self.assertNotIn("看板新鲜", message)
-
-    def test_multi_receipts_merge_into_one_line(self):
-        self.receipt("r-1", "w-1")
-        self.receipt("r-2", "w-2")
+    def test_completion_reports_count_only(self):
         message = self.guard._wake_message(
             self.ctx(finished={"w-1", "w-2"}, fast_wake=True),
-            "worker 完成待核收：w-1, w-2", [], 0)
-        lines = message.splitlines()
-        self.assertEqual(1, sum(line.startswith("guard 叫醒：") for line in lines))
-        self.assertIn("worker=w-1, w-2", lines[0])
-        self.assertIn("receipt=r-1, r-2", lines[0])
+            "worker 完成待核收（2 条）", [], 0)
+        self.assert_one_line(message, "guard 叫醒：worker 完成待核收（2 条）")
 
-    def test_herdr_delivered_receipt_not_listed(self):
-        self.receipt("r-1", "w-1", delivery="herdr")
+    def test_ctx_alert_is_reason_only(self):
+        alerts = [{"name": "w-1", "ratio": 0.45}]
         message = self.guard._wake_message(
             self.ctx(finished={"w-1"}, fast_wake=True),
-            "worker 完成待核收：w-1", [], 0)
-        self.assertIn("receipt=-", message.splitlines()[0])
+            "worker ctx 超阈值：w-1 45%", alerts, 0)
+        self.assert_one_line(message, "guard 叫醒：worker ctx 超阈值：w-1 45%")
 
-    def test_ctx_alert_appends_compact_checklist_only(self):
-        alert = [{"name": "w-1", "ratio": 0.5}]
-        with_alert = self.guard._wake_message(
-            self.ctx(finished={"w-1"}, fast_wake=True), "r", alert, 0)
-        without = self.guard._wake_message(
-            self.ctx(finished={"w-1"}, fast_wake=True), "r", [], 0)
-        self.assertIn(cg.COMPACT_CHECKLIST, with_alert)
-        self.assertNotIn(cg.COMPACT_CHECKLIST, without)
-
-    def test_pending_action_line_only_with_pending(self):
+    def test_pending_and_blocked_details_are_not_attached(self):
         pending = [SimpleNamespace(label=".planning/a/task_plan.md · 待办A")]
-        with_pending = self.guard._wake_message(
-            self.ctx(pending=pending), "有待办 1 条", [], 0)
-        without = self.guard._wake_message(self.ctx(), "无待办", [], 0)
-        self.assertIn("请接手编排", with_pending)
-        self.assertNotIn("请接手编排", without)
+        message = self.guard._wake_message(
+            self.ctx(pending=pending, blocked=[{"name": "w-1"}]),
+            "worker 卡住（blocked）：w-1", [], 0)
+        self.assert_one_line(message, "guard 叫醒：worker 卡住（blocked）：w-1")
 
-    def test_freshness_only_when_stale(self):
+    def test_stale_board_is_not_appended(self):
         self.status_result = (1, "plan 已变更：flow-a")
-        stale = self.guard._wake_message(
-            self.ctx(finished={"w-1"}, fast_wake=True), "r", [], 0)
-        self.assertIn("看板已过期", stale)
-        self.status_result = (0, "看板新鲜")
-        fresh = self.guard._wake_message(
-            self.ctx(finished={"w-1"}, fast_wake=True), "r", [], 0)
-        self.assertNotIn("看板", fresh)
+        message = self.guard._wake_message(
+            self.ctx(finished={"w-1"}, fast_wake=True),
+            "worker 完成待核收（1 条）", [], 0)
+        self.assert_one_line(message, "guard 叫醒：worker 完成待核收（1 条）")
 
 
 class CompletionDedupTest(GuardTestBase):
@@ -126,8 +94,8 @@ class CompletionDedupTest(GuardTestBase):
         self.now[0] = 100
         guard.run_once()
         self.assertEqual(1, len(self.prompt_calls))
-        self.assertIn("worker=w-1", self.prompt_calls[0][1])
-        self.assertIn("receipt=r-1", self.prompt_calls[0][1])
+        self.assertEqual("guard 叫醒：worker 完成待核收（1 条）",
+                         self.prompt_calls[0][1])
         self.assertEqual(7, guard.woken_completion["w-1"]["seq"])
 
         # 回执已标读 + 同一 completion_seq 再次出现完成边沿 → 不重复叫

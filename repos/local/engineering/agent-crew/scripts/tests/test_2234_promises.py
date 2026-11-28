@@ -213,7 +213,8 @@ class GuardPromiseDriftTest(unittest.TestCase):
 
     def make_guard(self) -> "cg.Guard":
         return cg.Guard(root=self.root, crew_dir=self.crew, helm="helm-1",
-                        clock=lambda: self.now, log_fn=self.logs.append)
+                        clock=lambda: self.now, pause=lambda _seconds: None,
+                        log_fn=self.logs.append)
 
     def write_portfolio(self, rows: list[str]) -> None:
         write_file(self.root / ".planning" / "portfolio" / "task_plan.md",

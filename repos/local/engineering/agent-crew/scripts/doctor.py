@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,6 +32,8 @@ import crew_util  # noqa: E402  # pid/utc/锁解析唯一实现
 import dispatch as dispatch_lib  # noqa: E402
 import crew_capacity  # noqa: E402  # 工单 08 建议 2：运行时容量检查同口径计数
 import receipt_gate  # noqa: E402  # 证据文件结论头唯一实现（W3 起与闸门同口径）
+import herdr_cli  # noqa: E402  # T92：ctx 可观测检查（herdr 调用唯一实现）
+import helm_agent_name  # noqa: E402  # T92：总舵 agent 名派生唯一实现
 
 try:  # T33 覆盖集与 upgrade 同口径（init 顶层无副作用）；init 缺失时按不可判定跳过
     import init as init_lib  # noqa: E402
@@ -2218,6 +2221,55 @@ class Doctor:
                       f"值守 guard 未运行（pid={pid} 不活）；自动叫醒不会发生",
                       next=next_step)
 
+    def check_ctx_helm(self) -> Result:
+        """T92：helm pane ctx 可观测（重绘瞬态重试 3 次 + visible 回退，读不到 warn）。"""
+        config = self.config()
+        if config is None:
+            return Result("ctx.helm", "fail", self._config_error)
+        try:
+            name = helm_agent_name.resolve_agent_name(self.root, config)
+        except Exception as exc:  # noqa: BLE001
+            return Result("ctx.helm", "warn", f"总舵 agent 名无法派生：{exc}")
+        try:
+            agents = herdr_cli.agents()
+        except herdr_cli.HerdrError as exc:
+            return Result("ctx.helm", "env", f"herdr 不可用：{exc}",
+                          next="确认 herdr 可用（HERDR_ENV=1）后重跑 doctor")
+        agent = next((item for item in agents
+                      if str(item.get("name") or "") == name), None)
+        if agent is None:
+            return Result("ctx.helm", "warn", f"总舵 agent 不在 herdr 列表：{name}",
+                          next="确认总舵在跑（bash scripts/start-helm.sh）后重跑")
+        pane = str(agent.get("pane_id") or agent.get("pane") or "").strip()
+        if not pane:
+            return Result("ctx.helm", "warn", f"总舵 agent 缺 pane_id：{name}",
+                          next="herdr agent list 核实后重跑")
+        ctx_k, reason = None, ""
+        for attempt in range(3):
+            try:
+                ctx_k = crew_util.parse_ctx_k(herdr_cli.pane_read(pane, 80))
+            except herdr_cli.HerdrError as exc:
+                reason = str(exc)
+            else:
+                if ctx_k is not None:
+                    break
+                reason = "快照缺 ctx 状态行"
+            if attempt < 2:
+                time.sleep(0.5)
+        if ctx_k is None:
+            try:
+                ctx_k = crew_util.parse_ctx_k(herdr_cli.pane_read_visible(pane, 40))
+            except herdr_cli.HerdrError as exc:
+                reason += f"；visible 回退失败：{exc}"
+        if ctx_k is None:
+            return Result("ctx.helm", "warn",
+                          f"总舵 ctx 不可观测（{pane}）：{reason or '状态行不可解析'}",
+                          evidence={"pane": pane},
+                          next="面板重绘瞬间可能缺状态行；重跑 doctor；持续不可读查"
+                               "总舵 pane 状态行与 herdr 版本")
+        return Result("ctx.helm", "pass",
+                      f"总舵 ctx 可观测：{ctx_k / 10:.0f}%（{pane}）")
+
     @staticmethod
     def _guard_start_command() -> str:
         # 2.2.34/14：零参数即可长驻（helm 读配置 helm.agentName，间隔默认 120s）。
@@ -2768,7 +2820,7 @@ CHECKS = [
     "role.orphan",
     "runtime.dir", "runtime.state", "runtime.names", "runtime.lock", "runtime.guard",
     "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
-    "claim.coverage",
+    "ctx.helm", "claim.coverage",
     "registry.runtime", "verify.version", "evidence.budget", "evidence.format",
     "receipt.gate",
     "hooks.schema", "hooks.gates", "hooks.scripts",
@@ -2819,6 +2871,7 @@ METHODS = {
     "runtime.names": "check_runtime_names",
     "runtime.lock": "check_runtime_lock",
     "runtime.guard": "check_runtime_guard",
+    "ctx.helm": "check_ctx_helm",
     "runtime.capacity": "check_runtime_capacity",
     "runtime.worktree": "check_runtime_worktree",
     "claim.coverage": "check_claim_coverage",

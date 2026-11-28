@@ -52,6 +52,7 @@ class CtxObserveTest(unittest.TestCase):
             notify=lambda title, body: (
                 self.notify_calls.append((title, body)) or True),
             pane_read=lambda pane, lines: self.pane_texts.get(pane, ""),
+            pause=lambda _seconds: None,
             log_fn=self.logs.append,
         )
         kwargs.update(overrides)

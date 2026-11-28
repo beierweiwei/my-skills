@@ -245,6 +245,7 @@ class GuardTestBase(unittest.TestCase):
                 self.rotate_calls.append(root) or self.rotate_result
             ),
             pane_read=self.fake_pane_read,
+            pause=lambda _seconds: None,
             dispatch=self.fake_dispatch,
             log_fn=self.logs.append,
             # 2.2.21：审批等待检测默认关闭真实日志扫描，单测各自注入。
@@ -313,11 +314,9 @@ class WakeConditionTest(GuardTestBase):
         self.assertFalse(guard.run_once()["woke"])
         self.assertTrue(guard.run_once()["woke"])
         message = self.prompt_calls[0][1]
-        self.assertIn("T1 未完成主线", message)
-        self.assertIn("T4 边界词", message)
-        self.assertIn("T5 中文未完成", message)
-        self.assertNotIn("T2", message)
-        self.assertNotIn("T3", message)
+        # 2026-11-29：正文一句话（计数），条目标签去 inbox 查
+        self.assertIn("有待办 3 条且无在跑 worker", message)
+        self.assertNotIn("T1 未完成主线", message)
 
     def test_working_to_idle_with_pending_wakes_immediately(self):
         self.write_fixture()
@@ -333,8 +332,7 @@ class WakeConditionTest(GuardTestBase):
         second = guard.run_once()
         self.assertTrue(second["woke"])
         self.assertEqual(second["consecutive"], 1)
-        self.assertIn("worker 完成待核收：worker-1", self.prompt_calls[0][1])
-        self.assertIn("T1 可执行任务", self.prompt_calls[0][1])
+        self.assertIn("worker 完成待核收（1 条）", self.prompt_calls[0][1])
 
         # 冷却内不再重复叫醒
         third = guard.run_once()
@@ -352,8 +350,7 @@ class WakeConditionTest(GuardTestBase):
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
         result = guard.run_once()
         self.assertTrue(result["woke"])
-        self.assertIn("worker 完成待核收：worker-1", self.prompt_calls[0][1])
-        self.assertIn("回执", self.prompt_calls[0][1])
+        self.assertIn("worker 完成待核收（1 条）", self.prompt_calls[0][1])
 
     def test_consecutive_idle_with_pending_keeps_two_round_debounce(self):
         self.write_fixture()
@@ -386,9 +383,10 @@ class WakeConditionTest(GuardTestBase):
         self.assertEqual(len(self.prompt_calls), 1)
         name, message = self.prompt_calls[0]
         self.assertEqual(name, "helm-1")
-        self.assertIn("待办A", message)
-        self.assertIn("T1 可执行任务", message)
-        self.assertEqual(self.status_calls, ["--write", "--check-fresh"])
+        # 2026-11-29 起正文恰好一句话；待办明细去 inbox 查
+        self.assertIn("有待办 3 条且无在跑 worker", message)
+        self.assertNotIn("待办A", message)
+        self.assertEqual(self.status_calls, ["--write"])
 
     def test_running_worker_blocks_wake(self):
         self.write_fixture()
@@ -569,7 +567,8 @@ class BlockedSlaTest(GuardTestBase):
         self.assertTrue(result["woke"])
         self.assertEqual(2, len(self.prompt_calls))
         self.assertEqual({"builder-1": 15}, result["blockedAges"])
-        self.assertIn("已 blocked 15 分钟", self.prompt_calls[1][1])
+        self.assertIn("worker 卡住（blocked）：builder-1（已 blocked 15 分钟）",
+                      self.prompt_calls[1][1])
 
     def test_repeat_interval_respects_guard_config(self):
         self.write_guard_config(blockedRepeatMinutes=2)
@@ -600,15 +599,15 @@ class BlockedSlaTest(GuardTestBase):
         self.assertTrue(guard.run_once()["woke"])
         message_15 = self.prompt_calls[1][1]
         self.assertIn("已 blocked 15 分钟", message_15)
-        self.assertNotIn("应关闭工位或升级 Captain", message_15)
+        self.assertEqual(1, len(message_15.splitlines()), "正文必须恰好一行")
 
         self.now[0] = 30 * 60
         self.assertTrue(guard.run_once()["woke"])
         message_30 = self.prompt_calls[2][1]
         self.assertIn("已 blocked 30 分钟", message_30)
-        for token in ("按 R6 处置", "re-task / close / escalate",
-                      "应关闭工位或升级 Captain", "guard 不自动关闭/杀 agent"):
-            self.assertIn(token, message_30)
+        # 处置建议属固定尾巴，已删除（细节去 pane/inbox）
+        for token in ("按 R6 处置", "re-task", "应关闭工位或升级 Captain"):
+            self.assertNotIn(token, message_30)
 
     def test_grace_threshold_respects_guard_config(self):
         self.write_guard_config(blockedRepeatMinutes=2, blockedGraceMinutes=4)
@@ -623,7 +622,7 @@ class BlockedSlaTest(GuardTestBase):
         self.assertTrue(guard.run_once()["woke"])
         message = self.prompt_calls[2][1]
         self.assertIn("已 blocked 4 分钟", message)
-        self.assertIn("应关闭工位或升级 Captain", message)
+        self.assertNotIn("应关闭工位或升级 Captain", message)
 
     def test_unblock_clears_age_and_reblock_wakes_fresh(self):
         guard = self.make_guard()
@@ -745,7 +744,7 @@ class BlockedSlaTest(GuardTestBase):
         self.assertEqual(1, len(self.prompt_calls))
         message = self.prompt_calls[0][1]
         self.assertIn("已 blocked 30 分钟", message)
-        self.assertIn("应关闭工位或升级 Captain", message)
+        self.assertNotIn("应关闭工位或升级 Captain", message)
 
     def test_load_config_guard_defaults_and_clamps(self):
         # 夹具钉了 interrupt 档，本用例校验 config 缺省：移除配置文件后取默认。
@@ -796,7 +795,7 @@ class WakeChannelTest(GuardTestBase):
         self.assertEqual(len(self.notify_calls), 1)
         wake = (self.crew / "guard.wake").read_text(encoding="utf-8")
         self.assertIn("guard 叫醒", wake)
-        self.assertIn("待办A", wake)
+        self.assertNotIn("待办A", wake)
 
     def test_unknown_pane_state_uses_wake_file(self):
         self.write_fixture()
@@ -1005,9 +1004,9 @@ class SchedulingTest(GuardTestBase):
 
         self.now[0] = 301
         guard.run_once()
-        self.assertEqual(self.status_calls, ["--write", "--write", "--check-fresh"])
-        # T86：看板新鲜时不写「看板新鲜」噪声；叫醒本身仍成立
-        self.assertNotIn("看板新鲜", self.prompt_calls[0][1])
+        # 2026-11-29：唤醒正文只留一句话，不再触发 --check-fresh
+        self.assertEqual(self.status_calls, ["--write", "--write"])
+        self.assertNotIn("看板", self.prompt_calls[0][1])
 
 
 class LockAndOutputTest(GuardTestBase):
@@ -1174,7 +1173,7 @@ class PhaseStatusParseTest(GuardTestBase):
         self.assertFalse(first["woke"])
         second = guard.run_once()
         self.assertTrue(second["woke"])
-        self.assertIn("待办A", self.prompt_calls[0][1])
+        self.assertIn("有待办 1 条", self.prompt_calls[0][1])
 
 
 class CwdIsolationTest(GuardTestBase):
@@ -1211,7 +1210,7 @@ class CwdIsolationTest(GuardTestBase):
         self.assertEqual(first["running"], 0)
         second = guard.run_once()
         self.assertTrue(second["woke"])
-        self.assertIn("待办A", self.prompt_calls[0][1])
+        self.assertIn("有待办 3 条", self.prompt_calls[0][1])
 
     def test_linked_worktree_cwd_blocked_wakes(self):
         main = Path("/home/project/main")
@@ -1673,8 +1672,8 @@ class HandoffTest(GuardTestBase):
         self.assertTrue(guard.run_once()["woke"])
         self.assertFalse((self.crew / "guard.handoff").exists())
         self.assertEqual([], self.dispatch_calls)
-        self.assertTrue(any("ctx 解析失败" in line for line in self.logs))
-        self.assertIn("待办A", self.prompt_calls[0][1])
+        self.assertTrue(any("ctx 不可观测" in line for line in self.logs))
+        self.assertIn("有待办", self.prompt_calls[0][1])
 
     def test_tab_create_start_prompt_failure_notifies_once_and_does_not_loop(self):
         for step in ("tab", "start", "prompt"):
