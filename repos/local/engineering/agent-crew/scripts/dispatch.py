@@ -2070,6 +2070,7 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     registry[name] = {
         "role": args.role,
         "runtime": runtime,
+        "runtimeSource": outcome.report.get("runtimeResolvedFrom"),
         "agent": name,
         "pane": delivery.get("pane", args.pane),
         "composePath": delivery["composePath"],
@@ -2090,6 +2091,7 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         "action": "start",
         "role": args.role,
         "runtime": runtime,
+        "runtimeSource": outcome.report.get("runtimeResolvedFrom"),
         "agent": name,
         "model": model,
         "modelSource": model_source,
@@ -2783,7 +2785,73 @@ def discover_roles(root: Path) -> list[dict]:
     return entries
 
 
+def herdr_pane_ids() -> set[str]:
+    """当前 herdr pane id 集合（pane list 权威）；不可用/非 JSON 抛 DispatchError rc=3。"""
+    output = run_herdr(["herdr", "pane", "list"])
+    try:
+        data = json.loads(output)
+    except ValueError as exc:
+        raise DispatchError(f"herdr pane list 输出非 JSON：{exc}", 3) from exc
+    result = data.get("result") if isinstance(data, dict) else None
+    panes = result.get("panes") if isinstance(result, dict) else None
+    if not isinstance(panes, list):
+        return set()
+    return {str(pane.get("pane_id")) for pane in panes
+            if isinstance(pane, dict) and pane.get("pane_id")}
+
+
+def stale_registry_records(root: Path) -> list[dict]:
+    """只读标死记录：agent 不在 herdr agent list 且记录 pane 不在 pane list。
+
+    不删除任何记录；供人工确认后重新 start 或手工清理。
+    """
+    registry = load_registry(root)
+    try:
+        agents = herdr_agents()
+        pane_ids = herdr_pane_ids()
+    except DispatchError:
+        raise
+    names = {str(agent.get("name") or "") for agent in agents if isinstance(agent, dict)}
+    stale: list[dict] = []
+    for name, info in sorted(registry.items()):
+        if not isinstance(info, dict):
+            continue
+        pane = str(info.get("pane") or "")
+        if name in names:
+            continue
+        if pane and pane in pane_ids:
+            continue
+        stale.append({
+            "agent": name,
+            "role": info.get("role"),
+            "runtime": info.get("runtime"),
+            "runtimeSource": info.get("runtimeSource"),
+            "pane": pane or "—",
+            "startedAt": info.get("startedAt") or "—",
+            "reason": "agent 不在 herdr agent list 且 pane 不存在",
+        })
+    return stale
+
+
 def cmd_list(args: argparse.Namespace, root: Path) -> int:
+    if args.stale:
+        try:
+            stale = stale_registry_records(root)
+        except DispatchError as exc:
+            raise DispatchError(f"无法判定 registry 死记录：{exc}", exc.code) from exc
+        if args.json:
+            print_json({"count": len(stale), "stale": stale})
+            return 0
+        if not stale:
+            print("registry 无死记录（agent 与 pane 均不可达的组合）。")
+            return 0
+        print(f"registry 死记录 {len(stale)} 条（只读标记，不删除）：")
+        for row in stale:
+            print(f"- {row['agent']}  role={row['role'] or '?'}  "
+                  f"runtime={row['runtime'] or '?'}  pane={row['pane']}  "
+                  f"startedAt={row['startedAt']}")
+        print("处置：人工确认后重新 dispatch start 或手工删除对应记录；本命令不改 registry。")
+        return 0
     entries = discover_roles(root)
     if args.json:
         print_json({"roles": entries})
@@ -3129,6 +3197,8 @@ def build_parser() -> argparse.ArgumentParser:
     cap_p.set_defaults(func=cmd_capacity)
 
     list_p = sub.add_parser("list", help="列出角色文件与可发现性")
+    list_p.add_argument("--stale", action="store_true",
+                        help="只读列出 registry 死记录（agent 不在 herdr 且 pane 不存在；不删除）")
     list_p.add_argument("--json", action="store_true")
     list_p.set_defaults(func=cmd_list)
 

@@ -52,6 +52,7 @@ def make_receipt(**overrides) -> dict:
         evidence=["unit"],
         work_slot="builder·FB-039",
         findings=[],
+        missing=["fixture gap"],
         receipt_id="r-fb039-1",
         ts="2026-11-12T00:00:00Z",
     )
@@ -285,7 +286,7 @@ class WakeOnReceiptTest(unittest.TestCase):
             "--from", "patch-2217-fb039-builder", "--runtime", "qoder",
             "--task", "patch-2217/FB-039", "--status", "blocked",
             "--summary", "回执到达即唤醒", "--receipt-id", "r-cli-auto",
-            "--to", TARGET,
+            "--to", TARGET, "--missing", "缺授权（测试夹具）",
         ]
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(cm.subprocess, "run", side_effect=fake), \

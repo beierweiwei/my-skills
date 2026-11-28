@@ -83,7 +83,7 @@ def raw_receipt(**overrides) -> dict:
         from_="builder-10", runtime="claude", task="flow-a/10",
         status="done", summary="切片完成", commit="deadbeef",
         changed_files=[], evidence=["unit"], work_slot="builder·10",
-        findings=[], receipt_id="r-10-1", ts="2026-11-28T00:00:00Z",
+        findings=[], missing=["fixture gap"], receipt_id="r-10-1", ts="2026-11-28T00:00:00Z",
     )
     fields.update(overrides)
     return cm.build_receipt(**fields)

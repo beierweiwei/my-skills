@@ -45,7 +45,7 @@
 ## R 回执
 
 - **R1 文件真源**：回执以 `<git-common-dir>/crew/inbox/` 下的文件为真源；先原子落盘（见 P3）再推送，推送失败不影响回执成立。用 `crew-msg.py ls --unread` 读取、`--mark-read` 记已读游标；游标只记读取进度，不改回执状态、不删回执文件。**已读≠已处置：处置以回执 status + plan 为准**。投递语义（直推/回退/仅通知）与失败标记见 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
-- **R2 回执字段**：`receipt_id`、`from`、`runtime`、`task`、`status`（`done|blocked|captain`）、`commit`、`changed_files[]`、`evidence[]`、`work_slot`、`findings[]`、`summary`、`ts`；缺字段视为无效回执；`evidence[]` 是指针（commit / plan 路径 / 不可复跑场景的落盘路径），不要求每切片独立证据文件；回执 summary/findings 写清改动、问题、决策、遗留与测试一行结果（命令 → 通过/失败）；⏸ 一律用 `status=captain`。返工/修复/升级类任务的 findings 首条必须写「根因：成立」或「根因：修正为…」，形成派单—回执闭环。
+- **R2 回执字段**：`receipt_id`、`from`、`runtime`、`task`、`status`（`done|blocked|captain`）、`commit`、`changed_files[]`、`evidence[]`、`work_slot`、`findings[]`、`missing[]`（可选；status=blocked 时必填：缺的事实/授权/数据/环境）、`summary`、`ts`；缺字段视为无效回执；`evidence[]` 是指针（commit / plan 路径 / 不可复跑场景的落盘路径），不要求每切片独立证据文件；回执 summary/findings 写清改动、问题、决策、遗留与测试一行结果（命令 → 通过/失败）；⏸ 一律用 `status=captain`。返工/修复/升级类任务的 findings 首条必须写「根因：成立」或「根因：修正为…」，形成派单—回执闭环。
 - **R3 去重**：回执按 `receipt_id` 去重，同一 `receipt_id` 只处理一次。
 - **R4 触发器不是状态**：回执只触发收口与审计，任务状态只认 plan；回执与 plan 不一致时以 plan 为准并触发核对。
 - **R5 反馈分诊**：发现先分四路，不混用——①阻断级（流程跑不下去/工具坏）走回执 `blocked` + 即时推送；②repo 犯错记该流 plan `## Errors Encountered`（回执 findings 带出）；③跨项目认知由总舵/大副当场 inone 推送（`INONE_AGENT_NAME` 用角色名），船员只报不推；④仅编排/流程/提示词问题进 feedback 信箱并预填「预判去向」。格式、复盘与去向纪律按 [plan-discipline.md](plan-discipline.md) §5.3；待复盘未清零且无去向视为复盘未完成。

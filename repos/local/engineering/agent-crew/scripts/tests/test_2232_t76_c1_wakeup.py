@@ -55,6 +55,7 @@ def make_receipt(**overrides) -> dict:
         evidence=["unit"],
         work_slot="patch-2232-crewmate（claude 工位）",
         findings=[],
+        missing=["fixture gap"],
         receipt_id="r-t76-1",
         ts="2026-11-14T00:00:00Z",
     )

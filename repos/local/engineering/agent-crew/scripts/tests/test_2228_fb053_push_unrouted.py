@@ -43,6 +43,7 @@ def make_receipt(**overrides) -> dict:
         evidence=["python3 -m unittest"],
         work_slot="builder·T-1",
         findings=[],
+        missing=["fixture gap"],
         receipt_id="r-1",
         ts="2026-11-09T00:00:00Z",
     )

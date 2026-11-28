@@ -2126,6 +2126,44 @@ class Doctor:
         # 2.2.34/14：零参数即可长驻（helm 读配置 helm.agentName，间隔默认 120s）。
         return "python3 scripts/crew-guard.py"
 
+    def check_registry_runtime(self) -> Result:
+        """registry 记录 runtime 与当前配置（agents.roles > default）不符 → warn。
+
+        只读、不删除记录；未配置 backend 的角色跳过。抽样最多 5 条。
+        """
+        config = self.config() or {}
+        try:
+            registry = dispatch_lib.load_registry(self.root)
+        except Exception as exc:  # noqa: BLE001 - registry 不可读按 env 跳过
+            return Result("registry.runtime", "env",
+                          f"registry 不可读，无法比对：{type(exc).__name__}: {exc}")
+        mismatches: list[str] = []
+        checked = 0
+        for name, info in sorted(registry.items()):
+            if not isinstance(info, dict):
+                continue
+            role = str(info.get("role") or "")
+            if not role:
+                continue
+            expected, source = dispatch_lib.resolve_runtime_from_config(config, role)
+            if not expected:
+                continue
+            checked += 1
+            actual = dispatch_lib.effective_runtime(info) or str(info.get("runtime") or "")
+            if actual != expected:
+                mismatches.append(f"{name}({actual or '?'}≠{expected}/{source})")
+        if mismatches:
+            sample = "；".join(mismatches[:5])
+            return Result(
+                "registry.runtime", "warn",
+                f"{len(mismatches)}/{checked} 条 registry 记录 runtime 与配置不符：{sample}"
+                + ("…" if len(mismatches) > 5 else ""),
+                next="人工确认后重新 dispatch start 或清理旧记录（不自动删除）；"
+                     "本检查只读")
+        return Result("registry.runtime", "pass",
+                      f"{checked} 条 registry 记录 runtime 与配置一致"
+                      f"（共 {len(registry)} 条，未配置 backend 的角色跳过）")
+
     def check_runtime_capacity(self) -> Result:
         """运行时工位容量（2.2.31 工单 08 建议 2）：>warn=warn、>hard=fail。
 
@@ -2579,6 +2617,7 @@ CHECKS = [
     "role.orphan",
     "runtime.dir", "runtime.state", "runtime.names", "runtime.lock", "runtime.guard",
     "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
+    "registry.runtime",
     "hooks.schema", "hooks.gates", "hooks.scripts",
     "install.log", "install.version", "install.scripts_source", "upgrade.scripts",
     "skill.purity", "skill.lint",
@@ -2630,6 +2669,7 @@ METHODS = {
     "runtime.capacity": "check_runtime_capacity",
     "runtime.worktree": "check_runtime_worktree",
     "runtime.legacy-registry": "check_runtime_legacy_registry",
+    "registry.runtime": "check_registry_runtime",
     "hooks.schema": "check_hooks_schema",
     "hooks.gates": "check_hooks_gates",
     "hooks.scripts": "check_hooks_scripts",

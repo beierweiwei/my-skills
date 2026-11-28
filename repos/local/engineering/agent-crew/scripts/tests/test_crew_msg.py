@@ -35,6 +35,7 @@ def make_receipt(**overrides) -> dict:
         evidence=["python3 -m unittest"],
         work_slot="builder·T-1",
         findings=[],
+        missing=["fixture gap"],
         receipt_id="r-1",
         ts="2026-11-09T00:00:00Z",
     )
@@ -67,7 +68,7 @@ class ReceiptWriteTest(CrewDirTestBase):
         result = cm.write_receipt(self.crew, receipt, push=False)
 
         data = json.loads(Path(result["path"]).read_text(encoding="utf-8"))
-        self.assertEqual(set(data), set(cm.RECEIPT_FIELDS))
+        self.assertEqual(set(data), set(cm.RECEIPT_FIELDS) | {"missing"})
         for field in cm.RECEIPT_FIELDS:
             self.assertEqual(data[field], receipt[field])
         self.assertFalse(result["duplicate"])
@@ -474,6 +475,8 @@ class CliTest(CrewDirTestBase):
                     "--json",
                     "--receipt-id",
                     "r-cli",
+                    "--missing",
+                    "缺授权（测试夹具）",
                 ]
             )
         self.assertEqual(code, cm.EXIT_PUSH_FAILED)

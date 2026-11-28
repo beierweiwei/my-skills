@@ -195,6 +195,7 @@ def build_receipt(
     to: str = "",
     decisions_needed: list[str] | None = None,
     phase: str = "",
+    missing: list[str] | None = None,
 ) -> dict:
     if runtime not in SENDER_RUNTIMES:
         raise CrewMsgError(f"未知 runtime: {runtime!r}（可选: {', '.join(SENDER_RUNTIMES)}）")
@@ -222,6 +223,14 @@ def build_receipt(
                 f"--decisions-needed 须为字符串数组，收到: {decisions_needed!r}")
     if not isinstance(phase, str):
         raise CrewMsgError(f"--phase 须为字符串，收到: {phase!r}")
+    # S8：blocked 回执必须写「缺什么」（事实/授权/数据/环境）；旧回执无该字段仍可读。
+    missing_items = list(missing or [])
+    if any(not isinstance(item, str) or not item.strip() for item in missing_items):
+        raise CrewMsgError(f"--missing 须为非空字符串数组，收到: {missing!r}")
+    if status == "blocked" and not missing_items:
+        raise CrewMsgError(
+            "status=blocked 必须用 --missing 写明缺什么（事实/授权/数据/环境）；"
+            "未排查清楚的「不可行」不算 blocked 回执")
     receipt = {
         "receipt_id": rid,
         "from": from_,
@@ -246,6 +255,8 @@ def build_receipt(
         receipt["decisions_needed"] = list(decisions_needed)
     if isinstance(phase, str) and phase.strip():
         receipt["phase"] = phase.strip()
+    if missing_items:
+        receipt["missing"] = missing_items
     return receipt
 
 
@@ -1253,6 +1264,7 @@ def _cmd_write(args, crew_dir: Path) -> int:
         to=args.to or "",
         decisions_needed=args.decisions_needed,
         phase=args.phase or "",
+        missing=args.missing,
     )
     try:
         result = write_receipt(
@@ -1481,6 +1493,10 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
     write.add_argument("--work-slot", default="", help="工位标识")
     write.add_argument(
         "--finding", action="append", default=[], metavar="TEXT", help="发现清单（可重复；无则留空）"
+    )
+    write.add_argument(
+        "--missing", action="append", default=None, metavar="TEXT",
+        help="缺什么（可重复；status=blocked 必填：事实/授权/数据/环境）",
     )
     write.add_argument("--receipt-id", help="默认按时间+发送方自动生成")
     write.add_argument(
