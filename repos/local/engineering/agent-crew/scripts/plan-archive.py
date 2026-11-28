@@ -36,13 +36,17 @@ progress 两种形态（技能流实际存在）：
 示例：
   python3 scripts/plan-archive.py --task patch-2230                # dry-run
   python3 scripts/plan-archive.py --task patch-2230 --apply --owner patch-2230-firstmate
+  python3 scripts/plan-archive.py --orphan-streams [--orphan-days N]  # 孤儿流整目录归档 dry-run
+  python3 scripts/plan-archive.py --orphan-streams --apply --owner <名>  # 移入 _archive/<slug>/ + INDEX.md
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import re
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -58,6 +62,11 @@ RECENT_KEEP = 10             # task_plan：Next Step 已完成/最近完成 保�
 DEFAULT_KEEP = 10            # progress 保留最近条目数（同 --rotate --keep）
 
 ARCHIVE_DIRNAME = "_archive"
+ORPHAN_INDEX_NAME = "INDEX.md"
+ORPHAN_FILES = ("task_plan.md", "progress.md", "findings.md")
+ORPHAN_DAYS_DEFAULT = 30
+ORPHAN_DAYS_MIN = 1
+ORPHAN_DAYS_MAX = 365
 LOCK_REL = ".planning/.plan-archive.lock"
 POINTER_PREFIX = "归档记录："
 BODY_START = "<!-- archive-body:start -->"
@@ -417,11 +426,121 @@ def run(args: argparse.Namespace) -> int:
                 pass
 
 
+def _load_plan_status():
+    spec = importlib.util.spec_from_file_location(
+        "plan_status_archive", Path(__file__).resolve().parent / "plan-status.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["plan_status_archive"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _orphan_rows(root: Path, days: int) -> list[dict]:
+    ps = _load_plan_status()
+    cfg = ps.load_config(root)
+    plans = ps.load_plans(root)
+    return ps.stream_rows(root, cfg, plans, days)
+
+
+def _append_index(index: Path, rows: list[dict], owner: str, now: datetime) -> None:
+    header = ("# 归档索引\n\n"
+              "| slug | 归档日期 | 归档时 Status | 原路径 | 操作者 |\n"
+              "|---|---|---|---|---|\n")
+    existing = index.read_text(encoding="utf-8") if index.is_file() else ""
+    text = existing
+    if not existing.strip():
+        text = header
+    lines = [f"| {row['slug']} | {now.strftime('%Y-%m-%d')} | {row['status']} | "
+             f"`.planning/{row['slug']}/` | {owner} |" for row in rows]
+    text = text.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
+    atomic_write(index, text.encode("utf-8"))
+
+
+def archive_orphan_streams(root: Path, days: int, apply: bool, owner: str) -> int:
+    """孤儿流整目录归档：task_plan/progress/findings 移到 _archive/<slug>/。"""
+    planning = root / ".planning"
+    if not planning.is_dir():
+        return fail(f"未找到 .planning：{root}")
+    if apply and not owner:
+        return fail("--apply 必须显式 --owner <名>")
+    if not (ORPHAN_DAYS_MIN <= days <= ORPHAN_DAYS_MAX):
+        return fail(f"--orphan-days 必须在 {ORPHAN_DAYS_MIN}–{ORPHAN_DAYS_MAX} 之间")
+    rows = _orphan_rows(root, days)
+    orphans = [row for row in rows if row["decision"] == "orphan"]
+    blocked = [row for row in rows if row["decision"] == "active"]
+    mode = "APPLY" if apply else "dry-run"
+    print(f"[{mode}] 孤儿流归档：阈值 {days} 天；孤儿 {len(orphans)} 个，活跃 {len(blocked)} 个（活跃拒绝归档）")
+    if not orphans:
+        print("无可归档孤儿流（dry-run 零写入）。")
+        return 0
+    archive_root = planning / ARCHIVE_DIRNAME
+    lock_path = root / LOCK_REL
+    lock_fh = None
+    if apply:
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_fh = open(lock_path, "w")
+            crew_util.flock(lock_fh, blocking=False)
+        except OSError as exc:
+            return fail(f"锁 {LOCK_REL} 被占用（写者活跃禁止 apply）：{exc}")
+    now = datetime.now()
+    moved_rows: list[dict] = []
+    try:
+        for row in orphans:
+            slug = row["slug"]
+            if slug == "portfolio":
+                print(f"- [skip] {slug}：portfolio 永不由本命令归档")
+                continue
+            source = planning / slug
+            target = archive_root / slug
+            files = [name for name in ORPHAN_FILES if (source / name).is_file()]
+            print(f"- [{'move' if apply else 'dry-run'}] {slug}（Status={row['status']}，"
+                  f"最近活动={row['lastActive']}）：{', '.join(files) or '无目标文件'} → "
+                  f"`.planning/{ARCHIVE_DIRNAME}/{slug}/`")
+            if not apply:
+                continue
+            if not files:
+                continue
+            if target.exists():
+                return fail(f"归档目标已存在，拒绝覆盖：{target}")
+            target.mkdir(parents=True, exist_ok=True)
+            for name in files:
+                shutil.move(str(source / name), str(target / name))
+            # 目录内只剩非目标文件时保留目录；空目录移除
+            try:
+                source.rmdir()
+            except OSError:
+                pass
+            moved_rows.append(row)
+        if apply:
+            if moved_rows:
+                _append_index(archive_root / ORPHAN_INDEX_NAME, moved_rows, owner, now)
+            print(f"已归档 {len(moved_rows)} 个孤儿流；INDEX：`.planning/{ARCHIVE_DIRNAME}/{ORPHAN_INDEX_NAME}`")
+            print("回滚说明：mv .planning/_archive/<slug>/* .planning/<slug>/（并按 INDEX 删除对应行）")
+        else:
+            print("dry-run 完成（零写入）。确认清单后加 --apply --owner <名> 执行。")
+            print("回滚说明：mv .planning/_archive/<slug>/* .planning/<slug>/（并按 INDEX 删除对应行）")
+        return 0
+    finally:
+        if lock_fh is not None:
+            try:
+                lock_fh.close()
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="plan 段级归档执行器（流 task_plan/progress；默认 dry-run）")
-    parser.add_argument("--task", required=True,
+    parser.add_argument("--task", default="",
                         help="流 slug（.planning/<slug>/）；禁止 all")
+    parser.add_argument("--orphan-streams", action="store_true",
+                        help="孤儿流整目录归档（task_plan/progress/findings → "
+                             ".planning/_archive/<slug>/，写 INDEX.md；默认 dry-run）")
+    parser.add_argument("--orphan-days", type=int, default=ORPHAN_DAYS_DEFAULT,
+                        help=f"孤儿阈值天数（默认 {ORPHAN_DAYS_DEFAULT}，"
+                             f"夹取 {ORPHAN_DAYS_MIN}–{ORPHAN_DAYS_MAX}）")
     parser.add_argument("--owner", default="",
                         help="操作者（--apply 必填，写归档头）")
     parser.add_argument("--apply", action="store_true",
@@ -435,6 +554,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.orphan_streams:
+        if args.task:
+            return fail("--orphan-streams 与 --task 不能同时使用")
+        return archive_orphan_streams(Path(args.root).resolve(), args.orphan_days,
+                                      args.apply, args.owner)
+    if not args.task:
+        return fail("必须指定 --task <slug> 或 --orphan-streams")
     if args.keep < 1:
         return fail("--keep 须 ≥1")
     return run(args)

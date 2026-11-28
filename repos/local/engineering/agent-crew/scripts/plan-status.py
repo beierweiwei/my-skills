@@ -26,14 +26,17 @@
                                               # 剧本库结构校验：path 为文件或目录（目录取 *.md、
                                               # 跳过 README.md）；每剧本 ≥1 个 ### Phase N:，
                                               # 每 Phase 恰一行 **Status:** pending|in_progress|complete
+    python3 scripts/plan-status.py --streams [--json] [--orphan-days N]
+                                              # 流判定（active|orphan|uncertain）：Phase 非全完成或
+                                              # 近 7 天 progress → active；全完成且最近活动超 N 天
+                                              # （默认 30）→ orphan；只读
     python3 scripts/plan-status.py --selftest # 对当前 plan 跑一遍解析断言
     python3 scripts/plan-status.py --archive docs/历史/进度追踪-截至20260101.md --write
                                               # 一次性在看板头部写入归档链接（显式动作）
     python3 scripts/plan-status.py --digest
-                                              # 交接摘要一屏（≤8KB，六部分）：brief + handover 摘要 +
-                                              # 未读回执（数量+最近 3）+ guard.handoff（phase/pid）+
-                                              # 待 Captain（数量+最近 3+指针）+ 承诺（数量+最近 3）；
-                                              # 只读不写
+                                              # 交接摘要一屏（≤8KB，七部分）：brief + handover 摘要（含新鲜度告警）+
+                                              # 未读回执 + guard.handoff + 待 Captain + 承诺 +
+                                              # 未落盘决策；末尾 digest_bytes 机器测量；只读不写
     python3 scripts/plan-status.py --handover
                                               # ≤49 行、≤8KB 交接摘要到 stdout（只读：Goal
                                               # ≤2 行/Next Step/活跃流一行/待 Captain ≤3 条+
@@ -189,6 +192,10 @@ DIGEST_DECISION_MAX_BYTES = 500
 # 活跃流判定（S4）：Phase 非 complete 或 progress 近 N 天有记录；阈值用常量，
 # 不新增配置键。
 ACTIVE_PROGRESS_DAYS = 7
+# S7：孤儿流判定——全部 Phase complete 且最近 progress（无则 plan mtime）超过 N 天。
+STREAM_ORPHAN_DAYS = 30
+STREAM_ORPHAN_DAYS_MIN = 1
+STREAM_ORPHAN_DAYS_MAX = 365
 # 新鲜度告警阈值：plan mtime 超过 N 天且 Next Step 未更新。
 DIGEST_STALE_DAYS = 7
 NEXT_STEP_TERMINAL_RE = re.compile(r"已收口|已发布并收口|已完成")
@@ -1321,6 +1328,94 @@ def _active_stream_plans(plans: list[Plan], portfolio: Plan | None,
         elif _progress_has_recent(plan.path.parent / PROGRESS_NAME, now=now):
             active.append(plan)
     return active
+
+
+def _latest_progress_date(path: Path) -> "date | None":
+    """progress 中最新 `YYYY-MM-DD` 日期；无/不可读返回 None。"""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    latest = None
+    for line in text.splitlines():
+        match = re.search(r"\d{4}-\d{2}-\d{2}", line)
+        if not match:
+            continue
+        try:
+            stamp = datetime.strptime(match.group(0), "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if latest is None or stamp > latest:
+            latest = stamp
+    return latest
+
+
+def _next_step_open(plan: Plan) -> bool:
+    """Next Step 是否有未完成项（跳过已完成标记）。"""
+    for line in plan.sections.get("Next Step", []):
+        text = line.strip()
+        if text and not _DONE_STEP_RE.match(text):
+            return True
+    return False
+
+
+def stream_rows(root: Path, cfg: dict, plans: list[Plan], orphan_days: int = STREAM_ORPHAN_DAYS,
+                now: datetime | None = None) -> list[dict]:
+    """各流判定（S7）：活跃 / 孤儿 / 待定；portfolio 与 _archive 下 plan 不计。"""
+    now = now or datetime.now()
+    today = now.date()
+    pattern = cfg["portfolioMatch"]
+    portfolio = next((p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
+    rows: list[dict] = []
+    for plan in sorted(plans, key=lambda p: p.rel):
+        slug = plan.path.parent.name
+        if portfolio is not None and plan.rel == portfolio.rel:
+            continue
+        if "_archive" in plan.path.parts:
+            continue
+        statuses = [status for _, status in plan.phases]
+        all_complete = bool(statuses) and all(status == "complete" for status in statuses)
+        latest = _latest_progress_date(plan.path.parent / PROGRESS_NAME)
+        reference = latest or datetime.fromtimestamp(plan.path.stat().st_mtime).date()
+        recent = (today - reference).days <= ACTIVE_PROGRESS_DAYS
+        if any(status != "complete" for status in statuses) or recent:
+            decision = "active"
+        elif all_complete and (today - reference).days > orphan_days:
+            decision = "orphan"
+        else:
+            decision = "uncertain"
+        rows.append({
+            "slug": slug,
+            "path": plan.rel,
+            "status": ("complete" if all_complete
+                       else "in_progress" if statuses else "empty"),
+            "latestProgress": latest.isoformat() if latest else "—",
+            "lastActive": reference.isoformat(),
+            "nextStepOpen": _next_step_open(plan),
+            "decision": decision,
+        })
+    return rows
+
+
+def streams(root: Path, cfg: dict, plans: list[Plan], orphan_days: int,
+            as_json: bool) -> int:
+    """--streams：活跃/孤儿/待定清单（人类表格或 JSON）。"""
+    rows = stream_rows(root, cfg, plans, orphan_days)
+    counts = {key: sum(1 for row in rows if row["decision"] == key)
+              for key in ("active", "orphan", "uncertain")}
+    if as_json:
+        print(json.dumps({"orphanDays": orphan_days, "counts": counts,
+                          "streams": rows}, ensure_ascii=False, indent=2))
+        return 0
+    print(f"流判定（孤儿阈值 {orphan_days} 天）：活跃 {counts['active']} / "
+          f"孤儿 {counts['orphan']} / 待定 {counts['uncertain']}")
+    print("| slug | Status | 最近 progress | Next Step | 判定 |")
+    print("|---|---|---|---|---|")
+    for row in rows:
+        next_step = "未完成" if row["nextStepOpen"] else "无"
+        print(f"| {row['slug']} | {row['status']} | {row['latestProgress']} | "
+              f"{next_step} | {row['decision']} |")
+    return 0
 
 
 def _ordered_active_streams(plans: list[Plan], portfolio: Plan | None,
@@ -3306,6 +3401,21 @@ def main(argv: list[str] | None = None) -> int:
              "+ 待 Captain 摘要 + 今日变化（progress 今日条目 ≤3 行）；只读 .planning，不写文件",
     )
     parser.add_argument(
+        "--streams",
+        action="store_true",
+        help="流判定视图：每流 slug/路径/Status/最近 progress/Next Step/判定"
+             "（active|orphan|uncertain）；孤儿=Phase 全 complete 且最近活动超"
+             " --orphan-days（默认 30）天；只读",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="配合 --streams 输出 JSON",
+    )
+    parser.add_argument(
+        "--orphan-days", type=int, default=STREAM_ORPHAN_DAYS,
+        help=f"孤儿判定天数（默认 {STREAM_ORPHAN_DAYS}，夹取 "
+             f"{STREAM_ORPHAN_DAYS_MIN}–{STREAM_ORPHAN_DAYS_MAX}）",
+    )
+    parser.add_argument(
         "--reports",
         action="store_true",
         help="回执派生视图（每流一行：流/阶段/最新回执状态/结果摘要/待决策数；"
@@ -3390,6 +3500,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.strict and not args.lint:
         print("--strict 只能与 --lint 一起使用（把内容卫生提醒升为失败）。", file=sys.stderr)
         return 1
+    if args.json and not args.streams:
+        print("--json 只能与 --streams 一起使用。", file=sys.stderr)
+        return 1
+    if not (STREAM_ORPHAN_DAYS_MIN <= args.orphan_days <= STREAM_ORPHAN_DAYS_MAX):
+        print(f"--orphan-days 必须在 {STREAM_ORPHAN_DAYS_MIN}–{STREAM_ORPHAN_DAYS_MAX} 之间。",
+              file=sys.stderr)
+        return 1
     root = resolve_root(args.root)
     if args.playbooks:
         target = Path(args.playbooks).expanduser()
@@ -3402,6 +3519,8 @@ def main(argv: list[str] | None = None) -> int:
         return rotate(root, cfg, args.keep, args.apply,
                       args.rotate_scope or "progress")
     plans = load_plans(root)
+    if args.streams:
+        return streams(root, cfg, plans, args.orphan_days, args.json)
     if args.reports:
         return reports(root, cfg, plans)
     if args.decisions:
