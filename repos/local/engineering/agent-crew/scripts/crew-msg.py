@@ -86,6 +86,7 @@ import re
 import secrets
 import subprocess
 import sys
+
 import time
 import urllib.error
 import urllib.parse
@@ -101,6 +102,11 @@ except Exception:  # noqa: BLE001
     pending_approvals = None
 from crew_paths import CrewPathsError, crew_dir, peer_inbox  # noqa: E402
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
+import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
+try:  # W3：回执闸门只观测；模块缺失（旧安装）不阻断回执写入。
+    import receipt_gate  # noqa: E402
+except Exception:  # noqa: BLE001
+    receipt_gate = None
 
 SENDER_RUNTIMES = ("qoder", "opencode", "claude", "codex")
 VIA_MODES = ("auto", "herdr", "sendmessage")
@@ -219,6 +225,10 @@ def build_receipt(
     decisions_needed: list[str] | None = None,
     phase: str = "",
     missing: list[str] | None = None,
+    task_refs: list[str] | None = None,
+    completion: str | None = None,
+    remaining: list[str] | None = None,
+    kind: str | None = None,
 ) -> dict:
     if runtime not in SENDER_RUNTIMES:
         raise CrewMsgError(f"未知 runtime: {runtime!r}（可选: {', '.join(SENDER_RUNTIMES)}）")
@@ -265,7 +275,23 @@ def build_receipt(
         receipt["phase"] = phase.strip()
     if missing_items:
         receipt["missing"] = missing_items
+    _attach_gate_fields(receipt, task_refs, completion, remaining, kind)
     return receipt
+
+
+def _attach_gate_fields(receipt: dict, task_refs, completion, remaining,
+                        kind) -> None:
+    """闸门新字段（W3：只解析留存，校验结果由 receipt_gate 记录；旧回执可不带）。"""
+    if task_refs is not None:
+        receipt["task_refs"] = (
+            receipt_gate.parse_refs(task_refs) if receipt_gate is not None
+            else list(task_refs))
+    if completion is not None:
+        receipt["completion"] = completion
+    if remaining:
+        receipt["remaining"] = list(remaining)
+    if kind is not None:
+        receipt["kind"] = kind
 
 
 def validate_receipt(receipt: dict) -> None:
@@ -535,6 +561,44 @@ def load_registry(crew_dir: Path) -> dict:
         raise RegistryError(f"注册表不是合法 JSON: {path}: {exc}") from exc
     validate_registry(data, path)
     return data
+
+
+def _project_root_from_crew(crew_dir: Path) -> Path:
+    """`<git-common-dir>/crew` → 主仓根；`<root>/.crew` → root。"""
+    parent = Path(crew_dir).parent
+    return parent.parent if parent.name == ".git" else parent
+
+
+def _helm_target_names(crew_dir: Path) -> set[str]:
+    """总舵名集合：配置 `helm.agentName` + dispatch 注册表 role=helm。"""
+    names: set[str] = set()
+    root = _project_root_from_crew(crew_dir)
+    try:
+        config = json.loads((root / ".planning" / "orchestration.json")
+                            .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        config = {}
+    helm = config.get("helm") if isinstance(config, dict) else None
+    name = str((helm or {}).get("agentName") or "").strip()
+    if name:
+        names.add(name)
+    try:
+        registry = json.loads((Path(crew_dir) / "dispatch-agents.json")
+                              .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        registry = {}
+    if isinstance(registry, dict):
+        for key, info in registry.items():
+            if (isinstance(info, dict)
+                    and str(info.get("role") or "").strip().lower() == "helm"):
+                names.add(str(key))
+    return names
+
+
+def _is_helm_target(crew_dir: Path, to: str) -> bool:
+    """收件方是否总舵（P0-1：done 闸门对总舵豁免）。"""
+    name = str(to or "").strip()
+    return bool(name) and name in _helm_target_names(crew_dir)
 
 
 def format_message(receipt: dict) -> str:
@@ -881,6 +945,14 @@ def _inbox_fallback_result(
     }
 
 
+def _prompt_box_applies(crew_dir: Path, target: str) -> bool:
+    """是否走「聚焦且输入区空才注入」：目标=helm 且配置开关开。"""
+    if not _is_helm_target(crew_dir, target):
+        return False
+    return crew_prompt_box.focused_empty_enabled(
+        _project_root_from_crew(crew_dir))
+
+
 def _guard_injection(
     receipt: dict,
     crew_dir: Path,
@@ -889,8 +961,35 @@ def _guard_injection(
     focused: bool | None,
     focus_reason: str,
     timeout: float,
-) -> dict | None:
-    """聚焦/未闭合审批守卫；命中返回 inbox 兜底结果，否则 None 继续注入。"""
+) -> tuple[dict | None, bool]:
+    """聚焦/未闭合审批守卫；返回 (inbox 兜底结果 或 None, 是否使用醒目前缀)。
+
+    D7 2026-11-28：仅当目标=helm、配置 `guard.focusedEmptyInject` 开、pane 聚焦
+    时，按共享检测器 `crew_prompt_box` 判定——审批硬门先过，双采样均空才放行注入；
+    非空/unknown/异常一律回退 inbox+通知。其余目标与失焦路径行为不变。
+    """
+    approval_blocked, approval_reason = pending_approval_block(
+        target, timeout=timeout)
+    if focused is True and _prompt_box_applies(crew_dir, target):
+        if approval_blocked:
+            reason = f"{approval_reason}；按安全矩阵跳过 herdr 注入"
+            if via == "herdr":
+                reason += "（--via herdr 强制模式同此口径：有未闭合审批不注入）"
+            return _inbox_fallback_result(
+                receipt, crew_dir, target, focused=focused, reason=reason), False
+        verdict = crew_prompt_box.focused_empty_inject(target, timeout=timeout)
+        crew_prompt_box.audit(
+            crew_dir, target, verdict,
+            "inject" if verdict.get("verdict") == "empty" else "skip")
+        if verdict.get("verdict") == "empty":
+            return None, True
+        warning = crew_prompt_box.drift_warning(crew_dir, verdict)
+        if warning:
+            print(warning, file=sys.stderr)
+        reason = (f"目标 pane 聚焦且输入区不可注入（{verdict.get('reason')}），"
+                  "按聚焦守卫跳过注入")
+        return _inbox_fallback_result(
+            receipt, crew_dir, target, focused=focused, reason=reason), False
     if focused is not False:
         reason = (
             "目标 pane 聚焦（Captain 正在使用），按聚焦守卫跳过注入"
@@ -900,8 +999,7 @@ def _guard_injection(
         if via == "herdr":
             reason += "（--via herdr 强制模式同此口径：聚焦/不可判定不注入）"
         return _inbox_fallback_result(
-            receipt, crew_dir, target, focused=focused, reason=reason)
-    approval_blocked, approval_reason = pending_approval_block(target, timeout=timeout)
+            receipt, crew_dir, target, focused=focused, reason=reason), False
     if approval_blocked:
         reason = (
             f"{approval_reason}；按安全矩阵跳过 herdr 注入"
@@ -909,8 +1007,8 @@ def _guard_injection(
         if via == "herdr":
             reason += "（--via herdr 强制模式同此口径：有未闭合审批不注入）"
         return _inbox_fallback_result(
-            receipt, crew_dir, target, focused=focused, reason=reason)
-    return None
+            receipt, crew_dir, target, focused=focused, reason=reason), False
+    return None, False
 
 
 def deliver_qoder(
@@ -958,11 +1056,14 @@ def deliver_qoder(
             warning=QODER_APPROVAL_WARNING,
             error=f"目标不可达：{focus_reason}",
         )
-    guard = _guard_injection(
+    guard, focused_empty_prefix = _guard_injection(
         receipt, crew_dir, target, via, focused, focus_reason, timeout)
     if guard is not None:
         return guard
-    ok, error = herdr_prompt(target, format_message(receipt), timeout=timeout)
+    message = format_message(receipt)
+    if focused_empty_prefix:
+        message = crew_prompt_box.prefixed(message)
+    ok, error = herdr_prompt(target, message, timeout=timeout)
     if ok:
         return {
             "target": target,
@@ -1131,6 +1232,10 @@ def _done_inject_gate(
     if (receipt.get("status") == "done" and via == "auto"
             and target_runtime in (None, "auto")
             and runtime in ("inject", "qoder")):
+        if _is_helm_target(crew_dir, to):
+            # P0-1：收件方是总舵时豁免 done 闸门，恢复 T76 同项目直推；
+            # 聚焦守卫（T37）与审批安全矩阵在 deliver_qoder 原样保留。
+            return None
         result = _notify_result(
             receipt, crew_dir, runtime,
             "status=done 默认不注入（回执即报告）：只落 inbox + Herdr 通知；"
@@ -1148,6 +1253,7 @@ def deliver_receipt(
     target_runtime: str | None = None,
     via: str = "auto",
     timeout: float = 10.0,
+    gate_root: Path | None = None,
 ) -> dict:
     validate_receipt(receipt)
     if via not in VIA_MODES:
@@ -1216,8 +1322,12 @@ def deliver_receipt(
     })
 
 
-def record_delivery(crew_dir: Path, receipt_id: str, delivery: str) -> tuple[bool, str]:
-    """把投递通道写回本地回执副本供事后审计（T37）；失败不阻断推送。"""
+def record_delivery(crew_dir: Path, receipt_id: str, delivery: str,
+                    notified: bool | None = None) -> tuple[bool, str]:
+    """把投递通道写回本地回执副本供事后审计（T37）；失败不阻断推送。
+
+    P2：通知通道附带 `delivery_notified`（横幅是否真实发出），事后可核验。
+    """
     path = inbox_dir(crew_dir) / f"{receipt_id}.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -1226,6 +1336,8 @@ def record_delivery(crew_dir: Path, receipt_id: str, delivery: str) -> tuple[boo
     if not isinstance(data, dict):
         return False, "回执不是 JSON 对象"
     data["delivery"] = delivery
+    if notified is not None:
+        data["delivery_notified"] = bool(notified)
     try:
         atomic_write_json(path, data)
     except OSError as exc:
@@ -1250,6 +1362,7 @@ def write_receipt(
     target_runtime: str | None = None,
     via: str = "auto",
     timeout: float = 10.0,
+    gate_root: Path | None = None,
 ) -> dict:
     validate_receipt(receipt)
     path = inbox_dir(crew_dir) / f"{receipt['receipt_id']}.json"
@@ -1261,6 +1374,13 @@ def write_receipt(
             "push": None,
             "delivery_record": None,
         }
+    # W3：闸门只观测——附 gate 字段 + 写 gate.log；任何异常都不得改变 rc/拒绝写入
+    if receipt_gate is not None:
+        try:
+            receipt_gate.attach_gate(
+                receipt, crew_dir=crew_dir, gate_root=gate_root, to=to)
+        except Exception:  # noqa: BLE001  fail-open：观测失败不影响回执成立
+            pass
     atomic_write_json(path, receipt)
     result = None
     delivery_record = None
@@ -1274,7 +1394,8 @@ def write_receipt(
             timeout=timeout,
         )
         recorded, record_error = record_delivery(
-            crew_dir, receipt["receipt_id"], audit_delivery(result, via))
+            crew_dir, receipt["receipt_id"], audit_delivery(result, via),
+            result.get("notified"))
         delivery_record = {"ok": recorded, "error": record_error or None}
     return {
         "receipt_id": receipt["receipt_id"],
@@ -1332,6 +1453,10 @@ def _cmd_write(args, crew_dir: Path) -> int:
         decisions_needed=args.decisions_needed,
         phase=args.phase or "",
         missing=args.missing,
+        task_refs=args.ref,
+        completion=args.completion,
+        remaining=args.remaining,
+        kind=args.kind,
     )
     try:
         result = write_receipt(
@@ -1575,6 +1700,20 @@ def _add_write_parser(subparsers, common) -> None:
         metavar="N",
         help="可选：本次接手实际读取的交接字节数（非负 int；非法拒绝且不落文件）",
     )
+    write.add_argument(
+        "--ref", action="append", default=None, metavar="REF",
+        help="完成任务引用（可重复）：backlog:<ID> / plan:<路径>#<Phase>[#<item>] / "
+             "cross:<项目>:<ID>（闸门字段；W3 只记录）")
+    write.add_argument(
+        "--completion", choices=("complete", "partial", "none"), default=None,
+        help="任务完成度（status=done 必填；闸门字段；W3 只记录）")
+    write.add_argument(
+        "--remaining", action="append", default=None, metavar="TEXT",
+        help="partial 的剩余项（可重复）")
+    write.add_argument(
+        "--kind", choices=("work", "investigation", "ops", "design", "review",
+                           "scout", "audit"), default=None,
+        help="回执类型（默认 work；闸门字段；W3 只记录）")
     write.add_argument("--to", help="推送目标 peer；不填只落文件")
     write.add_argument(
         "--target-runtime",

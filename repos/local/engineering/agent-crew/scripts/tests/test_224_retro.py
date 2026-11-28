@@ -70,7 +70,7 @@ class TemplateLayerTest(unittest.TestCase):
             self.assertIn(phrase, qoder)
         opencode = read(HELM_OPENCODE)
         self.assertIn("R1–R6 回执与反馈", opencode)
-        self.assertIn("\n13. 自学习分诊与复盘（R5）", opencode)
+        self.assertIn("\n8. 自学习分诊与复盘（R5）", opencode)
         for phrase in ("四路归类", "retro-<YYYYMMDD>.md", "INONE_AGENT_NAME=helm",
                        "预判去向", "单 agent 读 feedback", "收口 gap",
                        "转_correct", "归档+原因", "待复盘未清零=未完成"):
@@ -142,8 +142,8 @@ class TemplateLayerTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version_225_in_three_places(self):
-        self.assertIn("version: 2.2.34", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.34"', read(INIT))
+        self.assertIn("version: 2.2.36", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.36"', read(INIT))
         self.assertIn("## 2.2.34", read(CHANGELOG))
 
 

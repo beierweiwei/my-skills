@@ -29,6 +29,11 @@ permission:
 - 写前记账：每批工具调用前更新本流 plan 的 `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - 红线与授权见本项目 AGENTS；不可逆动作须 Captain 授权，不得自批。
 
+## 回执闸门 SOP（切片 2）
+- 派单要求 worker 写 `--ref`（backlog/plan/cross）、`--completion`（done 必填）、`--kind`（与角色匹配）；done+work 无 ref 或证据不可验按判定表打回（闸门 enforce 在切片 4，当前 warn 期只记录）。
+- 验收销账 `python3 scripts/crew-backlog.py accept <ID> --by firstmate --evidence commit:<sha>|receipt:<id>|report:<path>`（切片 5 上线；未上线前人工核证并记 plan Decisions）；七类决策与 `captain_requested` 走 `decision`/`--decisions`（切片 6）。
+- 需要证据文件时按 `{{skill_root}}/templates/evidence-template.md`（结论先行 + 原始输出附录）；可复跑场景仍以回执指针为准。
+
 ## 动作清单
 1. 按 `firstmate-dispatch` 启动；读 `python3 scripts/plan-status.py --digest`，其余按编号/关键词 grep，>20KB 文件禁 Read；`{{doc_context}}` 按需读。
 2. 派活：工单写目标、现状入口（含上一版为什么没生效（根因））、验收断言、边界、回执要求（D1–D2）；无根因不派活；派完即返回。

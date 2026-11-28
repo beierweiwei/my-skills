@@ -16,6 +16,10 @@
 4. 写前声明占用（O1）；冲突即停并回执 blocked（O2）；切片结束释放（O3）；单写者与原子写按 P1/P3。
 5. 遇阻先复现取证并试 ≥3 种替代方案；报「卡住 + 已试项 + 需要什么」，不空等、不反复请示；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）。
 6. 完成后按 R2 字段写回执（R1 文件真源、R3 去重）；状态 done 必须带改动文件与证据（S1/S4.3）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors。
+   - 回执新字段（闸门（切片 3 起）校验；未上线前如实声明，不预写）：`--ref backlog:<ID>` 或 `--ref plan:<路径>#<Phase>[#<item>]`（done+work 必填）、`--completion complete|partial|none`（done 必填，partial 必带 `--remaining`）、`--kind work|investigation|ops|design|review|scout|audit`（默认 work）。
+     例：`python3 scripts/crew-msg.py write --from <工位名> --runtime <栈> --task <流> --status done --ref backlog:T99 --completion complete --kind work --evidence commit:<sha> --summary "<一句话>"`。
+   - `accept`（切片 5 上线）与 `decision`（切片 6 上线）由总舵/大副执行，worker 不调用；worker 按 R2 备好 refs/evidence 即可。
+   - 工单要求证据文件时（不可复跑/对外交付）头部按 `{{skill_root}}/templates/evidence-template.md`（任务/根因/改动/验证/风险/未竟项），原始输出作附录；可复跑场景仍以回执指针为准，不强制落文件。
 7. 回执写明工位处置（F4）；one-shot 即关，builder 保留窗 2 小时（W4）。
 8. 汇报：改动/新增/未动、测试结果（命令 → 通过/失败）、不可复跑现场入口、关键数字、待评审点（A3/A5）；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 

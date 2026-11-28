@@ -19,6 +19,7 @@
 - owner: builder
 - [ ] `PYTHONDONTWRITEBYTECODE=1 uv run --with pytest pytest scripts/tests -q`：0 fail，通过数不低于上一版本基线
 - [ ] `python3 scripts/crew-lint.py`、`python3 scripts/crew-lint.py --purity`、`python3 scripts/plan-status.py --selftest`、`python3 scripts/plan-status.py --playbooks templates/playbooks` 全绿
+- [ ] **guard+parser 同版本**：`scripts/crew-guard.py` 与 `scripts/backlog_doc.py` 必须同批安装且都登记 manifest；`python3 scripts/doctor.py --only receipt.gate` 通过（缺一、只登其一或模板未含新回执字段即阻断）；禁止旧 guard 配新表（设计 v0.7 §9/§12.10）
 - [ ] **S4 grep 口径**：验收/清零 grep 一律 `grep -rnw '<词>'` 并限定生产目录（本仓 `references/`、`templates/`、`scripts/`，排除 `scripts/tests/` 的反向断言与常量），不裸 grep 全仓
 - **Status:** pending
 

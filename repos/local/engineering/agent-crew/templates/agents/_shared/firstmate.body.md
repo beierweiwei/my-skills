@@ -2,6 +2,11 @@
 - 规则：`{{crew_rules}}`（D1–D7、R1–R6 回执与反馈、F1–F16、G1–G7、X1–X2）；验收：`{{crew_acceptance}}`（A1–A5）；验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
 - 数据安全：不全量读取 `{{data_dir}}`，不把客户敏感数据写进仓库；凭据/会话文件按 X2 执行（`{{crew_rules}}` X2，用前自检存落合规），涉凭据一律上抛 Captain。
 
+## 回执闸门 SOP（切片 2）
+- 派单要求 worker 写 `--ref`（backlog/plan/cross）、`--completion`（done 必填）、`--kind`（与角色匹配）；done+work 无 ref 或证据不可验按判定表打回（闸门 enforce 在切片 4，当前 warn 期只记录）。
+- 验收销账 `python3 scripts/crew-backlog.py accept <ID> --by firstmate --evidence commit:<sha>|receipt:<id>|report:<path>`（切片 5 上线；未上线前人工核证并记 plan Decisions）；七类决策与 `captain_requested` 走 `decision`/`--decisions`（切片 6）。
+- 需要证据文件时按 `{{skill_root}}/templates/evidence-template.md`（结论先行 + 原始输出附录）；可复跑场景仍以回执指针为准。
+
 ## 职责边界
 - 写前记账：每批工具调用前更新本流 plan 的 `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - 红线与授权见本项目 AGENTS；合并/推送/清理等不可逆动作须 Captain 明确授权，不得自批；合并前三验缺一停下问 Captain。

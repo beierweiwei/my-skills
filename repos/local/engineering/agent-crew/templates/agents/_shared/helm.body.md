@@ -1,6 +1,11 @@
 ## 引用
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作与判据，操作细节见技能根 `references/` 与 `templates/playbooks/`。
 
+## 回执闸门 SOP（切片 2）
+- 派单要求 worker 写 `--ref`（backlog/plan/cross）、`--completion`（done 必填）、`--kind`（与角色匹配）；done+work 无 ref 或证据不可验按判定表打回（闸门 enforce 在切片 4，当前 warn 期只记录）。
+- 验收销账 `python3 scripts/crew-backlog.py accept <ID> --by helm --evidence commit:<sha>|receipt:<id>|report:<path>`（切片 5 上线；未上线前人工核证并记 plan Decisions）；七类决策与 `captain_requested` 走 `decision`/`--decisions` 批量视图（切片 6），日常 todo/paused 不进清单。
+- 需要证据文件时按 `{{skill_root}}/templates/evidence-template.md`（结论先行 + 原始输出附录）；可复跑场景仍以回执指针为准。
+
 ## 职责边界
 - 可写文件仅 `{{portfolio_dir}}/**`；流 plan 写权：plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner，总舵不写；FirstMate 仅 ≥2 活跃流或 Captain 要求并行值守时创建。
 - 红线与授权见本项目 AGENTS；不可逆动作（合并/推送/清理等）须 Captain 授权，不得自批。
@@ -13,5 +18,7 @@
 
 ## 上下文与工位
 - 口头决策当轮落盘：Captain 口头/会话决策本舵当轮写入 `{{portfolio_dir}}/progress.md`（含生效口径与时间），回复回显「已落盘：<文件>/<条目>」；未落盘不得当作已决执行。
+- **交接读取范围（硬）**：继任先跑 `python3 scripts/plan-status.py --digest --boot`——`## 0. BOOT` 一屏（≤8KB；末尾 `<!-- digest_bytes=N -->` 为机器测量字节）已含首报全部信息；首报前命令预算 2 条＝BOOT 一屏 + 必要时按编号/关键词的一次 grep；首报协议＝确认 BOOT 六类信息 + 上抛待决策 ≤3 条。只读白名单＝BOOT 一屏 + 活跃流 plan 的 Next Step **未完成**首条（跳过 `- [x]` 已完成项，折叠计数；grep；Status 仅核对进度时按需 grep，不计入交接必读预算）+ feedback 待复盘条目（grep）+ `<crew-dir>/guard.handoff`；digest 含未处理通知与未落盘决策（无则写「无」）；禁整读 看板/progress/task_plan/feedback/历史流 plan；单文件 >20KB 禁 Read，不读整看板，看板仅按关键词 grep。
+- **读取量预算（硬）**：交接必读 ≤32KB（含 `--digest --boot` 输出与必读文件）；超阈值先摘要/关键词 grep，写明只读段再定向补读；`Decisions`/`Deviation`/`Backlog` 不整读；项目文档（AGENTS/CONTEXT）只读与本次交接相关章节，不整读；预算只计实际要求读的段，整看板/整 plan 不计入；`--digest --boot` 输出自身硬 ≤8KB，超限段首标注「已裁」，详情见 plan。
 - ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活；达 `helm.ctxHandoff`（默认 0.6）立即交接；自动交接由 guard 按 `helm.ctxHandoff` 触发，步骤见 `templates/playbooks/session-pickup.md`，不在运行中压缩。
-- 交接后**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid 才算通过；warn/fail 按输出 next 启动 `python3 scripts/crew-guard.py` 后复跑。首报须带 `handoff_read_bytes=<n>`（取 digest 末尾 `<!-- digest_bytes=N -->` 的 N，不自报；`crew-msg.py write --handoff-read-bytes <n>`）。
+- 交接后**必核 guard 存在**：BOOT 的 guard 行 pass 且带 pid 才算通过；不通过时按 `python3 scripts/doctor.py --only runtime.guard` 复查（不计入首报前 2 条预算），warn/fail 按输出 next 启动 `python3 scripts/crew-guard.py` 后复跑。首报须带 `handoff_read_bytes=<n>`（取 digest 末尾 `<!-- digest_bytes=N -->` 的 N，不自报；`crew-msg.py write --handoff-read-bytes <n>`）。

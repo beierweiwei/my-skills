@@ -145,7 +145,7 @@ class CrewLintTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(repo.returncode, 0, repo.stderr)
-        self.assertEqual(repo.stdout.strip(), "2.2.34")
+        self.assertEqual(repo.stdout.strip(), "2.2.36")
 
     # ---- 行数预算 --------------------------------------------------------
 
@@ -262,6 +262,28 @@ class CrewLintTest(unittest.TestCase):
         sentence = "不同名项目扩展文件不应参与技能内置文档的跨文档重复句扫描验证。"
         self.write("references/verification-and-delivery.md", f"# CASE\n\n{sentence}\n")
         self.write("templates/_templates/ticket.md", f"# 工单\n\n{sentence}\n")
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    # ---- 共享正文运行时词（R3） -----------------------------------------
+
+    def test_shared_body_runtime_word_rejected(self):
+        self.make_skill()
+        self.write("templates/agents/_shared/builder.body.md",
+                   "## 引用\n\n由 qoder 执行。\n")
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("运行时专属词", proc.stdout)
+        self.assertIn("builder.body.md:qoder", proc.stdout)
+        # 复原后必须恢复全绿（红/绿两态）。
+        self.make_skill()
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_shared_body_whitelist_exception_allowed(self):
+        self.make_skill()
+        self.write("templates/agents/_shared/runner.body.md",
+                   "## 引用\n\n- backend=claude 只走 crew-claude.py。\n")
         proc = self.lint()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 

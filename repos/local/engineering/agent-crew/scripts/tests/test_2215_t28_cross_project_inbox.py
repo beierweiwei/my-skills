@@ -28,6 +28,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import template_loader
+
 SKILL_DIR = Path(__file__).resolve().parent.parent.parent
 DISPATCH = SKILL_DIR / "scripts" / "dispatch.py"
 CREW_MSG = SKILL_DIR / "scripts" / "crew-msg.py"
@@ -405,7 +407,8 @@ class RulesAndTemplatesSyncTest(unittest.TestCase):
         for runtime in ("qoder", "opencode"):
             for role in ("helm", "firstmate"):
                 path = SKILL_DIR / "templates" / "agents" / runtime / f"{role}.md"
-                text = path.read_text(encoding="utf-8")
+                text = template_loader.expand_includes(
+                    path.read_text(encoding="utf-8"), SKILL_DIR)
                 self.assertIn("落收件方 inbox", text, str(path))
                 self.assertIn("未处理通知", text, str(path))
                 self.assertIn("notify --ack", text, str(path))

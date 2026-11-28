@@ -340,8 +340,7 @@ class TicketTemplateTest(unittest.TestCase):
 
 # H 规则侧逐项快照：在正确的行内断言，删任一项即红。
 HANDOVER_WHITELIST_ITEMS = (
-    "只读白名单＝`python3 scripts/plan-status.py --brief` 一屏",
-    "`python3 scripts/plan-status.py --handover` 摘要",
+    "只读白名单＝BOOT 一屏",
     # S-5：Status grep 仅是核对手段，不计入交接必读预算（语义等价迁移，仍锁白名单项）。
     "活跃流 plan 的 Next Step **未完成**首条（跳过 `- [x]` 已完成项，折叠计数；"
     "grep；Status 仅核对进度时按需 grep，不计入交接必读预算）",
@@ -351,7 +350,7 @@ HANDOVER_WHITELIST_ITEMS = (
 )
 HANDOVER_BUDGET_ITEMS = (
     "交接必读 ≤32KB",
-    "含 `--handover` 输出与必读文件",
+    "含 `--digest --boot` 输出与必读文件",
     "超阈值先摘要/关键词 grep",
     "写明只读段",
     "`Decisions`/`Deviation`/`Backlog` 不整读",

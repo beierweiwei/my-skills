@@ -478,7 +478,7 @@ def _ctx_warn(root: Path) -> float:
         return crew_config.CTX_WARN
 
 
-def _over_threshold_agents(detail: str, warn_ratio: float) -> list[str]:
+def over_threshold_agents(detail: str, warn_ratio: float) -> list[str]:
     """从 ③ detail 提取 ctx ≥ helm.ctxWarn（1M 对应的 k 值）的 agent，
     格式 `name ctx=NNNk`；无法解析 ctx 的行跳过（未知不冒充超阈）。"""
     threshold_k = warn_ratio * 1000  # ctx 以 k/1M 展示
@@ -533,7 +533,7 @@ def render_text(root: Path, crew: Path | None, crew_error: str,
             if body and body not in value:
                 lines.append(f"   叫醒正文：{body}")
         elif check_id == "agents" and item["available"]:
-            over = _over_threshold_agents(item.get("detail", ""), _ctx_warn(root))
+            over = over_threshold_agents(item.get("detail", ""), _ctx_warn(root))
             lines.append("   超阈 agent：" + "；".join(over) if over
                          else "   无超阈 agent")
     return "\n".join(lines) + "\n"

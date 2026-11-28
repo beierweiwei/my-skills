@@ -34,7 +34,7 @@ HELM = (
 DISCIPLINE = "references/plan-discipline.md"
 RULES = "references/crew-rules.md"
 BUDGET = 32768
-BRIEF_FIRST_ITEM = "只读白名单＝`python3 scripts/plan-status.py --brief` 一屏"
+BRIEF_FIRST_ITEM = "只读白名单＝BOOT 一屏"
 
 
 def read(rel: str) -> str:
@@ -112,7 +112,7 @@ class TemplateRulesTest(unittest.TestCase):
                 self.assertIn("活跃流 plan 的 Next Step **未完成**首条", whitelist)
                 self.assertIn("Status 仅核对", whitelist)
                 self.assertIn("不计入", whitelist)
-                self.assertIn("单文件 >20KB 不整读", whitelist)
+                self.assertIn("单文件 >20KB 禁 Read", whitelist)
                 self.assertIn("看板仅按关键词 grep", whitelist)
                 budget = next(
                     line for line in text.splitlines() if "读取量预算（硬）" in line)

@@ -16,7 +16,20 @@ def bind(module) -> None:
 _OWN_NAMES = {"_HELPERS", "bind", "_ensure", "_OWN_NAMES", "__name__",
               "__doc__", "__package__", "__loader__", "__spec__",
               "__file__", "__builtins__", "annotations",
-              "handover", "digest", "brief", "_digest_brief_handover", "_digest_receipts_guard", "_digest_captain", "_digest_promises", "_digest_decisions", "_digest_emit", "_captain_id"}
+              "handover", "digest", "brief", "_digest_brief_handover", "_digest_receipts_guard", "_digest_captain", "_digest_promises", "_digest_decisions", "_digest_emit", "_captain_id",
+              "_digest_boot", "_boot_stream_lines", "_boot_captain_lines",
+              "_boot_receipt_lines", "_boot_runtime_lines", "_boot_notice_lines",
+              "_boot_first_line", "_boot_sections", "_boot_fit",
+              "BOOT_STREAM_NAME_MAX", "BOOT_STREAM_NEXT_MAX",
+              "BOOT_CAPTAIN_LINE_MAX", "BOOT_WAKE_VALUE_MAX", "BOOT_ITEM_MAX",
+              "BOOT_TRIM_MARK"}
+
+BOOT_STREAM_NAME_MAX = 40
+BOOT_STREAM_NEXT_MAX = 160
+BOOT_CAPTAIN_LINE_MAX = 80
+BOOT_WAKE_VALUE_MAX = 80
+BOOT_ITEM_MAX = 120
+BOOT_TRIM_MARK = "- 〔已裁：详见 --handover / grep plan〕"
 
 
 def _ensure() -> None:
@@ -198,6 +211,147 @@ def _digest_decisions(ordered_streams, out) -> None:
     out += _digest_cap(decision_lines, DIGEST_DECISION_MAX_BYTES)
 
 
+def _boot_first_line(text: str, limit: int = BOOT_ITEM_MAX) -> str:
+    """取 detail 首行并按字符上限截断；空正文返回空串。"""
+    line = text.splitlines()[0].strip() if text else ""
+    return _clip(line, limit) if line else ""
+
+
+def _boot_stream_lines(streams) -> list[str]:
+    """① 活跃流：一行一流（流名/当前阶段/未完成 Next Step 首条）。"""
+    if not streams:
+        return ["- 活跃流：无"]
+    lines = [f"- 活跃流 {len(streams)}："]
+    for name, plan in streams:
+        lines.append(
+            f"  - {_clip(cell(name), BOOT_STREAM_NAME_MAX)}（`{plan.rel}`）"
+            f"阶段={_clip(cell(current_phase(plan)), BOOT_STREAM_NAME_MAX)}；"
+            f"Next Step={_clip(_next_step_pick(plan), BOOT_STREAM_NEXT_MAX)}")
+    return lines
+
+
+def _boot_captain_lines(cfg, plans, portfolio, streams) -> list[str]:
+    """② 待 Captain：列全部编号，每条一句（不留「另有 N 条」黑洞）。"""
+    if portfolio is None:
+        return ["- 待 Captain：未找到 portfolio plan，无法汇总"]
+    captain = _captain_lines(
+        plans, portfolio, cfg["backlog"]["captainPrefix"],
+        _digest_stream_names(portfolio, plans))
+    if not captain:
+        return ["- 待 Captain：无"]
+    lines = [f"- 待 Captain {len(captain)}："]
+    for line in captain:
+        body = re.sub(r"^-\s*\[\s*\]\s*⏸\s*", "", line.strip())
+        lines.append(f"  - {_clip(body, BOOT_CAPTAIN_LINE_MAX)}")
+    return lines
+
+
+def _boot_receipt_lines(root) -> list[str]:
+    """③ 未读回执：id + status。"""
+    unread, _note, total = _unread_receipts(root)
+    if not unread:
+        return ["- 未读回执：无"]
+    lines = [f"- 未读回执 {len(unread)}（inbox 共 {total}）："]
+    lines.extend(f"  - {item['receipt_id']} status={item['status']}"
+                 for item in unread)
+    return lines
+
+
+def _boot_runtime_lines(root, cfg) -> list[str]:
+    """④ guard.wake 状态与正文首行 + guard phase/pid；⑤ 超阈 agent。"""
+    runtime = _boot_runtime(root, cfg)
+    lines: list[str] = []
+    if runtime.get("available"):
+        wake = runtime.get("wake") or {}
+        value = str(wake.get("value") or "")
+        if value.startswith("缺失"):
+            lines.append("- guard.wake：无待处理叫醒")
+        else:
+            state = "待处理" if wake.get("ok") else "过期/需关注"
+            body = _boot_first_line(wake.get("detail") or "")
+            suffix = f"；正文首行：{body}" if body else ""
+            lines.append(
+                f"- guard.wake：{state}（{_clip(value, BOOT_WAKE_VALUE_MAX)}）{suffix}")
+    else:
+        lines.append("- guard.wake：不可用（预检检查器加载失败）")
+    lines.append(f"- guard：{_guard_handoff_line(root)}")
+    if runtime.get("available"):
+        warn = runtime.get("ctxWarn", 0.4)
+        over = runtime.get("over") or []
+        lines.append(f"- 超阈 agent（ctxWarn={warn:g}）："
+                     + ("；".join(over) if over else "无"))
+    else:
+        lines.append("- 超阈 agent：不可用（预检检查器加载失败）")
+    return lines
+
+
+def _boot_notice_lines(root, streams) -> list[str]:
+    """⑥ 未处理通知 / 未落盘决策（无则写「无」）。"""
+    notifications = _pending_notifications(root)
+    if notifications:
+        items = "；".join(
+            f"{data.get('notification_id') or path.stem}"
+            f" from={data.get('from') or '?'}"
+            for path, data in notifications)
+        notice = f"- 未处理通知 {len(notifications)}：{items}"
+    else:
+        notice = "- 未处理通知：无"
+    unsettled = _unsettled_decisions(streams)
+    decisions = (f"- 未落盘决策 {len(unsettled)}："
+                 + "；".join(_clip(item, BOOT_ITEM_MAX) for item in unsettled)
+                 if unsettled else "- 未落盘决策：无")
+    return [notice, decisions]
+
+
+def _digest_boot(root, cfg, plans, portfolio, streams) -> list[str]:
+    """`## 0. BOOT` 段正文（不含段头）：六类首报信息，逐类可降级。"""
+    return [
+        *_boot_stream_lines(streams),
+        *_boot_captain_lines(cfg, plans, portfolio, streams),
+        *_boot_receipt_lines(root),
+        *_boot_runtime_lines(root, cfg),
+        *_boot_notice_lines(root, streams),
+    ]
+
+
+def _boot_sections(lines: list[str]) -> list[list[str]]:
+    """按 `## ` 段头切块；首块为 digest 标题行，第二块为 BOOT。"""
+    chunks: list[list[str]] = [[]]
+    for line in lines:
+        if line.startswith("## ") and chunks[-1]:
+            chunks.append([line])
+        else:
+            chunks[-1].append(line)
+    return chunks
+
+
+def _boot_fit(lines: list[str], budget: int) -> list[str]:
+    """BOOT 字节优先：超预算从末尾业务段逐行裁剪，首次裁剪在段首标「已裁」。"""
+    chunks = _boot_sections(lines)
+    marked: set[int] = set()
+
+    def total() -> int:
+        return _text_bytes([line for chunk in chunks for line in chunk])
+
+    while total() > budget:
+        target = None
+        for index in range(len(chunks) - 1, 1, -1):
+            if index in marked:
+                if len(chunks[index]) > 2:
+                    target = index
+                    break
+            elif len(chunks[index]) >= 2:
+                target = index
+                break
+        if target is None:
+            break
+        chunks[target].pop()
+        if target not in marked:
+            chunks[target].insert(1, BOOT_TRIM_MARK)
+            marked.add(target)
+    return [line for chunk in chunks for line in chunk]
+
+
 def _digest_emit(out: list) -> None:
     if _text_bytes(out) > DIGEST_MAX_BYTES - 40:
         out = _hard_truncate(out, DIGEST_TRUNCATED_MARK, DIGEST_MAX_BYTES - 40)
@@ -212,9 +366,13 @@ def _digest_emit(out: list) -> None:
     sys.stdout.write(body + marker)
 
 
-def digest(root: Path, cfg: dict, plans: list[Plan]) -> int:
+def digest(root: Path, cfg: dict, plans: list[Plan], boot: bool = False) -> int:
     _ensure()
-    """交接 digest 到 stdout（七部分，硬 ≤DIGEST_MAX_BYTES 字节）；只读，不写文件。"""
+    """交接 digest 到 stdout（七部分，硬 ≤DIGEST_MAX_BYTES 字节）；只读，不写文件。
+
+    boot=True 时在最前加 `## 0. BOOT`（六类首报信息，字节优先），其余段超预算
+    由末尾向前裁剪并在段首标「已裁」。
+    """
     now = datetime.now()
     pattern = cfg["portfolioMatch"]
     portfolio = next((p for p in plans
@@ -227,6 +385,11 @@ def digest(root: Path, cfg: dict, plans: list[Plan]) -> int:
     _digest_captain(plans, cfg, portfolio, pdir, out)
     _digest_promises(root, cfg, plans, out)
     _digest_decisions(ordered_streams, out)
+    if boot:
+        boot_lines = ["## 0. BOOT"] + _digest_boot(
+            root, cfg, plans, portfolio, ordered_streams)
+        out = [out[0], *boot_lines, *out[1:]]
+        out = _boot_fit(out, DIGEST_MAX_BYTES - 40)
     _digest_emit(out)
     return 0
 

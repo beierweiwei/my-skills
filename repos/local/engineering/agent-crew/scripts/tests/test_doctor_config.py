@@ -105,6 +105,31 @@ class DoctorConfigTest(unittest.TestCase):
         self.assertEqual(1, rc, report)
         self.assertIn("bogusKey", self.fx.item(report, "config.schema")["detail"])
 
+    def test_unknown_empty_key_warns_only(self):
+        # 旧配置遗留空值未知键（如已删除的 aopReference）：warn 不 fail，next 指向删行
+        self.fx.config["aopReference"] = ""
+        self.fx.write_config()
+        rc, report = self.fx.doctor_json("--only", "config.schema")
+        self.assertEqual(0, rc, report)
+        item = self.fx.item(report, "config.schema")
+        self.assertEqual("warn", item["status"])
+        self.assertIn("aopReference", item["detail"])
+        self.assertIn("aopReference", item["next"] or "")
+
+    def test_unknown_nonempty_key_fails(self):
+        self.fx.config["aopReference"] = "x"
+        self.fx.write_config()
+        rc, report = self.fx.doctor_json("--only", "config.schema")
+        self.assertEqual(1, rc, report)
+        self.assertIn("aopReference", self.fx.item(report, "config.schema")["detail"])
+
+    def test_unknown_bogus_string_key_fails(self):
+        self.fx.config["bogusKey"] = "x"
+        self.fx.write_config()
+        rc, report = self.fx.doctor_json("--only", "config.schema")
+        self.assertEqual(1, rc, report)
+        self.assertIn("bogusKey", self.fx.item(report, "config.schema")["detail"])
+
     def test_retro_config_registered_and_validated(self):
         self.fx.config["retro"] = {"enabled": True, "periodDays": 30}
         self.fx.write_config()

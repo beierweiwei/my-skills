@@ -404,8 +404,11 @@ class GuardHookContractTest(unittest.TestCase):
         init_text = (_SCRIPTS / "init.py").read_text(encoding="utf-8")
         match = re.search(r"SCRIPT_MANIFEST = \[(.*?)\]", init_text, re.DOTALL)
         names = re.findall(r'"([^"]+)"', match.group(1))
-        self.assertEqual(35, len(names), f"受管清单应 35 项（S10 三模块 + S11a guard_core + S11b plan_board/plan_digest + S12a plan_checks），实际 {len(names)}")
+        self.assertEqual(40, len(names), f"受管清单应 40 项（2.2.33 的 37 项 + 2.2.35/W1 backlog_doc/crew_identity + W3 receipt_gate），实际 {len(names)}")
         self.assertIn("crew_gitops.py", names)
+        self.assertIn("backlog_doc.py", names)
+        self.assertIn("crew_identity.py", names)
+        self.assertIn("receipt_gate.py", names)
 
 
 if __name__ == "__main__":

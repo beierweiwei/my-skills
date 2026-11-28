@@ -54,6 +54,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # spec 加载时保 crew_capacity 可导入
 import crew_capacity  # noqa: E402  # 2.2.31 工单 07B：容量计数/配置共用
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
+from template_include import IncludeError, expand_includes  # noqa: E402  # include 唯一实现（R4）
+import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
 
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 try:  # 2.2.21：prompt 注入前审批等待检测；模块缺失时保持旧行为（fail-soft）。
@@ -69,8 +71,6 @@ INSTANCE_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 TOKEN_RE = re.compile(r"\{\{([a-z0-9_]+)\}\}")
 RESIDUAL_TOKEN_RE = re.compile(r"\{\{[^{}\n]+\}\}")
-INCLUDE_LINE_RE = re.compile(r"^\{\{include:(?P<path>[^{}\n]+)\}\}[ \t]*$", re.MULTILINE)
-INCLUDE_MAX_DEPTH = 5
 DESCRIPTOR_RE = re.compile(r"<!--\s*crew-role\s*(\{.*?\})\s*-->", re.DOTALL)
 OVERLAY_SEPARATOR = "\n\n<!-- agent-crew:project-overlay -->\n\n"
 
@@ -273,44 +273,6 @@ def render_tokens(text: str, values: dict[str, str]) -> str:
     return TOKEN_RE.sub(replace, text)
 
 
-def expand_includes(text: str, skill_root: Path, _depth: int = 0,
-                    _stack: tuple[str, ...] = ()) -> str:
-    """展开基类正文中的 `{{include:<技能根相对路径>}}` 行（S14b）。
-
-    仅技能源模板使用（项目覆盖层不展开）。路径须为技能根内已存在文件，
-    越界/绝对路径/缺失/循环一律抛 DispatchError，不静默。
-    """
-    if _depth > INCLUDE_MAX_DEPTH:
-        raise DispatchError(
-            f"include 嵌套过深（>{INCLUDE_MAX_DEPTH}）：{list(_stack)}")
-    root = skill_root.resolve()
-
-    def replace(match: re.Match) -> str:
-        rel = match.group("path").strip()
-        if not rel:
-            raise DispatchError("include 路径为空")
-        candidate = Path(rel)
-        if candidate.is_absolute():
-            raise DispatchError(f"include 不允许绝对路径：{rel}")
-        target = (root / candidate).resolve()
-        try:
-            target.relative_to(root)
-        except ValueError as exc:
-            raise DispatchError(f"include 越出技能根：{rel}") from exc
-        if not target.is_file():
-            raise DispatchError(f"include 文件不存在：{rel}（技能根 {root}）")
-        if target.as_posix() in _stack:
-            raise DispatchError(f"include 循环引用：{rel}")
-        try:
-            inner = target.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise DispatchError(f"include 读取失败：{rel}：{exc}") from exc
-        return expand_includes(inner.rstrip("\n"), root, _depth=_depth + 1,
-                               _stack=_stack + (target.as_posix(),))
-
-    return INCLUDE_LINE_RE.sub(replace, text)
-
-
 def write_json_atomic(path: Path, data: object) -> None:
     crew_util.atomic_write_json(path, data)
 
@@ -457,10 +419,6 @@ def token_context(root: Path, config: dict, skill_root: Path | None = None) -> d
         "doc_accept": str(doc.get("accept") or "验收.md"),
         "doc_context": str(doc.get("context") or "CONTEXT.md"),
         "data_dir": str(config.get("dataDir") or "data/raw/"),
-        "aop_reference": str(
-            config.get("aopReference")
-            or "（未配置——按 AOP 六维自审并记入 plan Decisions）"
-        ),
         "helm_tab_label": str(helm.get("tabLabel") or "总舵"),
         "helm_expected_model": str(helm.get("expectedModel") or ""),
         "topic": str(config.get("topic") or "<topic>"),
@@ -957,7 +915,7 @@ def _compose_render_base(outcome: ComposeOutcome, config: dict, parsed: dict,
             outcome.disallowed_tools = parse_list(base_fm, "disallowedTools")
         try:
             base_body = expand_includes(base_body, outcome.skill_root)
-        except DispatchError as exc:
+        except IncludeError as exc:
             _compose_fail(outcome, str(exc))
             return {}, True
         tokens = token_context(root, config, outcome.skill_root)
@@ -2366,9 +2324,11 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
         raise DispatchError(f"{args.agent} 不是 dispatch 托管的 agent；不能用 prompt 直发")
     ctx_note = _prompt_check_ctx(args, info, root)
     message, receipt_required = _message_with_receipt(args)
-    _prompt_check_focus(args, info, ctx_note, receipt_required, root)
+    focused_empty = _prompt_check_focus(
+        args, info, ctx_note, receipt_required, root)
     _prompt_check_approvals(args, info, ctx_note, receipt_required, root)
-    _prompt_deliver(args, info, ctx_note, receipt_required, root, message)
+    _prompt_deliver(args, info, ctx_note, receipt_required, root, message,
+                    focused_empty=focused_empty)
     return 0
 
 
@@ -2399,9 +2359,50 @@ def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path) -> str:
     return ctx_note
 
 
+def _helm_focused_inject(root: Path, info: dict) -> bool:
+    """D7 2026-11-28：仅 helm 目标 + `guard.focusedEmptyInject` 开时启用。"""
+    if str((info or {}).get("role") or "").strip().lower() != "helm":
+        return False
+    return crew_prompt_box.focused_empty_enabled(root)
+
+
+def _helm_name_matches(root: Path, name: str) -> bool:
+    try:
+        helm = load_config(root).get("helm") or {}
+    except DispatchError:
+        return False
+    return name == str(helm.get("agentName") or "")
+
+
+def _audit_prompt_box(root: Path, target: str, verdict: dict, action: str) -> None:
+    try:
+        crew = crew_dir(root)
+    except CrewPathsError:
+        return
+    crew_prompt_box.audit(crew, target, verdict, action, {"entry": "dispatch"})
+    warning = crew_prompt_box.drift_warning(crew, verdict)
+    if warning:
+        print(warning, file=sys.stderr)
+
+
 def _prompt_check_focus(args: argparse.Namespace, info: dict, ctx_note: str,
-                        receipt_required: bool, root: Path) -> None:
+                        receipt_required: bool, root: Path) -> bool:
+    """聚焦守卫；返回 True 表示「聚焦+输入区空（双采样）」放行并加醒目前缀。"""
     focused, focus_reason, _present = pane_focus_state(args.agent)
+    if focused is True and _helm_focused_inject(root, info):
+        if pending_approval_for(args.agent):
+            return False  # 审批硬门交给 _prompt_check_approvals 拒绝
+        verdict = crew_prompt_box.focused_empty_inject(args.agent)
+        empty = verdict.get("verdict") == "empty"
+        _audit_prompt_box(root, args.agent, verdict,
+                          "inject" if empty else "skip")
+        if empty:
+            return True
+        raise DispatchError(
+            f"目标 {args.agent} 的 pane 聚焦且输入区不可注入"
+            f"（{verdict.get('reason')}）：已拒绝注入，避免并入 Captain 正在写的内容。"
+            "请让 Captain 清空输入区或切走焦点后重试，"
+            "或改用 crew-msg.py write 落 inbox + 通知。", 2)
     if focused is not False:
         append_log(root, {
             "ts": utc_now(),
@@ -2426,6 +2427,7 @@ def _prompt_check_focus(args: argparse.Namespace, info: dict, ctx_note: str,
         raise DispatchError(
             f"无法判定目标 {args.agent} 的 pane 聚焦状态（{focus_reason}）："
             "按 fail-safe 拒绝注入。先检查 `herdr pane list`，恢复后重试。", 2)
+    return False
 
 
 def _prompt_check_approvals(args: argparse.Namespace, info: dict, ctx_note: str,
@@ -2464,7 +2466,10 @@ def _prompt_check_approvals(args: argparse.Namespace, info: dict, ctx_note: str,
 
 
 def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
-                    receipt_required: bool, root: Path, message: str) -> None:
+                    receipt_required: bool, root: Path, message: str,
+                    *, focused_empty: bool = False) -> None:
+    if focused_empty:
+        message = crew_prompt_box.prefixed(message)
     run_herdr(["herdr", "agent", "prompt", args.agent, message])
     append_log(root, {
         "ts": utc_now(),
@@ -2473,7 +2478,7 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
         "role": info.get("role"),
         "runtime": info.get("runtime"),
         "delivery": "herdr",
-        "focus": "unfocused",
+        "focus": "focused-empty" if focused_empty else "unfocused",
         "sender": sender_agent_name(),
         "task": getattr(args, "task", None),
         "ctx": ctx_note,
@@ -2501,7 +2506,7 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
     inbox_status, inbox_path, inbox_reason = _notify_write_inbox(
         root, target, target_entry, message, receipt_required, list_error)
     channel, prompt_skipped, focus_reason, notified, skip_reason = _notify_deliver(
-        target, target_entry, agents, message, list_error)
+        target, target_entry, agents, message, list_error, root=root)
     return _notify_finish(
         args, root, target, resolution, channel, prompt_skipped, focus_reason,
         notified, receipt_required, inbox_status, inbox_path, inbox_reason,
@@ -2570,7 +2575,7 @@ def _notify_write_inbox(root: Path, target: str, target_entry: dict | None,
 
 
 def _notify_deliver(target: str, target_entry: dict | None, agents: list,
-                    message: str, list_error: str):
+                    message: str, list_error: str, *, root: Path | None = None):
     focused, focus_reason, present = pane_focus_state(
         target, None if list_error else agents)
     prompt_skipped = None
@@ -2589,6 +2594,19 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
             f"{target}：{skip_reason}。\n{message}",
         )
     elif focused is True or (focused is None and present):
+        focused_empty = False
+        if (focused is True and root is not None
+                and _helm_name_matches(root, target)
+                and crew_prompt_box.focused_empty_enabled(root)
+                and not pending_approval_for(target)):
+            verdict = crew_prompt_box.focused_empty_inject(target)
+            focused_empty = verdict.get("verdict") == "empty"
+            _audit_prompt_box(root, target, verdict,
+                              "inject" if focused_empty else "skip")
+        if focused_empty:
+            run_herdr(["herdr", "agent", "prompt", target,
+                       crew_prompt_box.prefixed(message)])
+            return channel, prompt_skipped, focus_reason, notified, skip_reason
         channel = "inbox_fallback"
         prompt_skipped = "focused" if focused else "unknown"
         skip_reason = (

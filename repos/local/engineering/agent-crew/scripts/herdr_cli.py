@@ -92,3 +92,18 @@ def notify(title: str, body: str, *, timeout: float = HERDR_TIMEOUT) -> None:
 
 def pane_read(pane: str, lines: int = 80, *, timeout: float = HERDR_TIMEOUT) -> str:
     return run(["pane", "read", pane, "--lines", str(lines)], timeout=timeout)
+
+
+def pane_read_visible(pane: str, lines: int = 40,
+                      *, timeout: float = HERDR_TIMEOUT) -> str:
+    """可见屏读取（prompt box 交叉校验；不含滚动历史）。"""
+    return run(["pane", "read", pane, "--source", "visible",
+                "--lines", str(lines)], timeout=timeout)
+
+
+def agent_explain(target: str, *, timeout: float = HERDR_TIMEOUT) -> dict:
+    """`herdr agent explain <target> --json` → dict（结构化检测状态）。"""
+    data = _payload(run(["agent", "explain", target, "--json"], timeout=timeout))
+    if not isinstance(data, dict):
+        raise HerdrError("herdr agent explain 输出不是 JSON 对象")
+    return data

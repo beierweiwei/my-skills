@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -435,7 +436,7 @@ class S4HandoverHardCapTest(unittest.TestCase):
         self.assertNotIn("≤32KB 交接摘要", src, "模块头注释口径同步")
         for runtime in ("qoder", "opencode", "claude"):
             text = template_loader.read_template(f"templates/agents/{runtime}/helm.md", _SKILL_ROOT_REL)
-            self.assertIn("`--handover` 输出自身硬 ≤8KB", text,
+            self.assertIn("输出自身硬 ≤8KB", text,
                           f"{runtime} helm 模板输出上限表述同步")
             self.assertIn("交接必读 ≤32KB", text, "读取预算 32KB 保持")
 
@@ -493,22 +494,21 @@ class S5NextStepUnfinishedTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 版本 2.2.32 四处一致（release-check version.source 口径）
+# 版本 2.2.36 四处一致（release-check version.source 口径）
 # ---------------------------------------------------------------------------
 
 
 class Version2229Test(unittest.TestCase):
     def test_version_four_places_consistent(self):
         skill = (_SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("version: 2.2.34", skill, "SKILL.md frontmatter version")
+        self.assertIn("version: 2.2.36", skill, "SKILL.md frontmatter version")
+        self.assertIn("（v2.2.36）", skill, "SKILL.md 标题版本")
         changelog = (_SKILL_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        head = changelog[:3000]
-        self.assertTrue(
-            "2.2.34" in head.split("2.2.28", 1)[0] if "2.2.28" in head else "2.2.34" in head,
-            "CHANGELOG 最新版本段应为 2.2.34",
-        )
+        top = re.search(r"^## (2\.2\.\d+)", changelog, flags=re.MULTILINE)
+        self.assertIsNotNone(top, "CHANGELOG 缺少发布段")
+        self.assertEqual("2.2.36", top.group(1), "CHANGELOG 顶部发布段应为 2.2.36")
         init_src = (_SCRIPTS / "init.py").read_text(encoding="utf-8")
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.34"', init_src)
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.36"', init_src)
 
 
 if __name__ == "__main__":

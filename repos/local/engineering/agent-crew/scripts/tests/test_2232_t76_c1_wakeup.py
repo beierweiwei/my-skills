@@ -351,6 +351,36 @@ class UnconsumedWakeTest(unittest.TestCase):
         self.assertEqual([("proj-firstmate", self.prompt_calls[0][1])],
                          self.prompt_calls)
 
+    def test_helm_to_receipt_wakes_idle_helm(self):
+        """P1/B2：未读回执 to==helm 且总舵空闲 → 作为叫醒理由走 _wake。"""
+        self.write_receipt("r-b2-helm", to="crew-helm-live")
+        guard = self.make_guard()
+        agents = [self.agent("crew-helm-live")]
+        # 生产调用形态：workers 不含总舵，all_agents 含总舵。
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
+        self.assertEqual(1, len(self.notify_calls))  # notify 档：写 wake + 通知
+        self.assertTrue(
+            any("未消费唤醒（helm crew-helm-live）" in line for line in self.logs),
+            self.logs)
+        self.assertFalse(any("无在册归属" in line for line in self.logs))
+
+    def test_helm_to_receipt_waits_while_helm_working(self):
+        self.write_receipt("r-b2-helm-w", to="crew-helm-live")
+        guard = self.make_guard()
+        agents = [self.agent("crew-helm-live", status="working")]
+        guard._scan_unconsumed_wake(agents, self.now[0])
+        self.assertEqual([], self.notify_calls)
+        self.assertEqual([], self.prompt_calls)
+        self.assertFalse(any("无在册归属" in line for line in self.logs))
+
+    def test_helm_to_receipt_wakes_once(self):
+        self.write_receipt("r-b2-helm-once", to="crew-helm-live")
+        guard = self.make_guard()
+        agents = [self.agent("crew-helm-live")]
+        guard._scan_unconsumed_wake(agents, self.now[0])
+        guard._scan_unconsumed_wake(agents, self.now[0] + 600)
+        self.assertEqual(1, len(self.notify_calls))
+
     def test_queue_max_bounds_candidates(self):
         for i in range(cg.UNCONSUMED_QUEUE_MAX + 5):
             self.write_receipt(f"r-b2-q{i}", to="proj-worker-1")

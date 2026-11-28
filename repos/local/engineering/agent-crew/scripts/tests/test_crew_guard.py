@@ -756,6 +756,7 @@ class BlockedSlaTest(GuardTestBase):
              "approvalGraceMinutes": 60, "approvalMaxAgeMinutes": 240,
              "wakeCooldownMinutes": 10, "pendingHeartbeatMinutes": 15,
              "idleWakeRounds": 0, "wakeMode": "notify",
+             "focusedEmptyInject": False,
              "helmMissingRounds": 3},
             cg.load_config(self.root)["guard"],
         )

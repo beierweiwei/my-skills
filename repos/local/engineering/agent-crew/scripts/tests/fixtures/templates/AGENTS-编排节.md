@@ -4,7 +4,6 @@
 
 portfolio：{{portfolio_dir}}
 看板：{{board_path}}（{{board_title}}）
-AOP：{{aop_reference}}
 决策清单：{{captain_decisions}}
 红线：{{red_lines}}
 

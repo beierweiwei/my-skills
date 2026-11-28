@@ -98,6 +98,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -109,6 +110,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+import crew_config  # noqa: E402  # helm.ctxWarn 默认值唯一来源
 import plan_board  # noqa: E402  # 看板渲染
 import plan_digest  # noqa: E402  # digest/摘要
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
@@ -2876,9 +2878,43 @@ def handover(root, cfg, plans):
     return plan_digest.handover(root, cfg, plans)
 
 
-def digest(root, cfg, plans):
+def _load_preflight_module():
+    """加载兄弟脚本 `crew-preflight.py`（文件名带连字符，importlib 直载）。"""
+    path = Path(__file__).resolve().parent / "crew-preflight.py"
+    spec = importlib.util.spec_from_file_location(
+        "crew_preflight_for_digest", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法加载 {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _boot_runtime(root: Path, cfg: dict) -> dict:
+    """BOOT 运行时数据：复用 crew-preflight 的 wake/agents/ctx 检查器（不重复实现）。
+
+    失败一律降级为 `available=False`，不拖垮 digest；测试可 monkeypatch 本函数。
+    """
+    try:
+        preflight = _load_preflight_module()
+        try:
+            crew = crew_dir(root)
+        except CrewPathsError:
+            crew = None
+        wake = preflight.check_wake(crew)
+        agents = preflight.check_agents(root)
+        warn = float((cfg.get("helm") or {}).get("ctxWarn", crew_config.CTX_WARN))
+        over = preflight.over_threshold_agents(
+            agents.get("detail") or "", warn)
+    except Exception as exc:  # noqa: BLE001 - BOOT 段降级，不拖垮 digest
+        return {"available": False, "error": f"{type(exc).__name__}: {exc}"}
+    return {"available": True, "wake": wake, "agents": agents,
+            "over": over, "ctxWarn": warn}
+
+
+def digest(root, cfg, plans, boot: bool = False):
     plan_digest.bind(sys.modules[__name__])
-    return plan_digest.digest(root, cfg, plans)
+    return plan_digest.digest(root, cfg, plans, boot=boot)
 
 
 def brief(root, cfg, plans):
@@ -2977,6 +3013,13 @@ def _add_view_args(parser: argparse.ArgumentParser) -> None:
              "待 Captain（数量+最近 3+指针）；只读 .planning 与 crew inbox，不写文件；"
              "缺数据降级、超限截断标注",
     )
+    parser.add_argument(
+        "--boot",
+        action="store_true",
+        help="配合 --digest（可单独使用）：最前输出 `## 0. BOOT` 一屏，含六类首报信息"
+             "（活跃流/待 Captain 全编号/未读回执/wake+guard/超阈 agent/未处理通知与"
+             "未落盘决策）；BOOT 字节优先，其余段可裁并在段首标「已裁」",
+    )
 
 
 def _add_maint_extra_args(parser: argparse.ArgumentParser) -> None:
@@ -3069,8 +3112,8 @@ def main(argv: list[str] | None = None) -> int:
         return decisions(cfg, plans)
     if args.promises:
         return promises_view(root, cfg, plans)
-    if args.digest:
-        return digest(root, cfg, plans)
+    if args.digest or args.boot:
+        return digest(root, cfg, plans, boot=args.boot)
     if args.handover:
         return handover(root, cfg, plans)
     if args.brief:

@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""运行时身份解析底座（唯一实现，设计 v0.7 §3.5.2 N1）。
+
+解析链（威胁模型＝非对抗性内部工位，不防同机恶意进程）：
+1. `HERDR_PANE_ID`：herdr 注入的 pane 级标记，不是 CLI 可声明的 `--from/--by`。
+2. `<git-common-dir>/crew/dispatch-agents.json`：按 pane 精确匹配登记条目；
+   0 条＝未登记、多条＝歧义，均不可解析。
+3. `herdr_cli.agents()` 交叉校验：该 agent 存在且 pane 一致。
+4. env `CREW_AGENT_NAME` / `CREW_ROLE` 只作 claim：存在时必须与解析结果一致。
+5. 任一步失败 → 不可解析（特权操作拒绝、普通回执 unchecked，由调用方决定）。
+
+role 缺失时按 agent 名推导（`crew-builder-*` → builder）；推导不出＝role-missing。
+本模块只做解析，不提供特权命令（accept/backfill/decision 由后续切片接入）。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # noqa: E402
+
+import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
+from herdr_cli import HerdrError  # noqa: E402,F401  # 供调用方捕获同一异常
+
+ROLES = ("helm", "firstmate", "builder", "planner", "reviewer", "runner",
+         "scout")
+REGISTRY_REL = ("crew", "dispatch-agents.json")
+CLAIM_AGENT_ENV = "CREW_AGENT_NAME"
+CLAIM_ROLE_ENV = "CREW_ROLE"
+PANE_ENV = "HERDR_PANE_ID"
+SOURCE = "pane+dispatch-agents+herdr"
+
+
+@dataclass(frozen=True)
+class Identity:
+    agent: str
+    role: str
+    pane: str
+    runtime: str
+    source: str = SOURCE
+
+
+@dataclass(frozen=True)
+class IdentityResult:
+    ok: bool
+    reason: str
+    identity: Identity | None = None
+    detail: str = ""
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def derive_role(agent_name: str) -> str:
+    """按 agent 名推导角色（登记条目缺 role 时的兼容映射）。"""
+    lowered = str(agent_name).lower()
+    for role in ROLES:
+        if role in lowered:
+            return role
+    return ""
+
+
+def default_registry_path(root: Path) -> Path:
+    """`<git-common-dir>/crew/dispatch-agents.json`；非 git 回退 `<root>/.git/...`。"""
+    root = Path(root)
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
+            text=True, capture_output=True, check=False, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        proc = None
+    if proc is not None and proc.returncode == 0 and proc.stdout.strip():
+        common = Path(proc.stdout.strip())
+        if not common.is_absolute():
+            common = root / common
+        return common.joinpath(*REGISTRY_REL)
+    return root.joinpath(".git", *REGISTRY_REL)
+
+
+def _fail(reason: str, detail: str = "") -> IdentityResult:
+    return IdentityResult(ok=False, reason=reason, detail=detail)
+
+
+def _load_registry(path: Path) -> tuple[dict | None, str]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, f"登记表不可读：{exc}"
+    if not isinstance(data, dict):
+        return None, "登记表不是 JSON 对象"
+    return data, ""
+
+
+def _herdr_names(entries: list[dict], pane: str, agent: str) -> str:
+    """pane 交叉校验：返回空串=通过，否则失败原因。"""
+    matched = [item for item in entries
+               if str(item.get("pane_id", "")).strip() == pane]
+    if not matched:
+        return "herdr 中该 pane 无 agent"
+    for item in matched:
+        name = str(item.get("name") or item.get("agent") or "").strip()
+        if name and name != agent:
+            return f"herdr 中该 pane 属 {name}，与登记 {agent} 不一致"
+    return ""
+
+
+def resolve_identity(root: Path | None = None, *, pane: str | None = None,
+                     registry_path: Path | None = None, agents_fn=None,
+                     environ: dict | None = None) -> IdentityResult:
+    """按解析链得出运行时身份；失败返回 reason（不抛异常）。"""
+    environ = os.environ if environ is None else environ
+    if pane is None:
+        pane = str(environ.get(PANE_ENV, "")).strip()
+    pane = str(pane).strip()
+    if not pane:
+        return _fail("no-pane", f"缺 {PANE_ENV}")
+    root = Path(root) if root is not None else Path.cwd()
+    path = Path(registry_path) if registry_path is not None else (
+        default_registry_path(root))
+    registry, error = _load_registry(path)
+    if registry is None:
+        return _fail("registry-unavailable", error)
+    matches = [(name, data) for name, data in registry.items()
+               if isinstance(data, dict)
+               and str(data.get("pane", "")).strip() == pane]
+    if not matches:
+        return _fail("unregistered", f"pane {pane} 无登记条目")
+    if len(matches) > 1:
+        return _fail("ambiguous", f"pane {pane} 对应 {len(matches)} 条登记")
+    agent, data = matches[0]
+    agent = str(data.get("agent") or agent).strip()
+    role = str(data.get("role") or "").strip() or derive_role(agent)
+    if not role:
+        return _fail("role-missing", f"{agent} 登记缺 role 且名字无法推导")
+    try:
+        listed = (agents_fn or herdr_cli.agents)()
+    except (HerdrError, OSError) as exc:
+        return _fail("herdr-unavailable", str(exc))
+    mismatch = _herdr_names(listed, pane, agent)
+    if mismatch:
+        return _fail("herdr-mismatch", mismatch)
+    claim_agent = str(environ.get(CLAIM_AGENT_ENV, "")).strip()
+    claim_role = str(environ.get(CLAIM_ROLE_ENV, "")).strip()
+    if claim_agent and claim_agent != agent:
+        return _fail("claim-mismatch",
+                     f"{CLAIM_AGENT_ENV}={claim_agent} ≠ {agent}")
+    if claim_role and claim_role != role:
+        return _fail("claim-mismatch", f"{CLAIM_ROLE_ENV}={claim_role} ≠ {role}")
+    identity = Identity(
+        agent=agent, role=role, pane=pane,
+        runtime=str(data.get("runtime") or "").strip() or "unknown")
+    return IdentityResult(ok=True, reason="ok", identity=identity)

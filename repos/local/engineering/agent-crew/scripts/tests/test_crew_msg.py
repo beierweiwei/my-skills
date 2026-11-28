@@ -68,7 +68,10 @@ class ReceiptWriteTest(CrewDirTestBase):
         result = cm.write_receipt(self.crew, receipt, push=False)
 
         data = json.loads(Path(result["path"]).read_text(encoding="utf-8"))
-        self.assertEqual(set(data), set(cm.RECEIPT_FIELDS) | {"missing"})
+        # W3：闸门观测字段 `gate` 可选附带（mode=off/不可判定时不写）
+        self.assertTrue(set(cm.RECEIPT_FIELDS) | {"missing"} <= set(data))
+        self.assertLessEqual(set(data) - set(cm.RECEIPT_FIELDS),
+                             {"missing", "gate"})
         for field in cm.RECEIPT_FIELDS:
             self.assertEqual(data[field], receipt[field])
         self.assertFalse(result["duplicate"])

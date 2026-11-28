@@ -77,7 +77,7 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
         for runtime, path in HELM.items():
             with self.subTest(runtime=runtime):
                 text = read(path)
-                self.assertIn("digest ≤30 行", text)
+                self.assertIn("--digest", text)
                 self.assertIn("未落盘决策", text)
                 self.assertIn("无则写「无」", text)
 

@@ -12,7 +12,9 @@
                逐号校验，含端点与中间号；悬空编号聚合为一条输出（前 5 项 + 计数）。
   3. role-parity  qoder 与 claude 同一角色：展开 include 后、运行时补充段之前的正文
                逐行必须相同（该段及其后动作清单标注含运行时差异，不参与比对）；
-               opencode 独立正文，但不得出现 Qoder/Decline 字样。聚合输出。
+               opencode 独立正文，但不得出现 Qoder/Decline 字样。
+               `templates/agents/_shared/*.body.md`（三栈共享）不得出现运行时专属词
+               （qoder/opencode/claude/Decline/审批；按文件白名单例外）。聚合输出。
   4. pointer   角色模板（templates/agents/**）禁止裸写 references/crew-rules.md /
                crew-acceptance.md，必须使用 {{crew_rules}} / {{crew_acceptance}} token；
                AGENTS 受管块模板相反：只写技能根相对名，禁止
@@ -45,6 +47,9 @@ import re
 import sys
 import unicodedata
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # 兄弟模块 template_include
+from template_include import expand_includes  # noqa: E402  # include 唯一实现（R4）
 
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 ROLE_PREFIX = "templates/agents/"
@@ -103,11 +108,15 @@ A_HEADING_RE = re.compile(r"^#{1,6}\s+(A\d+(?:\.\d+)?)\s", re.MULTILINE)
 A_BOLD_RE = re.compile(r"\*\*(A\d+(?:\.\d+)?)\s")
 VR_HEADING_RE = re.compile(r"^#{1,6}\s+(VR\d+(?:\.\d+)?)\s", re.MULTILINE)
 VR_BOLD_RE = re.compile(r"\*\*(VR\d+(?:\.\d+)?)\s")
-INCLUDE_LINE_RE = re.compile(
-    r"^\{\{include:(?P<path>[^{}\n]+)\}\}[ \t]*$", re.MULTILINE)
-INCLUDE_MAX_DEPTH = 5
 RUNTIME_SECTION_RE = re.compile(r"^##\s+运行时补充")
 RUNTIME_MARKER_RE = re.compile(r"\s*·\s*(?:qoder|claude)\s*")
+SHARED_DIR = "templates/agents/_shared"
+# 共享正文不得出现运行时专属词；例外按文件列白名单（先列例外再收紧）。
+SHARED_RUNTIME_WORDS = ("qoder", "opencode", "claude", "decline", "审批")
+SHARED_RUNTIME_EXCEPTIONS = {
+    "templates/agents/_shared/runner.body.md": (
+        "crew-claude.py", "backend=claude", "claude flag"),
+}
 
 
 class Failure(Exception):
@@ -246,22 +255,6 @@ def check_rule_refs(
         ))
 
 
-def expand_includes(text: str, root: Path, _depth: int = 0) -> str:
-    """展开 `{{include:<技能根相对路径>}}`（与 dispatch 同语义，lint 本地实现）。"""
-    if _depth > INCLUDE_MAX_DEPTH:
-        raise ValueError(f"include 嵌套过深（>{INCLUDE_MAX_DEPTH}）")
-
-    def replace(match: re.Match) -> str:
-        rel = match.group("path").strip()
-        target = root / rel
-        if not target.is_file():
-            raise ValueError(f"include 文件不存在：{rel}")
-        inner = target.read_text(encoding="utf-8").rstrip("\n")
-        return expand_includes(inner, root, _depth + 1)
-
-    return INCLUDE_LINE_RE.sub(replace, text)
-
-
 def _role_body(path: Path, root: Path) -> list[str]:
     """展开 include 后、运行时补充段之前的正文（运行时差异段不参与比对）。"""
     text = expand_includes(read_text(path), root)
@@ -332,6 +325,35 @@ def check_role_parity(root: Path,
                 "templates/agents/opencode", 1, "role-parity",
                 f"{len(hits)} 处 opencode 运行时字样：{shown}{more}",
             ))
+
+
+def check_shared_runtime_words(root: Path,
+                               issues: list[tuple[str, int, str, str]]) -> None:
+    """共享正文（`_shared/*.body.md`）不得含运行时专属词（R3）。
+
+    共享正文被三栈同时展开，出现 qoder/opencode/claude/Decline/审批 即说明运行时
+    差异漏进了公共段；确属跨栈通用脚本名的按文件列白名单（如 crew-claude.py）。
+    """
+    directory = root / SHARED_DIR
+    if not directory.is_dir():
+        return
+    hits: list[str] = []
+    for path in sorted(directory.glob("*.body.md")):
+        rel = rel_posix(path, root)
+        text = read_text(path)
+        for allowed in SHARED_RUNTIME_EXCEPTIONS.get(rel, ()):
+            text = text.replace(allowed, "")
+        folded = text.casefold()
+        for word in SHARED_RUNTIME_WORDS:
+            if word.casefold() in folded:
+                hits.append(f"{path.name}:{word}")
+    if hits:
+        shown = "；".join(hits[:5])
+        more = f"；另 {len(hits) - 5} 处" if len(hits) > 5 else ""
+        issues.append((
+            SHARED_DIR, 1, "role-parity",
+            f"{len(hits)} 处共享正文运行时专属词：{shown}{more}",
+        ))
 
 
 def check_pointers(root: Path, issues: list[tuple[str, int, str, str]]) -> None:
@@ -631,6 +653,7 @@ def main(argv: list[str] | None = None) -> int:
     check_budget(root, issues)
     check_rule_refs(root, rules, acceptance, redlines, issues)
     check_role_parity(root, issues)
+    check_shared_runtime_words(root, issues)
     check_pointers(root, issues)
     check_duplicates(root, issues)
     project_root = find_project_root(root, args.project)

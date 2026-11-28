@@ -6,7 +6,7 @@
   （默认 0.4/0.6）；组合产物与 manifest composedAgents 一致。
 - 决策清单集合 = 项目配置 captainDecisions：SKILL / 使用指南 / qoder 覆盖层 /
   AGENTS 受管块；role-ext 与角色基类只留指针，不复述清单。
-- CA 六维指针指「第 5 条」；交付纪律无「未配置」占位；A3.4 只留指针。
+- CA 的 A4 只做项目验收口径映射（不预设维度）；交付纪律无「未配置」占位；A3.4 只留指针。
 
 运行：python3 -m unittest scripts/tests/test_s1_consistency.py -v
 """
@@ -168,9 +168,11 @@ class DecisionListConsistencyTest(unittest.TestCase):
 
 
 class PointerFixTest(unittest.TestCase):
-    def test_ca_six_dim_pointer_is_item_5(self):
+    def test_ca_a4_maps_project_criteria(self):
         text = read("references/crew-acceptance.md")
-        self.assertIn("交付纪律第 5 条", text)
+        self.assertIn("A4 项目验收口径映射", text)
+        self.assertIn("项目 `AGENTS.md`/交付纪律定义为准", text)
+        self.assertIn("技能不预设维度、不引入方法论", text)
         self.assertNotIn("交付纪律第 8 条", text)
 
     def test_ca_a34_is_pointer_not_restatement(self):
@@ -181,10 +183,13 @@ class PointerFixTest(unittest.TestCase):
         self.assertNotIn("①面向最终用户的业务功能交付", line)
 
     @unittest.skipIf(PROJECT_ROOT is None, "独立分发布局无项目侧文件")
-    def test_delivery_discipline_has_no_unconfigured_placeholder(self):
+    def test_delivery_discipline_keeps_numbering_without_placeholder(self):
         text = read_project("docs/交付纪律.md")
         self.assertNotIn("未配置——按 AOP", text)
-        self.assertIn("交付纪律第 5 条", text)
+        # 验收口径原地改写，5/8 编号与 1–11 总数保留
+        self.assertIn("5. **", text)
+        self.assertIn("8. **", text)
+        self.assertEqual(11, len(re.findall(r"^\d+\. \*\*", text, flags=re.MULTILINE)))
 
 
 if __name__ == "__main__":

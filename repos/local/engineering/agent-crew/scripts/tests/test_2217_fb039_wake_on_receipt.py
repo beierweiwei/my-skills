@@ -38,6 +38,35 @@ _cm_spec.loader.exec_module(cm)
 
 TARGET = "patch-2217-firstmate"
 OLD_TS = "2026-01-01T00:00:00Z"
+MANIFEST = "2026.10.11.1"
+
+
+def draft_explain(preview: str = "❯ 正在写的内容",
+                  region_bytes: int = 40) -> dict:
+    data = empty_explain()
+    data["evaluated_rules"][0]["evidence"] = {
+        "region_bytes": region_bytes, "region_preview": preview}
+    return data
+
+
+def empty_explain(**over) -> dict:
+    """空输入的 explain 结构（region_bytes=4、preview=`❯\\n`）。"""
+    data = {
+        "manifest_version": MANIFEST,
+        "state": "idle",
+        "matched_rule": {"id": "live_prompt_box", "priority": 950,
+                         "region": "prompt_box_body", "state": "idle"},
+        "visible_blocker": False,
+        "visible_working": False,
+        "screen_detection_skipped": False,
+        "warning": None,
+        "evaluated_rules": [{
+            "id": "live_prompt_box", "matched": True, "state": "idle",
+            "priority": 950, "region": "prompt_box_body",
+            "evidence": {"region_bytes": 4, "region_preview": "❯\n"}}],
+    }
+    data.update(over)
+    return data
 
 
 def make_receipt(**overrides) -> dict:
@@ -65,13 +94,18 @@ class FakeHerdr:
 
     def __init__(self, agents: list[dict], panes: list[dict] | None = None,
                  prompt_rc: int = 0, pane_mode: str = "ok",
-                 agent_mode: str = "ok", notify_rc: int = 0) -> None:
+                 agent_mode: str = "ok", notify_rc: int = 0,
+                 explain_data: dict | None = None,
+                 visible: str = "────\n❯\n────\n  status\n") -> None:
         self.agents = agents
         self.panes = panes if panes is not None else []
         self.prompt_rc = prompt_rc
         self.pane_mode = pane_mode
         self.agent_mode = agent_mode
         self.notify_rc = notify_rc
+        self.explain_data = explain_data if explain_data is not None else (
+            empty_explain())
+        self.visible = visible
         self.calls: list[list[str]] = []
 
     def __call__(self, argv, **_kwargs):
@@ -81,6 +115,11 @@ class FakeHerdr:
                 return mock.Mock(returncode=1, stderr="agent list down", stdout="")
             return mock.Mock(returncode=0, stderr="", stdout=json.dumps(
                 {"result": {"agents": self.agents}}))
+        if argv[:3] == ["herdr", "agent", "explain"]:
+            return mock.Mock(returncode=0, stderr="",
+                             stdout=json.dumps(self.explain_data, ensure_ascii=False))
+        if argv[:3] == ["herdr", "pane", "read"]:
+            return mock.Mock(returncode=0, stderr="", stdout=self.visible)
         if argv[:3] == ["herdr", "pane", "list"]:
             if self.pane_mode == "down":
                 return mock.Mock(returncode=1, stderr="pane list down", stdout="")
@@ -128,7 +167,18 @@ class WakeOnReceiptTest(unittest.TestCase):
         return result, data
 
     def target_agent(self, cwd: Path | None = None) -> dict:
-        return {"name": TARGET, "cwd": str(cwd or self.repo), "pane_id": "wQ:p1"}
+        return {"name": TARGET, "cwd": str(cwd or self.repo), "pane_id": "wQ:p1",
+                "revision": 1, "state_change_seq": 5}
+
+    def write_helm_config(self, name: str = TARGET,
+                          focused_empty: bool = False) -> None:
+        """配置 helm.agentName（P0-1）+ guard.focusedEmptyInject（D7 开关）。"""
+        planning = self.repo / ".planning"
+        planning.mkdir(parents=True, exist_ok=True)
+        (planning / "orchestration.json").write_text(
+            json.dumps({"helm": {"agentName": name},
+                        "guard": {"focusedEmptyInject": focused_empty}}),
+            encoding="utf-8")
 
     def test_same_project_unfocused_injects_prompt(self):
         fake = FakeHerdr(
@@ -253,6 +303,149 @@ class WakeOnReceiptTest(unittest.TestCase):
         self.assertEqual("notification", data["delivery"])
         self.assertEqual(1, len(self.notify_calls))
         self.assertTrue(Path(result["path"]).exists(), "done 回执仍须落 inbox")
+        # P2：通知是否真实发出可事后核验（落盘到回执副本）。
+        self.assertIs(data.get("delivery_notified"), True)
+
+    def test_done_receipt_to_helm_injects_when_unfocused(self):
+        """P0-1：done 闸门对总舵豁免，失焦时恢复同项目直推。"""
+        self.write_helm_config()
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": False}])
+        result, data = self.run_write(
+            fake, status="done", receipt_id="r-done-helm")
+        push = result["push"]
+        self.assertEqual("herdr", push["delivery"])
+        self.assertTrue(push["ok"])
+        self.assertEqual(1, len(fake.prompt_calls()))
+        self.assertEqual("herdr", data["delivery"])
+
+    def test_done_receipt_to_helm_focused_falls_back(self):
+        """P0-1：总舵 pane 聚焦 → 仍受 T37 聚焦守卫，inbox 兜底不注入。"""
+        self.write_helm_config()
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": True}])
+        result, data = self.run_write(
+            fake, status="done", receipt_id="r-done-helm-focus")
+        push = result["push"]
+        self.assertEqual("inbox_fallback", push["delivery"])
+        self.assertIn("聚焦", push["note"])
+        self.assertEqual([], fake.prompt_calls())
+        self.assertEqual("inbox_fallback", data["delivery"])
+
+    def test_done_receipt_to_helm_pending_approval_not_injected(self):
+        """P0-1：审批安全矩阵不放松——有未闭合审批时不注入。"""
+        self.write_helm_config()
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": False}])
+        with mock.patch.object(
+                cm, "pending_approval_block",
+                return_value=(True, "目标有未闭合审批")):
+            result, data = self.run_write(
+                fake, status="done", receipt_id="r-done-helm-ask")
+        push = result["push"]
+        self.assertEqual("inbox_fallback", push["delivery"])
+        self.assertIn("审批", push["note"])
+        self.assertEqual([], fake.prompt_calls())
+        self.assertEqual("inbox_fallback", data["delivery"])
+
+    def test_focused_empty_helm_injects_with_prefix(self):
+        """D7：helm 聚焦且输入区空（双采样）→ 注入，带固定前缀。"""
+        self.write_helm_config(focused_empty=True)
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": True}])
+        result, data = self.run_write(
+            fake, status="done", receipt_id="r-fe-empty")
+        self.assertEqual("herdr", result["push"]["delivery"])
+        calls = fake.prompt_calls()
+        self.assertEqual(1, len(calls))
+        self.assertTrue(calls[0][4].startswith("[guard 叫醒]"), calls[0][4][:40])
+        self.assertEqual("herdr", data["delivery"])
+
+    def test_focused_nonempty_helm_falls_back(self):
+        """D7：输入区有内容 → 不注入（inbox+通知）。"""
+        self.write_helm_config(focused_empty=True)
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": True}],
+            explain_data=draft_explain(),
+            visible="────\n❯ 正在写的内容\n────\n  status\n")
+        result, data = self.run_write(
+            fake, status="done", receipt_id="r-fe-content")
+        self.assertEqual("inbox_fallback", result["push"]["delivery"])
+        self.assertEqual([], fake.prompt_calls())
+        self.assertIn("输入区", result["push"]["note"])
+        self.assertEqual("inbox_fallback", data["delivery"])
+
+    def test_focused_unknown_state_falls_back(self):
+        """D7：explain 判定 unknown（working）→ 不注入。"""
+        self.write_helm_config(focused_empty=True)
+        working = empty_explain(state="working", matched_rule={
+            "id": "osc_title_working", "priority": 1100,
+            "region": "osc_title", "state": "working"})
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": True}],
+            explain_data=working)
+        result, _data = self.run_write(
+            fake, status="done", receipt_id="r-fe-working")
+        self.assertEqual("inbox_fallback", result["push"]["delivery"])
+        self.assertEqual([], fake.prompt_calls())
+
+    def test_focused_empty_flag_off_keeps_t37(self):
+        """D7：开关关闭时行为完全不变（聚焦一律 inbox_fallback）。"""
+        self.write_helm_config(focused_empty=False)
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": True}])
+        result, _data = self.run_write(
+            fake, status="done", receipt_id="r-fe-off")
+        self.assertEqual("inbox_fallback", result["push"]["delivery"])
+        self.assertEqual([], fake.prompt_calls())
+
+    def test_focused_empty_approval_gate_blocks(self):
+        """D7：审批硬门先于输入区检测（有未闭合审批不注入）。"""
+        self.write_helm_config(focused_empty=True)
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": True}])
+        with mock.patch.object(
+                cm, "pending_approval_block",
+                return_value=(True, "目标有未闭合审批")):
+            result, _data = self.run_write(
+                fake, status="done", receipt_id="r-fe-ask")
+        self.assertEqual("inbox_fallback", result["push"]["delivery"])
+        self.assertIn("审批", result["push"]["note"])
+        self.assertEqual([], fake.prompt_calls())
+
+    def test_blocked_receipt_focused_empty_injects(self):
+        """blocked 回执到 helm：聚焦+输入区空同样放行（不静默重要事项）。"""
+        self.write_helm_config(focused_empty=True)
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": True}])
+        result, _data = self.run_write(
+            fake, status="blocked", receipt_id="r-fe-blocked")
+        self.assertEqual("herdr", result["push"]["delivery"])
+        self.assertEqual(1, len(fake.prompt_calls()))
+
+    def test_done_receipt_to_helm_via_dispatch_registry(self):
+        """P0-1：registry（dispatch-agents.json）role=helm 同样豁免。"""
+        self.crew.mkdir(parents=True, exist_ok=True)
+        (self.crew / "dispatch-agents.json").write_text(
+            json.dumps({TARGET: {"role": "helm", "runtime": "claude"}}),
+            encoding="utf-8")
+        fake = FakeHerdr(
+            [self.target_agent()],
+            [{"pane_id": "wQ:p1", "focused": False}])
+        result, data = self.run_write(
+            fake, status="done", receipt_id="r-done-helm-reg")
+        self.assertEqual("herdr", result["push"]["delivery"])
+        self.assertEqual(1, len(fake.prompt_calls()))
+        self.assertEqual("herdr", data["delivery"])
 
     def test_done_receipt_explicit_via_herdr_still_injects(self):
         """显式 --via herdr 保留旧行为开关：done 仍可注入。"""

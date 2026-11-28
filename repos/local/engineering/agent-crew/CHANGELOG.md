@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.36 — 2026-11-29
+
+2.2.36 解绑方法论 + 回执模板捆绑（本地 commit，未 push）：
+
+> **口径变更**
+> - **技能不绑定任何方法论**：删除 AOP 六维配置键 `aopReference` 及其默认值/占位/模板值整链；`references/crew-acceptance.md` 的 A4 保留编号、原地改写为「项目验收口径映射」（验收项 → 项目口径 → 最小证据 → 结果），验收口径以项目 `AGENTS.md`/交付纪律为准，技能不预设维度；`orchestration-guide.md` 工具边界同步。存量验收文档不强制回改（新文档按新口径）。
+> - **planner 必含章节纯指针化**：`templates/agents/_shared/planner.body.md` 改为按项目 `AGENTS.md`/交付纪律补写，项目未定义时只兜底业务核心流程图、输入输出契约、验收口径与证据。
+> - **旧配置兼容**：旧项目遗留空值未知键（如 `aopReference: ""`）doctor 降 **warn**（不 fail，删行即清零）；非空未知键仍 fail。
+> - **回归防线**：新增 `scripts/tests/test_2236_deaop_removal.py` 单一扫描器（生产面/活面必须 0，记录面按枚举排除，managed 按 manifest 实际字段），CLI `--scan` fail-closed。
+
+- **捆绑 W2/W3 回执模板**：本版包含 W2 模板与文档、W3 回执闸门 warn 观察（`receipt_gate.py`）；回执模板代次 `templateVersion=2.2.35` 保留不动，不参与技能版本比较。
+
 ## 2.2.34 — 2026-11-28
 
 2.2.34 编排简化与可靠性（经 6 路独立对抗审查后实施；本地 commit，未 push）：

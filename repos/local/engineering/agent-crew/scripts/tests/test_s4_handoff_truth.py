@@ -210,12 +210,12 @@ class HandoffInstructionTest(unittest.TestCase):
         self.assertNotIn("task_plan.md/findings.md/progress.md", text)
 
     def test_start_helm_caps_startup_commands_and_reads(self):
-        """首报前命令预算与读取白名单：防回退到反复 grep / 整读 portfolio。"""
+        """BOOT 首报：命令预算 2 条，读取白名单防回退到整读 portfolio。"""
         text = (REPO_ROOT / "scripts" / "start-helm.sh").read_text(encoding="utf-8")
-        for command in ("crew-preflight.py", "crew-msg.py ls --unread",
-                        "doctor.py --only runtime.guard", "Next Step"):
+        for command in ("plan-status.py --digest --boot", "Next Step"):
             self.assertIn(command, text)
-        self.assertIn("命令上限 6 条", text)
+        self.assertIn("命令上限 2 条", text)
+        self.assertIn("首报协议：确认 BOOT", text)
         self.assertIn("head -n 10 .planning/portfolio/progress.md", text)
         self.assertNotIn("tail -10", text)  # progress 倒序（最新在顶部），tail 只拿到归档指针
         self.assertIn("task_plan.md 禁止 Read", text)

@@ -76,7 +76,8 @@ class PreflightIntegrationTest(unittest.TestCase):
         for rel in HELM:
             text = read(rel)
             startup = [
-                line for line in text.splitlines() if line.startswith("7. ") or line.startswith("10. ")
+                line for line in text.splitlines()
+                if line.startswith(("7. ", "9. ", "10. "))
             ]
             self.assertTrue(
                 any(PREFLIGHT_CMD in line for line in startup),
@@ -94,11 +95,12 @@ class PreflightIntegrationTest(unittest.TestCase):
             self.assertTrue(startup, f"{rel} 缺少每轮开工动作")
             self.assertIn(PREFLIGHT_CMD, startup[0], f"{rel} 每轮开工未接预检")
 
-    def test_handover_takeover_runs_preflight(self):
+    def test_handover_takeover_runs_boot(self):
         for rel in HELM:
             handover = lines_with(read(rel), "交接读取范围（硬）")
             self.assertEqual(1, len(handover), rel)
-            self.assertIn(PREFLIGHT_CMD, handover[0], f"{rel} 交接接手未接预检")
+            self.assertIn("plan-status.py --digest --boot", handover[0],
+                          f"{rel} 交接接手未接 BOOT 一屏")
         for rel in FIRSTMATE:
             handover = lines_with(read(rel), "必核 guard 存在")
             self.assertTrue(handover, rel)

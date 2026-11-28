@@ -7,7 +7,7 @@
 ③ 凭据正文唯一在 X2：VR4 不含 X2 原句（0600 / install -m 600 / 平台 env）；
    X2 含句级禁止位置清单；
 ④ A3.4 三分法措辞与 plan 一致；A3.1–A3.3 文案不变（T53/2.2.33 起为全行/整段快照锁定）；
-⑤ A4/A5 只新增指针行，六维表与 A5 模板不动；
+⑤ A4/A5 只保留 VR 指针行（A4 为项目验收口径映射），A5 模板不动；
 ⑥ F6 只加指针、G6/R5 无改动、VR 不复述 A3/F6 全文、VR5 末句与 A3.4 一致；
 ⑦ SKILL.md「读哪里」行含 verification-redlines.md（T55/2.2.33 去行号耦合，结构定位）；
 ⑧ crew-lint 与 --purity 全绿。
@@ -45,7 +45,7 @@ A31_SNAPSHOT = (
     "  2. **版本一致**：入口实际运行的版本与声明交付的版本一致（`SKILL.md` 版本、配置 "
     "`skillVersion` 与 manifest 一致，由 `doctor.py` 的 `install.version`/`skill.source` "
     "复核；预览 = 交付）；预览/快照在提交后刷新并核对指纹，不用旧快照冒充；\n"
-    "  3. **抽验与映射齐全**：A1 抽验表、A2 自验结果、A4 六维映射齐备，每条能给出当次操作或可复跑命令；\n"
+    "  3. **抽验与映射齐全**：A1 抽验表、A2 自验结果、A4 验收口径映射齐备，每条能给出当次操作或可复跑命令；\n"
     "  4. **未竟项列出**：未做、未验、待 Captain 的逐条列；没有写「无」。\n"
 )
 A32_SNAPSHOT = (
@@ -172,7 +172,8 @@ class AcceptanceWiringTest(unittest.TestCase):
             hits = [ln for ln in chunk.splitlines() if "verification-redlines.md" in ln]
             self.assertEqual(1, len(hits), f"{label} 应只有一行 VR 指针")
             self.assertTrue(hits[0].lstrip().startswith("- **A"), "指针行应为编号条目")
-        self.assertIn("| ① 目标驱动+结果验证 |", a4, "A4 六维映射表被改动")
+        self.assertIn("| 验收项（需求/流程图节点/验收用例） | 项目验收口径（项目自定） |",
+                      a4, "A4 项目验收口径映射表被改动")
         self.assertIn("A5.6 模板", acceptance, "A5 模板条目丢失")
         self.assertIn("证据：<一个入口或路径>", a5, "A5 模板内容被改动")
 

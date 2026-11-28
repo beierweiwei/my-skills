@@ -30,6 +30,7 @@ from crew_paths import CrewPathsError, crew_dir  # noqa: E402
 import crew_util  # noqa: E402  # pid/utc/锁解析唯一实现
 import dispatch as dispatch_lib  # noqa: E402
 import crew_capacity  # noqa: E402  # 工单 08 建议 2：运行时容量检查同口径计数
+import receipt_gate  # noqa: E402  # 证据文件结论头唯一实现（W3 起与闸门同口径）
 
 try:  # T33 覆盖集与 upgrade 同口径（init 顶层无副作用）；init 缺失时按不可判定跳过
     import init as init_lib  # noqa: E402
@@ -63,6 +64,18 @@ ROLE_COMPOSED_MAX_BYTES = 20 * 1024
 ROLE_OVERLAY_HELM_FIRSTMATE_MAX = 1536
 ROLE_OVERLAY_OTHER_MAX = 1024
 EVIDENCE_FILE_WARN_BYTES = 64 * 1024
+# W2/W3：证据文件结论头（非阻断 warn；实现唯一入口 receipt_gate.evidence_header_missing）
+EVIDENCE_FORMAT_NEXT = (
+    "按技能 `templates/evidence-template.md` 补头部（任务/根因/改动/验证/风险/未竟项），"
+    "原始输出放附录；可复跑场景以回执指针为准，可不落证据文件"
+)
+# W2：回执闸门配置与模板/解析器同版本识别（设计 v0.7 §3.10/§9）
+RECEIPT_GATE_MODES = ("off", "warn", "enforce")
+RECEIPT_TEMPLATE_FIELDS = ("--ref", "--completion", "--kind")
+VERSION_FORMAT_RE = re.compile(r"^\d+\.\d+\.\d+$")
+DATE_FORMAT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+PARSER_SCRIPT = "scripts/backlog_doc.py"
+GUARD_SCRIPT = "scripts/crew-guard.py"
 CONTEXT_BASELINE_MAX_BYTES = 60 * 1024
 CONTEXT_BASELINE_NEXT = (
     "先摘要/关键词 grep 缩小交接必读；精简 AGENTS/CONTEXT 或把业务规则外移到项目文档"
@@ -104,7 +117,8 @@ CORE_IDS = set(dispatch_lib.CORE_ROLES)
 CORE_TOP_KEYS = {
     "projectId", "projectName", "skillRoot", "skillVersion", "portfolioDir",
     "portfolioMatch", "board", "backlog", "docNames", "captainDecisions",
-    "redLines", "dataDir", "aopReference", "helm", "retro", "guard", "capacity", "roles",
+    "redLines", "dataDir", "helm", "retro", "guard", "capacity",
+    "receiptGate", "roles",
     "agents", "hooks", "schemaVersion",
 }
 RUNTIME_DIRECT_PATTERNS = (
@@ -1111,8 +1125,14 @@ class Doctor:
         warnings: list[str] = []
         unknown = sorted(key for key in config
                          if not key.startswith("_") and key not in CORE_TOP_KEYS)
-        if unknown:
-            problems.append(f"未知配置键：{unknown}")
+        # 旧项目遗留的未知键：空值只 warn（删行即清零），非空仍 fail。
+        empty_unknown = [key for key in unknown
+                         if config.get(key) in (None, "", [], {})]
+        hard_unknown = [key for key in unknown if key not in empty_unknown]
+        if empty_unknown:
+            warnings.append(f"未知配置键（空值，已忽略）：{empty_unknown}")
+        if hard_unknown:
+            problems.append(f"未知配置键：{hard_unknown}")
         capacity = config.get("capacity")
         if capacity is not None:
             problems.extend(_schema_capacity_problems(capacity))
@@ -1135,9 +1155,14 @@ class Doctor:
             return Result("config.schema", "fail", "；".join(problems),
                           evidence={"path": ".planning/orchestration.json"})
         if warnings:
+            if empty_unknown:
+                next_step = ("确认后删除空值未知键：" + "、".join(empty_unknown)
+                             + "；非空未知键必须改为已知键")
+            else:
+                next_step = "把 guard.helmMissingRounds 改为 1–60 的整数"
             return Result("config.schema", "warn", "；".join(warnings),
                           evidence={"path": ".planning/orchestration.json"},
-                          next="把 guard.helmMissingRounds 改为 1–60 的整数")
+                          next=next_step)
         return Result("config.schema", "pass", "配置 schema 合法")
 
     def check_verify_version(self) -> Result:
@@ -1199,6 +1224,88 @@ class Doctor:
                           + ("…" if len(offenders) > 3 else ""),
                           next="历史大日志建议摘要化/归档；新切片按 S3 口径不强制落盘")
         return Result("evidence.budget", "pass", "evidence 单文件均 ≤64KB")
+
+    def check_evidence_format(self) -> Result:
+        """W2：`.planning/**/evidence/*.{md,txt}` 缺结论头四段 → warn（不阻断）。"""
+        planning = self.root / ".planning"
+        if not planning.is_dir():
+            return Result("evidence.format", "skip", "无 .planning")
+        files: list[Path] = []
+        for evidence_dir in planning.rglob("evidence"):
+            if not evidence_dir.is_dir():
+                continue
+            files.extend(path for path in evidence_dir.rglob("*")
+                         if path.is_file() and path.suffix in (".md", ".txt"))
+        if not files:
+            return Result("evidence.format", "pass", "无证据文件")
+        offenders: list[str] = []
+        for path in sorted(files):
+            missing = receipt_gate.evidence_header_missing(read_text(path) or "")
+            if missing:
+                offenders.append(
+                    f"{path.relative_to(self.root).as_posix()} 缺 {'/'.join(missing)}")
+        if offenders:
+            shown = "；".join(offenders[:3])
+            return Result("evidence.format", "warn",
+                          f"{len(offenders)} 个证据文件缺结论头：{shown}"
+                          + ("…" if len(offenders) > 3 else ""),
+                          evidence={"count": len(offenders)},
+                          next=EVIDENCE_FORMAT_NEXT)
+        return Result("evidence.format", "pass",
+                      f"{len(files)} 个证据文件头部齐全")
+
+    def check_receipt_gate(self) -> Result:
+        """W2：receiptGate 可识别 + 模板含新字段 + guard/parser 同版本安装。"""
+        config = self.config() or {}
+        gate = config.get("receiptGate")
+        if not isinstance(gate, dict):
+            return Result(
+                "receipt.gate", "skip", "未配置 receiptGate",
+                next="按设计 v0.7 §3.10 在 .planning/orchestration.json 补 receiptGate")
+        problems: list[str] = []
+        warnings: list[str] = []
+        mode = gate.get("mode")
+        if mode is not None and mode not in RECEIPT_GATE_MODES:
+            problems.append(f"receiptGate.mode 非法：{mode!r}")
+        version = gate.get("templateVersion")
+        if version is not None and not (
+                isinstance(version, str) and VERSION_FORMAT_RE.match(version)):
+            problems.append(f"templateVersion 非法：{version!r}")
+        started = gate.get("warnStartedAt")
+        if started is not None and not (
+                isinstance(started, str) and DATE_FORMAT_RE.match(started)):
+            problems.append(f"warnStartedAt 非法：{started!r}")
+        skill_root = self.skill_root()
+        templates = skill_root / "templates/agents" if skill_root else None
+        markers = False
+        if templates is not None and templates.is_dir():
+            for path in templates.rglob("*.md"):
+                text = read_text(path) or ""
+                if all(field in text for field in RECEIPT_TEMPLATE_FIELDS):
+                    markers = True
+                    break
+        if mode in ("warn", "enforce") and not markers:
+            warnings.append("模板未包含新回执字段（--ref/--completion/--kind）")
+        guard_text = read_text(self.root / GUARD_SCRIPT) or ""
+        if "import backlog_doc" in guard_text:
+            registered = {str(entry.get("path"))
+                          for entry in self.manifest_entries("file")}
+            if not (self.root / PARSER_SCRIPT).is_file():
+                problems.append(f"guard 依赖解析器但缺 {PARSER_SCRIPT}")
+            if GUARD_SCRIPT not in registered:
+                problems.append(f"manifest 未登记 {GUARD_SCRIPT}")
+            if PARSER_SCRIPT not in registered:
+                problems.append(f"manifest 未登记 {PARSER_SCRIPT}")
+        if problems:
+            return Result("receipt.gate", "fail", "；".join(problems),
+                          next="guard 与 backlog_doc 必须同版本安装并登记 manifest"
+                               "（设计 v0.7 §9）；模板未同步时先升级模板再启用闸门")
+        if warnings:
+            return Result("receipt.gate", "warn", "；".join(warnings),
+                          next="升级角色模板到 templateVersion 后再启用闸门")
+        return Result("receipt.gate", "pass",
+                      f"receiptGate 可识别（mode={mode or '未设'}，"
+                      f"templateVersion={version or '未设'}）；guard/parser 已同装")
 
     def check_config_paths(self) -> Result:
         config = self.config()
@@ -2622,7 +2729,8 @@ CHECKS = [
     "role.orphan",
     "runtime.dir", "runtime.state", "runtime.names", "runtime.lock", "runtime.guard",
     "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
-    "registry.runtime", "verify.version", "evidence.budget",
+    "registry.runtime", "verify.version", "evidence.budget", "evidence.format",
+    "receipt.gate",
     "hooks.schema", "hooks.gates", "hooks.scripts",
     "install.log", "install.version", "install.scripts_source", "upgrade.scripts",
     "skill.purity", "skill.lint",
@@ -2677,6 +2785,8 @@ METHODS = {
     "registry.runtime": "check_registry_runtime",
     "verify.version": "check_verify_version",
     "evidence.budget": "check_evidence_budget",
+    "evidence.format": "check_evidence_format",
+    "receipt.gate": "check_receipt_gate",
     "hooks.schema": "check_hooks_schema",
     "hooks.gates": "check_hooks_gates",
     "hooks.scripts": "check_hooks_scripts",

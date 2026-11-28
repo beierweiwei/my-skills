@@ -217,7 +217,7 @@ class PromptSplitTest(unittest.TestCase):
         with mock.patch.object(dm, "pane_focus_state",
                                mock.Mock(return_value=(False, "", True))), \
                 mock.patch.object(dm, "append_log", mock.Mock()) as log:
-            self.assertIsNone(dm._prompt_check_focus(
+            self.assertFalse(dm._prompt_check_focus(
                 prompt_args(), {}, "ctx", True, Path("/p")))
         log.assert_not_called()
 

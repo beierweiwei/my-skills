@@ -8,17 +8,20 @@
 <crew-dir>/guard.wake + Herdr 通知。每 5 分钟顺带执行 plan-status.py --write；
 叫醒时执行 plan-status.py --check-fresh 并把结果带进叫醒消息。
 叫醒档位 `guard.wakeMode`（2.2.34/10-B，每轮重读，切换记 guard.log）：notify
-（缺省）＝写 guard.wake + 通知、不注入；silent＝写 guard.wake + 未读完成计数、
-不通知不注入（未读完成超 `guard.pendingHeartbeatMinutes` 通知一次，超 30 分钟
-仍未消费 prompt 一次）；interrupt＝旧行为注入；blocked/等待审批恒注入，非法值
-fail-safe 到 notify 并记日志。
+（缺省）＝写 guard.wake + 通知、不注入（未读完成超 `guard.pendingHeartbeatMinutes`
+再通知一次「仍未核收」，超 30 分钟仍未消费尝试注入一次，注入受聚焦/审批矩阵约束，
+同一 episode 每档只升一次）；silent＝写 guard.wake + 未读完成计数、不通知不注入
+（未读完成超 `guard.pendingHeartbeatMinutes` 通知一次，超 30 分钟仍未消费 prompt
+一次）；interrupt＝旧行为注入；blocked/等待审批恒注入，非法值 fail-safe 到 notify
+并记日志。
 guard.wake 首行 `generated_at: <ISO8601 Z>`（兼容旧格式裸 ISO 首行）；超过 2h
 （7200s）或首行无法解析的遗留 wake 在每轮开始时删除并记 guard.log（fail-safe），
 新鲜文件保留不动；wake 读写异常不中断值守。
 
 待办口径（decisions §1）：
 - 活跃流 plan 中 Phase Status ≠ complete 的未勾选 `[ ]`（排除含 ⏸ / 待 Captain / 留 Captain）；
-- portfolio Backlog 中 T 行且阻塞列无 待 C / blocked / 已完成（complete/done）；
+- portfolio Backlog 的 T 行按 `backlog_doc` 状态词表（设计 v0.7 §7.1）分桶：
+  仅 todo 进待办；paused/blocked/review/done 等不叫醒（映射见 `_parse_backlog`）；
 - 已完成 Phase 的残留 `[ ]` 只记日志，不叫醒。
 在跑口径：Herdr agent_status == working + `<crew-dir>/runs/` 存活注册
 （`crew-claude.py run` 写入；死 pid/坏 JSON/缺 pid 忽略并记日志；存活注册需进程
@@ -120,7 +123,9 @@ from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E40
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
+import backlog_doc  # noqa: E402  # Backlog 状态词表/表解析唯一实现（v0.7 §7.1）
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
+import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
 import guard_core  # noqa: E402  # 检测规则唯一实现
 from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
@@ -128,8 +133,6 @@ PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
 STATUS_RE = re.compile(r"\*\*Status:\*\*\s+(pending|in[ _]progress|complete)")
 TODO_RE = re.compile(r"^\s*-\s*\[\s\]\s*(.+)$")
 PAUSE_MARKS = ("⏸", "待 Captain", "留 Captain")
-# 英文完成态按词边界判定：避免 incomplete / undone 误命中 complete / done
-DONE_RE = re.compile(r"(?<![a-z])(?:complete|completed|done)(?![a-z])")
 WRITE_INTERVAL_SECONDS = 300
 # 存活 claude 运行注册的进程身份/年龄核验（互检建议-2）：pid 复用按死处理
 CLAUDE_PROCESS_MARKER = "crew-claude"
@@ -170,12 +173,17 @@ APPROVAL_MAX_AGE_MAX = 1440
 DEFAULT_WAKE_COOLDOWN_MINUTES = 10
 DEFAULT_PENDING_HEARTBEAT_MINUTES = 15
 # 2.2.34 工单 10-B：wakeMode 只控「是否 prompt/注入」，不改变叫醒记录与升级路径。
-# notify（缺省）：写 guard.wake + 通知，不注入；silent：写 guard.wake + 未读计数，
-# 不通知不注入，未读完成超 pendingHeartbeatMinutes 通知一次、超 30 分钟仍未消费
-# prompt 一次（不打断但不漏）；interrupt：旧行为（注入）。blocked/待决策恒注入，
-# 非法值 fail-safe 到 notify 并记日志。
+# notify（缺省）：写 guard.wake + 通知，不注入；未读完成超 pendingHeartbeatMinutes
+# 再通知一次「仍未核收」、超 30 分钟仍未消费尝试注入一次（P0-2，注入受聚焦/审批
+# 矩阵约束，同一 episode 每档只升一次）。silent：写 guard.wake + 未读计数，不通知
+# 不注入，未读完成超 pendingHeartbeatMinutes 通知一次、超 30 分钟仍未消费 prompt
+# 一次（不打断但不漏）；interrupt：旧行为（注入）。blocked/待决策恒注入，非法值
+# fail-safe 到 notify 并记日志。
 DEFAULT_WAKE_MODE = "notify"
 WAKE_MODES = ("silent", "notify", "interrupt")
+# D7 2026-11-28：总舵 pane 聚焦且输入区为空才注入（独立开关，默认关；
+# 不复用/新增 wakeMode 语义）。判定实现唯一在 crew_prompt_box。
+DEFAULT_FOCUSED_EMPTY_INJECT = False
 SILENT_WAKE_PROMPT_MINUTES = 30
 # 2.2.26 T63 空闲兜底叫醒：连续 N 轮全仓安静（无 pending/无在跑/无卡住）且 helm
 # idle/done → 报平安 + Backlog 全量清单（含 ⏸ 条目）。2.2.31（guard-noise 流）：
@@ -200,6 +208,9 @@ IDLE_HEARTBEAT_EVERY_ROUNDS = 30
 # 6 次 40+ 分钟空转，5 分钟避开正常回合间隙；队列/重试上限（S2）防风暴，重试
 # 3 次失败升级通知后不再注入；状态持久化 guard.state.json unconsumedWake 键
 # （S1：旧文件无该键视为空队列，跨重启恢复）。
+# P1/B2 补口：`to == helm` 的未读回执不再因 helm 被排除而永远「无在册归属」——
+# 总舵 idle/done 时作为叫醒理由走 `_wake`（notify/interrupt、聚焦/审批矩阵不变），
+# 同一回执只叫一次。
 UNCONSUMED_MIN_IDLE_SECONDS = 300
 UNCONSUMED_QUEUE_MAX = 20
 UNCONSUMED_RETRY_MAX = 3
@@ -231,11 +242,6 @@ COMPACT_CHECKLIST = (
     "当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/"
     "待核收、证据路径、占用/工位、验收断言；compact 后先读回 plan/progress/"
     "findings 再继续。")
-# 2.2.26 T63 AMEND ⏸ 两态：Backlog ⏸ 行仅当含外部条件语义才排除（待外部），
-# 其余 ⏸ 为纯排队（不即时叫醒、由空闲兜底承载）。
-BACKLOG_EXTERNAL_PAUSE_MARKS = (
-    "待 Captain", "待 C", "留 Captain", "待拍板", "待评审", "待授权", "待窗口",
-)
 WAKE_FILE_NAME = "guard.wake"
 DEFAULT_WAKE_TTL_SECONDS = 7200
 WAKE_GENERATED_RE = re.compile(r"^generated_at:\s*(\S+)\s*$")
@@ -459,6 +465,7 @@ def _config_defaults() -> dict:
             "pendingHeartbeatMinutes": DEFAULT_PENDING_HEARTBEAT_MINUTES,
             "idleWakeRounds": DEFAULT_IDLE_WAKE_ROUNDS,
             "wakeMode": DEFAULT_WAKE_MODE,
+            "focusedEmptyInject": DEFAULT_FOCUSED_EMPTY_INJECT,
             "helmMissingRounds": DEFAULT_HELM_MISSING_ROUNDS,
         },
     }
@@ -515,6 +522,13 @@ def _config_guard(config: dict, guard: dict) -> None:
         config["wakeMode"] = mode.strip().lower()
     elif "wakeMode" in guard:
         config["wakeModeInvalid"] = mode
+    # P0（D7 2026-11-28）：聚焦且输入区空才注入的开关；只认严格布尔，默认 false。
+    # 非法值保持关闭并留标记（不静默放行）。
+    flag = guard.get("focusedEmptyInject")
+    if isinstance(flag, bool):
+        config["focusedEmptyInject"] = flag
+    elif "focusedEmptyInject" in guard:
+        config["focusedEmptyInjectInvalid"] = flag
     # helmMissingRounds（2.2.34/13）：整数夹取；非整数非法值 fail-safe 到
     # 默认 3，原值留给 guard 首见记一次日志（不静默吞配置错误）。
     rounds = guard.get("helmMissingRounds")
@@ -651,47 +665,44 @@ def _parse_plan_todos(path: Path, rel: str, pending: list[Todo], residual: list[
 
 
 def _parse_backlog(root: Path, path: Path, rel: str, pending: list[Todo],
-                   paused: list[Todo]) -> None:
-    """Backlog 行解析（2.2.26 T63 AMEND ⏸ 两态口径）：
+                   paused: list[Todo],
+                   note: Callable[[str], None] | None = None) -> None:
+    """Backlog 行解析：状态判定唯一实现改由 `backlog_doc`（设计 v0.7 §7.1）。
 
-    - ⏸ 且含外部条件语义（待 Captain/待 C/留 Captain/待拍板/待评审/待授权/待窗口）
-      → 暂停桶「⏸ 待外部：」，不计待办、不叫醒。
-    - 其余 ⏸（下批/batch/评估中等纯排队语义）→ 暂停桶「⏸ 排队：」，计入待办数据
-      （idle 兜底 wake 清单可见）但不触发即时叫醒，由空闲兜底/攒批触发承载。
-    - 无 ⏸ 的行：blocked/已完成后过滤——可派进 pending（触发既有叫醒通道）；
-      blocked 行进暂停桶「⛔ 阻塞：」（仅兜底清单可见，不触发）。
-
-    2.2.31：已完成判定（「已完成」/「✅」/DONE_RE）必须先于 ⏸/外部标记匹配——
-    已完成行常带「待 Captain 签认」等后缀（本仓 T40–T49 实证），后匹配会让已完成
-    行误入暂停桶、持续进出空闲兜底清单（制造假变化/假安静，guard-noise 流根因 1）。
+    本函数只做桶映射，不重写状态规则（禁止 guard 另写一套）：
+    - pending（仅 todo）→ 可派，触发既有叫醒通道；
+    - 「⏸ 待外部：」paused(external/captain)——不计待办、不叫醒；
+    - 「⏸ 排队：」paused(queued/scheduled)/doing——计入待办数据但不即时叫醒
+      （文本带状态列全文：到期语义 YYYY-MM-DD 常在 ⏸ 后，_due_entries 依赖）；
+    - 「⛔ 阻塞：」blocked；「❓ 待复核：」review——均不叫醒；
+    - done/accepted/archived/archived(duplicate)/handed 全部排除。
+    未知状态按 todo + 告警（backlog_doc 给出 warning，经 note 落 guard.log）。
     """
     config = load_config(root)
     prefix = config["backlog"]["agentPrefix"]
-    for cells in _table_rows(_section_lines(path, "Backlog")):
-        if len(cells) < 2:
-            continue
-        ident = cells[0]
-        if not ident.startswith(prefix):
-            continue
-        text = " ".join(cells[:2]).strip()
-        blocker = cells[-1]
-        if "已完成" in blocker or "✅" in blocker or DONE_RE.search(blocker.lower()):
-            continue
-        if any(mark in blocker for mark in BACKLOG_EXTERNAL_PAUSE_MARKS):
+    doc = backlog_doc.parse_backlog(path, prefix=prefix)
+    if note is not None:
+        for warning in doc.warnings:
+            note(f"Backlog 状态告警：{warning}")
+    for item in doc.items:
+        bucket = item.bucket
+        text = item.text
+        if bucket == backlog_doc.BUCKET_PENDING:
+            pending.append(Todo(rel, "Backlog", text))
+        elif bucket == backlog_doc.BUCKET_EXTERNAL:
             paused.append(Todo(rel, "Backlog", f"⏸ 待外部：{text}"))
-            continue
-        if any("⏸" in cell for cell in cells):
-            # 2.2.31：排队桶文本带 blocker 全文——到期语义（YYYY-MM-DD）常写在
-            # ⏸ 标记后（如「⏸ 复盘 2026-11-20」），_due_entries 需从文本解析到期日。
-            paused.append(Todo(rel, "Backlog", f"⏸ 排队：{text}（{blocker}）"))
-            continue
-        if "blocked" in blocker.lower():
+        elif bucket == backlog_doc.BUCKET_QUEUE:
+            paused.append(Todo(rel, "Backlog", f"⏸ 排队：{text}（{item.status_cell}）"))
+        elif bucket == backlog_doc.BUCKET_BLOCKED:
             paused.append(Todo(rel, "Backlog", f"⛔ 阻塞：{text}"))
-            continue
-        pending.append(Todo(rel, "Backlog", text))
+        elif bucket == backlog_doc.BUCKET_REVIEW:
+            paused.append(Todo(rel, "Backlog", f"❓ 待复核：{text}"))
+        # BUCKET_EXCLUDED：done/accepted/archived/handed 一律跳过
 
 
-def scan_todos(root: Path) -> tuple[list[Todo], list[Todo], list[Todo]]:
+def scan_todos(root: Path, *,
+               note: Callable[[str], None] | None = None
+               ) -> tuple[list[Todo], list[Todo], list[Todo]]:
     planning = root / ".planning"
     pending: list[Todo] = []
     residual: list[Todo] = []
@@ -705,7 +716,7 @@ def scan_todos(root: Path) -> tuple[list[Todo], list[Todo], list[Todo]]:
         try:
             _parse_plan_todos(path, rel, pending, residual)
             if path.resolve() == portfolio:
-                _parse_backlog(root, path, rel, pending, paused)
+                _parse_backlog(root, path, rel, pending, paused, note=note)
         except (OSError, UnicodeDecodeError, ValueError):
             # S1：坏 plan（非 UTF-8/不可读）跳过，不拖垮整轮值守
             continue
@@ -1050,10 +1061,18 @@ class Guard:
     # 2.2.34/10-B：wakeMode 每轮从配置重读；silent 升级按「未读完成 episode」
     # 去重（最老未读回执 id + 数量变化即新 episode），进程内一次。
     wake_mode: str = field(default="", init=False)
+    # D7 2026-11-28：聚焦且输入区空才注入（每轮从配置热读；默认关）。
+    focused_empty_inject: bool = field(default=False, init=False)
+    focused_empty_invalid_logged: set[str] = field(default_factory=set, init=False)
     wake_mode_invalid_logged: set[str] = field(default_factory=set, init=False)
     silent_episode_key: str = field(default="", init=False)
     silent_notified: bool = field(default=False, init=False)
     silent_prompted: bool = field(default=False, init=False)
+    # P0-2：notify 档升级（超 pendingHeartbeatMinutes 再通知、超
+    # SILENT_WAKE_PROMPT_MINUTES 尝试注入），同一 episode 每档只升一次。
+    notify_episode_key: str = field(default="", init=False)
+    notify_escalate_notified: bool = field(default=False, init=False)
+    notify_escalate_prompted: bool = field(default=False, init=False)
     last_write_at: float | None = field(default=None, init=False)
     blocked_since: dict[str, float] = field(default_factory=dict, init=False)
     blocked_last_wake: dict[str, float] = field(default_factory=dict, init=False)
@@ -1633,14 +1652,81 @@ class Guard:
         if prompted:
             self.log(f"未消费唤醒（herdr agent prompt {name}）：{len(pending)} 项")
 
-    def _scan_unconsumed_wake(self, agents: list[dict], now: float) -> None:
+    def _receipt_targets_helm(self, receipt: dict,
+                              registry_roles: dict | None = None) -> bool:
+        """回执收件方是否总舵（配置名或 dispatch 注册表 role=helm）。"""
+        target = str(receipt.get("to") or "").strip()
+        if not target:
+            return False
+        if target == self.helm:
+            return True
+        info = ((registry_roles or {}).get(target)
+                if isinstance(registry_roles, dict) else None)
+        return (isinstance(info, dict)
+                and str(info.get("role") or "").strip().lower() == "helm")
+
+    def _wake_helm_unconsumed(self, agents: list[dict], unread: list[dict],
+                              now: float) -> set[str]:
+        """P1/B2：`to == helm` 的未读回执在总舵空闲时作为叫醒理由走 `_wake`。
+
+        只认配置总舵名 / dispatch 注册表 role=helm；总舵非 idle/done 不叫；
+        notify/interrupt、聚焦与审批安全矩阵由 `_wake` 承担。同一回执只叫一次
+        （unconsumed_woken 记账），不产生通知风暴。
+        """
+        try:
+            registry_roles = self._dispatch_registry()
+        except Exception:  # noqa: BLE001 - 注册表不可读按配置名兜底
+            registry_roles = {}
+        helm_receipts = [
+            receipt for receipt in unread
+            if self._receipt_targets_helm(receipt, registry_roles)]
+        keys = {f"receipt|{receipt.get('receipt_id')}"
+                for receipt in helm_receipts if receipt.get("receipt_id")}
+        if not keys:
+            return keys
+        helm_agent = self._find_agent(agents, self.helm)
+        if (helm_agent is None
+                or str(helm_agent.get("agent_status") or "") not in ("idle", "done")):
+            return keys
+        pending = [
+            (f"receipt|{receipt.get('receipt_id')}", receipt)
+            for receipt in helm_receipts if receipt.get("receipt_id")
+            and not self.unconsumed_woken.get(
+                f"receipt|{receipt.get('receipt_id')}", {}).get("done")]
+        if not pending:
+            return keys
+        items = "\n".join(
+            f"- 回执 {receipt.get('receipt_id')}"
+            f"（task={receipt.get('task') or '—'}，"
+            f"status={receipt.get('status') or '—'}）"
+            for _key, receipt in pending)
+        message = UNCONSUMED_WAKE_TEMPLATE.format(count=len(pending), items=items)
+        try:
+            outcome = self._wake(message, agents, now)
+        except Exception as exc:  # noqa: BLE001 - 失败保留待下一轮
+            self.log(f"未消费唤醒（helm {self.helm}）叫醒失败："
+                     f"{type(exc).__name__}: {exc}")
+            return keys
+        for key, _receipt in pending:
+            entry = self.unconsumed_woken.setdefault(key, {})
+            entry["done"] = True
+            entry["at"] = now
+        self.log(f"未消费唤醒（helm {self.helm}）：{len(pending)} 条 to=helm "
+                 f"未读回执，outcome={outcome}")
+        return keys
+
+    def _scan_unconsumed_wake(self, agents: list[dict], now: float,
+                              all_agents: list[dict] | None = None) -> None:
         """兜底桶主扫描：idle/done ≥300s 的在册工位名下有未消费回执/被拒派单 →
         注入固定消费模板。守卫链（安全矩阵不放松）：working/blocked 不叫；
         probe/排除名单跳过；审批挂起或聚焦/不可判定 → 延后（不注入、不计数）；
         注入失败按重试计，UNCONSUMED_RETRY_MAX 次后升级通知并停叫；
-        按条目 key 只成功叫一次；候选上限 UNCONSUMED_QUEUE_MAX。"""
+        按条目 key 只成功叫一次；候选上限 UNCONSUMED_QUEUE_MAX。
+        P1/B2：额外接受 `all_agents`（含总舵），用于 `to==helm` 未读回执叫醒。"""
         unread = self._unread_inbox_receipts()
         candidates, matched_keys = self._collect_unconsumed_candidates(agents, unread)
+        matched_keys |= self._wake_helm_unconsumed(
+            all_agents if all_agents is not None else agents, unread, now)
         # 编排角色排除（对齐 _scan_worker_ctx 口径）：总舵不进兜底桶（guard 只叫
         # helm 的既有拓扑不变；叫 helm 走 _wake 各通道）；registry role=helm 漂移
         # 名与 helm 前缀测试名都命中；firstmate 仍可被叫。
@@ -3447,6 +3533,9 @@ class Guard:
         SILENT_WAKE_PROMPT_MINUTES 仍未消费（回执未标记读）则 prompt 一次。
         episode＝最老未读回执 id + 未读数量，变化后重开；prompt 走 _wake 安全矩阵，
         总舵聚焦/自身有审批时不打断，退化为 guard.wake + 通知（不漏）。"""
+        if self.wake_mode == "notify":
+            self._notify_escalate(agents, now, guard_cfg)
+            return
         if self.wake_mode != "silent":
             return
         unread = self._unread_done_receipts()
@@ -3483,14 +3572,79 @@ class Guard:
         elif not self.silent_notified and age >= heartbeat:
             self.silent_notified = True
             minutes = int(age // 60)
-            try:
-                self.notify(
-                    "guard 静默未读提醒",
-                    f"{len(unread)} 条完成回执未读 {minutes} 分钟"
-                    "（wakeMode=silent；`crew-msg.py ls --unread`）")
-            except Exception as exc:  # noqa: BLE001
-                self.log(f"静默未读通知失败：{exc}")
+            self._notify_logged(
+                "guard 静默未读提醒",
+                f"{len(unread)} 条完成回执未读 {minutes} 分钟"
+                "（wakeMode=silent；`crew-msg.py ls --unread`）",
+                "静默未读")
             self.log(f"静默未读提醒（未读完成 {len(unread)} 条，{minutes} 分钟）通知一次")
+
+    def _focused_empty_verdict(self) -> dict:
+        """聚焦且输入区空的共享检测（异常一律 unknown → 不注入）。"""
+        try:
+            return crew_prompt_box.focused_empty_inject(self.helm)
+        except Exception as exc:  # noqa: BLE001 - 检测器异常回退不注入
+            return {"verdict": "unknown",
+                    "reason": f"detector_error:{type(exc).__name__}",
+                    "evidence": {}}
+
+    def _notify_logged(self, title: str, body: str, tag: str) -> bool:
+        """通知并记一行结果（P2：横幅成功/失败事后可核验）。"""
+        try:
+            sent = bool(self.notify(title, body))
+        except Exception as exc:  # noqa: BLE001 - 通知失败不阻断值守
+            self.log(f"{tag} 通知失败：{type(exc).__name__}: {exc}")
+            return False
+        self.log(f"{tag} 通知结果：{'成功' if sent else '失败'}")
+        return sent
+
+    def _notify_escalate(self, agents: list[dict], now: float,
+                         guard_cfg: dict) -> None:
+        """notify 档升级（P0-2）：未读 done 回执超 pendingHeartbeatMinutes 再通知
+        一次；超 SILENT_WAKE_PROMPT_MINUTES 尝试注入一次（走 `_wake` 安全矩阵，
+        聚焦/审批被拦时保留通知并记日志）。episode 去重，同一事件每档只升一次。"""
+        unread = self._unread_done_receipts()
+        dated = [(stamp, receipt) for receipt in unread
+                 if (stamp := _promise_stamp(str(receipt.get("ts") or ""))) is not None]
+        if not dated:
+            self.notify_episode_key = ""
+            self.notify_escalate_notified = False
+            self.notify_escalate_prompted = False
+            return
+        oldest_ts, oldest = min(dated, key=lambda item: item[0])
+        episode = f"{oldest.get('receipt_id') or oldest.get('ts')}|{len(unread)}"
+        if episode != self.notify_episode_key:
+            self.notify_episode_key = episode
+            self.notify_escalate_notified = False
+            self.notify_escalate_prompted = False
+        age = now - oldest_ts
+        heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
+        prompt_after = SILENT_WAKE_PROMPT_MINUTES * 60
+        minutes = int(age // 60)
+        if not self.notify_escalate_prompted and age >= prompt_after:
+            self.notify_escalate_prompted = True
+            self.notify_escalate_notified = True  # 注入尝试已升级，不再补通知
+            message = (
+                f"guard 升级：{len(unread)} 条完成回执未读已 {minutes} 分钟"
+                f"（wakeMode=notify），仍未核收；请查收 "
+                f"`python3 scripts/crew-msg.py ls --unread`；最早 "
+                f"{oldest.get('receipt_id') or '?'}。")
+            try:
+                outcome = self._wake(message, agents, now, urgent=True)
+            except Exception as exc:  # noqa: BLE001 - 升级失败不阻断值守
+                outcome = "error"
+                self.log(f"notify 升级叫醒失败：{type(exc).__name__}: {exc}")
+            self.log(f"notify 升级（未读完成 {len(unread)} 条，{minutes} 分钟）："
+                     f"注入尝试 outcome={outcome}")
+        elif not self.notify_escalate_notified and age >= heartbeat:
+            self.notify_escalate_notified = True
+            self._notify_logged(
+                "guard 未读提醒",
+                f"{len(unread)} 条完成回执未读 {minutes} 分钟仍未核收"
+                "（wakeMode=notify；`crew-msg.py ls --unread`）",
+                "notify 升级")
+            self.log(f"notify 升级（未读完成 {len(unread)} 条，{minutes} 分钟）"
+                     "再通知一次")
 
     def _wake(self, message: str, agents: list[dict],
               now: float | None = None, urgent: bool = False) -> str:
@@ -3506,10 +3660,7 @@ class Guard:
                          f"未读完成 {unread} 条）：{message.splitlines()[0]}")
                 return "wake-file"
             self._write_wake_file(message)
-            try:
-                self.notify("guard 叫醒", message)
-            except Exception as exc:  # noqa: BLE001
-                self.log(f"guard 通知失败：{exc}")
+            self._notify_logged("guard 叫醒", message, "叫醒(notify)")
             self.log(f"叫醒（wakeMode=notify，写 guard.wake + 通知，不注入）："
                      f"{message.splitlines()[0]}")
             return "wake-file"
@@ -3521,21 +3672,40 @@ class Guard:
             if self._helm_has_pending_ask(helm_agent, current):
                 # 安全矩阵：注入会被权限对话框消费为「批准」，只通知不注入。
                 self._write_wake_file(message)
-                try:
-                    self.notify("guard 叫醒", message)
-                except Exception as exc:  # noqa: BLE001
-                    self.log(f"guard 通知失败：{exc}")
+                self._notify_logged("guard 叫醒", message, "叫醒(审批拦截)")
                 self.log(
                     f"叫醒（helm 自身有未闭合审批，只写 guard.wake + 通知，不注入）："
                     f"{message.splitlines()[0]}")
                 return "wake-file"
             focused, focus_reason = self._pane_focus_state(helm_agent)
+            if focused is True and self.focused_empty_inject:
+                # D7 2026-11-28：聚焦且输入区空（双采样）才注入；非空/unknown 回退。
+                verdict = self._focused_empty_verdict()
+                if verdict.get("verdict") == "empty":
+                    try:
+                        prompted = bool(self.prompt(
+                            self.helm, crew_prompt_box.prefixed(message)))
+                    except Exception as exc:  # noqa: BLE001
+                        prompted = False
+                        self.log(f"聚焦空输入注入异常：{type(exc).__name__}: {exc}")
+                    crew_prompt_box.audit(
+                        self.crew_dir, self.helm, verdict,
+                        "inject" if prompted else "inject_failed")
+                    if prompted:
+                        self.log("叫醒（helm 聚焦+输入区空，双采样通过，注入）："
+                                 f"{message.splitlines()[0]}")
+                        return "prompt"
+                else:
+                    crew_prompt_box.audit(
+                        self.crew_dir, self.helm, verdict, "skip")
+                    warning = crew_prompt_box.drift_warning(self.crew_dir, verdict)
+                    if warning:
+                        self.log(warning)
+                    self.log(f"叫醒（聚焦但不注入：{verdict.get('reason')}）："
+                             f"{message.splitlines()[0]}")
             if focused is not False:
                 self._write_wake_file(message)
-                try:
-                    self.notify("guard 叫醒", message)
-                except Exception as exc:  # noqa: BLE001
-                    self.log(f"guard 通知失败：{exc}")
+                self._notify_logged("guard 叫醒", message, "叫醒(聚焦拦截)")
                 state = ("总舵 pane 聚焦" if focused
                          else f"聚焦状态无法判定（{focus_reason}）")
                 self.log(f"叫醒（{state}，写 guard.wake）：{message.splitlines()[0]}")
@@ -3551,10 +3721,7 @@ class Guard:
             return "prompt"
 
         self._write_wake_file(message)
-        try:
-            self.notify("guard 叫醒", message)
-        except Exception as exc:  # noqa: BLE001
-            self.log(f"guard 通知失败：{exc}")
+        self._notify_logged("guard 叫醒", message, "叫醒(prompt 失败回退)")
         self.log(f"prompt 失败，回退 guard.wake：{message.splitlines()[0]}")
         return "wake-file"
 
@@ -3562,6 +3729,13 @@ class Guard:
         """每轮前置：配置/巡检/清理，返回 (guard_cfg, rework, promises, agents, error)。"""
         guard_cfg = load_config(self.root)["guard"]  # 每轮重读（wakeMode 热切换）
         self._apply_wake_mode(guard_cfg)
+        self.focused_empty_inject = guard_cfg.get("focusedEmptyInject") is True
+        if "focusedEmptyInjectInvalid" in guard_cfg:
+            raw = json.dumps(guard_cfg.get("focusedEmptyInjectInvalid"),
+                             ensure_ascii=False)
+            if raw not in self.focused_empty_invalid_logged:
+                self.focused_empty_invalid_logged.add(raw)
+                self.log(f"focusedEmptyInject 非法值 {raw}，按 false 处理")
         rework = self._scan_rework()
         try:
             promise_drifts = self._scan_promise_drifts(now)
@@ -3600,7 +3774,7 @@ class Guard:
             self.unconsumed_restored = True
             self._restore_unconsumed()
         try:
-            self._scan_unconsumed_wake(workers, now)
+            self._scan_unconsumed_wake(workers, now, all_agents=agents)
         except Exception as exc:  # noqa: BLE001
             self.log(f"未消费唤醒扫描异常：{type(exc).__name__}: {exc}")
         try:
@@ -3626,7 +3800,7 @@ class Guard:
         self._note_abnormal_call_ids(stuck)
         self._track_approvals(stuck, extra_active=residual_keys)
         approval_due, approval_repeat_due = self._approval_due(now, stuck, guard_cfg)
-        pending, residual, paused = scan_todos(self.root)
+        pending, residual, paused = scan_todos(self.root, note=self.log)
         for todo in residual:
             self.log(f"已完成 Phase 残留 [ ]（仅记日志）：{todo.label}")
         return {

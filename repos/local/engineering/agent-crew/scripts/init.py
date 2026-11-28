@@ -57,7 +57,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.34"
+SKILL_VERSION_FALLBACK = "2.2.36"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -103,8 +103,13 @@ SCRIPT_MANIFEST = [
     "upgrade.py",
     "crew_paths.py",
     "crew_util.py",  # 2.2.34/N：ctx 解析/原子写/flock 共用（多脚本 import 依赖）
+    "template_include.py",  # B3/R4：模板 include 展开唯一实现（dispatch/crew-lint 共用）
+    "crew_prompt_box.py",  # D7：总舵输入区检测（crew-msg/guard/dispatch 共用）
     "herdr_cli.py",  # 2.2.34/S10：herdr 调用/解析唯一实现
     "plan_doc.py",   # 2.2.34/S10：plan 文档解析唯一实现
+    "backlog_doc.py",  # 2.2.35/W1：Backlog 状态词表/表解析/元数据块唯一实现
+    "crew_identity.py",  # 2.2.35/W1：运行时身份解析底座（闸门特权命令共用）
+    "receipt_gate.py",  # 2.2.35/W3：回执闸门观察（判定/证据/日志；crew-msg 依赖）
     "plan_checks.py",  # 2.2.34/S12a：plan 结构 lint / 内容卫生唯一实现
     "crew_config.py",  # 2.2.34/S10：配置默认值/重复常量
     "guard_core.py",  # 2.2.34/S11a：guard 检测规则唯一实现
@@ -186,7 +191,6 @@ DEFAULT_CONFIG: dict = {
         "真实数据验收，模拟/夹具只用于开发测试，不伪造证据",
     ],
     "dataDir": "data/raw/",
-    "aopReference": "",
     "helm": {"tabLabel": "总舵", "expectedModel": "", "agentName": "",
              "ctxWarn": 0.4, "ctxHandoff": 0.6},
     "retro": {"enabled": True, "periodDays": 7},
@@ -220,7 +224,6 @@ PLACEHOLDERS: list[tuple[tuple[str, ...], str]] = [
     (("captainDecisions",), "captain_decisions"),
     (("redLines",), "red_lines"),
     (("dataDir",), "data_dir"),
-    (("aopReference",), "aop_reference"),
     (("helm", "tabLabel"), "helm_tab_label"),
     (("helm", "expectedModel"), "helm_expected_model"),
     (("topic",), "topic"),
@@ -229,7 +232,6 @@ PLACEHOLDERS: list[tuple[tuple[str, ...], str]] = [
 EMPTY_FALLBACK: dict[str, str] = {
     "topic": "<topic>",
     "doc_req_path": "<需求文档路径>",
-    "aop_reference": "（未配置——按 AOP 六维自审并记入 plan Decisions）",
 }
 
 PORTFOLIO_PLAN_TEMPLATE = "plans/portfolio-task_plan.md"

@@ -502,16 +502,16 @@ class TemplateRulesSyncTest(unittest.TestCase):
             whitelist = next(
                 line for line in text.splitlines() if "交接读取范围（硬）" in line)
             with self.subTest(rel=rel):
-                self.assertIn("digest", whitelist)
-                self.assertIn("--brief", whitelist)
+                self.assertIn("--digest", whitelist)
                 self.assertIn("Next Step", whitelist)
                 self.assertIn("不读整看板", whitelist)
+                self.assertIn(">20KB 禁 Read", whitelist)
                 budget = next(
                     line for line in text.splitlines() if "读取量预算（硬）" in line)
                 self.assertIn("实际要求读的段", budget)
                 self.assertIn("整看板/整 plan 不计入", budget)
                 self.assertIn("输出自身硬 ≤8KB", budget)
-                self.assertIn("已截断，详情见 plan", budget)
+                self.assertIn("已裁", budget)
 
     def test_plan_discipline_and_crew_rules_synced(self):
         discipline = next(line for line in read(DISCIPLINE).splitlines()
