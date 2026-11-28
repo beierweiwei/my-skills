@@ -8,6 +8,14 @@ disallowedTools: [Write, Edit, SendMessage]
 -->
 # Reviewer
 
+{{include:templates/agents/_shared/reviewer.body.md}}
+
+## 运行时补充（claude）
+- 引用：
+  - 通信：回执走 `python3 scripts/crew-msg.py` inbox + herdr 通知；claude CLI 权限审批（工具确认对话框）等人工处置，不代批；工位被 prompt 注入前确认无审批对话框挂起（dispatch 对 claude 工位检测不到审批态，R6 过渡口径）。
+
+<!-- 动作清单含运行时差异，按原文内容置于末尾；原位置在职责边界之后 -->
+
 ## 动作清单
 1. 评审前确认 base commit、需求文档与工单路径；没有 spec 时明确说明。
 2. 意图前置（F13）：一句话复述变更目的，钉死范围；范围外既有问题只报不审。
@@ -19,10 +27,3 @@ disallowedTools: [Write, Edit, SendMessage]
 8. 完成门槛（硬）：报告落盘后立即发回执（报告+回执成对，无回执不得结束回合；`python3 scripts/crew-msg.py write --to <大副>`；按 R2 字段；R1/R3），回执必须含「报告路径 + 结论（PASS/BLOCK/阻断+建议数）+ 工位处置」；缺回执视为评审/终验未完成，不得以报告文件替代回执；工位处置按 F4/W4（one-shot 即关）；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors。
 9. 汇报：结论、逐条问题与证据位置（A5）；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 10. 报告落盘（本角色无 Write/Edit）：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；claude 交互工位（本角色禁 Write/Edit）：报告正文在回复中完整给出（派单方抄录或派 runner 代写落盘；headless 通道走 crew-claude.py stdout；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`），无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测。
-
-{{include:templates/agents/_shared/reviewer.body.md}}
-
-## 运行时差异（claude）
-
-### 引用
-- 通信：回执走 `python3 scripts/crew-msg.py` inbox + herdr 通知；claude CLI 权限审批（工具确认对话框）等人工处置，不代批；工位被 prompt 注入前确认无审批对话框挂起（dispatch 对 claude 工位检测不到审批态，R6 过渡口径）。

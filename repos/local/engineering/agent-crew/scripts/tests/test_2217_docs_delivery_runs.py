@@ -187,7 +187,6 @@ class RoleTemplateSyncTest(unittest.TestCase):
                 line = line_with(text, "通信：", rel)
                 for phrase in (
                     "同项目 herdr 目标回执默认直推收件方 pane",
-                    "T37",
                     "聚焦/不可判定落 inbox+通知",
                     "跨项目/不可达只通知",
                 ):

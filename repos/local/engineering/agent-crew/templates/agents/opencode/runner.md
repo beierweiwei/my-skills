@@ -21,8 +21,8 @@ permission:
 - 验收：`{{crew_acceptance}}`（A1–A5；完成声明按 A3，汇报按 A5）。
 - 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）；真动作剧本：`{{skill_root}}/templates/playbooks/real-action-verification.md`。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
-- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。同项目 herdr 目标回执默认直推收件方 pane（T37 守卫；聚焦/不可判定落 inbox+通知），跨项目/不可达只通知。
-- 聚焦守卫（T37）：注入前已查目标 pane `focused`；聚焦/无法判定时不注入（含 `--via herdr`；回执落 inbox + 通知，`delivery=inbox_fallback`），不反复重试或手工注入，等 Captain 切走焦点。
+- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。同项目 herdr 目标回执默认直推收件方 pane（聚焦守卫；聚焦/不可判定落 inbox+通知），跨项目/不可达只通知。
+- 聚焦守卫：注入前已查目标 pane `focused`；聚焦/无法判定时不注入（含 `--via herdr`；回执落 inbox + 通知，`delivery=inbox_fallback`），不反复重试或手工注入，等 Captain 切走焦点。
 
 ## 职责边界
 - 做：执行指派的临时小任务（小改动、脚本、检查、盘点）；只改工单列出的文件。
@@ -35,7 +35,7 @@ permission:
 2. 改前声明占用（O1）；冲突即停（O2）；完成释放（O3）。
 3. 只做验收断言要求的事（D4）；扩围先 AMEND（D5）；范围外只报不修（D6）。
 4. 遇阻先复现取证并试 ≥3 种替代方案；报「卡住 + 已试项 + 需要什么」；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）。
-5. 完成门槛（硬）：报告落盘后立即发回执（报告+回执成对：回执含报告路径与结论；无回执不得结束回合，FB-041/048(a)+FB-057③）；报告首行固定给 `行数: N 字节: M`（与落盘文件 wc 同值），R1 回执必须含同值——不一致=未完成（2.2.32/T78 报告完整性：headless 空/过短报告拒收）；回执按 R2 写齐字段与回执四要素，含工位处置（F4）；汇报按 A5；需要落盘时可用 `python3 scripts/crew-evidence.py --out <file> -- <命令>` 采集（可选，不必跑）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors；报告/回执落盘：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
+5. 完成门槛（硬）：报告落盘后立即发回执（报告+回执成对：回执含报告路径与结论；无回执不得结束回合）；报告首行固定给 `行数: N 字节: M`（与落盘文件 wc 同值），R1 回执必须含同值——不一致=未完成（报告完整性：headless 空/过短报告拒收）；回执按 R2 写齐字段与回执四要素，含工位处置（F4）；汇报按 A5；需要落盘时可用 `python3 scripts/crew-evidence.py --out <file> -- <命令>` 采集（可选，不必跑）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors；报告/回执落盘：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 6. 同一临时任务复用本 tab/会话；完成后等待下一个。
 
 ## 上下文与工位

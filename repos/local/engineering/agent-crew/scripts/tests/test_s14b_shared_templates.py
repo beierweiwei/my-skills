@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import template_loader
 
 SKILL = Path(__file__).resolve().parent.parent.parent
 DISPATCH = SKILL / "scripts" / "dispatch.py"
@@ -135,6 +138,29 @@ class SharedBodyTest(unittest.TestCase):
                 self.assertTrue(
                     expected <= substantive(outcome.composed_body),
                     "共享正文未完整进入组合产物")
+
+    # ---- ③b 产物结构 ----
+
+    def test_expanded_templates_have_no_duplicate_h2_headings(self):
+        for runtime in ("qoder", "claude"):
+            for role in ROLES:
+                text = template_loader.read_template(
+                    f"templates/agents/{runtime}/{role}.md", self.skill)
+                heads = [
+                    line.strip() for line in text.splitlines()
+                    if line.startswith("## ")
+                ]
+                with self.subTest(runtime=runtime, role=role):
+                    self.assertEqual(len(heads), len(set(heads)), heads)
+
+    def test_runtime_sections_have_no_work_item_ids(self):
+        pattern = re.compile(r"\b(?:T\d+|FB-\d+|2\.2\.\d+)\b")
+        for runtime in ("qoder", "claude"):
+            for role in ROLES:
+                text = (self.skill / f"templates/agents/{runtime}/{role}.md"
+                        ).read_text(encoding="utf-8")
+                with self.subTest(runtime=runtime, role=role):
+                    self.assertIsNone(pattern.search(text), text[:80])
 
     # ---- ④ ⑤ include 失败 ----
 

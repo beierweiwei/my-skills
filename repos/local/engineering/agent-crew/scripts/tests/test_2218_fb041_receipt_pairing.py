@@ -93,11 +93,11 @@ class ReviewerHardGateTest(unittest.TestCase):
     def test_action_list_has_receipt_pairing_gate(self):
         for rel in REVIEWERS:
             text = read(rel)
-            chunk = section(
-                text,
-                "## 动作清单",
-                "## 上下文与工位" if "## 上下文与工位" in text else None,
-            )
+            start = text.find("## 动作清单")
+            ctx = text.find("## 上下文与工位")
+            # 动作清单可能因运行时差异被下放到产物末尾；仅当上下文段确在其后才截断。
+            end = "## 上下文与工位" if 0 <= start < ctx else None
+            chunk = section(text, "## 动作清单", end)
             with self.subTest(rel=rel):
                 line = line_with(chunk, GATE_NEEDLE, rel)
                 for phrase in (

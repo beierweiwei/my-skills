@@ -89,7 +89,8 @@ class RoleTemplateGateTest(unittest.TestCase):
     def test_gate_line_covers_all_required_elements(self):
         for rel in ROLE_FILES:
             text = read(rel)
-            actions = section(text, "## 动作清单", "\n## ")
+            # 动作清单可能因运行时差异被下放到产物末尾，故取到文件尾。
+            actions = section(text, "## 动作清单", None)
             lines = [line for line in actions.splitlines() if "Captain 直令不豁免" in line]
             with self.subTest(rel=rel):
                 self.assertTrue(lines, f"{rel} 动作清单缺少关键决策硬门检查点")

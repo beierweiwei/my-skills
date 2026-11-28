@@ -10,7 +10,6 @@ disallowedTools: [SendMessage]
 
 {{include:templates/agents/_shared/planner.body.md}}
 
-## 运行时差异（qoder）
-
-### 引用
-- 通信：不主动使用 SendMessage；回执走 inbox + herdr；Qoder 弹出跨会话审批一律选 **Decline**（inbox 为真源），除非 Captain 明确要求 Delivered。
+## 运行时补充（qoder）
+- 引用：
+  - 通信：不主动使用 SendMessage；回执走 inbox + herdr；Qoder 弹出跨会话审批一律选 **Decline**（inbox 为真源），除非 Captain 明确要求 Delivered。

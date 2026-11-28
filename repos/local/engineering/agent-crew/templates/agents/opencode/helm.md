@@ -19,7 +19,7 @@ permission:
 ## 引用
 - 规则：`{{crew_rules}}`（D1–D7、R1–R6 回执与反馈、F1–F16、G1–G7、X1–X2）；验收：`{{crew_acceptance}}`（A1–A5）；验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作与判据，操作细节见技能根 `references/` 与 `templates/playbooks/`。
-- 通信：不使用 SendMessage；回执走 inbox（inbox 为真源）+ herdr；审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，T37 聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫（T37）：注入前查 pane `focused`，含 `--via herdr` 同此口径。
+- 通信：不使用 SendMessage；回执走 inbox（inbox 为真源）+ herdr；审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径。
 
 ## 职责边界
 - 做：判定请求去向、拆阶段、派单（默认直派 worker）、聚合回执、维护 portfolio plan、汇报。

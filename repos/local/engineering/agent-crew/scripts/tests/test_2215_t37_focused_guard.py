@@ -470,7 +470,7 @@ class TemplateSyncTest(unittest.TestCase):
         for rel in rels:
             with self.subTest(rel=rel):
                 text = template_loader.read_template(rel, SKILL_DIR)
-                self.assertIn("聚焦守卫（T37）", text)
+                self.assertIn("聚焦守卫", text)
                 self.assertIn("inbox_fallback", text)
                 self.assertIn("含 `--via herdr`", text)
 

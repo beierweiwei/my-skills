@@ -10,7 +10,6 @@ disallowedTools: [SendMessage]
 
 {{include:templates/agents/_shared/builder.body.md}}
 
-## 运行时差异（claude）
-
-### 引用
-- 通信：回执走 `python3 scripts/crew-msg.py` inbox + herdr 通知；claude CLI 权限审批（工具确认对话框）等人工处置，不代批；工位被 prompt 注入前确认无审批对话框挂起（dispatch 对 claude 工位检测不到审批态，R6 过渡口径）。
+## 运行时补充（claude）
+- 引用：
+  - 通信：回执走 `python3 scripts/crew-msg.py` inbox + herdr 通知；claude CLI 权限审批（工具确认对话框）等人工处置，不代批；工位被 prompt 注入前确认无审批对话框挂起（dispatch 对 claude 工位检测不到审批态，R6 过渡口径）。

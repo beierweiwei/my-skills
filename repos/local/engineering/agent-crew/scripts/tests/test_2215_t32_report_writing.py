@@ -131,7 +131,11 @@ class ReportWritingClauseTest(unittest.TestCase):
     def test_role_templates_clause_in_action_list(self):
         for rel in ROLE_TARGETS:
             text = read(rel)
-            chunk = section(text, "## 动作清单", "## 上下文与工位" if "## 上下文与工位" in text else None)
+            start = text.find("## 动作清单")
+            ctx = text.find("## 上下文与工位")
+            # 动作清单可能因运行时差异被下放到产物末尾；仅当上下文段确在其后才截断。
+            end = "## 上下文与工位" if 0 <= start < ctx else None
+            chunk = section(text, "## 动作清单", end)
             with self.subTest(rel=rel):
                 if rel in FIRSTMATE_TARGETS:
                     self.assertIn(CLAUSE_POINTER, chunk, f"{rel} 动作清单缺少落盘口径指针")

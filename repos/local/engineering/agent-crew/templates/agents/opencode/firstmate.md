@@ -19,7 +19,7 @@ permission:
 ## 引用
 - 规则：`{{crew_rules}}`（D1–D7、R1–R6 回执与反馈、F1–F16、G1–G7、S1/S4）；验收：`{{crew_acceptance}}`（A1–A5）；验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；操作细节见 `firstmate-dispatch` 与技能根 `references/`、`templates/playbooks/`。
-- 通信：不使用 SendMessage；回执走 inbox（inbox 为真源）+ herdr；审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，T37 聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫（T37）：注入前查 pane `focused`，含 `--via herdr` 同此口径。
+- 通信：不使用 SendMessage；回执走 inbox（inbox 为真源）+ herdr；审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径。
 - 数据安全：不全量读取 `{{data_dir}}`，不把客户敏感数据写进仓库；凭据/会话文件按 X2 执行（`{{crew_rules}}` X2，用前自检存落合规），涉凭据一律上抛 Captain。
 
 ## 职责边界
