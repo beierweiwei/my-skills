@@ -438,8 +438,8 @@ parse_worktree_paths = crew_gitops.parse_worktree_paths
 git_worktree_roots = crew_gitops.git_worktree_roots
 
 
-def load_config(root: Path) -> dict:
-    config = {
+def _config_defaults() -> dict:
+    return {
         "portfolioDir": ".planning/portfolio",
         "backlog": {"agentPrefix": "T", "captainPrefix": "C"},
         "helm": {
@@ -462,6 +462,70 @@ def load_config(root: Path) -> dict:
             "helmMissingRounds": DEFAULT_HELM_MISSING_ROUNDS,
         },
     }
+
+
+def _config_backlog(config: dict, backlog: dict) -> None:
+    prefix = backlog.get("agentPrefix")
+    if isinstance(prefix, str) and prefix:
+        config["agentPrefix"] = prefix
+    cap_prefix = backlog.get("captainPrefix")
+    if isinstance(cap_prefix, str) and cap_prefix:
+        config["captainPrefix"] = cap_prefix
+
+
+def _config_helm(config: dict, helm: dict) -> None:
+    for key, default in (("ctxWarn", DEFAULT_CTX_WARN),
+                         ("ctxHandoff", DEFAULT_CTX_HANDOFF)):
+        value = helm.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 1:
+            config[key] = float(value)
+    label = helm.get("tabLabel")
+    if isinstance(label, str) and label.strip():
+        config["tabLabel"] = label.strip()
+
+
+def _config_retro(config: dict, retro: dict) -> None:
+    enabled = retro.get("enabled")
+    if isinstance(enabled, bool):
+        config["enabled"] = enabled
+    period = retro.get("periodDays")
+    if isinstance(period, int) and not isinstance(period, bool):
+        config["periodDays"] = max(1, min(30, period))
+
+
+def _config_guard(config: dict, guard: dict) -> None:
+    for key, low, high in (
+        ("blockedRepeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
+        ("blockedGraceMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
+        ("approvalWaitMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
+        ("approvalRepeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
+        ("approvalGraceMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
+        ("approvalMaxAgeMinutes", BLOCKED_MINUTES_MIN, APPROVAL_MAX_AGE_MAX),
+        ("wakeCooldownMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
+        ("pendingHeartbeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
+        ("idleWakeRounds", 0, IDLE_WAKE_ROUNDS_MAX),
+        ("helmMissingRounds", HELM_MISSING_ROUNDS_MIN, HELM_MISSING_ROUNDS_MAX),
+    ):
+        value = guard.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            config[key] = max(low, min(high, value))
+    # wakeMode（2.2.34/10-B）：非法/缺失 fail-safe 到 notify，非法原值留给
+    # guard 首见记一次日志（不静默吞配置错误）。
+    mode = guard.get("wakeMode")
+    if isinstance(mode, str) and mode.strip().lower() in WAKE_MODES:
+        config["wakeMode"] = mode.strip().lower()
+    elif "wakeMode" in guard:
+        config["wakeModeInvalid"] = mode
+    # helmMissingRounds（2.2.34/13）：整数夹取；非整数非法值 fail-safe 到
+    # 默认 3，原值留给 guard 首见记一次日志（不静默吞配置错误）。
+    rounds = guard.get("helmMissingRounds")
+    if not (isinstance(rounds, int) and not isinstance(rounds, bool)):
+        if "helmMissingRounds" in guard:
+            config["helmMissingRoundsInvalid"] = rounds
+
+
+def load_config(root: Path) -> dict:
+    config = _config_defaults()
     path = root / ".planning" / "orchestration.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -474,60 +538,16 @@ def load_config(root: Path) -> dict:
         config["portfolioDir"] = portfolio
     backlog = data.get("backlog")
     if isinstance(backlog, dict):
-        prefix = backlog.get("agentPrefix")
-        if isinstance(prefix, str) and prefix:
-            config["backlog"]["agentPrefix"] = prefix
-        cap_prefix = backlog.get("captainPrefix")
-        if isinstance(cap_prefix, str) and cap_prefix:
-            config["backlog"]["captainPrefix"] = cap_prefix
+        _config_backlog(config["backlog"], backlog)
     helm = data.get("helm")
     if isinstance(helm, dict):
-        for key, default in (("ctxWarn", DEFAULT_CTX_WARN),
-                             ("ctxHandoff", DEFAULT_CTX_HANDOFF)):
-            value = helm.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 1:
-                config["helm"][key] = float(value)
-        label = helm.get("tabLabel")
-        if isinstance(label, str) and label.strip():
-            config["helm"]["tabLabel"] = label.strip()
+        _config_helm(config["helm"], helm)
     retro = data.get("retro")
     if isinstance(retro, dict):
-        enabled = retro.get("enabled")
-        if isinstance(enabled, bool):
-            config["retro"]["enabled"] = enabled
-        period = retro.get("periodDays")
-        if isinstance(period, int) and not isinstance(period, bool):
-            config["retro"]["periodDays"] = max(1, min(30, period))
+        _config_retro(config["retro"], retro)
     guard = data.get("guard")
     if isinstance(guard, dict):
-        for key, low, high in (
-            ("blockedRepeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
-            ("blockedGraceMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
-            ("approvalWaitMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
-            ("approvalRepeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
-            ("approvalGraceMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
-            ("approvalMaxAgeMinutes", BLOCKED_MINUTES_MIN, APPROVAL_MAX_AGE_MAX),
-            ("wakeCooldownMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
-            ("pendingHeartbeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
-            ("idleWakeRounds", 0, IDLE_WAKE_ROUNDS_MAX),
-            ("helmMissingRounds", HELM_MISSING_ROUNDS_MIN, HELM_MISSING_ROUNDS_MAX),
-        ):
-            value = guard.get(key)
-            if isinstance(value, int) and not isinstance(value, bool):
-                config["guard"][key] = max(low, min(high, value))
-        # wakeMode（2.2.34/10-B）：非法/缺失 fail-safe 到 notify，非法原值留给
-        # guard 首见记一次日志（不静默吞配置错误）。
-        mode = guard.get("wakeMode")
-        if isinstance(mode, str) and mode.strip().lower() in WAKE_MODES:
-            config["guard"]["wakeMode"] = mode.strip().lower()
-        elif "wakeMode" in guard:
-            config["guard"]["wakeModeInvalid"] = mode
-        # helmMissingRounds（2.2.34/13）：整数夹取；非整数非法值 fail-safe 到
-        # 默认 3，原值留给 guard 首见记一次日志（不静默吞配置错误）。
-        rounds = guard.get("helmMissingRounds")
-        if not (isinstance(rounds, int) and not isinstance(rounds, bool)):
-            if "helmMissingRounds" in guard:
-                config["guard"]["helmMissingRoundsInvalid"] = rounds
+        _config_guard(config["guard"], guard)
     return config
 
 
@@ -1537,15 +1557,11 @@ class Guard:
             self.unconsumed_woken = {
                 str(k): dict(v) for k, v in saved.items() if isinstance(v, dict)}
 
-    def _scan_unconsumed_wake(self, agents: list[dict], now: float) -> None:
-        """兜底桶主扫描：idle/done ≥300s 的在册工位名下有未消费回执/被拒派单 →
-        注入固定消费模板。守卫链（安全矩阵不放松）：working/blocked 不叫；
-        probe/排除名单跳过；审批挂起或聚焦/不可判定 → 延后（不注入、不计数）；
-        注入失败按重试计，UNCONSUMED_RETRY_MAX 次后升级通知并停叫；
-        按条目 key 只成功叫一次；候选上限 UNCONSUMED_QUEUE_MAX。"""
+    def _collect_unconsumed_candidates(
+            self, agents: list[dict],
+            unread: list[dict]) -> tuple[dict, set[str]]:
         candidates: dict[str, list[tuple[str, str]]] = {}
         matched_keys: set[str] = set()
-        unread = self._unread_inbox_receipts()
         for receipt in unread[:UNCONSUMED_QUEUE_MAX]:
             rid = str(receipt.get("receipt_id") or "")
             for agent in agents:
@@ -1563,6 +1579,69 @@ class Guard:
             matched_keys.add(key)
             candidates.setdefault(target, []).append(
                 (key, f"被拒派单（task={row.get('task') or '—'}）"))
+        return candidates, matched_keys
+
+    def _unconsumed_eligible(self, name: str, agent: dict,
+                             registry_roles: dict, now: float) -> bool:
+        if (str(agent.get("agent_status") or "") not in ("idle", "done")
+                or is_probe_agent(agent) or self._excluded(agent)):
+            return False
+        info = registry_roles.get(name) if isinstance(registry_roles, dict) else None
+        role = (str(info.get("role")) if isinstance(info, dict)
+                else "").strip().lower()
+        if role == "helm" or name.startswith("helm"):
+            return False
+        idle_since = self.agent_idle_since.get(name)
+        return idle_since is not None and now - idle_since >= UNCONSUMED_MIN_IDLE_SECONDS
+
+    def _unconsumed_defer_reason(self, agent: dict, now: float) -> str | None:
+        if self._detect_stuck([agent], now):
+            return "目标有未闭合审批"
+        focused, focus_reason = self._pane_focus_state(agent)
+        if focused is not False:
+            return ("目标 pane 聚焦" if focused
+                    else f"聚焦状态无法判定（{focus_reason}）")
+        return None
+
+    def _unconsumed_wake_one(self, name: str, pending: list[tuple[str, str]],
+                             keys: list[str], now: float) -> None:
+        message = UNCONSUMED_WAKE_TEMPLATE.format(
+            count=len(pending),
+            items="\n".join(f"- {label}" for _, label in pending))
+        try:
+            prompted = bool(self.prompt(name, message))
+        except Exception as exc:  # noqa: BLE001 - 注入异常按失败重试
+            prompted = False
+            self.log(f"未消费唤醒注入异常（{name}）：{type(exc).__name__}: {exc}")
+        for key in keys:
+            entry = self.unconsumed_woken.setdefault(key, {"retries": 0})
+            entry["pending"] = False
+            entry["at"] = now
+            if prompted:
+                entry["done"] = True
+                continue
+            entry["retries"] = int(entry.get("retries") or 0) + 1
+            if entry["retries"] >= UNCONSUMED_RETRY_MAX:
+                entry["done"] = True  # 停止重试，升级通知一次
+                self.log(f"未消费唤醒重试 {entry['retries']} 次未成功（{name}，"
+                         f"{key}），升级通知后停止注入")
+                try:
+                    self.notify("guard 未消费唤醒升级",
+                                f"{name} 的未消费项 {key} 连续 "
+                                f"{UNCONSUMED_RETRY_MAX} 次注入失败，请人工查看。")
+                except Exception as exc:  # noqa: BLE001
+                    self.log(f"guard 通知失败：{exc}")
+        if prompted:
+            self.log(f"未消费唤醒（herdr agent prompt {name}）：{len(pending)} 项")
+
+    def _scan_unconsumed_wake(self, agents: list[dict], now: float) -> None:
+        """兜底桶主扫描：idle/done ≥300s 的在册工位名下有未消费回执/被拒派单 →
+        注入固定消费模板。守卫链（安全矩阵不放松）：working/blocked 不叫；
+        probe/排除名单跳过；审批挂起或聚焦/不可判定 → 延后（不注入、不计数）；
+        注入失败按重试计，UNCONSUMED_RETRY_MAX 次后升级通知并停叫；
+        按条目 key 只成功叫一次；候选上限 UNCONSUMED_QUEUE_MAX。"""
+        unread = self._unread_inbox_receipts()
+        candidates, matched_keys = self._collect_unconsumed_candidates(agents, unread)
         # 编排角色排除（对齐 _scan_worker_ctx 口径）：总舵不进兜底桶（guard 只叫
         # helm 的既有拓扑不变；叫 helm 走 _wake 各通道）；registry role=helm 漂移
         # 名与 helm 前缀测试名都命中；firstmate 仍可被叫。
@@ -1574,64 +1653,21 @@ class Guard:
             agent = next((a for a in agents if str(a.get("name") or "") == name), None)
             if agent is None:
                 continue
-            if (str(agent.get("agent_status") or "") not in ("idle", "done")
-                    or is_probe_agent(agent) or self._excluded(agent)):
-                continue
-            info = registry_roles.get(name) if isinstance(registry_roles, dict) else None
-            role = (str(info.get("role")) if isinstance(info, dict)
-                    else "").strip().lower()
-            if role == "helm" or name.startswith("helm"):
-                continue
-            idle_since = self.agent_idle_since.get(name)
-            if idle_since is None or now - idle_since < UNCONSUMED_MIN_IDLE_SECONDS:
+            if not self._unconsumed_eligible(name, agent, registry_roles, now):
                 continue
             pending = [(key, label) for key, label in items[:UNCONSUMED_QUEUE_MAX]
                        if not self.unconsumed_woken.get(key, {}).get("done")]
             if not pending:
                 continue
             keys = [key for key, _ in pending]
-            defer_reason: str | None = None
-            if self._detect_stuck([agent], now):
-                defer_reason = "目标有未闭合审批"
-            else:
-                focused, focus_reason = self._pane_focus_state(agent)
-                if focused is not False:
-                    defer_reason = ("目标 pane 聚焦" if focused
-                                    else f"聚焦状态无法判定（{focus_reason}）")
+            defer_reason = self._unconsumed_defer_reason(agent, now)
             if defer_reason:
                 for key in keys:
                     self.unconsumed_woken.setdefault(key, {})["pending"] = True
                 self.log(f"未消费唤醒延后（{name}：{defer_reason}，不注入）："
                          f"{len(pending)} 项")
                 continue
-            message = UNCONSUMED_WAKE_TEMPLATE.format(
-                count=len(pending),
-                items="\n".join(f"- {label}" for _, label in pending))
-            try:
-                prompted = bool(self.prompt(name, message))
-            except Exception as exc:  # noqa: BLE001 - 注入异常按失败重试
-                prompted = False
-                self.log(f"未消费唤醒注入异常（{name}）：{type(exc).__name__}: {exc}")
-            for key in keys:
-                entry = self.unconsumed_woken.setdefault(key, {"retries": 0})
-                entry["pending"] = False
-                entry["at"] = now
-                if prompted:
-                    entry["done"] = True
-                    continue
-                entry["retries"] = int(entry.get("retries") or 0) + 1
-                if entry["retries"] >= UNCONSUMED_RETRY_MAX:
-                    entry["done"] = True  # 停止重试，升级通知一次
-                    self.log(f"未消费唤醒重试 {entry['retries']} 次未成功（{name}，"
-                             f"{key}），升级通知后停止注入")
-                    try:
-                        self.notify("guard 未消费唤醒升级",
-                                    f"{name} 的未消费项 {key} 连续 "
-                                    f"{UNCONSUMED_RETRY_MAX} 次注入失败，请人工查看。")
-                    except Exception as exc:  # noqa: BLE001
-                        self.log(f"guard 通知失败：{exc}")
-            if prompted:
-                self.log(f"未消费唤醒（herdr agent prompt {name}）：{len(pending)} 项")
+            self._unconsumed_wake_one(name, pending, keys, now)
         # 无主未读回执只记日志（宁可漏叫不叫错）
         unmatched = [r for r in unread
                      if f"receipt|{r.get('receipt_id')}" not in matched_keys]
@@ -1928,9 +1964,10 @@ class Guard:
                 self.log(f"交接 tab 多余 pane {pane_id} 关闭失败（退出码 {code}）：{reason}"
                          f"（继续交接，请人工核查 tab {new_tab}）")
 
-    def _start_handoff(self, agents: list[dict], ctx_k: float, old_pane: str) -> dict:
+    def _handoff_init(self, agents: list[dict], ctx_k: float,
+                      old_pane: str) -> tuple[dict | None, dict | None]:
         if self.handoff_attempted:
-            return {"action": "wait", "reason": "交接已尝试，等待继任首报"}
+            return None, {"action": "wait", "reason": "交接已尝试，等待继任首报"}
         self.handoff_attempted = True
         self.handoff_failed_noted = False
         self.handoff_wait_rounds = 0
@@ -1951,43 +1988,59 @@ class Guard:
             "reason": reason,
         }
         if not workspace:
-            return self._handoff_fail(
+            return None, self._handoff_fail(
                 "tab create",
                 "无法确定 workspace（agent 无 workspace_id 且旧 pane 无冒号前缀）",
                 base,
             )
-        successor = self._successor_name(agents)
-        tab_label = helm_cfg["tabLabel"]
+        return {
+            "base": base,
+            "workspace": workspace,
+            "successor": self._successor_name(agents),
+            "tab_label": helm_cfg["tabLabel"],
+            "reason": reason,
+            "ctx_k": ctx_k,
+            "pct": pct,
+        }, None
 
+    def _handoff_create_tab(self, ctx: dict) -> tuple[str, str, dict | None]:
+        base = ctx["base"]
         # 交接前置：先归档 progress（失败只告警），再做任何 tab/pane 变更。
         self._rotate_progress_before_handoff()
         code, output, error = self.dispatch(
             self.root,
-            ["tab", "create", "--workspace", workspace, "--cwd", str(self.root),
-             "--label", tab_label, "--no-focus"],
+            ["tab", "create", "--workspace", ctx["workspace"], "--cwd", str(self.root),
+             "--label", ctx["tab_label"], "--no-focus"],
         )
         if code != 0:
-            return self._handoff_fail("tab create", error or output, base)
+            return "", "", self._handoff_fail("tab create", error or output, base)
         new_pane = self._extract_pane(output)
         new_tab = self._extract_tab(output)
-        base.update({"new": successor, "newPane": new_pane, "newTab": new_tab})
+        base.update({"new": ctx["successor"], "newPane": new_pane, "newTab": new_tab})
         if not new_pane:
-            return self._handoff_fail("tab create", f"未返回 pane：{output.strip()}", base)
+            return "", "", self._handoff_fail(
+                "tab create", f"未返回 pane：{output.strip()}", base)
         if not new_tab:
-            return self._handoff_fail("tab create", f"未返回 tab：{output.strip()}", base)
+            return "", "", self._handoff_fail(
+                "tab create", f"未返回 tab：{output.strip()}", base)
 
         # FB-038：tab create 后确认新 tab 只有一个 pane（多出空 pane 关闭，失败只告警）。
         self._ensure_handoff_tab_single_pane(new_tab, new_pane)
+        return new_pane, new_tab, None
 
+    def _handoff_start_successor(self, ctx: dict, new_pane: str) -> dict | None:
         runtime = self._helm_runtime()
-        start_args = handoff_start_args(runtime, new_pane, successor)
+        start_args = handoff_start_args(runtime, new_pane, ctx["successor"])
         code, output, error = self.dispatch(self.root, start_args)
         if code != 0:
-            return self._handoff_fail("dispatch start", error or output, base)
+            return self._handoff_fail("dispatch start", error or output, ctx["base"])
+        return None
 
+    def _handoff_send_brief(self, ctx: dict) -> dict | None:
+        base = ctx["base"]
         portfolio = load_config(self.root)["portfolioDir"]
         message = (
-            f"交接接手：原总舵 {self.helm} 的 ctx 已达 {ctx_k:g}k/1M（{pct:.0%}）。\n"
+            f"交接接手：原总舵 {self.helm} 的 ctx 已达 {ctx['ctx_k']:g}k/1M（{ctx['pct']:.0%}）。\n"
             "按「交接读取范围（硬）」读取：`python3 scripts/plan-status.py --brief` 一屏 + "
             f"活跃流 plan 的 Next Step/Status（grep）+ `python3 scripts/plan-status.py --handover` 摘要 + "
             f"{portfolio}/feedback.md 待复盘条目（grep）+ `<crew-dir>/guard.handoff`。\n"
@@ -2008,12 +2061,15 @@ class Guard:
             return self._handoff_fail(
                 "handoff message file", f"写入失败：{exc}", base)
         code, output, error = self.dispatch(
-            self.root, ["prompt", "--agent", successor,
+            self.root, ["prompt", "--agent", ctx["successor"],
                         "--message-file", str(message_file)]
         )
         if code != 0:
             return self._handoff_fail("dispatch prompt", error or output, base)
+        return None
 
+    def _handoff_finish(self, ctx: dict, new_pane: str, new_tab: str) -> dict:
+        base = ctx["base"]
         # 新一轮交接：清掉上一轮 handoff 的校验/回收标记，避免误抑制本轮残留回收。
         self._write_handoff(
             **base, phase="started", result="ok", successorWasWorking="0",
@@ -2021,18 +2077,35 @@ class Guard:
         )
         self._notify_handoff(
             "guard 交接",
-            f"交接已启动：继任总舵 {successor}（pane {new_pane}，tab {new_tab}），"
+            f"交接已启动：继任总舵 {ctx['successor']}（pane {new_pane}，tab {new_tab}），"
             f"旧舵 {self.helm} 待首报后关闭；请 Captain 知悉。",
         )
-        self.log(f"交接已启动：{self.helm} → {successor}（pane {new_pane}，tab {new_tab}）")
-        return {"action": "started", "reason": reason, "new": successor,
+        self.log(f"交接已启动：{self.helm} → {ctx['successor']}（pane {new_pane}，tab {new_tab}）")
+        return {"action": "started", "reason": ctx["reason"], "new": ctx["successor"],
                 "newPane": new_pane, "newTab": new_tab}
 
-    def _continue_handoff(self, fields: dict[str, str], agents: list[dict]) -> dict:
+    def _start_handoff(self, agents: list[dict], ctx_k: float, old_pane: str) -> dict:
+        ctx, early = self._handoff_init(agents, ctx_k, old_pane)
+        if early is not None:
+            return early
+        new_pane, new_tab, early = self._handoff_create_tab(ctx)
+        if early is not None:
+            return early
+        early = self._handoff_start_successor(ctx, new_pane)
+        if early is not None:
+            return early
+        early = self._handoff_send_brief(ctx)
+        if early is not None:
+            return early
+        return self._handoff_finish(ctx, new_pane, new_tab)
+
+    def _continue_handoff_wait(
+            self, fields: dict[str, str],
+            agents: list[dict]) -> tuple[dict | None, dict | None]:
         successor = fields.get("new", "")
         old_pane = fields.get("oldPane", "")
         if not successor:
-            return self._handoff_fail("state", "guard.handoff 缺 new", fields)
+            return None, self._handoff_fail("state", "guard.handoff 缺 new", fields)
         # 旧舵身份一律取 handoff old：guard 重启后 self.helm 可能已是继任。
         old_name = fields.get("old") or self.helm
         base = {
@@ -2065,7 +2138,7 @@ class Guard:
                 if status == "idle":
                     state_text = "idle（successorWasWorking≠1）"
                 if self.handoff_wait_rounds >= HANDOFF_STALL_ROUNDS:
-                    return self._handoff_fail(
+                    return None, self._handoff_fail(
                         "首报等待",
                         f"继任 {successor} {state_text}"
                         f"（连续 {self.handoff_wait_rounds} 轮）",
@@ -2075,9 +2148,14 @@ class Guard:
                     f"继任 {successor} {state_text}，等待首报"
                     f"（{self.handoff_wait_rounds}/{HANDOFF_STALL_ROUNDS} 轮）"
                 )
-            return {"action": "wait", "reason": f"等待继任 {successor} 首报"}
+            return None, {"action": "wait", "reason": f"等待继任 {successor} 首报"}
+        return {"base": base, "successor": successor,
+                "old_pane": old_pane, "old_name": old_name}, None
 
-        old_agent = self._find_agent(agents, old_name)
+    def _continue_handoff_prepare(self, ctx: dict, fields: dict[str, str],
+                                  agents: list[dict]) -> tuple[str, object]:
+        base = ctx["base"]
+        old_agent = self._find_agent(agents, ctx["old_name"])
         old_status = str(old_agent.get("agent_status") or "") if old_agent else ""
         # FB-045：操作前用 oldPane 反查真实 tab；手工 handoff 的 oldTab 可能沿用
         # 上一轮旧值。反查到就以反查为准并写回纠正；反查不到时 fail-soft。
@@ -2095,7 +2173,13 @@ class Guard:
         elif check.status == "missing_handoff_tab":
             self.log(f"交接 oldTab 缺失：{check.note}；已写回 handoff")
             self._write_handoff(oldTab=check.old_tab, tabCheck=base["tabCheck"])
+        return old_status, check
 
+    def _continue_handoff_close_pane(
+            self, ctx: dict, old_status: str,
+            check: object) -> tuple[bool, str, dict | None]:
+        base = ctx["base"]
+        old_name, old_pane = ctx["old_name"], ctx["old_pane"]
         close_note = f"旧舵 {old_name} 仍在运行（{old_status or 'working'}），未关闭"
         pane_closed = False
         if check.status == "pane_gone":
@@ -2108,7 +2192,7 @@ class Guard:
                     "--caller", "guard"]
             )
             if code != 0:
-                return self._handoff_fail("pane close", error or output, base)
+                return False, "", self._handoff_fail("pane close", error or output, base)
             pane_closed = True
             close_note = "旧舵 pane 已关闭"
         elif not old_pane:
@@ -2117,7 +2201,7 @@ class Guard:
             # 旧舵仍在 working/blocked：不杀，有界等待后转 failed 交人工。
             self.handoff_close_rounds += 1
             if self.handoff_close_rounds >= HANDOFF_STALL_ROUNDS:
-                return self._handoff_fail(
+                return False, "", self._handoff_fail(
                     "旧舵收口",
                     f"旧舵 {old_name} 连续 {self.handoff_close_rounds} 轮"
                     f"仍为 {old_status}，不自动关闭",
@@ -2126,9 +2210,11 @@ class Guard:
             self.log(
                 f"{close_note}（{self.handoff_close_rounds}/{HANDOFF_STALL_ROUNDS} 轮）"
             )
-            return {"action": "wait", "reason": close_note}
+            return False, "", {"action": "wait", "reason": close_note}
+        return pane_closed, close_note, None
 
-        old_tab = base["oldTab"]
+    def _continue_handoff_close_tab(self, old_tab: str, pane_closed: bool,
+                                    close_note: str) -> str:
         if pane_closed and old_tab:
             remaining = None
             try:
@@ -2158,7 +2244,10 @@ class Guard:
                     self.log(f"旧 tab {old_tab} 关闭失败：{detail}")
                 else:
                     close_note += f"；旧 tab {old_tab} 已关闭"
+        return close_note
 
+    def _continue_handoff_finish(self, ctx: dict, close_note: str) -> dict:
+        base, successor = ctx["base"], ctx["successor"]
         self._write_handoff(
             **base, phase="done", result="ok", successorWasWorking="1",
             doneAt=utc_now(),
@@ -2176,6 +2265,19 @@ class Guard:
         return {"action": "done", "reason": f"交接完成（{close_note}）",
                 "new": successor, "newPane": base["newPane"]}
 
+    def _continue_handoff(self, fields: dict[str, str], agents: list[dict]) -> dict:
+        ctx, early = self._continue_handoff_wait(fields, agents)
+        if early is not None:
+            return early
+        old_status, check = self._continue_handoff_prepare(ctx, fields, agents)
+        pane_closed, close_note, early = self._continue_handoff_close_pane(
+            ctx, old_status, check)
+        if early is not None:
+            return early
+        close_note = self._continue_handoff_close_tab(
+            ctx["base"]["oldTab"], pane_closed, close_note)
+        return self._continue_handoff_finish(ctx, close_note)
+
     def _tabs_by_id(self) -> dict[str, dict] | None:
         """tab_id → tab（含 label/focused）；取数失败返回 None（调用方按无法判定处理）。"""
         try:
@@ -2190,54 +2292,55 @@ class Guard:
             if isinstance(tab, dict) and tab.get("tab_id")
         }
 
-    def _reclaim_residual_old_helm(
-        self, fields: dict[str, str], agents: list[dict]
-    ) -> str:
-        """phase=done 后回收残留旧 helm（FB-045）：每份 handoff 只尝试/记录一次。
-
-        仅当旧 helm agent_status ∈ {idle, done}、pane 存在且非现役 pane、tab 非现役
-        tab、pane/tab 非聚焦、tab 非白名单时才经 `dispatch pane close` 关闭，tab
-        无剩余 pane 再关 tab；其余情况只记日志。结果写入 handoff `reclaim=` 标记，
-        guard 重启后不重复动作；不循环、不阻断主流程。
-        """
+    def _reclaim_context(
+            self, fields: dict[str, str],
+            agents: list[dict]) -> tuple[dict | None, str | None]:
         if fields.get("reclaim"):
-            return ""
+            return None, ""
         old_name = str(fields.get("old") or "").strip()
         current = str(fields.get("new") or self.helm).strip() or self.helm
         if not old_name:
             self._write_handoff(reclaim="skipped:no-old")
-            return "skipped"
+            return None, "skipped"
         if old_name == current:
             self._write_handoff(reclaim="skipped:current")
-            return "skipped"
+            return None, "skipped"
         old_agent = self._find_agent(agents, old_name)
         if old_agent is None:
             self._write_handoff(reclaim="gone")
             self.log(f"残留回收：旧 helm {old_name} 已不存在（reclaim=gone）")
-            return "gone"
+            return None, "gone"
         if not self._in_project(old_agent):
             self._write_handoff(reclaim="skipped:out-of-project")
             self.log(f"残留回收：旧 helm {old_name} cwd 不在本仓/worktree，"
                      "不关闭")
-            return "skipped"
+            return None, "skipped"
         status = str(old_agent.get("agent_status") or "")
         if not guard_core.reclaim_status_allowed(status):
             self._write_handoff(reclaim=f"skipped:status={status or 'unknown'}")
             self.log(f"残留回收：旧 helm {old_name} 状态 {status or 'unknown'}，"
                      "不关闭（仅记录一次）")
-            return "skipped"
+            return None, "skipped"
         pane_id = self._agent_pane(old_agent)
         if not pane_id:
             self._write_handoff(reclaim="skipped:no-pane")
             self.log(f"残留回收：旧 helm {old_name} 无 pane 信息，不关闭")
-            return "skipped"
+            return None, "skipped"
         try:
             panes = self.list_panes()
         except Exception as exc:  # noqa: BLE001 - 无法确认 pane/tab 时不动作
             self._write_handoff(reclaim="skipped:pane-list")
             self.log(f"残留回收：pane list 不可用（{type(exc).__name__}: {exc}），"
                      "不关闭")
-            return "skipped"
+            return None, "skipped"
+        return {"old_name": old_name, "current": current, "old_agent": old_agent,
+                "pane_id": pane_id, "panes": panes}, None
+
+    def _reclaim_tab_target(
+            self, ctx: dict, fields: dict[str, str],
+            agents: list[dict]) -> tuple[str | None, dict | None, str | None]:
+        old_name, pane_id = ctx["old_name"], ctx["pane_id"]
+        panes = ctx["panes"]
         pane_entry = next(
             (pane for pane in panes
              if isinstance(pane, dict)
@@ -2248,7 +2351,8 @@ class Guard:
             self._write_handoff(reclaim="gone")
             self.log(f"残留回收：旧 helm {old_name} 的 pane {pane_id} 已不存在"
                      "（reclaim=gone）")
-            return "gone"
+            return None, None, "gone"
+        current = ctx["current"]
         current_agent = self._find_agent(agents, current)
         # 现役 pane/tab 以 agent list 为准，handoff newPane/newTab 兜底（保护面更大）。
         current_pane = (self._agent_pane(current_agent)
@@ -2263,46 +2367,49 @@ class Guard:
         if pane_id == current_pane:
             self._write_handoff(reclaim="skipped:current-pane")
             self.log(f"残留回收：旧 helm {old_name} pane 与现役 pane 相同，不关闭")
-            return "skipped"
+            return None, None, "skipped"
         tab_id = (str(pane_entry.get("tab_id") or "")
-                  or str(old_agent.get("tab_id") or ""))
+                  or str(ctx["old_agent"].get("tab_id") or ""))
         if not tab_id:
             self._write_handoff(reclaim="unresolved:tab")
             self.log(f"残留回收：旧 helm {old_name} 的 tab 无法确认（pane list/agent "
                      "list 均无 tab 信息），未关闭")
-            return "unresolved"
+            return None, None, "unresolved"
         if tab_id == current_tab:
             self._write_handoff(reclaim="skipped:current-tab")
             self.log(f"残留回收：旧 helm {old_name} 与现役总舵同一 tab，不关闭")
-            return "skipped"
+            return None, None, "skipped"
         if pane_entry.get("focused") is not False:
             self._write_handoff(reclaim="skipped:focused")
             self.log(f"残留回收：旧 helm {old_name} pane {pane_id} 聚焦或聚焦无法判定，"
                      "未关闭")
-            return "skipped"
+            return None, None, "skipped"
         tabs = self._tabs_by_id()
         if tabs is None:
             self._write_handoff(reclaim="unresolved:tab-list")
             self.log(f"残留回收：tab list 不可用，未关闭旧 helm {old_name}")
-            return "unresolved"
+            return None, None, "unresolved"
         tab = tabs.get(tab_id)
         if tab is None:
             self._write_handoff(reclaim="unresolved:tab-missing")
             self.log(f"残留回收：tab {tab_id} 不在 tab list 中（无法确认白名单），"
                      f"未关闭旧 helm {old_name}")
-            return "unresolved"
+            return None, None, "unresolved"
         label = str(tab.get("label") or "")
         if label.startswith(RECLAIM_WHITELIST_PREFIXES):
             self._write_handoff(reclaim="skipped:whitelist")
             self.log(f"残留回收：旧 helm {old_name} 所在 tab {tab_id}（{label}）"
                      "属白名单，未关闭")
-            return "skipped"
+            return None, None, "skipped"
         if tab.get("focused") is True:
             self._write_handoff(reclaim="skipped:focused")
             self.log(f"残留回收：旧 helm {old_name} 所在 tab {tab_id} 当前聚焦，"
                      "未关闭")
-            return "skipped"
+            return None, None, "skipped"
+        return tab_id, pane_entry, None
 
+    def _reclaim_close(self, ctx: dict, tab_id: str) -> str:
+        old_name, pane_id, panes = ctx["old_name"], ctx["pane_id"], ctx["panes"]
         code, output, error = self.dispatch(
             self.root, ["pane", "close", "--pane", pane_id,
                 "--caller", "guard"]
@@ -2339,6 +2446,24 @@ class Guard:
         self._write_handoff(reclaim="done")
         self.log(f"残留回收：旧 helm {old_name}（{note}）")
         return "done"
+
+    def _reclaim_residual_old_helm(
+        self, fields: dict[str, str], agents: list[dict]
+    ) -> str:
+        """phase=done 后回收残留旧 helm（FB-045）：每份 handoff 只尝试/记录一次。
+
+        仅当旧 helm agent_status ∈ {idle, done}、pane 存在且非现役 pane、tab 非现役
+        tab、pane/tab 非聚焦、tab 非白名单时才经 `dispatch pane close` 关闭，tab
+        无剩余 pane 再关 tab；其余情况只记日志。结果写入 handoff `reclaim=` 标记，
+        guard 重启后不重复动作；不循环、不阻断主流程。
+        """
+        ctx, early = self._reclaim_context(fields, agents)
+        if early is not None:
+            return early
+        tab_id, pane_entry, early = self._reclaim_tab_target(ctx, fields, agents)
+        if early is not None:
+            return early
+        return self._reclaim_close(ctx, tab_id)
 
     def _track_helm_missing(self, agents: list[dict], handoff_phase: str,
                             guard_cfg: dict) -> bool:
@@ -3022,36 +3147,21 @@ class Guard:
         except OSError:
             pass
 
-    def _capacity_check(self, now: float, agents: list[dict]) -> None:
-        """每轮容量检查：>warn 记 guard.log；>hard（工单 08 建议 1：严格大于，
-        满编 hard 是合法稳态，不空跑回收）先调 pane-audit --apply 强制回收
-        （复用既有安全判定与 caller 留痕，禁新写目标选择器/直调裸 herdr）→
-        重取 live 计数 → 仍 >hard → _wake 叫醒「必须关闭清单」（签名去重，
-        清单不变不重复）；拒建持续 60 分钟升级 herdr_notify 通知 Captain——
-        同一签名 episode 只升级一次，签名变化＝新 episode 重新计时（工单 08
-        B-2）。全在跑（无可安全回收）只告警+拒建，不杀在跑任务。"""
-        try:
-            import crew_capacity
-        except ImportError:
-            return
-        cap = crew_capacity.count_crew_agents(agents, self.root, self.helm)
-        cfg = crew_capacity.load_capacity_config(self.root)
-        total = cap["total"]
-        names = ", ".join(cap["names"])
-        if total <= cfg["hard"]:
-            # 合法稳态（含满编 hard，工单 08 建议 1）：清 >hard 计时与升级标记
-            if self.capacity_first_hard_at is not None:
-                self.capacity_first_hard_at = None
-                self._capacity_persist(None)
-            self.capacity_escalated_signature = ""
-            if total > cfg["warn"]:
-                if self.capacity_wake_signature != f"warn:{names}":
-                    self.log(f"容量警告：crew 工位 {total} 超 warn={cfg['warn']}"
-                             f"（hard={cfg['hard']}）：{names}")
-                    self.capacity_wake_signature = f"warn:{names}"
-            elif self.capacity_wake_signature:
-                self.capacity_wake_signature = ""  # 回落 ok：签名复位
-            return
+    def _capacity_within_limit(self, total: int, cfg: dict, names: str) -> None:
+        # 合法稳态（含满编 hard，工单 08 建议 1）：清 >hard 计时与升级标记
+        if self.capacity_first_hard_at is not None:
+            self.capacity_first_hard_at = None
+            self._capacity_persist(None)
+        self.capacity_escalated_signature = ""
+        if total > cfg["warn"]:
+            if self.capacity_wake_signature != f"warn:{names}":
+                self.log(f"容量警告：crew 工位 {total} 超 warn={cfg['warn']}"
+                         f"（hard={cfg['hard']}）：{names}")
+                self.capacity_wake_signature = f"warn:{names}"
+        elif self.capacity_wake_signature:
+            self.capacity_wake_signature = ""  # 回落 ok：签名复位
+
+    def _capacity_force_reclaim(self) -> None:
         # >hard：先按既有安全规则回收（pane-audit --apply；working/blocked/
         # unknown 永不关、非白名单、非聚焦、idle/done、完成流）
         audit_script = Path(__file__).resolve().parent / "pane-audit.py"
@@ -3068,16 +3178,16 @@ class Guard:
             lines = (proc.stderr or proc.stdout or "").strip().splitlines()
             self.log(f"容量强制回收 pane-audit 退出码 {proc.returncode}："
                      f"{lines[-1][:200] if lines else '无输出'}")
-        live = self.list_agents()
-        cap2 = crew_capacity.count_crew_agents(live, self.root, self.helm)
-        total2 = cap2["total"]
-        if total2 <= cfg["hard"]:
-            self.log(f"容量强制回收完成：{total} → {total2}（hard={cfg['hard']}）")
-            self.capacity_wake_signature = ""
-            self.capacity_first_hard_at = None
-            self.capacity_escalated_signature = ""
-            self._capacity_persist(None)
-            return
+
+    def _capacity_recovered(self, total: int, total2: int, cfg: dict) -> None:
+        self.log(f"容量强制回收完成：{total} → {total2}（hard={cfg['hard']}）")
+        self.capacity_wake_signature = ""
+        self.capacity_first_hard_at = None
+        self.capacity_escalated_signature = ""
+        self._capacity_persist(None)
+
+    def _capacity_escalate(self, now: float, agents: list[dict], cap2: dict,
+                           cfg: dict, total2: int) -> None:
         signature = f"hard:{sorted(cap2['names'])}"
         if self.capacity_wake_signature and signature != self.capacity_wake_signature:
             # 状态变化＝新 episode：60 分钟重新计时、升级标记复位（工单 08 B-2）
@@ -3119,6 +3229,34 @@ class Guard:
             except Exception as exc:  # noqa: BLE001
                 self.log(f"容量叫醒失败：{type(exc).__name__}: {exc}")
             self.capacity_wake_signature = signature
+
+    def _capacity_check(self, now: float, agents: list[dict]) -> None:
+        """每轮容量检查：>warn 记 guard.log；>hard（工单 08 建议 1：严格大于，
+        满编 hard 是合法稳态，不空跑回收）先调 pane-audit --apply 强制回收
+        （复用既有安全判定与 caller 留痕，禁新写目标选择器/直调裸 herdr）→
+        重取 live 计数 → 仍 >hard → _wake 叫醒「必须关闭清单」（签名去重，
+        清单不变不重复）；拒建持续 60 分钟升级 herdr_notify 通知 Captain——
+        同一签名 episode 只升级一次，签名变化＝新 episode 重新计时（工单 08
+        B-2）。全在跑（无可安全回收）只告警+拒建，不杀在跑任务。"""
+        try:
+            import crew_capacity
+        except ImportError:
+            return
+        cap = crew_capacity.count_crew_agents(agents, self.root, self.helm)
+        cfg = crew_capacity.load_capacity_config(self.root)
+        total = cap["total"]
+        names = ", ".join(cap["names"])
+        if total <= cfg["hard"]:
+            self._capacity_within_limit(total, cfg, names)
+            return
+        self._capacity_force_reclaim()
+        live = self.list_agents()
+        cap2 = crew_capacity.count_crew_agents(live, self.root, self.helm)
+        total2 = cap2["total"]
+        if total2 <= cfg["hard"]:
+            self._capacity_recovered(total, total2, cfg)
+            return
+        self._capacity_escalate(now, agents, cap2, cfg, total2)
 
     # —— 2.2.31 状态变化驱动（guard-noise 流要件 1–7）——
 
@@ -3805,8 +3943,7 @@ class Guard:
             time.sleep(self.interval)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    epilog = """\
+GUARD_EPILOG = """\
 零参数长驻：helm 取配置 helm.agentName（缺省派生 helm-<project slug>），轮询默认
 120s；--root/--helm/--interval 均可选，仅在排障或换舵后显式覆盖。
 
@@ -3902,10 +4039,13 @@ warn/started（换舵窗口）不累计、不退出，phase 缺失/done 正常�
 兜底建议：30–60 分钟 cron 只检查 guard 进程存活（如 pgrep -f crew-guard.py），
 本脚本不自动创建 cron。
 """
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crew-guard.py",
         description="编排值守：待办存在且无在跑 worker 时叫醒总舵（单实例，正常零输出）。",
-        epilog=epilog,
+        epilog=GUARD_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--root", help="目标仓根目录（默认：cwd 向上找 .planning）")

@@ -233,11 +233,12 @@ def _config_skill_version(config_path: Path) -> str | None:
     return config.get("skillVersion") if isinstance(config, dict) else None
 
 
-def apply_upgrade(root: Path, confirm: bool, version: str, source_dir: Path) -> int:
-    manifest = _load_manifest(root)
+def _upgrade_check(root: Path, confirm: bool, version: str, source_dir: Path,
+                   manifest: dict) -> tuple:
+    """应用前检查；返回 (source_names, report, config_path, config_stale, rc|None)。"""
     if not confirm:
         print("upgrade --apply 需要 --confirm（不会自动覆盖受管脚本）。")
-        return 2
+        return None, None, None, None, 2
     source_names = source_script_manifest(source_dir)
     # T33 覆盖集缺口：源缺失受管脚本时不得早退/写版本（否则版本假绿）
     missing = missing_source_scripts(source_dir, source_names)
@@ -246,122 +247,136 @@ def apply_upgrade(root: Path, confirm: bool, version: str, source_dir: Path) -> 
             f"upgrade 中止：安装源缺失受管脚本 {len(missing)} 项"
             f"（{names_preview(missing)}）；未写入版本 {version}。请修复技能源后重试。",
             file=sys.stderr)
-        return 1
+        return None, None, None, None, 1
     report = diff_report(root, manifest, version, source_dir)
     config_path = root / init_lib.CONFIG_REL
     config_stale = (
         config_path.is_file() and _config_skill_version(config_path) != version)
-    if (not report["changed"] and manifest.get("skillVersion") == version
-            and not config_stale):
-        print("受管脚本已是最新，无需升级。")
-        hint = init_lib.guard_absent_hint(root)
-        if hint:
-            print(hint)
-        return 0
-    registered: list[str] = []
-    try:
-        with init_lib.init_lock(root):
-            manifest = _load_manifest(root)
-            names = [Path(row["path"]).name for row in report["scripts"]
-                     if row["status"] != "same"]
-            backup_paths = [root / "scripts" / name for name in names]
-            if config_path.is_file():
-                backup_paths.append(config_path)
-            before: dict[str, str] = {}
-            contents: dict[str, str] = {}
-            for name in names:
-                rel = Path("scripts") / name
-                target = root / rel
-                before[rel.as_posix()] = (
-                    init_lib.sha256_text(target.read_text(encoding="utf-8"))
-                    if target.is_file() else ""
-                )
-                content = source_text(name, source_dir)
-                if content is not None:
-                    contents[rel.as_posix()] = content
-            # 本版新增脚本（升级前不存在）登记进备份，回滚据此清理（T34）
-            added_files = [
-                {"path": rel, "sha256": init_lib.sha256_text(contents[rel])}
-                for rel in sorted(before) if not before[rel] and rel in contents
-            ]
-            backup_id = init_lib.create_backup(
-                root, "upgrade", backup_paths,
-                extra={"skillVersionBefore": manifest.get("skillVersion"),
-                       "addedFiles": added_files})
-            after: dict[str, str] = {}
-            for name in names:
-                rel = Path("scripts") / name
-                target = root / rel
-                content = contents.get(rel.as_posix())
-                if content is None:
-                    continue
-                mode = 0o755 if rel.suffix == ".sh" else None
-                init_lib.atomic_write_text(target, content, mode=mode)
-                after[rel.as_posix()] = init_lib.sha256_text(
-                    target.read_text(encoding="utf-8"))
-            # T33/B-1 复核：复制后、写 manifest 版本前确认受管脚本已与安装源对齐。
-            # 覆盖集=本进程 init 清单 ∪ 源 AST 清单 ∪ manifest entries：项目内旧
-            # upgrade 只认本进程清单，源新增脚本必须由源侧清单补核，否则首升假绿。
-            local_names = set(init_lib.SCRIPT_MANIFEST)
-            mismatches = init_lib.script_source_mismatches(root, source_dir)
-            extra_names = [
-                name for name in managed_script_names(
-                    manifest,
-                    list(dict.fromkeys([*source_names, *init_lib.SCRIPT_MANIFEST])))
-                if name not in local_names
-            ]
-            mismatches += managed_script_mismatches(root, source_dir, extra_names)
-            if mismatches:
-                print(
-                    "upgrade 复核失败：受管脚本与安装源仍不一致"
-                    f"（{len(mismatches)} 项，如 {'、'.join(mismatches[:3])}）；"
-                    f"未写入版本 {version}。请检查安装源/写入权限后重试。",
-                    file=sys.stderr)
-                return 1
-            # 版本戳同步（值更新，不改其他配置）；回滚时按备份逐字节还原
-            if config_path.is_file():
-                try:
-                    config = json.loads(config_path.read_text(encoding="utf-8"))
-                except ValueError as exc:
-                    raise UpgradeError(f"配置损坏：{exc}") from exc
-                if isinstance(config, dict):
-                    config["skillVersion"] = version
-                    init_lib.atomic_write_text(
-                        config_path, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-            if names:
-                try:
-                    manifest["composedAgents"] = init_lib.regenerate_composed_agents(
-                        root, skill_root=source_dir)
-                except init_lib.InitError as exc:
-                    raise UpgradeError(f"组合基础代理重建失败：{exc}") from exc
-            registered = _sync_manifest_file_entries(root, manifest, source_names)
-            _refresh_manifest_hashes(root, manifest)
-            manifest["skillVersion"] = version
-            _write_manifest(root, manifest)
-            init_lib.append_install_log(root, {
-                "ts": utc_now(),
-                "action": "upgrade",
-                "operator": os.environ.get("USER") or "unknown",
-                "projectId": manifest.get("projectId"),
-                "skillVersion": version,
-                "root": str(root),
-                "backupId": backup_id,
-                "files": [
-                    {"path": rel, "kind": "file", "status": "updated",
-                     "beforeSha": before.get(rel, ""), "afterSha": after.get(rel, "")}
-                    for rel in sorted(before)
-                ],
-                "conflicts": [],
-                "result": "ok",
-                "next": ("skillVersion 已自动同步为源版本；如需刷新 AGENTS 编排块，"
-                         "运行 python3 scripts/init.py --refresh-block --confirm"),
-            })
-    except init_lib.InitLocked:
-        print("upgrade: 另一个 init/upgrade 正在运行（locked）。", file=sys.stderr)
-        return 2
-    except (OSError, UpgradeError, init_lib.InitError) as exc:
-        print(f"upgrade 失败：{exc}", file=sys.stderr)
-        return 1
+    return source_names, report, config_path, config_stale, None
+
+
+def _upgrade_collect(root: Path, names: list[str],
+                     source_dir: Path) -> tuple[dict, dict, list]:
+    before: dict[str, str] = {}
+    contents: dict[str, str] = {}
+    for name in names:
+        rel = Path("scripts") / name
+        target = root / rel
+        before[rel.as_posix()] = (
+            init_lib.sha256_text(target.read_text(encoding="utf-8"))
+            if target.is_file() else ""
+        )
+        content = source_text(name, source_dir)
+        if content is not None:
+            contents[rel.as_posix()] = content
+    # 本版新增脚本（升级前不存在）登记进备份，回滚据此清理（T34）
+    added_files = [
+        {"path": rel, "sha256": init_lib.sha256_text(contents[rel])}
+        for rel in sorted(before) if not before[rel] and rel in contents
+    ]
+    return before, contents, added_files
+
+
+def _upgrade_copy_files(root: Path, names: list[str],
+                        contents: dict[str, str]) -> dict[str, str]:
+    after: dict[str, str] = {}
+    for name in names:
+        rel = Path("scripts") / name
+        target = root / rel
+        content = contents.get(rel.as_posix())
+        if content is None:
+            continue
+        mode = 0o755 if rel.suffix == ".sh" else None
+        init_lib.atomic_write_text(target, content, mode=mode)
+        after[rel.as_posix()] = init_lib.sha256_text(
+            target.read_text(encoding="utf-8"))
+    return after
+
+
+def _upgrade_alignment(root: Path, source_dir: Path, source_names: list[str],
+                       manifest: dict) -> list[str]:
+    # T33/B-1 复核：复制后、写 manifest 版本前确认受管脚本已与安装源对齐。
+    # 覆盖集=本进程 init 清单 ∪ 源 AST 清单 ∪ manifest entries：项目内旧
+    # upgrade 只认本进程清单，源新增脚本必须由源侧清单补核，否则首升假绿。
+    local_names = set(init_lib.SCRIPT_MANIFEST)
+    mismatches = init_lib.script_source_mismatches(root, source_dir)
+    extra_names = [
+        name for name in managed_script_names(
+            manifest,
+            list(dict.fromkeys([*source_names, *init_lib.SCRIPT_MANIFEST])))
+        if name not in local_names
+    ]
+    mismatches += managed_script_mismatches(root, source_dir, extra_names)
+    return mismatches
+
+
+def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
+                          source_names: list[str], config_path: Path,
+                          report: dict) -> tuple:
+    """持锁执行升级；返回 (backup_id, registered, rc|None)。"""
+    manifest = _load_manifest(root)
+    names = [Path(row["path"]).name for row in report["scripts"]
+             if row["status"] != "same"]
+    backup_paths = [root / "scripts" / name for name in names]
+    if config_path.is_file():
+        backup_paths.append(config_path)
+    before, contents, added_files = _upgrade_collect(root, names, source_dir)
+    backup_id = init_lib.create_backup(
+        root, "upgrade", backup_paths,
+        extra={"skillVersionBefore": manifest.get("skillVersion"),
+               "addedFiles": added_files})
+    after = _upgrade_copy_files(root, names, contents)
+    mismatches = _upgrade_alignment(root, source_dir, source_names, manifest)
+    if mismatches:
+        print(
+            "upgrade 复核失败：受管脚本与安装源仍不一致"
+            f"（{len(mismatches)} 项，如 {'、'.join(mismatches[:3])}）；"
+            f"未写入版本 {version}。请检查安装源/写入权限后重试。",
+            file=sys.stderr)
+        return None, [], 1
+    # 版本戳同步（值更新，不改其他配置）；回滚时按备份逐字节还原
+    if config_path.is_file():
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise UpgradeError(f"配置损坏：{exc}") from exc
+        if isinstance(config, dict):
+            config["skillVersion"] = version
+            init_lib.atomic_write_text(
+                config_path, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
+    if names:
+        try:
+            manifest["composedAgents"] = init_lib.regenerate_composed_agents(
+                root, skill_root=source_dir)
+        except init_lib.InitError as exc:
+            raise UpgradeError(f"组合基础代理重建失败：{exc}") from exc
+    registered = _sync_manifest_file_entries(root, manifest, source_names)
+    _refresh_manifest_hashes(root, manifest)
+    manifest["skillVersion"] = version
+    _write_manifest(root, manifest)
+    init_lib.append_install_log(root, {
+        "ts": utc_now(),
+        "action": "upgrade",
+        "operator": os.environ.get("USER") or "unknown",
+        "projectId": manifest.get("projectId"),
+        "skillVersion": version,
+        "root": str(root),
+        "backupId": backup_id,
+        "files": [
+            {"path": rel, "kind": "file", "status": "updated",
+             "beforeSha": before.get(rel, ""), "afterSha": after.get(rel, "")}
+            for rel in sorted(before)
+        ],
+        "conflicts": [],
+        "result": "ok",
+        "next": ("skillVersion 已自动同步为源版本；如需刷新 AGENTS 编排块，"
+                 "运行 python3 scripts/init.py --refresh-block --confirm"),
+    })
+    return backup_id, registered, None
+
+
+def _upgrade_finish(root: Path, version: str, report: dict,
+                    registered: list[str], backup_id: str) -> int:
     if report["changed"]:
         extra = f"；补登 {len(registered)} 个受管脚本条目" if registered else ""
         print(f"upgrade 完成：{len(report['changed'])} 个受管脚本更新{extra}；"
@@ -376,26 +391,36 @@ def apply_upgrade(root: Path, confirm: bool, version: str, source_dir: Path) -> 
     return 0
 
 
-def rollback(root: Path, backup_id: str) -> int:
+def apply_upgrade(root: Path, confirm: bool, version: str, source_dir: Path) -> int:
     manifest = _load_manifest(root)
+    source_names, report, config_path, config_stale, refused = _upgrade_check(
+        root, confirm, version, source_dir, manifest)
+    if refused is not None:
+        return refused
+    if (not report["changed"] and manifest.get("skillVersion") == version
+            and not config_stale):
+        print("受管脚本已是最新，无需升级。")
+        hint = init_lib.guard_absent_hint(root)
+        if hint:
+            print(hint)
+        return 0
+    registered: list[str] = []
     try:
-        crew = crew_dir(root)
-    except CrewPathsError as exc:
-        print(f"rollback: {exc}", file=sys.stderr)
-        return 3
-    directory = crew / "backups" / backup_id
-    backup_manifest = directory / "backup-manifest.json"
-    if not backup_manifest.is_file():
-        print(f"rollback: 备份不存在：{directory}", file=sys.stderr)
+        with init_lib.init_lock(root):
+            backup_id, registered, refused = _upgrade_apply_locked(
+                root, version, source_dir, source_names, config_path, report)
+            if refused is not None:
+                return refused
+    except init_lib.InitLocked:
+        print("upgrade: 另一个 init/upgrade 正在运行（locked）。", file=sys.stderr)
+        return 2
+    except (OSError, UpgradeError, init_lib.InitError) as exc:
+        print(f"upgrade 失败：{exc}", file=sys.stderr)
         return 1
-    try:
-        data = json.loads(backup_manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"rollback: 备份 manifest 损坏：{exc}", file=sys.stderr)
-        return 1
-    files = data.get("files") if isinstance(data.get("files"), list) else []
-    restored: list[str] = []
-    removed: list[str] = []
+    return _upgrade_finish(root, version, report, registered, backup_id)
+
+
+def _rollback_added_files(data: dict) -> list[tuple[str, str]]:
     # 本版新增脚本（升级前不存在）：回滚恢复升级前状态时移除；被改动则拒绝（T34）
     added: list[tuple[str, str]] = []
     for item in data.get("addedFiles") if isinstance(data.get("addedFiles"), list) else []:
@@ -406,80 +431,107 @@ def rollback(root: Path, backup_id: str) -> int:
                 or ".." in Path(rel).parts:
             continue
         added.append((rel, str(item.get("sha256") or "").removeprefix("sha256:")))
+    return added
+
+
+def _rollback_load(root: Path, backup_id: str) -> tuple:
+    """读取备份；返回 (manifest, directory, data, files, added, rc|None)。"""
+    manifest = _load_manifest(root)
     try:
-        with init_lib.init_lock(root):
-            for rel, expected in added:
-                target = root / rel
-                if not target.is_file():
-                    continue
-                try:
-                    current = init_lib.sha256_text(target.read_text(encoding="utf-8"))
-                except (OSError, UnicodeDecodeError) as exc:
-                    raise UpgradeError(f"本版新增脚本读取失败：{rel}（{exc}）") from exc
-                if expected and current != expected:
-                    raise UpgradeError(
-                        f"本版新增脚本已被修改：{rel}；为避免丢失改动，未执行回滚。"
-                        "请先备份或移走该文件后重试")
-            for entry in files:
-                rel = str(entry.get("path") or "")
-                if not (rel.startswith("scripts/") or rel == init_lib.CONFIG_REL.as_posix()):
-                    continue
-                source = directory / rel
-                if not source.is_file():
-                    raise UpgradeError(f"备份缺文件：{rel}")
-                expected = str(entry.get("sha256") or "").removeprefix("sha256:")
-                actual = init_lib.sha256_file_raw(source)
-                if expected and actual != expected:
-                    raise UpgradeError(f"备份文件 hash 不一致：{rel}")
-                target = root / rel
-                init_lib.atomic_write(target, source.read_bytes(),
-                                      mode=0o755 if target.suffix == ".sh" else None)
-                restored.append(rel)
-            for rel, _expected in added:
-                target = root / rel
-                if not target.is_file():
-                    continue
-                # 删除前备份到本次备份目录（X2）：removed/<rel>
-                keep = directory / "removed" / rel
-                try:
-                    init_lib.atomic_write(keep, target.read_bytes())
-                    target.unlink()
-                except OSError as exc:
-                    raise UpgradeError(f"本版新增脚本移除失败：{rel}（{exc}）") from exc
-                removed.append(rel)
-            if removed:
-                entries = [entry for entry in manifest.get("entries", [])
-                           if isinstance(entry, dict)]
-                manifest["entries"] = [
-                    entry for entry in entries
-                    if not (entry.get("kind") == "file"
-                            and str(entry.get("path") or "") in removed)]
-            _refresh_manifest_hashes(root, manifest)
-            if data.get("skillVersionBefore"):
-                manifest["skillVersion"] = data["skillVersionBefore"]
-            _write_manifest(root, manifest)
-            init_lib.append_install_log(root, {
-                "ts": utc_now(),
-                "action": "rollback",
-                "operator": os.environ.get("USER") or "unknown",
-                "projectId": manifest.get("projectId"),
-                "skillVersion": manifest.get("skillVersion"),
-                "root": str(root),
-                "backupId": backup_id,
-                "files": [{"path": rel, "kind": "file", "status": "restored"}
-                          for rel in restored]
-                         + [{"path": rel, "kind": "file", "status": "removed"}
-                            for rel in removed],
-                "conflicts": [],
-                "result": "ok",
-                "next": "",
-            })
-    except init_lib.InitLocked:
-        print("rollback: 另一个 init/upgrade 正在运行（locked）。", file=sys.stderr)
-        return 2
-    except (OSError, UpgradeError, init_lib.InitError) as exc:
-        print(f"rollback 失败：{exc}", file=sys.stderr)
-        return 1
+        crew = crew_dir(root)
+    except CrewPathsError as exc:
+        print(f"rollback: {exc}", file=sys.stderr)
+        return None, None, None, None, None, 3
+    directory = crew / "backups" / backup_id
+    backup_manifest = directory / "backup-manifest.json"
+    if not backup_manifest.is_file():
+        print(f"rollback: 备份不存在：{directory}", file=sys.stderr)
+        return None, None, None, None, None, 1
+    try:
+        data = json.loads(backup_manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"rollback: 备份 manifest 损坏：{exc}", file=sys.stderr)
+        return None, None, None, None, None, 1
+    files = data.get("files") if isinstance(data.get("files"), list) else []
+    added = _rollback_added_files(data)
+    return manifest, directory, data, files, added, None
+
+
+def _rollback_apply_locked(root: Path, directory: Path, files: list, added: list,
+                           manifest: dict, backup_id: str, data: dict) -> tuple:
+    """持锁还原/移除文件并记日志；返回 (restored, removed)。"""
+    restored: list[str] = []
+    removed: list[str] = []
+    for rel, expected in added:
+        target = root / rel
+        if not target.is_file():
+            continue
+        try:
+            current = init_lib.sha256_text(target.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as exc:
+            raise UpgradeError(f"本版新增脚本读取失败：{rel}（{exc}）") from exc
+        if expected and current != expected:
+            raise UpgradeError(
+                f"本版新增脚本已被修改：{rel}；为避免丢失改动，未执行回滚。"
+                "请先备份或移走该文件后重试")
+    for entry in files:
+        rel = str(entry.get("path") or "")
+        if not (rel.startswith("scripts/") or rel == init_lib.CONFIG_REL.as_posix()):
+            continue
+        source = directory / rel
+        if not source.is_file():
+            raise UpgradeError(f"备份缺文件：{rel}")
+        expected = str(entry.get("sha256") or "").removeprefix("sha256:")
+        actual = init_lib.sha256_file_raw(source)
+        if expected and actual != expected:
+            raise UpgradeError(f"备份文件 hash 不一致：{rel}")
+        target = root / rel
+        init_lib.atomic_write(target, source.read_bytes(),
+                              mode=0o755 if target.suffix == ".sh" else None)
+        restored.append(rel)
+    for rel, _expected in added:
+        target = root / rel
+        if not target.is_file():
+            continue
+        # 删除前备份到本次备份目录（X2）：removed/<rel>
+        keep = directory / "removed" / rel
+        try:
+            init_lib.atomic_write(keep, target.read_bytes())
+            target.unlink()
+        except OSError as exc:
+            raise UpgradeError(f"本版新增脚本移除失败：{rel}（{exc}）") from exc
+        removed.append(rel)
+    if removed:
+        entries = [entry for entry in manifest.get("entries", [])
+                   if isinstance(entry, dict)]
+        manifest["entries"] = [
+            entry for entry in entries
+            if not (entry.get("kind") == "file"
+                    and str(entry.get("path") or "") in removed)]
+    _refresh_manifest_hashes(root, manifest)
+    if data.get("skillVersionBefore"):
+        manifest["skillVersion"] = data["skillVersionBefore"]
+    _write_manifest(root, manifest)
+    init_lib.append_install_log(root, {
+        "ts": utc_now(),
+        "action": "rollback",
+        "operator": os.environ.get("USER") or "unknown",
+        "projectId": manifest.get("projectId"),
+        "skillVersion": manifest.get("skillVersion"),
+        "root": str(root),
+        "backupId": backup_id,
+        "files": [{"path": rel, "kind": "file", "status": "restored"}
+                  for rel in restored]
+                 + [{"path": rel, "kind": "file", "status": "removed"}
+                    for rel in removed],
+        "conflicts": [],
+        "result": "ok",
+        "next": "",
+    })
+    return restored, removed
+
+
+def _rollback_verify(root: Path, files: list) -> int | None:
     # 逐字节校验
     for entry in files:
         rel = str(entry.get("path") or "")
@@ -490,6 +542,26 @@ def rollback(root: Path, backup_id: str) -> int:
         if expected and init_lib.sha256_file_raw(target) != expected:
             print(f"rollback 校验失败：{rel}", file=sys.stderr)
             return 1
+    return None
+
+
+def rollback(root: Path, backup_id: str) -> int:
+    manifest, directory, data, files, added, refused = _rollback_load(root, backup_id)
+    if refused is not None:
+        return refused
+    try:
+        with init_lib.init_lock(root):
+            restored, removed = _rollback_apply_locked(
+                root, directory, files, added, manifest, backup_id, data)
+    except init_lib.InitLocked:
+        print("rollback: 另一个 init/upgrade 正在运行（locked）。", file=sys.stderr)
+        return 2
+    except (OSError, UpgradeError, init_lib.InitError) as exc:
+        print(f"rollback 失败：{exc}", file=sys.stderr)
+        return 1
+    refused = _rollback_verify(root, files)
+    if refused is not None:
+        return refused
     suffix = (f"、{len(removed)} 个本版新增脚本已移除" if removed else "")
     print(f"rollback 完成：{len(restored)} 个文件逐字节还原{suffix}（backup={backup_id}）")
     return 0

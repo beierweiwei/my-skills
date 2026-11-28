@@ -290,7 +290,7 @@ def report_thresholds(args: argparse.Namespace, config_path: Path) -> tuple[int,
             pick(args.min_report_bytes, "minBytes", REPORT_MIN_BYTES))
 
 
-def cmd_run(args: argparse.Namespace) -> int:
+def _run_prepare(args: argparse.Namespace) -> dict:
     root, config = resolve_root(args.root, args.config)
     agents = load_agents(config)
     entry, source = resolve_agent(agents, args.playbook, args.role)
@@ -327,103 +327,138 @@ def cmd_run(args: argparse.Namespace) -> int:
     if model:
         argv.extend(["--model", model])
 
-    report_path = out_dir / f"{name}.md"
-    stderr_path = out_dir / f"{name}.stderr"
-    rc_path = out_dir / f"{name}.rc"
-    meta_path = out_dir / f"{name}.meta.json"
+    return {
+        "root": root, "config": config, "backend": backend, "model": model,
+        "source": source, "prompt": prompt, "name": name, "out_dir": out_dir,
+        "claude_bin": claude_bin, "argv": argv,
+        "report_path": out_dir / f"{name}.md",
+        "stderr_path": out_dir / f"{name}.stderr",
+        "rc_path": out_dir / f"{name}.rc",
+        "meta_path": out_dir / f"{name}.meta.json",
+    }
 
-    started = time.monotonic()
+
+def _run_invoke(argv: list[str], prompt: Path, root: Path, timeout: int,
+                started: float) -> dict:
     timed_out = False
-    with run_registration(root, args.role, backend, model, out_dir) as runs_registry:
-        with open(prompt, "rb") as stdin:
+    with open(prompt, "rb") as stdin:
+        try:
+            proc = subprocess.Popen(
+                argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                cwd=str(root), start_new_session=True)
+        except OSError as exc:
+            raise EnvError(f"启动 claude 失败：{exc}") from exc
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_group(proc)
             try:
-                proc = subprocess.Popen(
-                    argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    cwd=str(root), start_new_session=True)
-            except OSError as exc:
-                raise EnvError(f"启动 claude 失败：{exc}") from exc
-            try:
-                stdout, stderr = proc.communicate(timeout=args.timeout)
-                rc = proc.returncode
+                stdout, stderr = proc.communicate(timeout=10)
             except subprocess.TimeoutExpired:
-                timed_out = True
-                kill_group(proc)
-                try:
-                    stdout, stderr = proc.communicate(timeout=10)
-                except subprocess.TimeoutExpired:
-                    stdout, stderr = b"", b""
-                rc = EXIT_TIMEOUT
-        duration = time.monotonic() - started
-        if rc < 0:
-            rc = 128 + (-rc)
+                stdout, stderr = b"", b""
+            rc = EXIT_TIMEOUT
+    duration = time.monotonic() - started
+    if rc < 0:
+        rc = 128 + (-rc)
+    return {"stdout": stdout, "stderr": stderr, "rc": rc,
+            "timed_out": timed_out, "duration": duration}
 
-        min_lines, min_bytes = report_thresholds(args, config)
-        report_ok, report_lines, report_problems = check_report(
-            stdout, min_lines=min_lines, min_bytes=min_bytes)
 
-        meta = {
-            "role": args.role,
-            "playbook": args.playbook or "",
-            "backend": backend,
-            "model": model,
-            "model_source": source,
-            "rc": rc,
-            "timeout": timed_out,
-            "timeout_seconds": args.timeout,
-            "bytes": len(stdout),
-            "stderr_bytes": len(stderr),
-            "report_ok": report_ok,
-            "report_lines": report_lines,
-            "duration": round(duration, 3),
-            "prompt": display_path(prompt, root),
-            "report": display_path(report_path, root),
-            "stderr_path": display_path(stderr_path, root),
-            "rc_path": display_path(rc_path, root),
-            "claude": claude_bin,
-            "argv": argv,
-            "runs_registry": (
-                display_path(runs_registry, root) if runs_registry else None),
-        }
-        if report_problems:
-            meta["report_problems"] = report_problems
+def _run_persist(args: argparse.Namespace, prep: dict, runs_registry,
+                 proc: dict) -> dict:
+    stdout, stderr = proc["stdout"], proc["stderr"]
+    rc, duration = proc["rc"], proc["duration"]
+    root = prep["root"]
+    min_lines, min_bytes = report_thresholds(args, prep["config"])
+    report_ok, report_lines, report_problems = check_report(
+        stdout, min_lines=min_lines, min_bytes=min_bytes)
 
-        # 一次落盘：报告 / stderr / rc / meta 全部在子进程结束后写入
-        write_bytes_atomic(report_path, stdout)
-        write_bytes_atomic(stderr_path, stderr)
-        write_bytes_atomic(rc_path, f"{rc}\n".encode("utf-8"))
-        write_bytes_atomic(
-            meta_path,
-            (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    meta = {
+        "role": args.role,
+        "playbook": args.playbook or "",
+        "backend": prep["backend"],
+        "model": prep["model"],
+        "model_source": prep["source"],
+        "rc": rc,
+        "timeout": proc["timed_out"],
+        "timeout_seconds": args.timeout,
+        "bytes": len(stdout),
+        "stderr_bytes": len(stderr),
+        "report_ok": report_ok,
+        "report_lines": report_lines,
+        "duration": round(duration, 3),
+        "prompt": display_path(prep["prompt"], root),
+        "report": display_path(prep["report_path"], root),
+        "stderr_path": display_path(prep["stderr_path"], root),
+        "rc_path": display_path(prep["rc_path"], root),
+        "claude": prep["claude_bin"],
+        "argv": prep["argv"],
+        "runs_registry": (
+            display_path(runs_registry, root) if runs_registry else None),
+    }
+    if report_problems:
+        meta["report_problems"] = report_problems
 
-        problems: list[str] = []
-        if timed_out:
-            problems.append(f"超时（>{args.timeout}s），已杀子进程组")
-        elif rc != 0:
-            problems.append(f"claude rc={rc}；stderr 摘要：{stderr_excerpt(stderr)}")
-        problems.extend(report_problems)  # rc≠0/超时不吞主因，报告问题并列
+    # 一次落盘：报告 / stderr / rc / meta 全部在子进程结束后写入
+    write_bytes_atomic(prep["report_path"], stdout)
+    write_bytes_atomic(prep["stderr_path"], stderr)
+    write_bytes_atomic(prep["rc_path"], f"{rc}\n".encode("utf-8"))
+    write_bytes_atomic(
+        prep["meta_path"],
+        (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    return {"report_ok": report_ok, "report_lines": report_lines,
+            "report_problems": report_problems}
 
-        if timed_out:
-            exit_code = EXIT_TIMEOUT
-        elif rc != 0:
-            exit_code = rc
-        elif problems:
-            exit_code = EXIT_LOCAL
-        else:
-            exit_code = EXIT_OK
 
-        status = "ok" if exit_code == EXIT_OK else "failed"
-        print(
-            f"crew-claude: {status} role={args.role} "
-            f"model={model or '<channel-default>'} "
-            f"backend={backend} rc={rc} bytes={len(stdout)} "
-            f"report_ok={str(report_ok).lower()} report_lines={report_lines} "
-            f"duration={duration:.1f}s "
-            f"report={display_path(report_path, root)} meta={display_path(meta_path, root)}")
-        if problems:
-            print(f"crew-claude: 失败：{'；'.join(problems)}", file=sys.stderr)
-            print(f"crew-claude: 证据：{display_path(stderr_path, root)} / "
-                  f"{display_path(meta_path, root)}", file=sys.stderr)
-        return exit_code
+def _run_finish(args: argparse.Namespace, prep: dict, proc: dict,
+                result: dict) -> int:
+    stdout, stderr = proc["stdout"], proc["stderr"]
+    rc, timed_out, duration = proc["rc"], proc["timed_out"], proc["duration"]
+    root = prep["root"]
+    report_problems = result["report_problems"]
+
+    problems: list[str] = []
+    if timed_out:
+        problems.append(f"超时（>{args.timeout}s），已杀子进程组")
+    elif rc != 0:
+        problems.append(f"claude rc={rc}；stderr 摘要：{stderr_excerpt(stderr)}")
+    problems.extend(report_problems)  # rc≠0/超时不吞主因，报告问题并列
+
+    if timed_out:
+        exit_code = EXIT_TIMEOUT
+    elif rc != 0:
+        exit_code = rc
+    elif problems:
+        exit_code = EXIT_LOCAL
+    else:
+        exit_code = EXIT_OK
+
+    status = "ok" if exit_code == EXIT_OK else "failed"
+    print(
+        f"crew-claude: {status} role={args.role} "
+        f"model={prep['model'] or '<channel-default>'} "
+        f"backend={prep['backend']} rc={rc} bytes={len(stdout)} "
+        f"report_ok={str(result['report_ok']).lower()} report_lines={result['report_lines']} "
+        f"duration={duration:.1f}s "
+        f"report={display_path(prep['report_path'], root)} meta={display_path(prep['meta_path'], root)}")
+    if problems:
+        print(f"crew-claude: 失败：{'；'.join(problems)}", file=sys.stderr)
+        print(f"crew-claude: 证据：{display_path(prep['stderr_path'], root)} / "
+              f"{display_path(prep['meta_path'], root)}", file=sys.stderr)
+    return exit_code
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    prep = _run_prepare(args)
+    started = time.monotonic()
+    with run_registration(prep["root"], args.role, prep["backend"],
+                          prep["model"], prep["out_dir"]) as runs_registry:
+        proc = _run_invoke(prep["argv"], prep["prompt"], prep["root"],
+                           args.timeout, started)
+        result = _run_persist(args, prep, runs_registry, proc)
+        return _run_finish(args, prep, proc, result)
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -346,20 +346,7 @@ def branch_exists(root: Path, branch: str) -> bool:
     )
 
 
-def status(args: argparse.Namespace) -> int:
-    root = Path(rev_parse("--show-toplevel")).resolve()
-    key = repo_key_of(root)
-    if key is None:
-        print("error: 无法解析 git-common-dir", file=sys.stderr)
-        return 1
-    side_path = sidecar_path(root)
-    side, warnings = load_sidecar(side_path)
-    refused = cross_repo_error(side, key)
-    if refused:
-        print(refused, file=sys.stderr)
-        return 1
-
-    base = args.base
+def _status_worktree_items(base: str, warnings: list[str]) -> list[dict]:
     items: list[dict] = []
     for wt in parse_worktrees():
         raw = wt.get("worktree")
@@ -383,7 +370,10 @@ def status(args: argparse.Namespace) -> int:
                 "owner": None,
             }
         )
+    return items
 
+
+def _status_branch_items(root: Path, base: str, items: list[dict]) -> int | None:
     branch_proc = git(
         "-C", str(root), "branch", "--no-merged", base,
         "--format=%(refname:short)", check=False,
@@ -409,7 +399,12 @@ def status(args: argparse.Namespace) -> int:
                 "owner": None,
             }
         )
+    return None
 
+
+def _status_sidecar_items(
+        root: Path, base: str, side: dict, items: list[dict],
+        warnings: list[str]) -> None:
     for entry in sidecar_entries(side):
         entry_branch = entry.get("branch")
         entry_path = entry.get("path")
@@ -449,6 +444,10 @@ def status(args: argparse.Namespace) -> int:
             }
         )
 
+
+def _print_status_report(args: argparse.Namespace, key: str | None, root: Path,
+                         base: str, side_path: Path, items: list[dict],
+                         warnings: list[str]) -> None:
     report = {
         "repo_key": key,
         "root": str(root),
@@ -474,6 +473,28 @@ def status(args: argparse.Namespace) -> int:
             )
         for warning in warnings:
             print(f"warning: {warning}")
+
+
+def status(args: argparse.Namespace) -> int:
+    root = Path(rev_parse("--show-toplevel")).resolve()
+    key = repo_key_of(root)
+    if key is None:
+        print("error: 无法解析 git-common-dir", file=sys.stderr)
+        return 1
+    side_path = sidecar_path(root)
+    side, warnings = load_sidecar(side_path)
+    refused = cross_repo_error(side, key)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 1
+
+    base = args.base
+    items = _status_worktree_items(base, warnings)
+    refused = _status_branch_items(root, base, items)
+    if refused is not None:
+        return refused
+    _status_sidecar_items(root, base, side, items, warnings)
+    _print_status_report(args, key, root, base, side_path, items, warnings)
     return 0
 
 
@@ -625,30 +646,9 @@ def squash(args: argparse.Namespace) -> int:
     return 0
 
 
-def cleanup(args: argparse.Namespace) -> int:
-    if not args.dry_run:
-        print(
-            "拒绝：cleanup 只允许 --dry-run；实删须 Captain 授权并手工执行（未删除任何内容）",
-            file=sys.stderr,
-        )
-        return 2
-
-    root = Path(rev_parse("--show-toplevel")).resolve()
-    key = repo_key_of(root)
-    side, warnings = load_sidecar(sidecar_path(root))
-    refused = cross_repo_error(side, key)
-    if refused:
-        print(refused, file=sys.stderr)
-        return 1
-    base = args.base
-    if not branch_exists(root, base):
-        print(f"error: 基线分支不存在：{base}", file=sys.stderr)
-        return 1
-
-    abandoned = set(string_list(side, "abandoned"))
-    squashed = string_list(side, "squashed")
-    worktrees = parse_worktrees()
-
+def _cleanup_worktree_rows(
+        root: Path, base: str, abandoned: set[str],
+        squashed: list[str], worktrees: list[dict]) -> list[dict]:
     worktree_rows: list[dict] = []
     for wt in worktrees[1:]:
         raw = wt.get("worktree")
@@ -673,7 +673,12 @@ def cleanup(args: argparse.Namespace) -> int:
         else:
             continue
         worktree_rows.append({"path": str(path.resolve()), "branch": branch, "reason": reason})
+    return worktree_rows
 
+
+def _cleanup_branch_rows(
+        root: Path, base: str, abandoned: set[str],
+        squashed: list[str], worktrees: list[dict]) -> list[dict]:
     checked_out = {branch_name(wt) for wt in worktrees}
     branch_rows: list[dict] = []
     proc = git("-C", str(root), "for-each-ref", "--format=%(refname:short)", "refs/heads/", check=False)
@@ -692,21 +697,32 @@ def cleanup(args: argparse.Namespace) -> int:
         else:
             continue
         branch_rows.append({"branch": branch, "reason": reason})
+    return branch_rows
 
+
+def _cleanup_ignored(root: Path) -> list[str]:
     ignored_proc = git("-C", str(root), "status", "--ignored", "--porcelain", check=False)
-    ignored = [
+    return [
         line[3:]
         for line in ignored_proc.stdout.splitlines()
         if line.startswith("!! ")
     ]
 
+
+def _cleanup_backups(root: Path) -> tuple[list[str], str]:
     backup_dir = crew_dir(root) / "backups"
     backups = sorted(item.name for item in backup_dir.iterdir()) if backup_dir.is_dir() else []
     backup_hint = (
         "删除前请先建备份点：git branch backup/<branch> <sha> 或 git stash；"
         "实删须 Captain 授权并手工执行"
     )
+    return backups, backup_hint
 
+
+def _print_cleanup_report(args: argparse.Namespace, key: str, base: str,
+                          worktree_rows: list[dict], branch_rows: list[dict],
+                          ignored: list[str], backups: list[str],
+                          backup_hint: str, warnings: list[str]) -> None:
     report = {
         "dry_run": True,
         "repo_key": key,
@@ -736,6 +752,37 @@ def cleanup(args: argparse.Namespace) -> int:
         for warning in warnings:
             print(f"warning: {warning}")
         print("结论: dry-run 完成（0 删除）")
+
+
+def cleanup(args: argparse.Namespace) -> int:
+    if not args.dry_run:
+        print(
+            "拒绝：cleanup 只允许 --dry-run；实删须 Captain 授权并手工执行（未删除任何内容）",
+            file=sys.stderr,
+        )
+        return 2
+
+    root = Path(rev_parse("--show-toplevel")).resolve()
+    key = repo_key_of(root)
+    side, warnings = load_sidecar(sidecar_path(root))
+    refused = cross_repo_error(side, key)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 1
+    base = args.base
+    if not branch_exists(root, base):
+        print(f"error: 基线分支不存在：{base}", file=sys.stderr)
+        return 1
+
+    abandoned = set(string_list(side, "abandoned"))
+    squashed = string_list(side, "squashed")
+    worktrees = parse_worktrees()
+    worktree_rows = _cleanup_worktree_rows(root, base, abandoned, squashed, worktrees)
+    branch_rows = _cleanup_branch_rows(root, base, abandoned, squashed, worktrees)
+    ignored = _cleanup_ignored(root)
+    backups, backup_hint = _cleanup_backups(root)
+    _print_cleanup_report(args, key, base, worktree_rows, branch_rows,
+                          ignored, backups, backup_hint, warnings)
     return 0
 
 

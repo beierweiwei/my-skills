@@ -121,17 +121,76 @@ def dump_json(path: Path, data: dict) -> None:
 # ---------- settings 子命令 ----------
 
 
+def _settings_target(runtime: str, home: Path) -> tuple[Path, str]:
+    if runtime == "qoder":
+        return (home / ".qoder-cn" / "settings.json",
+                "agents.overrides[*].modelConfig.model")
+    return (home / ".claude" / "settings.json",
+            "顶层 model（全局默认；per-role 路由在 orchestration.json agents.roles）")
+
+
+def _settings_qoder_overrides(
+        data: dict, settings: Path) -> tuple[dict | None, int | None]:
+    """校验 qoder settings 结构；返回 (overrides, None) 或 (None, 拒绝 rc)。"""
+    agents = data.get("agents")
+    if agents is not None and not isinstance(agents, dict):
+        return None, fail(f"settings 的 agents 键必须是对象，实际为 "
+                          f"{type(agents).__name__}；请修复 {settings}"
+                          "（改为 {} 或删除该键后重试）")
+    agents = agents or {}
+    env = agents.get("env")
+    if env is not None and (
+            not isinstance(env, dict)
+            or not all(isinstance(v, str) for v in env.values())):
+        return None, fail(f"settings 的 agents.env 必须是对象且值为字符串；"
+                          f"请修复 {settings}（非字符串值改为字符串或删除该键）")
+    overrides = agents.get("overrides", {})
+    if not isinstance(overrides, dict) or not overrides:
+        return None, fail(f"agents.overrides 为空或结构异常，无键可改：{settings}")
+    # 结构校验（dry-run/apply 同关口）：值或 modelConfig 非对象（含 null）拒绝，
+    # 不静默重建、不 traceback；给出可执行修法
+    bad = [name for name, conf in overrides.items()
+           if not isinstance(conf, dict)
+           or ("modelConfig" in conf and not isinstance(conf["modelConfig"], dict))]
+    if bad:
+        return None, fail(
+            f"agents.overrides 结构异常（键 {'、'.join(bad)}：值或 modelConfig 为 "
+            f"null/非对象），拒绝写入；请先手工修复 {settings}"
+            f"（将该键改为 {{\"modelConfig\": {{}}}} 或删除该键）")
+    return overrides, None
+
+
+def _settings_qoder_before(overrides: dict) -> dict:
+    return {
+        name: (conf or {}).get("modelConfig", {}).get("model")
+        if isinstance(conf, dict) else None
+        for name, conf in overrides.items()
+    }
+
+
+def _settings_apply_qoder(overrides: dict, model: str) -> None:
+    for name, conf in overrides.items():
+        if not isinstance(conf, dict):
+            overrides[name] = conf = {}
+        conf.setdefault("modelConfig", {})["model"] = model
+
+
+def _settings_verify(settings: Path, runtime: str, model: str) -> bool:
+    after = load_json(settings)
+    if runtime == "qoder":
+        return all(
+            (conf or {}).get("modelConfig", {}).get("model") == model
+            for conf in after.get("agents", {}).get("overrides", {}).values()
+        )
+    return after.get("model") == model
+
+
 def cmd_settings(args: argparse.Namespace) -> int:
     runtime = args.runtime
     if runtime == "opencode":
         return reject_runtime(runtime, "settings 层切换")
     home = Path(os.environ.get("HOME", str(Path.home())))
-    if runtime == "qoder":
-        settings = home / ".qoder-cn" / "settings.json"
-        field = "agents.overrides[*].modelConfig.model"
-    else:
-        settings = home / ".claude" / "settings.json"
-        field = "顶层 model（全局默认；per-role 路由在 orchestration.json agents.roles）"
+    settings, field = _settings_target(runtime, home)
     if not settings.is_file():
         return fail(f"settings 不存在：{settings}")
     data = load_json(settings)
@@ -140,37 +199,12 @@ def cmd_settings(args: argparse.Namespace) -> int:
     if not isinstance(data, dict):
         return fail(f"settings 根必须是 JSON 对象，实际为 "
                     f"{type(data).__name__}；请修复 {settings}")
+    overrides = None
     if runtime == "qoder":
-        agents = data.get("agents")
-        if agents is not None and not isinstance(agents, dict):
-            return fail(f"settings 的 agents 键必须是对象，实际为 "
-                        f"{type(agents).__name__}；请修复 {settings}"
-                        "（改为 {} 或删除该键后重试）")
-        agents = agents or {}
-        env = agents.get("env")
-        if env is not None and (
-                not isinstance(env, dict)
-                or not all(isinstance(v, str) for v in env.values())):
-            return fail(f"settings 的 agents.env 必须是对象且值为字符串；"
-                        f"请修复 {settings}（非字符串值改为字符串或删除该键）")
-        overrides = agents.get("overrides", {})
-        if not isinstance(overrides, dict) or not overrides:
-            return fail(f"agents.overrides 为空或结构异常，无键可改：{settings}")
-        # 结构校验（dry-run/apply 同关口）：值或 modelConfig 非对象（含 null）拒绝，
-        # 不静默重建、不 traceback；给出可执行修法
-        bad = [name for name, conf in overrides.items()
-               if not isinstance(conf, dict)
-               or ("modelConfig" in conf and not isinstance(conf["modelConfig"], dict))]
-        if bad:
-            return fail(
-                f"agents.overrides 结构异常（键 {'、'.join(bad)}：值或 modelConfig 为 "
-                f"null/非对象），拒绝写入；请先手工修复 {settings}"
-                f"（将该键改为 {{\"modelConfig\": {{}}}} 或删除该键）")
-        before = {
-            name: (conf or {}).get("modelConfig", {}).get("model")
-            if isinstance(conf, dict) else None
-            for name, conf in overrides.items()
-        }
+        overrides, refused = _settings_qoder_overrides(data, settings)
+        if refused is not None:
+            return refused
+        before = _settings_qoder_before(overrides)
         plan = [f"  {name}: {before[name]} → {args.model}" for name in overrides]
     else:
         before = data.get("model")
@@ -184,25 +218,14 @@ def cmd_settings(args: argparse.Namespace) -> int:
     bak = backup_file(settings)
     print(f"已备份：{bak}")
     if runtime == "qoder":
-        for name, conf in overrides.items():
-            if not isinstance(conf, dict):
-                overrides[name] = conf = {}
-            conf.setdefault("modelConfig", {})["model"] = args.model
+        _settings_apply_qoder(overrides, args.model)
         print(f"agents.overrides 全量 {len(overrides)} 键 modelConfig.model → {args.model}")
     else:
         data["model"] = args.model
         print(f"顶层 model → {args.model}（全局默认；per-role 路由在 orchestration.json agents.roles）")
     dump_json(settings, data)
     # 写后回读核验
-    after = load_json(settings)
-    if runtime == "qoder":
-        ok = all(
-            (conf or {}).get("modelConfig", {}).get("model") == args.model
-            for conf in after.get("agents", {}).get("overrides", {}).values()
-        )
-    else:
-        ok = after.get("model") == args.model
-    if not ok:
+    if not _settings_verify(settings, runtime, args.model):
         return fail(f"写后回读不一致：{settings}（备份在 {bak}）")
     print("写后回读核验通过（幂等，可重复执行覆盖新增键）。")
     return 0
