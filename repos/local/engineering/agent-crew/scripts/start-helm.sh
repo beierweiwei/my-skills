@@ -84,7 +84,7 @@ cleanup_tab() {
 }
 trap cleanup_tab EXIT
 
-"${DISPATCH[@]}" start --role helm --runtime qoder --pane "$PANE_ID" >/dev/null \
+"${DISPATCH[@]}" start --role helm --pane "$PANE_ID" >/dev/null \
   || die "启动总舵失败（dispatch.py start）。检查 herdr server、qodercli 与命名冲突后重试。（2.2.32/T76：模型/权限模式由 orchestration.json agents 解析，不再手传）"
 
 trap - EXIT
