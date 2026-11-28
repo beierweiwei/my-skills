@@ -58,6 +58,8 @@ ROLE_TARGETS = (
     "templates/agents/opencode/runner.md",
 )
 FIRSTMATE_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("firstmate.md"))
+# S14d：release 与 firstmate 一样只留指针 + 关键签名，唯一正文在 maintain-verification。
+POINTER_TARGETS = (*FIRSTMATE_TARGETS, "templates/playbooks/release.md")
 CLAUSE_POINTER = "templates/playbooks/maintain-verification.md"
 CLAUSE_SIGNATURES = (
     "禁止正文进 Bash 命令文本",
@@ -93,9 +95,9 @@ class ReportWritingClauseTest(unittest.TestCase):
         for rel in TARGETS:
             text = read(rel)
             with self.subTest(rel=rel):
-                if rel in FIRSTMATE_TARGETS:
-                    # 2.2.34 角色基类瘦身：正文单一真源留在 maintain-verification，
-                    # firstmate 只保留指针与关键签名（防模板重复膨胀）。
+                if rel in POINTER_TARGETS:
+                    # 2.2.34 / S14d：正文单一真源留在 maintain-verification，
+                    # firstmate 与 release 只保留指针与关键签名（防重复膨胀）。
                     self.assertIn(CLAUSE_POINTER, text, f"{rel} 缺少落盘口径指针")
                     for signature in CLAUSE_SIGNATURES:
                         self.assertIn(signature, text, f"{rel} 缺少落盘签名：{signature}")
@@ -111,12 +113,16 @@ class ReportWritingClauseTest(unittest.TestCase):
         self.assertTrue(lines, "release 缺少「- 退出：」行")
         for line in lines:
             with self.subTest(line=line):
-                self.assertIn(CLAUSE, line)
+                self.assertIn(CLAUSE_POINTER, line)
+                for signature in CLAUSE_SIGNATURES:
+                    self.assertIn(signature, line)
 
     def test_release_phase8_has_clause(self):
         text = read("templates/playbooks/release.md")
         chunk = section(text, "### Phase 8:", "\n## 跳过规则")
-        self.assertIn(CLAUSE, chunk, "release Phase 8 收口步骤缺少落盘口径")
+        self.assertIn(CLAUSE_POINTER, chunk, "release Phase 8 收口步骤缺少落盘口径指针")
+        for signature in CLAUSE_SIGNATURES:
+            self.assertIn(signature, chunk, f"release Phase 8 缺少落盘签名：{signature}")
 
     def test_maintain_verification_record_section_has_clause(self):
         text = read("templates/playbooks/maintain-verification.md")

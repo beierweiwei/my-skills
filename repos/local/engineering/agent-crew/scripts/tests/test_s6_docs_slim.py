@@ -73,8 +73,7 @@ class DocsSlimTest(unittest.TestCase):
     def test_verify_feature_index_and_versions(self):
         features = PROJECT_ROOT / ".qoder/skills/verify-crew/features"
         files = sorted(p.name for p in features.glob("*.md") if p.name != "README.md")
-        self.assertGreaterEqual(len(files), 24)
-        self.assertLessEqual(len(files), 28)
+        self.assertEqual(23, len(files), "verify-crew 篇数变化需同步 README 索引")
         for name in ("crew-msg-mark-read-default.md", "release-check-config-snapshot.md",
                      "dispatch-claude.md", "doctor-runtime-lock.md",
                      "doctor-guard-presence.md", "doctor-config-git-clean.md",

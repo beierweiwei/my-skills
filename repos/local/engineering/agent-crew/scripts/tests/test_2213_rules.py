@@ -417,8 +417,10 @@ class ModelSelectionTest(unittest.TestCase):
                 "templates/playbooks/README.md",
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
+        rules = read("references/crew-rules.md")
+        self.assertIn("`python3 scripts/dispatch.py start --model <model>`", rules)
         readme = read("templates/playbooks/README.md")
-        self.assertIn("`python3 scripts/dispatch.py start --model <model>`", readme)
+        self.assertIn("references/crew-rules.md", readme)
         cheatsheet = read("references/herdr-cheatsheet.md")
         for keyword in (
             "backend=claude",
@@ -429,9 +431,11 @@ class ModelSelectionTest(unittest.TestCase):
         ):
             self.assertIn(keyword, cheatsheet, f"cheatsheet 缺少：{keyword}")
 
-    def test_playbooks_readme_model_selection(self):
-        text = read("templates/playbooks/README.md")
+    def test_crew_rules_model_selection(self):
+        """S14d：模型选择规则唯一正文在 crew-rules，剧本 README 只留指针。"""
+        text = read("references/crew-rules.md")
         for keyword in (
+            "角色→模型选择",
             "配置位置",
             "`.planning/orchestration.json` 顶层 `agents`",
             "{qoder,opencode,claude}",
@@ -460,8 +464,11 @@ class ModelSelectionTest(unittest.TestCase):
             "不走 `dispatch start`",
             "`dispatch start --runtime` 只支持 qoder/opencode",
         ):
-            self.assertIn(keyword, text, f"README 缺少：{keyword}")
+            self.assertIn(keyword, text, f"crew-rules 缺少：{keyword}")
         self.assertNotIn("`agents.playbooks.<playbook>.<role>`", text)
+        readme = read("templates/playbooks/README.md")
+        for pointer in ("references/crew-rules.md", "角色→模型选择"):
+            self.assertIn(pointer, readme, f"README 缺少模型选择指针：{pointer}")
 
     def test_playbooks_have_no_hardcoded_model_or_backend(self):
         # 审计对象：技能层随分发剧本正文；README 文档与项目层剧本不在范围。

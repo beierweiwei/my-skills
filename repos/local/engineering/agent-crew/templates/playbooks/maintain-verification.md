@@ -88,6 +88,4 @@
 
 ## 跳过规则
 
-- 跳过留痕：`- [x] <步骤>（跳过：<原因>）`，禁止删行。
 - 可跳过：Phase 2 的并行子代理增派（经济档默认串行，不派子代理；Phase 2 只读通读本身不可跳过）；不可跳过：完整执行 Phase 1–6，其中 Phase 1 定位与索引卫生、Phase 2 source wave、Phase 4 live pass、Phase 6 outcome 与运行记录不得省略；source wave + live pass 是下限，不替代其他不可跳过项。
-- 跳过与阶段顺序调整记入流 plan 的 `## Decisions Made`。

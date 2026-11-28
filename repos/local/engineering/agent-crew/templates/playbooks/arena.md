@@ -1,7 +1,7 @@
 # 剧本：arena（多候选择优）
 
 > 技能层通用剧本；项目同名剧本放 `.planning/playbooks/arena.md` 覆盖本文件。解析契约与跳过留痕写法见 `README.md`。
-> 经济档默认：2 候选 + 跳过评委（主会话按 rubric 自评）；升档由大副判断并记该流 plan 的 `## Decisions Made`。
+> 经济档默认与升档条件、升档判断权见 `templates/skills/firstmate-dispatch/SKILL.md` §2.1；本剧本只列 arena 特有步骤。
 
 ## 适用与退出条件
 
@@ -27,7 +27,7 @@
 ### Phase 3: Pick（选基底）
 - owner: firstmate
 - [ ] 默认跳过评委：主会话按 rubric 逐条自评并选基底，记「评委跳过：经济档默认」
-- [ ] 升档：架构/API 设计且方向分歧大 → 开 1 个只读评委（有异族模型可用则用），记升档原因
+- [ ] 升档（条件见 firstmate-dispatch §2.1）：开 1 个只读评委（有异族模型可用则用），记升档原因
 - [ ] 盲审启用时用匿名候选（candidate-A / candidate-B），不看模型与作者；升档时主会话与评委双评分对照
 - **Status:** pending
 
@@ -50,6 +50,4 @@
 
 ## 跳过规则
 
-- 跳过任何步骤必须留痕：`- [x] <步骤>（跳过：<原因>）`，禁止直接删行。
 - 可跳过：候选收敛时的 Graft；不可跳过：选择规则声明、验证、证据核验。
-- 跳过与阶段顺序调整记入该流 plan 的 `## Decisions Made`。

@@ -5,7 +5,7 @@
 - 文档层不再出现 30/40/50/60 裸百分比，统一按 `helm.ctxWarn`/`helm.ctxHandoff`
   （默认 0.4/0.6）；组合产物与 manifest composedAgents 一致。
 - 决策清单集合 = 项目配置 captainDecisions：SKILL / 使用指南 / qoder 覆盖层 /
-  AGENTS 受管块；角色基类只留指针，不复述清单。
+  AGENTS 受管块；role-ext 与角色基类只留指针，不复述清单。
 - CA 六维指针指「第 5 条」；交付纪律无「未配置」占位；A3.4 只留指针。
 
 运行：python3 -m unittest scripts/tests/test_s1_consistency.py -v
@@ -98,7 +98,7 @@ class ProjectCtxThresholdTest(unittest.TestCase):
             ".qoder/agents/helm.md",
             ".qoder/agents/firstmate.md",
             ".opencode/agent/firstmate.md",
-            ".qoder/skills/verify-crew/features/worker-ctx-gate.md",
+            ".qoder/skills/verify-crew/features/worker-gates.md",
             ".qoder/skills/verify-crew/features/README.md",
             "docs/crew/使用指南-新增技能与编排.md",
             "docs/交付纪律.md",
@@ -149,8 +149,11 @@ class DecisionListConsistencyTest(unittest.TestCase):
         overlay = read_project(".qoder/agents/helm.md")
         self.assertIn("docs/crew/project-ext/role-ext.md", overlay)
         self.assertNotIn("花钱采购", overlay)
+        # S14c 起 role-ext 只留指针：清单以 AGENTS 受管块与项目配置为唯一源。
         ext = read_project("docs/crew/project-ext/role-ext.md")
-        self.assertIn("captainDecisions", ext)
+        self.assertIn("AGENTS 受管块", ext)
+        self.assertIn(".planning/orchestration.json", ext)
+        self.assertNotIn("花钱采购", ext)
 
         agents_block = section(read_project("AGENTS.md"),
                                "必须 Captain 决策：", "项目红线：")

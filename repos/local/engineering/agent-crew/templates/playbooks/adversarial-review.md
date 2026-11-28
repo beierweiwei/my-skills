@@ -53,4 +53,3 @@
 
 - 命中五类关键决策并选用本剧本后，Phase 1–3、阻断清零、报告与回执不可跳过。
 - 不适用时在流 plan `## Decisions Made` 记「adversarial-review 不适用：<理由>」，不得静默不选。
-- 阶段顺序调整记入流 plan 的 `## Decisions Made`。

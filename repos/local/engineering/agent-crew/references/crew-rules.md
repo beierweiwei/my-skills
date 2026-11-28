@@ -30,6 +30,16 @@
 - **安装 / 升级 / 体检**：`init` 只在缺失时生成项目角色 stub，AGENTS 无标记零写入并生成 pending 文件；受管块只经 `--refresh-block --confirm` 重渲染；`upgrade` 只替换受管脚本并保留逐字节回滚；`doctor` 只读，输出 JSON 证据与可执行 `next`。
 - **版本与迁移**：技能版本见 `SKILL.md`/`CHANGELOG.md`；安装版本与配置 `skillVersion` 由 doctor 校验。基类升级只改技能源，下次 dispatch 自动生效，项目角色文件不需改。
 
+### 角色→模型选择（配置口径）
+
+- 配置位置：`.planning/orchestration.json` 顶层 `agents`（`default` / `roles` / `playbooks`）；backend ∈ {qoder,opencode,claude}；默认 roles＝builder/planner/reviewer/adversary/scout/runner；init 默认生成，存量缺键按默认回落。
+- 优先级：剧本级角色 > 全局角色（`agents.roles.<role>`）> `agents.default`；`model` 为空＝该通道默认模型（派单不传 `--model`）；缺配置回落 `default`，默认 backend 为 `qoder`。
+- 透传：派单时把选出的 model 传给 `python3 scripts/dispatch.py start --model <model>`；空 model 不传（走通道默认）。
+- 切换/切回只改 1–2 行：改 `agents.roles.<role>` 或 `agents.playbooks.<playbook>.roles.<role>` 的 `backend`/`model`，不改剧本与派单命令。
+- 剧本正文只声明 owner 角色，不写模型/后端；派单方按上述优先级解析，实际 backend/model 记录到回执/工位（summary/findings 或工位标签）。
+- claude 通道：`dispatch start --runtime` 只支持 qoder/opencode；backend=claude 时由 firstmate 派 Runner 走 `python3 scripts/crew-claude.py run --role <role> --prompt <prompt.md> --out-dir <输出目录>` 统一入口执行（报告落证据、发现由副舵复验），不走 `dispatch start`；禁止绕过统一入口直调 claude。
+- 审计口径：技能层 `templates/playbooks/*.md` 随分发剧本（README 文档除外）不得出现角色/模型赋值（`backend`/`model` 键、具体模型 ID）；项目层 `.planning/playbooks/` 由项目自管。安装命令的 runtime 目标（如 `--agent qoder-cn,claude`）不属角色模型。
+
 ## D 派单
 
 - **D1 工单五段**：每张工单必须写齐目标、现状入口、验收断言、边界规则、回执要求五段；现状入口必须含「上一版为什么没生效（根因）」——返工/修复/升级类工单必填，首版/新建写「无（首版）」；缺段或缺根因不得派出（无根因不派活）。

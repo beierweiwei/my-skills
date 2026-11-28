@@ -79,7 +79,7 @@ UNIFIED_ENTRY_FILES = [
     "templates/agents/opencode/helm.md",
     "templates/agents/opencode/firstmate.md",
     "templates/agents/opencode/runner.md",
-    "templates/playbooks/README.md",
+    "references/crew-rules.md",
 ]
 
 

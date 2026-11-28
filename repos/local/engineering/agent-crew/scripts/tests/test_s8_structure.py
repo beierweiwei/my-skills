@@ -139,13 +139,15 @@ class DocsTest(unittest.TestCase):
             self.skipTest("独立分发布局无项目侧文档")
 
     def test_compose_strategy(self):
-        text = (self.root / "docs/crew/project-ext/compose-strategy.md").read_text(
+        # S14c：一次性调研归档到 .planning/_archive/，内容检查保留。
+        text = (self.root / ".planning/_archive/compose-strategy.md").read_text(
             encoding="utf-8")
         for phrase in ("114,909", "58,660", "56,249", "composeOnlyActive", "默认"):
             self.assertIn(phrase, text)
 
     def test_scripts_map_covers_all(self):
-        text = (self.root / "docs/crew/project-ext/scripts-map.md").read_text(
+        # S14c：脚本地图归档到 .planning/_archive/，覆盖检查保留。
+        text = (self.root / ".planning/_archive/scripts-map.md").read_text(
             encoding="utf-8")
         rows = [line for line in text.splitlines()
                 if line.startswith("| ") and ".py" in line or line.startswith("| ") and ".sh" in line]

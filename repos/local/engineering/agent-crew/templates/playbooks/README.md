@@ -32,23 +32,17 @@
 
 - 触发与范围：`maintain-verification.md` 于发布执行完成（最终收口回执前）当轮启动，最迟下一个工作会话；每周复盘兜底。范围＝完整执行维护剧本 Phase 1–6；不替代不可跳过项（细则见该剧本）。
 - 触发与范围：`adversarial-review.md` 于关键决策（主数据/架构口径/验收口径/数据安全/范围变更）实施前必走，Captain 直令不豁免（取证可并行）；阻断清零才实施，报告与回执成对。
+- `babysit.md` 保留、不与 `autonomous-run.md` 合并：babysit 监督**已派活在跑**的流（前沿逐片收口、逐个清阻塞、去抖、停在人工线），autonomous-run 从**目标谓词**出发连续推进；babysit 的唤醒与检查点节奏已引用 autonomous-run Phase 2，不重复。
 
-## 大副选板与铺设
+## 剧本通用约定
 
-1. 按任务类型选剧本；剧本名与来源层（项目层/技能层）记入该流 plan 的 `## Decisions Made`。
-2. 剧本 `## Phases` 里的每个 Phase（标题、`- owner:`、步骤、Status 行）**逐字铺进**该流 `task_plan.md` 的 `## Phases`，不擅改阶段顺序。
-3. 不执行的步骤必须留痕：`- [x] <步骤>（跳过：<原因>）`，禁止直接删行。
-4. 跳过与改序的原因同样记入 `## Decisions Made`。
+所有剧本共用以下约定，正文只列本剧本特有条款，通用部分不重复：
 
-## 角色→模型选择
-
-- 配置位置：`.planning/orchestration.json` 顶层 `agents`（`default` / `roles` / `playbooks`）；backend ∈ {qoder,opencode,claude}；默认 roles＝builder/planner/reviewer/adversary/scout/runner；init 默认生成，存量缺键按默认回落。
-- 优先级：剧本级角色 > 全局角色（`agents.roles.<role>`）> `agents.default`；`model` 为空＝该通道默认模型（派单不传 `--model`）；缺配置回落 `default`，默认 backend 为 `qoder`。
-- 透传：派单时把选出的 model 传给 `python3 scripts/dispatch.py start --model <model>`；空 model 不传（走通道默认）。
-- 切换/切回只改 1–2 行：改 `agents.roles.<role>` 或 `agents.playbooks.<playbook>.roles.<role>` 的 `backend`/`model`，不改剧本与派单命令。
-- 剧本正文只声明 owner 角色，不写模型/后端；派单方按上述优先级解析，实际 backend/model 记录到回执/工位（summary/findings 或工位标签）。
-- claude 通道：`dispatch start --runtime` 只支持 qoder/opencode；backend=claude 时由 firstmate 派 Runner 走 `python3 scripts/crew-claude.py run --role <role> --prompt <prompt.md> --out-dir <输出目录>` 统一入口执行（报告落证据、发现由副舵复验），不走 `dispatch start`；禁止绕过统一入口直调 claude。
-- 审计口径：技能层 `templates/playbooks/*.md` 随分发剧本（README 文档除外）不得出现角色/模型赋值（`backend`/`model` 键、具体模型 ID）；项目层 `.planning/playbooks/` 由项目自管。安装命令的 runtime 目标（如 `--agent qoder-cn,claude`）不属角色模型。
+1. 选板与铺设：按任务类型选剧本，剧本名与来源层（项目层/技能层）记入该流 plan 的 `## Decisions Made`；剧本每个 Phase（标题、`- owner:`、步骤、Status 行）**逐字铺进**该流 `task_plan.md` 的 `## Phases`，不擅改阶段顺序。
+2. 跳过留痕：不执行的步骤改写为 `- [x] <步骤>（跳过：<原因>）`，禁止直接删行；跳过与改序原因记入 `## Decisions Made`。各剧本「跳过规则」节只列本剧本的可跳过/不可跳过项。
+3. 报告落盘：唯一正文见 `maintain-verification.md`「运行记录」——禁止正文进 Bash 命令文本；qoder 用 `crew-write.py --from-transcript`，claude/opencode 通道与分段兜底见该节。本库其余剧本只引用，不复制。
+4. 选板与升档：经济档默认与升档条件、升档判断权见 `templates/skills/firstmate-dispatch/SKILL.md` §2.1。
+5. 角色→模型选择：配置位置、优先级、透传与审计口径见 `references/crew-rules.md`「角色→模型选择」；剧本正文只声明 owner 角色，不写模型/后端。
 
 ## 解析契约（硬）
 
