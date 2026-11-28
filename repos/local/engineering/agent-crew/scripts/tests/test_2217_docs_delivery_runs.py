@@ -111,7 +111,7 @@ class CheatsheetSyncTest(unittest.TestCase):
     """herdr-cheatsheet：T37 段补默认直推，guard 段补 runs 注册。"""
 
     def test_t37_section_documents_default_direct_push(self):
-        line = line_with(read(CHEATSHEET), "聚焦守卫（T37）", CHEATSHEET)
+        line = line_with(read(CHEATSHEET), "聚焦守卫**：", CHEATSHEET)
         for phrase in (
             "默认直推",
             "delivery=herdr",

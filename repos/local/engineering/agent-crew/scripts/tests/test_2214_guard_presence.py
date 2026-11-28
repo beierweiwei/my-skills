@@ -123,9 +123,11 @@ class SkillChecklistTest(unittest.TestCase):
         chunk = section(read("references/orchestration-guide.md"), "### 5.11", "\n## 6.")
         for phrase in (
             PHRASE,
-            "python3 scripts/doctor.py --only runtime.guard",
+            "runtime.guard",
             "status=pass 且 detail 带 pid",
             "不得报发布收口",
+            "release.md",
+            "Phase 6",
         ):
             self.assertIn(phrase, chunk, f"§5.11 缺少：{phrase}")
 

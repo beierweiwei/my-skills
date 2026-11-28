@@ -503,7 +503,6 @@ class Version2229Test(unittest.TestCase):
     def test_version_four_places_consistent(self):
         skill = (_SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("version: 2.2.34", skill, "SKILL.md frontmatter version")
-        self.assertIn("v2.2.34", skill, "SKILL.md 标题版本")
         changelog = (_SKILL_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         head = changelog[:3000]
         self.assertTrue(

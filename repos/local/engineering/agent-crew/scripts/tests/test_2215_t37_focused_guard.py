@@ -475,7 +475,7 @@ class TemplateSyncTest(unittest.TestCase):
     def test_cheatsheet_documents_focus_guard(self):
         text = (SKILL_DIR / "references" / "herdr-cheatsheet.md").read_text(
             encoding="utf-8")
-        self.assertIn("聚焦守卫（T37）", text)
+        self.assertIn("聚焦守卫", text)
         self.assertIn("focused", text)
         self.assertIn("inbox_fallback", text)
         self.assertIn("rc=2", text)
