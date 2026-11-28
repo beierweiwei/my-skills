@@ -101,7 +101,7 @@ import re
 import stat
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -185,6 +185,14 @@ DIGEST_SHOW = 3
 DIGEST_HANDOVER_STREAMS = 3
 DIGEST_RECEIPT_LINE_MAX = 100
 DIGEST_TRUNCATED_MARK = "- …已截断，详情 grep plan"
+DIGEST_DECISION_MAX_BYTES = 500
+# 活跃流判定（S4）：Phase 非 complete 或 progress 近 N 天有记录；阈值用常量，
+# 不新增配置键。
+ACTIVE_PROGRESS_DAYS = 7
+# 新鲜度告警阈值：plan mtime 超过 N 天且 Next Step 未更新。
+DIGEST_STALE_DAYS = 7
+NEXT_STEP_TERMINAL_RE = re.compile(r"已收口|已发布并收口|已完成")
+DECISION_PENDING_RE = re.compile(r"待确认|待 Captain|待 C|待拍板|未决|未落盘")
 PROGRESS_TAIL_BYTES = 16384
 PROGRESS_RECENT_WINDOWS = (PROGRESS_TAIL_BYTES, 65536, None)  # 头窗不足 3 条时逐级扩大
 PROGRESS_SECTION = "自动驾驶里程"
@@ -1277,24 +1285,122 @@ def _handover_goal_lines(portfolio: Plan | None, count: int) -> list[str]:
     return (lines or ["—"])[:count]
 
 
-def _handover_streams(portfolio: Plan | None, plans: list[Plan],
-                      max_streams: int) -> tuple[list[str], dict[str, str]]:
+def _progress_has_recent(path: Path, days: int = ACTIVE_PROGRESS_DAYS,
+                         now: datetime | None = None) -> bool:
+    """progress 近 N 天有日期条目（`YYYY-MM-DD` 任意位置）即视为近期有记录。"""
+    if not path.is_file():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    cutoff = (now or datetime.now()).date() - timedelta(days=max(0, days))
+    for line in text.splitlines():
+        match = re.search(r"\d{4}-\d{2}-\d{2}", line)
+        if not match:
+            continue
+        try:
+            stamp = datetime.strptime(match.group(0), "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if stamp >= cutoff:
+            return True
+    return False
+
+
+def _active_stream_plans(plans: list[Plan], portfolio: Plan | None,
+                         now: datetime | None = None) -> list[Plan]:
+    """活跃流：各流 plan 的 Phase 非全 complete，或该流 progress 近
+    ACTIVE_PROGRESS_DAYS 天有记录。portfolio Phases 不再作为唯一依据。"""
+    active: list[Plan] = []
+    for plan in plans:
+        if portfolio is not None and plan.rel == portfolio.rel:
+            continue
+        if any(status != "complete" for _, status in plan.phases):
+            active.append(plan)
+        elif _progress_has_recent(plan.path.parent / PROGRESS_NAME, now=now):
+            active.append(plan)
+    return active
+
+
+def _ordered_active_streams(plans: list[Plan], portfolio: Plan | None,
+                            now: datetime | None = None) -> list[tuple[str, Plan]]:
+    """活跃流（流名, plan）：portfolio 引用者按 portfolio 顺序在前，其余按 rel 排序；
+    流名优先取 portfolio Phase 名，未登记流用目录名。"""
+    active = _active_stream_plans(plans, portfolio, now=now)
+    by_rel = {plan.rel: plan for plan in active}
+    ordered: list[tuple[str, Plan]] = []
+    seen: set[str] = set()
+    if portfolio is not None:
+        index = {p.rel: p for p in plans}
+        for name, lines in _iter_streams(portfolio):
+            ref = next((PLAN_REF_RE.match(l).group(1) for l in lines
+                        if PLAN_REF_RE.match(l)), "")
+            target = index.get(ref.split("#")[0])
+            if target is None or target.rel not in by_rel or target.rel in seen:
+                continue
+            seen.add(target.rel)
+            ordered.append((name, by_rel[target.rel]))
+    for rel in sorted(by_rel):
+        if rel not in seen:
+            plan = by_rel[rel]
+            ordered.append((plan.path.parent.name, plan))
+    return ordered
+
+
+def _freshness_warnings(streams: list[tuple[str, Plan]], portfolio: Plan | None,
+                        now: datetime | None = None) -> list[str]:
+    """新鲜度告警：Next Step 终态措辞，或 plan mtime 超 DIGEST_STALE_DAYS 天未更新。"""
+    now = now or datetime.now()
+    targets: list[tuple[str, Plan]] = list(streams)
+    if portfolio is not None:
+        targets.append(("portfolio", portfolio))
+    warnings: list[str] = []
+    for name, plan in targets:
+        text = " ".join(_next_step_lines(plan))
+        match = NEXT_STEP_TERMINAL_RE.search(text)
+        if match:
+            warnings.append(
+                f"- ⚠ {name}：Next Step 含终态措辞「{match.group(0)}」，请更新 plan")
+        try:
+            age = (now - datetime.fromtimestamp(plan.path.stat().st_mtime)).days
+        except OSError:
+            continue
+        if age > DIGEST_STALE_DAYS:
+            warnings.append(
+                f"- ⚠ {name}：plan 已 {age} 天未修改（疑似陈旧，内容未更新）")
+    return warnings[:DIGEST_SHOW]
+
+
+def _unsettled_decisions(streams: list[tuple[str, Plan]]) -> list[str]:
+    """活跃流 Decisions/Deviation 未解决项（G6）：Decisions 含待办措辞 +
+    Deviation 未标已解决行。"""
+    items: list[str] = []
+    for name, plan in streams:
+        for line in plan.sections.get("Decisions", []):
+            if DECISION_PENDING_RE.search(line):
+                items.append(f"{name}：{_clip(_todo_body(line), HANDOVER_STREAM_NEXT_STEP_MAX)}")
+        for row in _tables(plan.sections.get("Deviation", [])):
+            if row and not _row_resolved(row):
+                items.append(
+                    f"{name} Deviation：{_clip(row[0], HANDOVER_STREAM_NEXT_STEP_MAX)}")
+    return items
+
+
+def _handover_streams(root: Path, cfg: dict, portfolio: Plan | None,
+                      plans: list[Plan], max_streams: int,
+                      now: datetime | None = None) -> tuple[list[str], dict[str, str]]:
     """活跃流行（每流一行：plan 路径 + 当前阶段 + Next Step 首条 ≤200 字符 + 待 Captain
-    计数）与流名映射；超出 max_streams 时截断并注溢出。"""
+    计数）与流名映射；活跃流从各流 plan 派生（S4）。超出 max_streams 截断并注溢出。"""
     active: list[str] = []
     name_by_rel: dict[str, str] = {}
-    if portfolio is None:
-        return active, name_by_rel
-    index = {p.rel: p for p in plans}
-    for name, lines in _iter_streams(portfolio):
-        ref = next((PLAN_REF_RE.match(l).group(1) for l in lines if PLAN_REF_RE.match(l)), "")
-        target = index.get(ref.split("#")[0])
-        if target is None or target.complete >= target.total:
-            continue
+    ordered = _ordered_active_streams(plans, portfolio, now=now)
+    for name, target in ordered:
         name_by_rel[target.rel] = name
         next_step = _next_step_pick(target)
         active.append(
-            f"- **{_clip(cell(name), HANDOVER_STREAM_NAME_MAX)}**（`{ref or target.rel}`）"
+            f"- **{_clip(cell(name), HANDOVER_STREAM_NAME_MAX)}**"
+            f"（`{target.rel}`）"
             f"— 当前阶段：{_clip(cell(current_phase(target)), HANDOVER_STREAM_NAME_MAX)}；"
             f"Next Step：{_clip(next_step, HANDOVER_STREAM_NEXT_STEP_MAX)}；"
             f"待 Captain：{_stream_captain_count(target)}"
@@ -1311,7 +1417,7 @@ def _handover_lines(root: Path, cfg: dict, plans: list[Plan], portfolio: Plan | 
                     goal_lines_count: int) -> tuple[list[str], int, int]:
     """渲染交接摘要主体（不含预算块）；返回 (行, 活跃流内容起始下标, 内容行数)，
     供预算剔除活跃流整行后单列计算（S-1：活跃流整行计入 streams）。"""
-    active, name_by_rel = _handover_streams(portfolio, plans, max_streams)
+    active, name_by_rel = _handover_streams(root, cfg, portfolio, plans, max_streams)
     captain: list[str] = []
     if portfolio is not None:
         all_captain = _captain_lines(
@@ -1662,10 +1768,13 @@ def _digest_stream_names(portfolio: Plan | None, plans: list[Plan]) -> dict[str,
 
 
 def digest(root: Path, cfg: dict, plans: list[Plan]) -> int:
-    """交接 digest 到 stdout（六部分，硬 ≤DIGEST_MAX_BYTES 字节）：brief 速览 +
-    handover 摘要（复用同一渲染口径）+ 未读回执（数量+最近 3）+ guard.handoff（phase/pid）+
-    待 Captain（数量+最近 3+指针）+ 承诺（数量+最近 3+指针）。只读 .planning 与 crew
-    inbox，不写任何文件；缺数据降级标注、超限截断标注「已截断，详情 grep plan」。"""
+    """交接 digest 到 stdout（七部分，硬 ≤DIGEST_MAX_BYTES 字节）：brief 速览 +
+    handover 摘要（复用同一渲染口径，含新鲜度告警）+ 未读回执（数量+最近 3）+
+    guard.handoff（phase/pid）+ 待 Captain（数量+最近 3+指针）+ 承诺（数量+最近 3+
+    指针）+ 未落盘决策（G6）。活跃流从各流 plan 的 Phase Status / 近期 progress 派生
+    （portfolio Phases 仅作补充）。末尾 `<!-- digest_bytes=N -->` 为机器测量字节（含本行），
+    供首报引用，不再由继任者自报。只读 .planning 与 crew inbox，不写任何文件；缺数据
+    降级标注、超限截断标注「已截断，详情 grep plan」。"""
     now = datetime.now()
     pattern = cfg["portfolioMatch"]
     portfolio = next((p for p in plans if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
@@ -1686,6 +1795,10 @@ def digest(root: Path, cfg: dict, plans: list[Plan]) -> int:
         progress_clip=HANDOVER_PROGRESS_CLIP, include_next_step=True,
         goal_lines_count=1)
     handover_lines = _drop_section(handover_lines, "## 待 Captain")
+    ordered_streams = _ordered_active_streams(plans, portfolio, now=now)
+    warnings = _freshness_warnings(ordered_streams, portfolio, now=now)
+    if warnings:
+        handover_lines = ["- 新鲜度告警："] + warnings + [""] + handover_lines
     handover_lines = _digest_cap(
         ["## 2. 交接摘要（--handover 口径）"] + handover_lines,
         DIGEST_HANDOVER_MAX_BYTES)
@@ -1754,12 +1867,30 @@ def digest(root: Path, cfg: dict, plans: list[Plan]) -> int:
     promise_lines = [_clip(line, DIGEST_RECEIPT_LINE_MAX) for line in promise_lines]
     out += _digest_cap(promise_lines, DIGEST_PROMISE_MAX_BYTES)
 
-    if _text_bytes(out) > DIGEST_MAX_BYTES:  # 防御性兜底（正常路径不可达）
-        out = _hard_truncate(out, DIGEST_TRUNCATED_MARK, DIGEST_MAX_BYTES)
-    text = "\n".join(out) + "\n"
-    if len(text.encode("utf-8")) > DIGEST_MAX_BYTES:
-        text = "\n".join(_hard_truncate(
-            out, DIGEST_TRUNCATED_MARK, DIGEST_MAX_BYTES)) + "\n"
+    # 7. 未落盘决策（G6）：活跃流 Decisions 待办措辞 + Deviation 未解决行。
+    unsettled = _unsettled_decisions(ordered_streams)
+    decision_lines = [f"## 7. 未落盘决策（{len(unsettled)} 条）"]
+    decision_lines += [_clip(item, DIGEST_RECEIPT_LINE_MAX)
+                       for item in unsettled[:DIGEST_SHOW]] or ["- 无"]
+    hidden_decisions = len(unsettled) - DIGEST_SHOW
+    if hidden_decisions > 0:
+        decision_lines.append(f"- …另有 {hidden_decisions} 条（grep plan Decisions/Deviation）")
+    decision_lines.append("- 指针：各活跃流 plan 的 `## Decisions` / `## Deviation`")
+    out += _digest_cap(decision_lines, DIGEST_DECISION_MAX_BYTES)
+
+    # 机器测量字节：末尾 `<!-- digest_bytes=N -->`（N 含本行），继任者不再自报。
+    # 先为标记预留 40B，再迭代收敛位数（N 变化不影响最终值）。
+    if _text_bytes(out) > DIGEST_MAX_BYTES - 40:  # 防御性兜底
+        out = _hard_truncate(out, DIGEST_TRUNCATED_MARK, DIGEST_MAX_BYTES - 40)
+    body = "\n".join(out) + "\n"
+    marker = ""
+    for _ in range(4):
+        total = len((body + marker).encode("utf-8"))
+        candidate = f"<!-- digest_bytes={total} -->\n"
+        if candidate == marker:
+            break
+        marker = candidate
+    text = body + marker
     sys.stdout.write(text)
     return 0
 
@@ -1888,25 +2019,16 @@ def _render_brief(root: Path, cfg: dict, plans: list[Plan]) -> tuple[list[str], 
     out = [f"# 进度速览（{now.strftime('%Y-%m-%d %H:%M')}） · 看板"
            f"{_fresh_state(root, cfg, plans)}", ""]
 
+    streams = _ordered_active_streams(plans, portfolio)
+    name_by_rel: dict[str, str] = {target.rel: name for name, target in streams}
     if portfolio is None:
         out += [f"> 未找到 portfolio plan（`.planning/{pattern}/task_plan.md`）；"
-                "仅显示今日变化。", ""]
-        streams: list[tuple[str, Plan]] = []
+                "活跃流按各流 plan 派生。", ""]
         captain: list[str] = []
     else:
-        index = {p.rel: p for p in plans}
-        name_by_rel: dict[str, str] = {}
-        streams = []
-        for name, lines in _iter_streams(portfolio):
-            ref = next((PLAN_REF_RE.match(l).group(1) for l in lines if PLAN_REF_RE.match(l)), "")
-            target = index.get(ref.split("#")[0])
-            if target is None:
-                continue
-            name_by_rel[target.rel] = name
-            if target.complete < target.total:
-                streams.append((name, target))
         name_by_rel.setdefault(portfolio.rel, "portfolio")  # portfolio 自身条目标注简名
         captain = _captain_lines(plans, portfolio, cfg["backlog"]["captainPrefix"], name_by_rel)
+    if portfolio is not None or streams:
         out += [BRIEF_TABLE_HEADER, "|---|---|---|---|---|---|---|"]
         for name, target in streams[:BRIEF_MAX_STREAMS]:
             out.append(_stream_table_row(name, target, portfolio=portfolio))
@@ -1914,7 +2036,9 @@ def _render_brief(root: Path, cfg: dict, plans: list[Plan]) -> tuple[list[str], 
             out.append(f"- …另有 {len(streams) - BRIEF_MAX_STREAMS} 个活跃流"
                        "（见看板流表 / --handover）")
         elif not streams:
-            out.append("无活跃流（portfolio Phases 全部完成或未引用 plan）。")
+            out.append("无活跃流（各流 plan 均 complete 且近 "
+                       f"{ACTIVE_PROGRESS_DAYS} 天无 progress）。")
+    if portfolio is not None:
         out += ["", f"## 待 Captain（{len(captain)} 条）"]
         if captain:
             out += [_clip(line, BRIEF_CAPTAIN_CELL_MAX)

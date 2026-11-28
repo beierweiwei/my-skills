@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""S4 交接真源：活跃流派生 + 新鲜度门 + G6 + 字节机器测量。
+
+覆盖：
+- 活跃流从各流 plan 的 Phase Status / 近期 progress 派生；未登记 portfolio 的流
+  也能识别；已完成且无近期 progress 的流不算活跃。
+- Next Step 终态措辞 / plan mtime 超阈值 → digest 新鲜度告警（不静默）。
+- digest 增加「未落盘决策」段（Decisions 待办措辞 + Deviation 未解决行）。
+- 末尾 `<!-- digest_bytes=N -->` 的 N == 输出总字节；digest 硬 ≤8192B。
+- start-helm 接手指令走 digest+grep，不再整读 portfolio 三文件；helm 模板首报
+  引用机器测量字节、不自报。
+
+运行：python3 -m unittest scripts/tests/test_s4_handoff_truth.py -v
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_2234_digest import (  # noqa: E402
+    make_repo, portfolio_body, ps, run, stream_body,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+DIGEST_BYTES_RE = re.compile(r"<!-- digest_bytes=(\d+) -->\n?$")
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+class ActiveStreamDerivationTest(unittest.TestCase):
+    def test_unregistered_active_stream_is_detected(self):
+        root = make_repo(self.tmp, {
+            "portfolio": portfolio_body([]),
+            "patch-2234": stream_body([("阶段一", "in_progress")],
+                                      next_step="推进 S4 交接真源。"),
+        })
+        rc, out, _ = run(root, "--digest")
+        self.assertEqual(0, rc)
+        self.assertIn("patch-2234", out)
+        self.assertIn("推进 S4 交接真源", out)
+
+    def test_recent_progress_marks_completed_stream_active(self):
+        root = make_repo(self.tmp, {
+            "portfolio": portfolio_body([]),
+            "done-flow": stream_body([("全部", "complete")], next_step="已收口。"),
+        })
+        today = datetime.now().strftime("%Y-%m-%d")
+        write(root / ".planning" / "done-flow" / "progress.md",
+              f"# Progress\n\n## 自动驾驶里程\n\n- {today} 收尾记录。\n")
+        streams = ps._ordered_active_streams(
+            ps.load_plans(root), self._portfolio(root))
+        self.assertEqual(["done-flow"], [plan.path.parent.name for _, plan in streams])
+
+    def test_completed_without_recent_progress_is_inactive(self):
+        root = make_repo(self.tmp, {
+            "portfolio": portfolio_body([]),
+            "old-flow": stream_body([("全部", "complete")], next_step="已收口。"),
+        })
+        old = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+        write(root / ".planning" / "old-flow" / "progress.md",
+              f"# Progress\n\n## 自动驾驶里程\n\n- {old} 历史记录。\n")
+        streams = ps._ordered_active_streams(
+            ps.load_plans(root), self._portfolio(root))
+        self.assertEqual([], streams)
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def _portfolio(self, root: Path):
+        plans = ps.load_plans(root)
+        return next((p for p in plans
+                     if p.path.parent.name == "portfolio"), None)
+
+
+class FreshnessWarningTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def test_terminal_next_step_warns(self):
+        root = make_repo(self.tmp, {
+            "portfolio": portfolio_body([]),
+            "flow-a": stream_body([("阶段一", "in_progress")],
+                                  next_step="已发布并收口。"),
+        })
+        rc, out, _ = run(root, "--digest")
+        self.assertEqual(0, rc)
+        self.assertIn("新鲜度告警", out)
+        self.assertIn("终态措辞", out)
+
+    def test_stale_plan_mtime_warns(self):
+        root = make_repo(self.tmp, {
+            "portfolio": portfolio_body([]),
+            "flow-a": stream_body([("阶段一", "in_progress")],
+                                  next_step="继续推进。"),
+        })
+        plan = root / ".planning" / "flow-a" / "task_plan.md"
+        old = (datetime.now() - timedelta(days=ps.DIGEST_STALE_DAYS + 5)).timestamp()
+        os.utime(plan, (old, old))
+        rc, out, _ = run(root, "--digest")
+        self.assertEqual(0, rc)
+        self.assertIn("新鲜度告警", out)
+        self.assertIn("天未修改", out)
+
+
+class UnsettledDecisionTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def test_g6_section_lists_pending_decisions_and_deviations(self):
+        body = stream_body([("阶段一", "in_progress")], next_step="推进。")
+        body += "\n## Decisions\n- 待确认：采样阈值。\n- 已定：走方案 A。\n"
+        body += ("\n## Deviation\n\n| 项 | 原因 | 状态 |\n|---|---|---|\n"
+                 "| 偏离一 | 兼容旧数据 | 未解决 |\n"
+                 "| 偏离二 | 已补 | 已解决（2026-11-28） |\n")
+        root = make_repo(self.tmp, {
+            "portfolio": portfolio_body([]),
+            "flow-a": body,
+        })
+        rc, out, _ = run(root, "--digest")
+        self.assertEqual(0, rc)
+        section = out.split("## 7. 未落盘决策", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("采样阈值", section)
+        self.assertIn("偏离一", section)
+        self.assertNotIn("偏离二", section)
+        self.assertNotIn("走方案 A", section)
+
+    def test_g6_section_none(self):
+        root = make_repo(self.tmp, {
+            "portfolio": portfolio_body([]),
+            "flow-a": stream_body([("阶段一", "in_progress")], next_step="推进。"),
+        })
+        rc, out, _ = run(root, "--digest")
+        self.assertEqual(0, rc)
+        section = out.split("## 7. 未落盘决策", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("- 无", section)
+
+
+class DigestBytesTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def test_marker_equals_actual_bytes_and_limit(self):
+        plans = {"portfolio": portfolio_body([])}
+        for index in range(10):
+            plans[f"flow-{index}"] = stream_body(
+                [("阶段一", "in_progress")], next_step=f"推进流 {index}。")
+        root = make_repo(self.tmp, plans)
+        rc, out, _ = run(root, "--digest")
+        self.assertEqual(0, rc)
+        match = DIGEST_BYTES_RE.search(out)
+        self.assertIsNotNone(match, "digest 缺 digest_bytes 标记")
+        self.assertEqual(int(match.group(1)), len(out.encode("utf-8")))
+        self.assertLessEqual(len(out.encode("utf-8")), ps.DIGEST_MAX_BYTES)
+
+
+class HandoffInstructionTest(unittest.TestCase):
+    def test_start_helm_uses_digest_not_full_three_files(self):
+        text = (REPO_ROOT / "scripts" / "start-helm.sh").read_text(encoding="utf-8")
+        self.assertIn("plan-status.py --digest", text)
+        self.assertIn("digest_bytes", text)
+        self.assertIn("不整读 portfolio 三文件", text)
+        self.assertNotIn("task_plan.md/findings.md/progress.md", text)
+
+    def test_helm_templates_reference_machine_bytes(self):
+        for stack in ("qoder", "opencode", "claude"):
+            text = (REPO_ROOT / "templates" / "agents" / stack / "helm.md").read_text(
+                encoding="utf-8")
+            with self.subTest(stack=stack):
+                self.assertIn("digest_bytes=N", text)
+                self.assertIn("不自报", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
