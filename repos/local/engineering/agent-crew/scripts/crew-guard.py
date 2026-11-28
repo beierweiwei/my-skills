@@ -2187,15 +2187,16 @@ class Guard:
         portfolio = load_config(self.root)["portfolioDir"]
         message = (
             f"交接接手：原总舵 {self.helm} 的 ctx 已达 {ctx['ctx_k']:g}k/1M（{ctx['pct']:.0%}）。\n"
-            "按「交接读取范围（硬）」读取：`python3 scripts/plan-status.py --brief` 一屏 + "
-            f"活跃流 plan 的 Next Step/Status（grep）+ `python3 scripts/plan-status.py --handover` 摘要 + "
-            f"{portfolio}/feedback.md 待复盘条目（grep）+ `<crew-dir>/guard.handoff`。\n"
+            "按「交接读取范围（硬）」读取：`python3 scripts/plan-status.py --digest --boot` 一屏"
+            "（≤8KB；`## 0. BOOT` 已含首报信息，末尾 `<!-- digest_bytes=N -->` 为机器测量字节，"
+            "首报引用该 N，不自报）；缺项时按编号/关键词一次 grep"
+            f"（活跃流 Next Step / {portfolio}/feedback.md 待复盘 / 未读回执）。\n"
             "禁整读 看板/progress/task_plan/feedback/findings/历史流 plan/共识；"
-            "单文件 >20KB 不整读；看板仅按关键词 grep。\n"
-            "交接必读 ≤32KB（含 `--handover` 输出与必读文件），超阈值先摘要/grep、"
-            "写明只读段再定向补读。\n"
+            "单文件 >20KB 禁 Read；看板仅按关键词 grep。\n"
+            "读取预算（硬）：交接必读 ≤32KB（含 `--digest --boot` 输出与必读文件）；"
+            "首报前 ≤2 命令且不派新活；开工后单条命令输出 ≤8KB；"
+            "状态查询每轮 ≤2 次（herdr agent list / crew-msg ls / plan-status 同族不重复查）。\n"
             "完成接手首报（当前进度/在跑 agent/待办/下一步，须带 handoff_read_bytes=<n>），"
-            "首报前不接新活；"
             "首报后 guard 会确认并关闭旧舵 pane 与旧 tab。"
         )
         # 2.2.32/T76/B3：交接 prompt 走文件（dispatch --message 只收文件路径，

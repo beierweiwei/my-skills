@@ -96,6 +96,7 @@ cat > "$HANDOFF_MSG" <<HANDOFF_EOF
 接手总舵。首报前命令上限 2 条：1) python3 scripts/plan-status.py --digest --boot（≤8KB 一屏；## 0. BOOT 含活跃流/待 Captain/未读回执/wake+guard/超阈 agent/未处理通知与未落盘决策，末尾 <!-- digest_bytes=N --> 是机器测量字节，首报引用该 N，不自报）；2) 仅当 BOOT 缺项时，按编号/关键词执行一次 grep（活跃流 Next Step / feedback 待复盘 / 未读回执）。项目文档 AGENTS.md / ${DOC_CONTEXT} 只读相关段。
 首报协议：确认 BOOT 六类信息 + 上抛待决策 ≤3 条；首报格式不变：状态 3 行（做了什么/测试结果或不可复跑入口/变化）+ 待决策 ≤3（问题/为什么/选项与影响/推荐）。
 读文件口径（硬）：只读白名单＝BOOT 一屏 + 活跃流 plan 的 Next Step 未完成首条（跳过 - [x]，grep）+ feedback 待复盘条目（grep）+ <crew-dir>/guard.handoff；交接必读 ≤32KB。progress 只允许 head -n 10 .planning/portfolio/progress.md（倒序，最新在顶部）；portfolio 的 task_plan.md 禁止 Read（digest 已含摘要，需细节按编号 grep）；各流 task_plan.md 只允许 grep Next Step|Current Phase|Status，禁止 Read；其余按编号/关键词 grep，单文件 >20KB 禁 Read，不读整看板，不整读 portfolio 三文件。
+读取预算（硬，与 BOOT 预算行一致）：交接必读 ≤32KB（含 --digest --boot 输出与必读文件）；单文件 >20KB 禁 Read；首报前 ≤2 命令且不派新活；开工后单条命令输出 ≤8KB；状态查询每轮 ≤2 次（herdr agent list / crew-msg ls / plan-status 同族不重复查）。
 HANDOFF_EOF
 
 "${DISPATCH[@]}" prompt --agent "$AGENT_NAME" --message-file "$HANDOFF_MSG" >/dev/null \
