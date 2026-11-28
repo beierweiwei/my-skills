@@ -178,6 +178,12 @@ SILENT_WAKE_PROMPT_MINUTES = 30
 # 才叫醒一次只含增量，无变化完全静默）；>0＝恢复旧口径（安静期固定轮次报平安）。
 DEFAULT_IDLE_WAKE_ROUNDS = 0
 IDLE_WAKE_ROUNDS_MAX = 240
+# 2.2.34 工单 13：连续 N 轮找不到 --helm agent → 记日志并以 rc=0 退出，防长期
+# 空转；任一轮找到即清零；换舵窗口（guard.handoff phase=warn/started）豁免。
+# 夹取 1–60；非整数非法值 fail-safe 到 3 并记日志。
+DEFAULT_HELM_MISSING_ROUNDS = 3
+HELM_MISSING_ROUNDS_MIN = 1
+HELM_MISSING_ROUNDS_MAX = 60
 # 2.2.31 状态变化驱动：指纹/待补发增量落 <crew-dir>/guard.state.json（原子写，
 # 跨进程/重启可比较）；安静期每 30 轮写 guard.log 存活心跳行（存活证明=看板 mtime
 # 300s 心跳 + 本心跳行 + doctor pid 判活，不新建 cron）。
@@ -474,6 +480,7 @@ def load_config(root: Path) -> dict:
             "pendingHeartbeatMinutes": DEFAULT_PENDING_HEARTBEAT_MINUTES,
             "idleWakeRounds": DEFAULT_IDLE_WAKE_ROUNDS,
             "wakeMode": DEFAULT_WAKE_MODE,
+            "helmMissingRounds": DEFAULT_HELM_MISSING_ROUNDS,
         },
     }
     path = root / ".planning" / "orchestration.json"
@@ -524,6 +531,7 @@ def load_config(root: Path) -> dict:
             ("wakeCooldownMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
             ("pendingHeartbeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
             ("idleWakeRounds", 0, IDLE_WAKE_ROUNDS_MAX),
+            ("helmMissingRounds", HELM_MISSING_ROUNDS_MIN, HELM_MISSING_ROUNDS_MAX),
         ):
             value = guard.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
@@ -535,6 +543,12 @@ def load_config(root: Path) -> dict:
             config["guard"]["wakeMode"] = mode.strip().lower()
         elif "wakeMode" in guard:
             config["guard"]["wakeModeInvalid"] = mode
+        # helmMissingRounds（2.2.34/13）：整数夹取；非整数非法值 fail-safe 到
+        # 默认 3，原值留给 guard 首见记一次日志（不静默吞配置错误）。
+        rounds = guard.get("helmMissingRounds")
+        if not (isinstance(rounds, int) and not isinstance(rounds, bool)):
+            if "helmMissingRounds" in guard:
+                config["guard"]["helmMissingRoundsInvalid"] = rounds
     return config
 
 
@@ -1142,6 +1156,9 @@ class Guard:
     ctx_unresolved_logged: set[str] = field(default_factory=set, init=False)
     handoff_attempted: bool = field(default=False, init=False)
     handoff_failed_noted: bool = field(default=False, init=False)
+    # 2.2.34/13：连续找不到总舵的轮数（找到清零；换舵窗口不累计）。
+    helm_missing_rounds: int = field(default=0, init=False)
+    helm_missing_invalid_logged: set[str] = field(default_factory=set, init=False)
     # 2.2.32/T76/B2：工位 idle/done 起始时间表（回 working/blocked 清除；重启后从
     # 重启时刻保守起算）与未消费唤醒状态 {key: {done, retries, pending}}——
     # key=receipt|<id> 或 refused|<agent>|<ts>；持久化 guard.state.json。
@@ -2427,6 +2444,37 @@ class Guard:
         self.log(f"残留回收：旧 helm {old_name}（{note}）")
         return "done"
 
+    def _track_helm_missing(self, agents: list[dict], handoff_phase: str,
+                            guard_cfg: dict) -> bool:
+        """2.2.34/13：总舵缺失收敛——连续 N 轮找不到 `--helm` agent 时请求退出。
+
+        任一轮找到即清零；`guard.handoff` phase=warn/started（换舵窗口）不累计、
+        不退出；phase 缺失/done 正常累计。返回 True 表示本轮达到上限，
+        run_forever 收到 guardExit 后正常返回（rc=0，guard.lock 由 main 的
+        finally 释放，不留死锁）。
+        """
+        if "helmMissingRoundsInvalid" in guard_cfg:
+            raw = json.dumps(guard_cfg.get("helmMissingRoundsInvalid"),
+                             ensure_ascii=False)
+            if raw not in self.helm_missing_invalid_logged:
+                self.helm_missing_invalid_logged.add(raw)
+                self.log(f"helmMissingRounds 非法值 {raw}，"
+                         f"fail-safe 到 {DEFAULT_HELM_MISSING_ROUNDS}")
+        if handoff_phase in ("warn", "started"):
+            self.helm_missing_rounds = 0
+            return False
+        if self._find_agent(agents, self.helm) is not None:
+            self.helm_missing_rounds = 0
+            return False
+        self.helm_missing_rounds += 1
+        limit = guard_cfg["helmMissingRounds"]
+        if self.helm_missing_rounds < limit:
+            self.log(f"未找到总舵 agent {self.helm}"
+                     f"（{self.helm_missing_rounds}/{limit} 轮）")
+            return False
+        self.log(f"连续 {limit} 轮未找到总舵，值守退出（agent {self.helm}）")
+        return True
+
     def _check_handoff(self, agents: list[dict]) -> dict:
         fields = self._read_handoff()
         phase = fields.get("phase")
@@ -3684,12 +3732,21 @@ class Guard:
             ],
             "claudeRuns": claude_runs,
         }
+        # 换舵窗口按本轮开始时的 handoff phase 判定（_check_handoff 可能把
+        # started 改写为 done failed，不能事后反推窗口）。
+        handoff_phase = self._read_handoff().get("phase", "")
         try:
             handoff = self._check_handoff(agents)
         except Exception as exc:  # noqa: BLE001 - 交接检测失败不终止值守
             self.log(f"交接检测异常：{type(exc).__name__}: {exc}")
             handoff = {"action": "none"}
         result["handoff"] = handoff
+        # 2.2.34/13：总舵缺失收敛（放在交接分支早返回之前，换舵窗口按上文
+        # 起始 phase 豁免）。达到上限置 guardExit，run_forever 正常返回。
+        if self._track_helm_missing(agents, handoff_phase, guard_cfg):
+            result["guardExit"] = True
+            result["helmMissingRounds"] = self.helm_missing_rounds
+            return result
         if handoff.get("action") in ("started", "wait", "done"):
             result["reason"] = handoff.get("reason", "")
             return result
@@ -3841,9 +3898,14 @@ class Guard:
     def run_forever(self) -> None:
         while True:
             try:
-                self.run_once()
+                result = self.run_once()
             except Exception as exc:  # noqa: BLE001 - 单轮异常不终止值守
                 self.log(f"轮次异常：{type(exc).__name__}: {exc}")
+            else:
+                # 2.2.34/13：连续找不到总舵达上限 → 正常返回（rc=0，
+                # main 的 finally 释放 guard.lock）。
+                if result.get("guardExit"):
+                    return
             time.sleep(self.interval)
 
 
@@ -3931,6 +3993,12 @@ pane/tab 非现役、非聚焦、非白名单时经 dispatch 关 pane（tab 无�
 周复盘兜底：仅当 feedback 复盘信箱 `待复盘` >0、无在跑 worker 且最近 retro 报告超期
 （config retro.periodDays，默认 7，夹取 1–30）时叫醒，每日最多一次
 （<crew-dir>/retro.wake 记 YYYY-MM-DD）；与普通待办叫醒分开判定。
+
+总舵缺失收敛：连续 guard.helmMissingRounds（默认 3，夹取 1–60；非整数非法值
+fail-safe 到 3 并记日志）轮找不到 --helm agent 时，guard.log 记「连续 N 轮未找到
+总舵，值守退出」并以 rc=0 退出；任一轮找到即清零；guard.handoff phase 为
+warn/started（换舵窗口）不累计、不退出，phase 缺失/done 正常累计。退出走正常
+返回流程，guard.lock 由 main 的 finally 释放。
 
 兜底建议：30–60 分钟 cron 只检查 guard 进程存活（如 pgrep -f crew-guard.py），
 本脚本不自动创建 cron。

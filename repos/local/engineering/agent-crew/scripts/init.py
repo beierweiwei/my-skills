@@ -186,7 +186,8 @@ DEFAULT_CONFIG: dict = {
     "retro": {"enabled": True, "periodDays": 7},
     # 2.2.34/10-B：guard 叫醒档位（silent|notify|interrupt），crew-guard 每轮
     # 重读；缺省 notify（写 guard.wake + 通知，不注入）。
-    "guard": {"wakeMode": "notify"},
+    # 2.2.34/13：连续 N 轮找不到总舵即退出（夹取 1–60，缺省 3）。
+    "guard": {"wakeMode": "notify", "helmMissingRounds": 3},
     # 工位容量硬检查（2.2.31 工单 07B，Captain 直令 7/10）：warn 警告、
     # hard 强制回收+拒建；夹取 warn≥1、hard≥warn；doctor >warn=warn >hard=fail
     "capacity": {"warn": 7, "hard": 10},

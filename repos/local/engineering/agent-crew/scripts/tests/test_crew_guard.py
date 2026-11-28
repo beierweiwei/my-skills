@@ -135,7 +135,9 @@ def write_file(path: Path, text: str) -> None:
 # 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本文件回归的是注入通道机制，
 # 夹具统一钉 interrupt 档，避免既有叫醒语义测试被静默档改变。缺省档位与
 # silent/notify 行为由 test_2234_wakemode.py 覆盖。
-LEGACY_WAKE_CONFIG = {"guard": {"wakeMode": "interrupt"}}
+# 2.2.34/13：多数用例只放 worker、不模拟总舵；helmMissingRounds 拉高避免多轮
+# run_once 触发退出收敛（真退出行为见 test_2234_guard_helm_exit.py）。
+LEGACY_WAKE_CONFIG = {"guard": {"wakeMode": "interrupt", "helmMissingRounds": 60}}
 
 
 def merge_config(base: dict, extra: dict) -> dict:
@@ -403,8 +405,9 @@ class WakeConditionTest(GuardTestBase):
         # 2.2.21：pending 重复叫醒另受 pendingHeartbeatMinutes 约束；本用例只测
         # 10 分钟冷却边界，显式把心跳对齐到 10 分钟。
         write_file(self.root / ".planning" / "orchestration.json",
-                   json.dumps({"guard": {"pendingHeartbeatMinutes": 10,
-                                         "wakeMode": "interrupt"}}))
+                   json.dumps(merge_config(
+                       LEGACY_WAKE_CONFIG,
+                       {"guard": {"pendingHeartbeatMinutes": 10}})))
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
         guard = self.make_guard()
 
@@ -534,7 +537,8 @@ class BlockedSlaTest(GuardTestBase):
     def write_guard_config(self, **guard) -> None:
         write_file(
             self.root / ".planning" / "orchestration.json",
-            json.dumps({"guard": guard}, ensure_ascii=False),
+            json.dumps(merge_config(LEGACY_WAKE_CONFIG, {"guard": guard}),
+                       ensure_ascii=False),
         )
 
     def test_first_blocked_wake_still_respects_global_cooldown(self):
@@ -751,7 +755,8 @@ class BlockedSlaTest(GuardTestBase):
              "approvalWaitMinutes": 15, "approvalRepeatMinutes": 30,
              "approvalGraceMinutes": 60, "approvalMaxAgeMinutes": 240,
              "wakeCooldownMinutes": 10, "pendingHeartbeatMinutes": 15,
-             "idleWakeRounds": 0, "wakeMode": "notify"},
+             "idleWakeRounds": 0, "wakeMode": "notify",
+             "helmMissingRounds": 3},
             cg.load_config(self.root)["guard"],
         )
         cases = (

@@ -330,8 +330,11 @@ class GuardHarness(unittest.TestCase):
         self.approval_fn = None
         # 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本文件回归注入/安全矩阵
         # 语义，夹具钉 interrupt 档（缺省档与 silent/notify 见 test_2234_wakemode）。
+        # 2.2.34/13：多数用例只放 worker、不模拟总舵；把 helmMissingRounds 拉高
+        # 避免多轮 run_once 触发退出收敛（真退出行为见 test_2234_guard_helm_exit）。
         write_file(self.root / ".planning" / "orchestration.json",
-                   json.dumps({"guard": {"wakeMode": "interrupt"}}))
+                   json.dumps({"guard": {"wakeMode": "interrupt",
+                                         "helmMissingRounds": 60}}))
 
     @staticmethod
     def agent_entry(agent: dict) -> dict:
@@ -361,7 +364,7 @@ class GuardHarness(unittest.TestCase):
                    EMPTY_PORTFOLIO)
 
     def write_guard_config(self, **guard) -> None:
-        merged = {"wakeMode": "interrupt"}
+        merged = {"wakeMode": "interrupt", "helmMissingRounds": 60}
         merged.update(guard)
         write_file(self.root / ".planning" / "orchestration.json",
                    json.dumps({"guard": merged}, ensure_ascii=False))
