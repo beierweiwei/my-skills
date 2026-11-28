@@ -175,6 +175,31 @@ def registry_path(crew_dir: Path) -> Path:
     return Path(crew_dir) / "registry.json"
 
 
+def _optional_report_fields(
+    decisions_needed: list[str] | None,
+    phase: str,
+    missing: list[str] | None,
+    status: str,
+) -> list[str]:
+    # 2.2.34/工单10：可选上报字段（旧回执无该字段同样可读；缺失不报错）。
+    if decisions_needed is not None:
+        if not isinstance(decisions_needed, list) or any(
+                not isinstance(item, str) for item in decisions_needed):
+            raise CrewMsgError(
+                f"--decisions-needed 须为字符串数组，收到: {decisions_needed!r}")
+    if not isinstance(phase, str):
+        raise CrewMsgError(f"--phase 须为字符串，收到: {phase!r}")
+    # S8：blocked 回执必须写「缺什么」（事实/授权/数据/环境）；旧回执无该字段仍可读。
+    missing_items = list(missing or [])
+    if any(not isinstance(item, str) or not item.strip() for item in missing_items):
+        raise CrewMsgError(f"--missing 须为非空字符串数组，收到: {missing!r}")
+    if status == "blocked" and not missing_items:
+        raise CrewMsgError(
+            "status=blocked 必须用 --missing 写明缺什么（事实/授权/数据/环境）；"
+            "未排查清楚的「不可行」不算 blocked 回执")
+    return missing_items
+
+
 def build_receipt(
     *,
     from_: str,
@@ -213,22 +238,7 @@ def build_receipt(
         )
     rid = receipt_id or make_receipt_id(from_)
     validate_receipt_id(rid)
-    # 2.2.34/工单10：可选上报字段（旧回执无该字段同样可读；缺失不报错）。
-    if decisions_needed is not None:
-        if not isinstance(decisions_needed, list) or any(
-                not isinstance(item, str) for item in decisions_needed):
-            raise CrewMsgError(
-                f"--decisions-needed 须为字符串数组，收到: {decisions_needed!r}")
-    if not isinstance(phase, str):
-        raise CrewMsgError(f"--phase 须为字符串，收到: {phase!r}")
-    # S8：blocked 回执必须写「缺什么」（事实/授权/数据/环境）；旧回执无该字段仍可读。
-    missing_items = list(missing or [])
-    if any(not isinstance(item, str) or not item.strip() for item in missing_items):
-        raise CrewMsgError(f"--missing 须为非空字符串数组，收到: {missing!r}")
-    if status == "blocked" and not missing_items:
-        raise CrewMsgError(
-            "status=blocked 必须用 --missing 写明缺什么（事实/授权/数据/环境）；"
-            "未排查清楚的「不可行」不算 blocked 回执")
+    missing_items = _optional_report_fields(decisions_needed, phase, missing, status)
     receipt = {
         "receipt_id": rid,
         "from": from_,
@@ -871,6 +881,38 @@ def _inbox_fallback_result(
     }
 
 
+def _guard_injection(
+    receipt: dict,
+    crew_dir: Path,
+    target: str,
+    via: str,
+    focused: bool | None,
+    focus_reason: str,
+    timeout: float,
+) -> dict | None:
+    """聚焦/未闭合审批守卫；命中返回 inbox 兜底结果，否则 None 继续注入。"""
+    if focused is not False:
+        reason = (
+            "目标 pane 聚焦（Captain 正在使用），按聚焦守卫跳过注入"
+            if focused
+            else f"无法判定目标 pane 聚焦状态（{focus_reason}），按 fail-safe 跳过注入"
+        )
+        if via == "herdr":
+            reason += "（--via herdr 强制模式同此口径：聚焦/不可判定不注入）"
+        return _inbox_fallback_result(
+            receipt, crew_dir, target, focused=focused, reason=reason)
+    approval_blocked, approval_reason = pending_approval_block(target, timeout=timeout)
+    if approval_blocked:
+        reason = (
+            f"{approval_reason}；按安全矩阵跳过 herdr 注入"
+            "（注入可能被审批对话框消费为批准）")
+        if via == "herdr":
+            reason += "（--via herdr 强制模式同此口径：有未闭合审批不注入）"
+        return _inbox_fallback_result(
+            receipt, crew_dir, target, focused=focused, reason=reason)
+    return None
+
+
 def deliver_qoder(
     receipt: dict,
     *,
@@ -916,25 +958,10 @@ def deliver_qoder(
             warning=QODER_APPROVAL_WARNING,
             error=f"目标不可达：{focus_reason}",
         )
-    if focused is not False:
-        reason = (
-            "目标 pane 聚焦（Captain 正在使用），按聚焦守卫跳过注入"
-            if focused
-            else f"无法判定目标 pane 聚焦状态（{focus_reason}），按 fail-safe 跳过注入"
-        )
-        if via == "herdr":
-            reason += "（--via herdr 强制模式同此口径：聚焦/不可判定不注入）"
-        return _inbox_fallback_result(
-            receipt, crew_dir, target, focused=focused, reason=reason)
-    approval_blocked, approval_reason = pending_approval_block(target, timeout=timeout)
-    if approval_blocked:
-        reason = (
-            f"{approval_reason}；按安全矩阵跳过 herdr 注入"
-            "（注入可能被审批对话框消费为批准）")
-        if via == "herdr":
-            reason += "（--via herdr 强制模式同此口径：有未闭合审批不注入）"
-        return _inbox_fallback_result(
-            receipt, crew_dir, target, focused=focused, reason=reason)
+    guard = _guard_injection(
+        receipt, crew_dir, target, via, focused, focus_reason, timeout)
+    if guard is not None:
+        return guard
     ok, error = herdr_prompt(target, format_message(receipt), timeout=timeout)
     if ok:
         return {
@@ -971,6 +998,148 @@ def _unrouted_reason(peer_inbox: dict) -> str | None:
     return None
 
 
+def _resolve_delivery_runtime(
+    route: dict | None,
+    to: str,
+    peer_inbox: dict,
+    target_runtime: str | None,
+) -> str:
+    # FB-039 + 2.2.32/T76/B1：auto + 同项目 herdr 目标默认直推，叫醒已结束回合的
+    # 收件方。status=="same" 本身已逐步验证「to 是合法 herdr agent 名 → 在本机
+    # agent list → 目标 crew inbox 与发送方同一目录」（_resolve_peer_inbox），
+    # 故发送方 runtime 不再限制——claude 发送方同项目回执同样注入，消灭
+    # 「送达不唤醒」notification 大分支（CASE 实测 173+/202 条）；聚焦/审批/
+    # 不可达守卫由 deliver_qoder 承担（herdr agent prompt 是运行时无关通道）。
+    auto_same_project = (
+        route is None
+        and peer_inbox.get("status") == "same"
+    )
+    if target_runtime in (None, "auto"):
+        if route:
+            return route["runtime"]
+        if auto_same_project:
+            return "inject"  # B1：同项目直连注入链（运行时无关）
+        return "herdr"
+    runtime = target_runtime
+    if route is not None and route["runtime"] != runtime:
+        raise RegistryError(
+            f'目标 "{to}" 在注册表中的 runtime={route["runtime"]}，'
+            f"与 --target-runtime={runtime} 冲突"
+        )
+    return runtime
+
+
+def _deliver_herdr(
+    receipt: dict,
+    crew_dir: Path,
+    to: str,
+    peer_inbox: dict,
+    target_runtime: str | None,
+) -> dict:
+    # FB-053：目标与已知 agent 名/registry 路由都不匹配 → 明确拒绝，
+    # 不再静默「通知成功」（done/idle 之外的不可达才走这里）。
+    unrouted = _unrouted_reason(peer_inbox)
+    if unrouted:
+        available = [str(name) for name in (peer_inbox.get("agent_names") or [])]
+        hint = (
+            f"可用目标: {', '.join(available[:8])}"
+            + (" 等" if len(available) > 8 else "")
+        ) if available else "本机 agent list 为空或不可用"
+        return {
+            "target": to,
+            "runtime": "herdr",
+            "delivery": "unrouted",
+            "ok": False,
+            "unrouted_code": peer_inbox.get("unrouted_code") or "unmatched",
+            "error": f"目标 {to} 无法路由（{unrouted}）；{hint}",
+        }
+    if target_runtime == "herdr":
+        note = "Herdr 目标（显式 --target-runtime herdr）：只写文件 + 通知"
+    elif peer_inbox.get("status") in ("written", "dedup"):
+        note = "跨项目目标：未注入，只写文件 + Herdr 通知"
+    else:
+        note = (
+            f"未注入（{peer_inbox.get('reason') or '无法确认同项目'}）："
+            "只写文件 + Herdr 通知"
+        )
+    result = _notify_result(receipt, crew_dir, "herdr", note)
+    result["target"] = to
+    return result
+
+
+def _deliver_opencode(
+    route: dict,
+    receipt: dict,
+    to: str,
+    timeout: float,
+) -> dict:
+    server = route["server"].rstrip("/")
+    url = (
+        f"{server}/api/session/"
+        f"{urllib.parse.quote(route['session'], safe='')}/prompt"
+    )
+    payload = {
+        "parts": [{"type": "text", "text": format_message(receipt)}],
+        "delivery": "queue",
+    }
+    try:
+        status_code, body = http_post_json(url, payload, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        return {
+            "target": to,
+            "runtime": "opencode",
+            "delivery": "http",
+            "ok": False,
+            "http_status": exc.code,
+            "url": url,
+            "error": f"HTTP {exc.code}: {exc.reason}",
+        }
+    except Exception as exc:  # noqa: BLE001 - 推送失败是数据，不是崩溃
+        return {
+            "target": to,
+            "runtime": "opencode",
+            "delivery": "http",
+            "ok": False,
+            "url": url,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    ok = 200 <= status_code < 300
+    return {
+        "target": to,
+        "runtime": "opencode",
+        "delivery": "http",
+        "ok": ok,
+        "http_status": status_code,
+        "url": url,
+        "error": None if ok else f"HTTP {status_code}: {body[:200]!r}",
+    }
+
+
+def _done_inject_gate(
+    receipt: dict,
+    crew_dir: Path,
+    to: str,
+    runtime: str,
+    via: str,
+    target_runtime: str | None,
+) -> dict | None:
+    # 2.2.34/工单10：回执即报告——status=done 默认不向目标 pane 注入（任务完成不应
+    # 打断对方对话），只落 inbox + Herdr 通知（delivery=notification）。闸门只拦
+    # pane 注入链（同项目直推 inject / qoder 直推），opencode 队列、跨产品与占位通道
+    # 语义不变。显式 --via herdr / --via sendmessage 或显式 --target-runtime 保留
+    # 原有投递行为；blocked/captain 维持注入，不静默重要事项。
+    if (receipt.get("status") == "done" and via == "auto"
+            and target_runtime in (None, "auto")
+            and runtime in ("inject", "qoder")):
+        result = _notify_result(
+            receipt, crew_dir, runtime,
+            "status=done 默认不注入（回执即报告）：只落 inbox + Herdr 通知；"
+            "需注入用 --via herdr")
+        result["target"] = to
+        return result
+    return None
+
+
 def deliver_receipt(
     receipt: dict,
     crew_dir: Path,
@@ -997,45 +1166,11 @@ def deliver_receipt(
         return result
 
     route = routes.get(to)
-    # FB-039 + 2.2.32/T76/B1：auto + 同项目 herdr 目标默认直推，叫醒已结束回合的
-    # 收件方。status=="same" 本身已逐步验证「to 是合法 herdr agent 名 → 在本机
-    # agent list → 目标 crew inbox 与发送方同一目录」（_resolve_peer_inbox），
-    # 故发送方 runtime 不再限制——claude 发送方同项目回执同样注入，消灭
-    # 「送达不唤醒」notification 大分支（CASE 实测 173+/202 条）；聚焦/审批/
-    # 不可达守卫由 deliver_qoder 承担（herdr agent prompt 是运行时无关通道）。
-    auto_same_project = (
-        route is None
-        and peer_inbox.get("status") == "same"
-    )
-    if target_runtime in (None, "auto"):
-        if route:
-            runtime = route["runtime"]
-        elif auto_same_project:
-            runtime = "inject"  # B1：同项目直连注入链（运行时无关）
-        else:
-            runtime = "herdr"
-    else:
-        runtime = target_runtime
-        if route is not None and route["runtime"] != runtime:
-            raise RegistryError(
-                f'目标 "{to}" 在注册表中的 runtime={route["runtime"]}，'
-                f"与 --target-runtime={runtime} 冲突"
-            )
+    runtime = _resolve_delivery_runtime(route, to, peer_inbox, target_runtime)
 
-    # 2.2.34/工单10：回执即报告——status=done 默认不向目标 pane 注入（任务完成不应
-    # 打断对方对话），只落 inbox + Herdr 通知（delivery=notification）。闸门只拦
-    # pane 注入链（同项目直推 inject / qoder 直推），opencode 队列、跨产品与占位通道
-    # 语义不变。显式 --via herdr / --via sendmessage 或显式 --target-runtime 保留
-    # 原有投递行为；blocked/captain 维持注入，不静默重要事项。
-    if (receipt.get("status") == "done" and via == "auto"
-            and target_runtime in (None, "auto")
-            and runtime in ("inject", "qoder")):
-        result = _notify_result(
-            receipt, crew_dir, runtime,
-            "status=done 默认不注入（回执即报告）：只落 inbox + Herdr 通知；"
-            "需注入用 --via herdr")
-        result["target"] = to
-        return finish(result)
+    gated = _done_inject_gate(receipt, crew_dir, to, runtime, via, target_runtime)
+    if gated is not None:
+        return finish(gated)
 
     if runtime == "inject":
         # B1：同项目回执到达即注入。显式跳过下方跨产品 runtime 检查（仅同项目
@@ -1049,35 +1184,8 @@ def deliver_receipt(
         return finish(result)
 
     if runtime == "herdr":
-        # FB-053：目标与已知 agent 名/registry 路由都不匹配 → 明确拒绝，
-        # 不再静默「通知成功」（done/idle 之外的不可达才走这里）。
-        unrouted = _unrouted_reason(peer_inbox)
-        if unrouted:
-            available = [str(name) for name in (peer_inbox.get("agent_names") or [])]
-            hint = (
-                f"可用目标: {', '.join(available[:8])}"
-                + (" 等" if len(available) > 8 else "")
-            ) if available else "本机 agent list 为空或不可用"
-            return finish({
-                "target": to,
-                "runtime": "herdr",
-                "delivery": "unrouted",
-                "ok": False,
-                "unrouted_code": peer_inbox.get("unrouted_code") or "unmatched",
-                "error": f"目标 {to} 无法路由（{unrouted}）；{hint}",
-            })
-        if target_runtime == "herdr":
-            note = "Herdr 目标（显式 --target-runtime herdr）：只写文件 + 通知"
-        elif peer_inbox.get("status") in ("written", "dedup"):
-            note = "跨项目目标：未注入，只写文件 + Herdr 通知"
-        else:
-            note = (
-                f"未注入（{peer_inbox.get('reason') or '无法确认同项目'}）："
-                "只写文件 + Herdr 通知"
-            )
-        result = _notify_result(receipt, crew_dir, "herdr", note)
-        result["target"] = to
-        return finish(result)
+        return finish(_deliver_herdr(
+            receipt, crew_dir, to, peer_inbox, target_runtime))
 
     if runtime != receipt.get("runtime"):
         result = _notify_result(
@@ -1097,46 +1205,7 @@ def deliver_receipt(
         raise RegistryError(f'目标 "{to}" 缺少 {runtime} 路由（registry.json）')
 
     if runtime == "opencode":
-        server = route["server"].rstrip("/")
-        url = (
-            f"{server}/api/session/"
-            f"{urllib.parse.quote(route['session'], safe='')}/prompt"
-        )
-        payload = {
-            "parts": [{"type": "text", "text": format_message(receipt)}],
-            "delivery": "queue",
-        }
-        try:
-            status_code, body = http_post_json(url, payload, timeout=timeout)
-        except urllib.error.HTTPError as exc:
-            return finish({
-                "target": to,
-                "runtime": "opencode",
-                "delivery": "http",
-                "ok": False,
-                "http_status": exc.code,
-                "url": url,
-                "error": f"HTTP {exc.code}: {exc.reason}",
-            })
-        except Exception as exc:  # noqa: BLE001 - 推送失败是数据，不是崩溃
-            return finish({
-                "target": to,
-                "runtime": "opencode",
-                "delivery": "http",
-                "ok": False,
-                "url": url,
-                "error": f"{type(exc).__name__}: {exc}",
-            })
-        ok = 200 <= status_code < 300
-        return finish({
-            "target": to,
-            "runtime": "opencode",
-            "delivery": "http",
-            "ok": ok,
-            "http_status": status_code,
-            "url": url,
-            "error": None if ok else f"HTTP {status_code}: {body[:200]!r}",
-        })
+        return finish(_deliver_opencode(route, receipt, to, timeout))
 
     return finish({
         "target": to,
@@ -1419,8 +1488,7 @@ def _common_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def build_parser() -> argparse.ArgumentParser:
-    epilog = """\
+_BUILD_PARSER_EPILOG = """\
 回执字段：receipt_id / from / runtime / task / status(done|blocked|captain) / commit /
 changed_files[] / evidence[] / work_slot / findings[] / summary / ts；to（可选，2.2.32/T76：
 --to 落进回执留存，guard 兜底桶据此精确归属收件工位）；phase / decisions_needed[]
@@ -1462,15 +1530,9 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
 注册表 .git/crew/registry.json 只存 Herdr 不知道的路由，默认不创建；非法路由明确报错。
 退出码：0 成功；1 参数/注册表/回执错误；3 回执成立但投递失败。
 """
-    parser = argparse.ArgumentParser(
-        prog="crew-msg.py",
-        description="编排回执通道：文件为真源，推送只是可选投递。",
-        epilog=epilog,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-    common = _common_parser()
 
+
+def _add_write_parser(subparsers, common) -> None:
     write = subparsers.add_parser(
         "write", parents=[common], help="原子写回执，并按需推送（同 id 幂等）"
     )
@@ -1530,6 +1592,8 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
     )
     write.add_argument("--timeout", type=float, default=10.0, help="HTTP/herdr 推送超时秒数")
 
+
+def _add_ls_parser(subparsers, common) -> None:
     ls = subparsers.add_parser(
         "ls", parents=[common], help="列回执；--unread 只看未读，--mark-read 标记已读"
     )
@@ -1558,6 +1622,8 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
         help="配合 --mark-read 的回执 id（可多个）",
     )
 
+
+def _add_read_push_parsers(subparsers, common) -> None:
     read = subparsers.add_parser("read", parents=[common], help="读取单条回执（JSON）")
     read.add_argument("receipt_id")
 
@@ -1579,6 +1645,19 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
     )
     push.add_argument("--timeout", type=float, default=10.0, help="HTTP/herdr 推送超时秒数")
 
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="crew-msg.py",
+        description="编排回执通道：文件为真源，推送只是可选投递。",
+        epilog=_BUILD_PARSER_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    common = _common_parser()
+    _add_write_parser(subparsers, common)
+    _add_ls_parser(subparsers, common)
+    _add_read_push_parsers(subparsers, common)
     return parser
 
 

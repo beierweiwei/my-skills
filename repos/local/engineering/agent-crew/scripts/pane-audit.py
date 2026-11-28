@@ -841,25 +841,13 @@ def _helm_tab_reclaimable(
     return True, ""
 
 
-def helm_reclaim_findings(
+def _helm_reclaim_state(
     tab_by_id: dict[str, dict],
-    panes_by_tab: dict[str, list[dict]],
     agents: list[dict],
-    agents_by_pane: dict[str, dict],
-    helm_labels: tuple[str, ...],
-    whitelist_prefixes: tuple[str, ...],
-    probe: Callable[[str], bool | None],
-    helm_context: HelmContext | None,
     pane_by_id: dict[str, dict],
-) -> list[Finding]:
-    """「多个总舵 tab」与「旧 helm 残留」发现（FB-045）。
-
-    - 现役总舵 tab 永不关；无法判定现役 → 全部只报告；
-    - 旧总舵 tab 仅在 tab 非聚焦、非白名单、pane 全为空或 registry agent idle/done
-      时提议 `--apply` 经 dispatch 回收（action=dispatch-tab）；
-    - 旧 helm agent 残留：仅 idle/done、非现役 pane/tab、非聚焦、非白名单时
-      提议 dispatch pane close（action=dispatch-pane）。
-    """
+    helm_context: HelmContext | None,
+) -> tuple[HelmContext, dict[str, dict], str, str, str, str]:
+    """解析现役总舵上下文（handoff/registry 字段交叉校正）。"""
     context = helm_context or HelmContext()
     agent_by_name = {
         str(agent.get("name") or ""): agent
@@ -896,19 +884,35 @@ def helm_reclaim_findings(
     if not current_workspace and current_tab:
         current_workspace = str(
             tab_by_id.get(current_tab, {}).get("workspace_id") or "")
+    return (context, agent_by_name, current_name, current_pane, current_tab,
+            current_workspace)
 
-    def _workspace_state(item: dict) -> str:
-        if not current_workspace:
-            return "unknown"
-        workspace = str(item.get("workspace_id") or "")
-        if not workspace:
-            return "missing"
-        return "match" if workspace == current_workspace else "other"
 
+def _workspace_state(item: dict, current_workspace: str) -> str:
+    if not current_workspace:
+        return "unknown"
+    workspace = str(item.get("workspace_id") or "")
+    if not workspace:
+        return "missing"
+    return "match" if workspace == current_workspace else "other"
+
+
+def _multiple_helm_tab_findings(
+    tab_by_id: dict[str, dict],
+    panes_by_tab: dict[str, list[dict]],
+    agents_by_pane: dict[str, dict],
+    helm_labels: tuple[str, ...],
+    whitelist_prefixes: tuple[str, ...],
+    probe: Callable[[str], bool | None],
+    context: HelmContext,
+    current_name: str,
+    current_tab: str,
+    current_workspace: str,
+) -> list[Finding]:
     helm_tabs = {
         tab_id: tab for tab_id, tab in tab_by_id.items()
         if is_helm_tab(tab, helm_labels)
-        and _workspace_state(tab) != "other"
+        and _workspace_state(tab, current_workspace) != "other"
     }
     findings: list[Finding] = []
     if len(helm_tabs) >= 2:
@@ -918,14 +922,14 @@ def helm_reclaim_findings(
         )
         current_tab_ready = bool(
             current_tab and current_tab in helm_tabs
-            and _workspace_state(helm_tabs[current_tab]) == "match")
+            and _workspace_state(helm_tabs[current_tab], current_workspace) == "match")
         if current_tab_ready:
             current_summary = _helm_tab_summary(
                 current_tab, helm_tabs[current_tab], panes_by_tab, agents_by_pane)
             for tab_id, tab in sorted(helm_tabs.items()):
                 if tab_id == current_tab:
                     continue
-                state = _workspace_state(tab)
+                state = _workspace_state(tab, current_workspace)
                 if state == "missing":
                     safe, reason = False, "tab 缺 workspace_id（无法确认归属）"
                 elif state != "match":
@@ -961,72 +965,119 @@ def helm_reclaim_findings(
                 "人工确认现役总舵后关闭旧 tab（`python3 scripts/dispatch.py tab "
                 "close --tab <旧tab>`）；handoff/registry 缺失或矛盾时本项只报告",
             ))
+    return findings
 
-    if context.old and context.old != current_name and context.old in agent_by_name:
-        old_agent = agent_by_name[context.old]
-        old_pane = (str(old_agent.get("pane_id") or old_agent.get("pane") or "")
-                    or context.old_pane)
-        old_status = str(old_agent.get("agent_status") or "")
-        old_pane_entry = pane_by_id.get(old_pane)
-        old_tab = (str(old_agent.get("tab_id") or "")
-                   or str((old_pane_entry or {}).get("tab_id") or "")
-                   or context.old_tab)
-        old_tab_entry = tab_by_id.get(old_tab)
-        label = _label(old_tab_entry)
-        detail = (f"handoff old={context.old} 仍存在（status="
-                  f"{old_status or 'unknown'}，pane={old_pane or '未知'}，"
-                  f"tab={old_tab or '未知'}（{label}））；现役 {current_name or '未知'}")
-        covered = any(
-            finding.kind == "multiple-helm-tabs" and finding.target == old_tab
-            for finding in findings
-        )
-        if covered:
-            findings.append(Finding(
-                "residual-old-helm", old_pane or context.old, label,
-                f"{detail}；由「多个总舵 tab」回收覆盖", None,
-                "随旧总舵 tab 一并回收（见上一条告警）",
-            ))
-            return findings
-        safe = True
-        reason = ""
-        if not current_name:
-            safe, reason = False, "无法判定现役总舵"
-        elif not current_workspace:
-            safe, reason = False, "无法定位现役 workspace（零动作）"
-        elif old_status not in IDLE_AGENT_STATUSES:
-            safe, reason = False, f"agent 状态 {old_status or 'unknown'}"
-        elif not old_pane or not old_pane_entry:
-            safe, reason = False, "pane 缺失或无法确认"
-        elif old_pane == current_pane:
-            safe, reason = False, "pane 是现役总舵"
-        elif old_tab and old_tab == current_tab:
-            safe, reason = False, "tab 是现役总舵"
-        elif old_pane_entry.get("focused") is not False:
-            safe, reason = False, "pane 聚焦或聚焦无法判定"
-        elif old_tab_entry is None:
-            safe, reason = False, "tab 无法确认（白名单/聚焦未知）"
-        elif str(old_agent.get("workspace_id") or "") != current_workspace \
-                or str(old_pane_entry.get("workspace_id") or "") != current_workspace:
-            safe, reason = False, "旧 helm agent/pane workspace 缺失或与现役不一致"
-        elif str(old_tab_entry.get("workspace_id") or "") != current_workspace:
-            safe, reason = False, "旧 helm tab workspace 缺失或与现役不一致"
-        elif str(old_tab_entry.get("label") or "").strip().startswith(
-                whitelist_prefixes):
-            safe, reason = False, "白名单 tab"
-        elif old_tab_entry.get("focused") is True:
-            safe, reason = False, "tab 当前聚焦"
-        action = "dispatch-pane" if safe else None
-        verdict = "可回收" if safe else f"仅报告（{reason or '无法确认'}）"
-        next_step = (
-            "执行 `python3 scripts/pane-audit.py --apply` 经 dispatch 关闭旧 helm pane"
-            if safe else
-            "人工确认后关闭：`python3 scripts/dispatch.py pane close --pane "
-            f"{old_pane}`（working/blocked/聚焦/白名单不自动关）"
-        )
-        findings.append(Finding(
+
+def _residual_old_helm_finding(
+    context: HelmContext,
+    agent_by_name: dict[str, dict],
+    pane_by_id: dict[str, dict],
+    tab_by_id: dict[str, dict],
+    whitelist_prefixes: tuple[str, ...],
+    current_name: str,
+    current_pane: str,
+    current_tab: str,
+    current_workspace: str,
+    findings: list[Finding],
+) -> Finding | None:
+    if not (context.old and context.old != current_name and context.old in agent_by_name):
+        return None
+    old_agent = agent_by_name[context.old]
+    old_pane = (str(old_agent.get("pane_id") or old_agent.get("pane") or "")
+                or context.old_pane)
+    old_status = str(old_agent.get("agent_status") or "")
+    old_pane_entry = pane_by_id.get(old_pane)
+    old_tab = (str(old_agent.get("tab_id") or "")
+               or str((old_pane_entry or {}).get("tab_id") or "")
+               or context.old_tab)
+    old_tab_entry = tab_by_id.get(old_tab)
+    label = _label(old_tab_entry)
+    detail = (f"handoff old={context.old} 仍存在（status="
+              f"{old_status or 'unknown'}，pane={old_pane or '未知'}，"
+              f"tab={old_tab or '未知'}（{label}））；现役 {current_name or '未知'}")
+    covered = any(
+        finding.kind == "multiple-helm-tabs" and finding.target == old_tab
+        for finding in findings
+    )
+    if covered:
+        return Finding(
             "residual-old-helm", old_pane or context.old, label,
-            f"{detail}；判定：{verdict}", action, next_step,
-        ))
+            f"{detail}；由「多个总舵 tab」回收覆盖", None,
+            "随旧总舵 tab 一并回收（见上一条告警）",
+        )
+    safe = True
+    reason = ""
+    if not current_name:
+        safe, reason = False, "无法判定现役总舵"
+    elif not current_workspace:
+        safe, reason = False, "无法定位现役 workspace（零动作）"
+    elif old_status not in IDLE_AGENT_STATUSES:
+        safe, reason = False, f"agent 状态 {old_status or 'unknown'}"
+    elif not old_pane or not old_pane_entry:
+        safe, reason = False, "pane 缺失或无法确认"
+    elif old_pane == current_pane:
+        safe, reason = False, "pane 是现役总舵"
+    elif old_tab and old_tab == current_tab:
+        safe, reason = False, "tab 是现役总舵"
+    elif old_pane_entry.get("focused") is not False:
+        safe, reason = False, "pane 聚焦或聚焦无法判定"
+    elif old_tab_entry is None:
+        safe, reason = False, "tab 无法确认（白名单/聚焦未知）"
+    elif str(old_agent.get("workspace_id") or "") != current_workspace \
+            or str(old_pane_entry.get("workspace_id") or "") != current_workspace:
+        safe, reason = False, "旧 helm agent/pane workspace 缺失或与现役不一致"
+    elif str(old_tab_entry.get("workspace_id") or "") != current_workspace:
+        safe, reason = False, "旧 helm tab workspace 缺失或与现役不一致"
+    elif str(old_tab_entry.get("label") or "").strip().startswith(
+            whitelist_prefixes):
+        safe, reason = False, "白名单 tab"
+    elif old_tab_entry.get("focused") is True:
+        safe, reason = False, "tab 当前聚焦"
+    action = "dispatch-pane" if safe else None
+    verdict = "可回收" if safe else f"仅报告（{reason or '无法确认'}）"
+    next_step = (
+        "执行 `python3 scripts/pane-audit.py --apply` 经 dispatch 关闭旧 helm pane"
+        if safe else
+        "人工确认后关闭：`python3 scripts/dispatch.py pane close --pane "
+        f"{old_pane}`（working/blocked/聚焦/白名单不自动关）"
+    )
+    return Finding(
+        "residual-old-helm", old_pane or context.old, label,
+        f"{detail}；判定：{verdict}", action, next_step,
+    )
+
+
+def helm_reclaim_findings(
+    tab_by_id: dict[str, dict],
+    panes_by_tab: dict[str, list[dict]],
+    agents: list[dict],
+    agents_by_pane: dict[str, dict],
+    helm_labels: tuple[str, ...],
+    whitelist_prefixes: tuple[str, ...],
+    probe: Callable[[str], bool | None],
+    helm_context: HelmContext | None,
+    pane_by_id: dict[str, dict],
+) -> list[Finding]:
+    """「多个总舵 tab」与「旧 helm 残留」发现（FB-045）。
+
+    - 现役总舵 tab 永不关；无法判定现役 → 全部只报告；
+    - 旧总舵 tab 仅在 tab 非聚焦、非白名单、pane 全为空或 registry agent idle/done
+      时提议 `--apply` 经 dispatch 回收（action=dispatch-tab）；
+    - 旧 helm agent 残留：仅 idle/done、非现役 pane/tab、非聚焦、非白名单时
+      提议 dispatch pane close（action=dispatch-pane）。
+    """
+    (context, agent_by_name, current_name, current_pane, current_tab,
+     current_workspace) = _helm_reclaim_state(
+        tab_by_id, agents, pane_by_id, helm_context)
+    findings = _multiple_helm_tab_findings(
+        tab_by_id, panes_by_tab, agents_by_pane, helm_labels,
+        whitelist_prefixes, probe, context, current_name, current_tab,
+        current_workspace)
+    residual = _residual_old_helm_finding(
+        context, agent_by_name, pane_by_id, tab_by_id, whitelist_prefixes,
+        current_name, current_pane, current_tab, current_workspace, findings)
+    if residual is not None:
+        findings.append(residual)
     return findings
 
 
@@ -1126,22 +1177,10 @@ def load_dispatch_registry(crew_dir: Path | None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def audit(
+def _index_audit_snapshot(
     snapshot: dict,
-    whitelist_prefixes: tuple[str, ...] = DEFAULT_WHITELIST_PREFIXES,
-    helm_panes: frozenset[str] = frozenset(),
-    helm_labels: tuple[str, ...] = (HELM_TAB_PREFIX,),
-    *,
-    flows: dict[str, bool] | None = None,
-    incomplete: dict[str, int] | None = None,
-    empty_probe: Callable[[str], bool | None] | None = None,
-    blocked_receipts: list[dict] | None = None,
-    now: datetime | None = None,
-    blocked_grace_minutes: int = DEFAULT_BLOCKED_GRACE_MINUTES,
-    helm_context: HelmContext | None = None,
-    yolo_entries: list[tuple[str, str]] | None = None,
-    opencode_entries: list[tuple[str, str]] | None = None,
-) -> list[Finding]:
+) -> tuple[list[dict], list[dict], list[dict], dict[str, dict], dict[str, dict],
+           dict[str, list[dict]], dict[str, list[dict]], set[str], dict[str, dict]]:
     tabs = snapshot.get("tabs") or []
     panes = snapshot.get("panes") or []
     agents = snapshot.get("agents") or []
@@ -1164,23 +1203,22 @@ def audit(
         tab_id = agent.get("tab_id")
         if tab_id:
             agents_by_tab.setdefault(str(tab_id), []).append(agent)
+    return (tabs, panes, agents, tab_by_id, agents_by_pane, panes_by_tab,
+            agents_by_tab, pane_ids, pane_by_id)
 
-    def probe(pane_id: str) -> bool | None:
-        if empty_probe is None:
-            return None
-        try:
-            return empty_probe(pane_id)
-        except Exception:  # noqa: BLE001 - 探针异常按无法判定（只报告）
-            return None
 
+def _tab_audit_findings(
+    tab_by_id: dict[str, dict],
+    panes_by_tab: dict[str, list[dict]],
+    agents_by_tab: dict[str, list[dict]],
+    helm_labels: tuple[str, ...],
+    whitelist_prefixes: tuple[str, ...],
+    incomplete: dict[str, int] | None,
+    flows: dict[str, bool] | None,
+    agents_by_pane: dict[str, dict],
+    probe: Callable[[str], bool | None],
+) -> list[Finding]:
     findings: list[Finding] = []
-
-    if helm_context is not None:
-        findings.extend(helm_reclaim_findings(
-            tab_by_id, panes_by_tab, agents, agents_by_pane, helm_labels,
-            whitelist_prefixes, probe, helm_context, pane_by_id,
-        ))
-
     for tab_id, tab in tab_by_id.items():
         label = _label(tab)
         child_panes = panes_by_tab.get(tab_id, [])
@@ -1225,7 +1263,21 @@ def audit(
         )
         if reclaim is not None:
             findings.append(reclaim)
+    return findings
 
+
+def _pane_audit_findings(
+    panes: list[dict],
+    tab_by_id: dict[str, dict],
+    whitelist_prefixes: tuple[str, ...],
+    helm_labels: tuple[str, ...],
+    helm_panes: frozenset[str],
+    agents_by_pane: dict[str, dict],
+    panes_by_tab: dict[str, list[dict]],
+    probe: Callable[[str], bool | None],
+    empty_probe: Callable[[str], bool | None] | None,
+) -> list[Finding]:
+    findings: list[Finding] = []
     for pane in panes:
         pane_id = pane.get("pane_id")
         if not pane_id:
@@ -1276,7 +1328,17 @@ def audit(
             None,
             f"确认 pane 用途后手动关闭：`herdr pane close {pane_id}`（人工终端请保留）",
         ))
+    return findings
 
+
+def _orphan_registry_findings(
+    agents: list[dict],
+    pane_ids: set[str],
+    whitelist_prefixes: tuple[str, ...],
+    helm_labels: tuple[str, ...],
+    tab_by_id: dict[str, dict],
+) -> list[Finding]:
+    findings: list[Finding] = []
     for agent in agents:
         pane_id = str(agent.get("pane_id") or "")
         if pane_id and pane_id in pane_ids:
@@ -1292,41 +1354,61 @@ def audit(
             f"registry 指向的 pane {pane_id or '缺失'} 不存在", None,
             "核对 registry：`herdr agent list`，清理或重启对应工位",
         ))
+    return findings
 
-    if blocked_receipts:
-        current = now or datetime.now(timezone.utc)
-        if current.tzinfo is None:
-            current = current.replace(tzinfo=timezone.utc)
-        current = current.astimezone(timezone.utc)
-        for agent in agents:
-            if str(agent.get("agent_status") or "") != "blocked":
-                continue
-            if is_helm_agent(agent):
-                continue
-            tab = tab_by_id.get(str(agent.get("tab_id") or ""))
-            if tab and is_whitelisted_tab(tab, whitelist_prefixes, helm_labels):
-                continue
-            latest = latest_receipt_for(agent, blocked_receipts)
-            if latest is None:
-                continue
-            receipt, ts = latest
-            if str(receipt.get("status") or "") != "blocked":
-                continue  # 最新回执已 done/captain：旧 blocked 不重复告警
-            age_minutes = (current - ts).total_seconds() / 60
-            if age_minutes <= blocked_grace_minutes:
-                continue  # 严格大于 grace 才告警（age == grace 不报）
-            pane_id = str(agent.get("pane_id") or agent.get("name") or "?")
-            name = str(agent.get("name") or pane_id)
-            receipt_id = str(receipt.get("receipt_id") or "?")
-            findings.append(Finding(
-                "blocked-overdue", pane_id, _label(tab),
-                f"{name} 最新回执 {receipt_id} 仍为 blocked，已 {int(age_minutes)} 分钟"
-                f"（grace {blocked_grace_minutes} 分钟）",
-                None,
-                "按 R6 回写原工位并处置：re-task / close / escalate；"
-                "blocked 工位不适用 2 小时保留窗",
-            ))
 
+def _blocked_overdue_findings(
+    agents: list[dict],
+    blocked_receipts: list[dict] | None,
+    now: datetime | None,
+    blocked_grace_minutes: int,
+    tab_by_id: dict[str, dict],
+    whitelist_prefixes: tuple[str, ...],
+    helm_labels: tuple[str, ...],
+) -> list[Finding]:
+    findings: list[Finding] = []
+    if not blocked_receipts:
+        return findings
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current = current.astimezone(timezone.utc)
+    for agent in agents:
+        if str(agent.get("agent_status") or "") != "blocked":
+            continue
+        if is_helm_agent(agent):
+            continue
+        tab = tab_by_id.get(str(agent.get("tab_id") or ""))
+        if tab and is_whitelisted_tab(tab, whitelist_prefixes, helm_labels):
+            continue
+        latest = latest_receipt_for(agent, blocked_receipts)
+        if latest is None:
+            continue
+        receipt, ts = latest
+        if str(receipt.get("status") or "") != "blocked":
+            continue  # 最新回执已 done/captain：旧 blocked 不重复告警
+        age_minutes = (current - ts).total_seconds() / 60
+        if age_minutes <= blocked_grace_minutes:
+            continue  # 严格大于 grace 才告警（age == grace 不报）
+        pane_id = str(agent.get("pane_id") or agent.get("name") or "?")
+        name = str(agent.get("name") or pane_id)
+        receipt_id = str(receipt.get("receipt_id") or "?")
+        findings.append(Finding(
+            "blocked-overdue", pane_id, _label(tab),
+            f"{name} 最新回执 {receipt_id} 仍为 blocked，已 {int(age_minutes)} 分钟"
+            f"（grace {blocked_grace_minutes} 分钟）",
+            None,
+            "按 R6 回写原工位并处置：re-task / close / escalate；"
+            "blocked 工位不适用 2 小时保留窗",
+        ))
+    return findings
+
+
+def _explicit_entry_findings(
+    yolo_entries: list[tuple[str, str]] | None,
+    opencode_entries: list[tuple[str, str]] | None,
+) -> list[Finding]:
+    findings: list[Finding] = []
     if yolo_entries is None:
         yolo_entries = []
     for name, cmdline in yolo_missing_entries(yolo_entries):
@@ -1338,7 +1420,6 @@ def audit(
             "dispatch.py close 后按 D8 重启：start 显式带 "
             "--permission-mode bypass_permissions",
         ))
-
     for name, path in opencode_entries or []:
         findings.append(Finding(
             "opencode-permission-missing", name, "（组合产物）",
@@ -1348,7 +1429,58 @@ def audit(
             "重跑 init --yes 或 dispatch start 重建组合产物，"
             f"确认模板 permission 块进入 frontmatter（{path or '路径未知'}）",
         ))
+    return findings
 
+
+def audit(
+    snapshot: dict,
+    whitelist_prefixes: tuple[str, ...] = DEFAULT_WHITELIST_PREFIXES,
+    helm_panes: frozenset[str] = frozenset(),
+    helm_labels: tuple[str, ...] = (HELM_TAB_PREFIX,),
+    *,
+    flows: dict[str, bool] | None = None,
+    incomplete: dict[str, int] | None = None,
+    empty_probe: Callable[[str], bool | None] | None = None,
+    blocked_receipts: list[dict] | None = None,
+    now: datetime | None = None,
+    blocked_grace_minutes: int = DEFAULT_BLOCKED_GRACE_MINUTES,
+    helm_context: HelmContext | None = None,
+    yolo_entries: list[tuple[str, str]] | None = None,
+    opencode_entries: list[tuple[str, str]] | None = None,
+) -> list[Finding]:
+    (tabs, panes, agents, tab_by_id, agents_by_pane, panes_by_tab,
+     agents_by_tab, pane_ids, pane_by_id) = _index_audit_snapshot(snapshot)
+
+    def probe(pane_id: str) -> bool | None:
+        if empty_probe is None:
+            return None
+        try:
+            return empty_probe(pane_id)
+        except Exception:  # noqa: BLE001 - 探针异常按无法判定（只报告）
+            return None
+
+    findings: list[Finding] = []
+    if helm_context is not None:
+        findings.extend(helm_reclaim_findings(
+            tab_by_id, panes_by_tab, agents, agents_by_pane, helm_labels,
+            whitelist_prefixes, probe, helm_context, pane_by_id,
+        ))
+    findings.extend(_tab_audit_findings(
+        tab_by_id, panes_by_tab, agents_by_tab, helm_labels,
+        whitelist_prefixes, incomplete, flows, agents_by_pane, probe,
+    ))
+    findings.extend(_pane_audit_findings(
+        panes, tab_by_id, whitelist_prefixes, helm_labels, helm_panes,
+        agents_by_pane, panes_by_tab, probe, empty_probe,
+    ))
+    findings.extend(_orphan_registry_findings(
+        agents, pane_ids, whitelist_prefixes, helm_labels, tab_by_id,
+    ))
+    findings.extend(_blocked_overdue_findings(
+        agents, blocked_receipts, now, blocked_grace_minutes,
+        tab_by_id, whitelist_prefixes, helm_labels,
+    ))
+    findings.extend(_explicit_entry_findings(yolo_entries, opencode_entries))
     findings.sort(key=lambda finding: (finding.target, finding.kind))
     return findings
 

@@ -202,10 +202,9 @@ def pick_registry_helm(registry: dict) -> tuple[RegistryHelm | None, str]:
     return RegistryHelm(name, info), ""
 
 
-def resolve_current_helm(
-    handoff: dict[str, str], registry: dict, snapshot: dict,
-) -> CurrentHelm:
-    """handoff 优先、registry 次选；两源矛盾/字段不一致/多候选 → unknown。"""
+def _helm_index(
+    snapshot: dict,
+) -> tuple[dict[str, dict], set[str], dict[str, list[dict]]]:
     panes_by_id = {
         str(pane.get("pane_id")): pane
         for pane in snapshot.get("panes") or [] if pane.get("pane_id")
@@ -219,84 +218,98 @@ def resolve_current_helm(
         name = str(agent.get("name") or "")
         if name:
             agents_by_name.setdefault(name, []).append(agent)
+    return panes_by_id, tab_ids, agents_by_name
 
-    phase = str(handoff.get("phase") or "").strip()
-    if _is_failed_handoff(handoff):
-        # 失败继任可能已 dispatch start 进 registry：不信任 registry 次选，直接只报告。
+
+def _handoff_candidate(
+    handoff: dict[str, str], phase: str,
+) -> tuple[str, str, str, str, CurrentHelm | None]:
+    if phase not in ("started", "done", "warn"):
+        return "", "", "", "", None
+    name_key = "old" if phase == "warn" else "new"
+    handoff_name = str(handoff.get(name_key) or "").strip()
+    if not handoff_name:
+        return "", "", "", "", CurrentHelm(
+            source="unknown",
+            reason=f"handoff phase={phase} 缺字段 {name_key}，无法判定现役",
+        )
+    pane_key = "oldPane" if phase == "warn" else "newPane"
+    tab_key = "oldTab" if phase == "warn" else "newTab"
+    pane = str(handoff.get(pane_key) or "").strip()
+    tab = str(handoff.get(tab_key) or "").strip()
+    source = "handoff:old" if phase == "warn" else "handoff:new"
+    return handoff_name, pane, tab, source, None
+
+
+def _resolve_from_handoff(
+    handoff_name: str,
+    pane: str,
+    tab: str,
+    source: str,
+    registry_helm: RegistryHelm | None,
+    agents_by_name: dict[str, list[dict]],
+    panes_by_id: dict[str, dict],
+    tab_ids: set[str],
+) -> CurrentHelm:
+    if registry_helm is not None and registry_helm.name != handoff_name:
         return CurrentHelm(
             source="unknown",
-            reason="handoff 上次交接失败（result=failed），现役不确定，只用报告",
+            reason=(f"handoff:{handoff_name} 与 registry 最新 helm:"
+                    f"{registry_helm.name} 矛盾，无法判定现役"),
         )
-    handoff_name = ""
-    pane = ""
-    tab = ""
-    source = ""
-    if phase in ("started", "done", "warn"):
-        name_key = "old" if phase == "warn" else "new"
-        handoff_name = str(handoff.get(name_key) or "").strip()
-        if not handoff_name:
+    registry_pane = ""
+    if registry_helm is not None and registry_helm.name == handoff_name:
+        registry_pane = str(registry_helm.info.get("pane") or "").strip()
+        if pane and registry_pane and pane != registry_pane:
             return CurrentHelm(
                 source="unknown",
-                reason=f"handoff phase={phase} 缺字段 {name_key}，无法判定现役",
+                reason=f"handoff pane {pane} 与 registry pane {registry_pane} 不一致",
             )
-        pane_key = "oldPane" if phase == "warn" else "newPane"
-        tab_key = "oldTab" if phase == "warn" else "newTab"
-        pane = str(handoff.get(pane_key) or "").strip()
-        tab = str(handoff.get(tab_key) or "").strip()
-        source = "handoff:old" if phase == "warn" else "handoff:new"
+    matches = agents_by_name.get(handoff_name, [])
+    if len(matches) > 1:
+        return CurrentHelm(
+            source="unknown",
+            reason=f"agent list 中同名 helm {handoff_name} 多条，无法判定",
+        )
+    if matches:
+        agent_pane = str(matches[0].get("pane_id") or "").strip()
+        if pane and agent_pane and pane != agent_pane:
+            return CurrentHelm(
+                source="unknown",
+                reason=f"handoff pane {pane} 与 agent list pane {agent_pane} 不一致",
+            )
+        pane = pane or agent_pane
+        tab = tab or str(matches[0].get("tab_id") or "").strip()
+    pane = pane or registry_pane
+    if pane and pane in panes_by_id:
+        pane_tab = str(panes_by_id[pane].get("tab_id") or "").strip()
+        if tab and pane_tab and tab != pane_tab:
+            return CurrentHelm(
+                source="unknown",
+                reason=f"handoff tab {tab} 与 pane list tab {pane_tab} 不一致",
+            )
+        tab = tab or pane_tab
+    if not tab:
+        return CurrentHelm(
+            source="unknown",
+            reason="无法定位现役总舵 tab（handoff/agent/pane 均缺失）",
+        )
+    if tab not in tab_ids:
+        return CurrentHelm(
+            source="unknown", reason=f"现役总舵 tab {tab} 不在 herdr tab list",
+        )
+    return CurrentHelm(handoff_name, pane, tab, source)
 
-    registry_helm, registry_note = pick_registry_helm(registry)
 
-    if handoff_name:
-        if registry_helm is not None and registry_helm.name != handoff_name:
-            return CurrentHelm(
-                source="unknown",
-                reason=(f"handoff:{handoff_name} 与 registry 最新 helm:"
-                        f"{registry_helm.name} 矛盾，无法判定现役"),
-            )
-        registry_pane = ""
-        if registry_helm is not None and registry_helm.name == handoff_name:
-            registry_pane = str(registry_helm.info.get("pane") or "").strip()
-            if pane and registry_pane and pane != registry_pane:
-                return CurrentHelm(
-                    source="unknown",
-                    reason=f"handoff pane {pane} 与 registry pane {registry_pane} 不一致",
-                )
-        matches = agents_by_name.get(handoff_name, [])
-        if len(matches) > 1:
-            return CurrentHelm(
-                source="unknown",
-                reason=f"agent list 中同名 helm {handoff_name} 多条，无法判定",
-            )
-        if matches:
-            agent_pane = str(matches[0].get("pane_id") or "").strip()
-            if pane and agent_pane and pane != agent_pane:
-                return CurrentHelm(
-                    source="unknown",
-                    reason=f"handoff pane {pane} 与 agent list pane {agent_pane} 不一致",
-                )
-            pane = pane or agent_pane
-            tab = tab or str(matches[0].get("tab_id") or "").strip()
-        pane = pane or registry_pane
-        if pane and pane in panes_by_id:
-            pane_tab = str(panes_by_id[pane].get("tab_id") or "").strip()
-            if tab and pane_tab and tab != pane_tab:
-                return CurrentHelm(
-                    source="unknown",
-                    reason=f"handoff tab {tab} 与 pane list tab {pane_tab} 不一致",
-                )
-            tab = tab or pane_tab
-        if not tab:
-            return CurrentHelm(
-                source="unknown",
-                reason="无法定位现役总舵 tab（handoff/agent/pane 均缺失）",
-            )
-        if tab not in tab_ids:
-            return CurrentHelm(
-                source="unknown", reason=f"现役总舵 tab {tab} 不在 herdr tab list",
-            )
-        return CurrentHelm(handoff_name, pane, tab, source)
-
+def _resolve_from_registry(
+    registry_helm: RegistryHelm | None,
+    registry_note: str,
+    phase: str,
+    handoff: dict[str, str],
+    agents_by_name: dict[str, list[dict]],
+    panes_by_id: dict[str, dict],
+    tab_ids: set[str],
+) -> CurrentHelm:
     if registry_helm is None:
         reasons = []
         if not phase:
@@ -346,6 +359,31 @@ def resolve_current_helm(
             source="unknown", reason=f"现役总舵 tab {tab} 不在 herdr tab list",
         )
     return CurrentHelm(name, pane, tab, f"registry:{name}")
+
+
+def resolve_current_helm(
+    handoff: dict[str, str], registry: dict, snapshot: dict,
+) -> CurrentHelm:
+    """handoff 优先、registry 次选；两源矛盾/字段不一致/多候选 → unknown。"""
+    panes_by_id, tab_ids, agents_by_name = _helm_index(snapshot)
+    phase = str(handoff.get("phase") or "").strip()
+    if _is_failed_handoff(handoff):
+        # 失败继任可能已 dispatch start 进 registry：不信任 registry 次选，直接只报告。
+        return CurrentHelm(
+            source="unknown",
+            reason="handoff 上次交接失败（result=failed），现役不确定，只用报告",
+        )
+    handoff_name, pane, tab, source, error = _handoff_candidate(handoff, phase)
+    if error is not None:
+        return error
+    registry_helm, registry_note = pick_registry_helm(registry)
+    if handoff_name:
+        return _resolve_from_handoff(
+            handoff_name, pane, tab, source, registry_helm,
+            agents_by_name, panes_by_id, tab_ids)
+    return _resolve_from_registry(
+        registry_helm, registry_note, phase, handoff,
+        agents_by_name, panes_by_id, tab_ids)
 
 
 def stale_helm_names(
@@ -495,19 +533,10 @@ def _current_workspace(current: CurrentHelm, snapshot: dict) -> str:
     return ""
 
 
-def reconcile(
+def _filter_workspace(
     snapshot: dict,
-    registry: dict,
-    handoff: dict[str, str],
-    *,
-    whitelist_prefixes: tuple[str, ...],
-    helm_labels: tuple[str, ...],
-    empty_probe=None,
-) -> Report:
-    current = resolve_current_helm(handoff, registry, snapshot)
-    unknown = current.source == "unknown"
-    report = Report(current=current)
-
+    current: CurrentHelm,
+) -> tuple[list[dict], list[dict], list[dict], str]:
     tabs = snapshot.get("tabs") or []
     panes = snapshot.get("panes") or []
     agents = snapshot.get("agents") or []
@@ -532,11 +561,13 @@ def reconcile(
             if str(agent.get("tab_id") or "") in allowed_tab_ids
             or str(agent.get("pane_id") or "") in allowed_pane_ids
         ]
-    elif not unknown:
-        report.workspace_note = (
-            "workspace=unknown（无法从 tab/pane/agent 定位现役总舵 workspace，"
-            "不执行任何关闭，只报告）"
-        )
+    return tabs, panes, agents, workspace
+
+
+def _reconcile_indexes(
+    tabs: list[dict], panes: list[dict], agents: list[dict],
+) -> tuple[dict[str, dict], dict[str, dict], dict[str, list[dict]],
+           dict[str, dict], dict[str, list[dict]]]:
     tab_by_id = {
         str(tab.get("tab_id")): tab for tab in tabs if tab.get("tab_id")
     }
@@ -557,13 +588,26 @@ def reconcile(
         name = str(agent.get("name") or "")
         if name:
             agents_by_name.setdefault(name, []).append(agent)
+    return tab_by_id, pane_by_id, panes_by_tab, agents_by_pane, agents_by_name
 
-    actions: list[Action] = []
-    planned_panes: set[str] = set()
+
+def _reconcile_helm_tabs(
+    report: Report,
+    tabs: list[dict],
+    tab_by_id: dict[str, dict],
+    panes_by_tab: dict[str, list[dict]],
+    agents_by_pane: dict[str, dict],
+    current: CurrentHelm,
+    unknown: bool,
+    workspace: str,
+    whitelist_prefixes: tuple[str, ...],
+    helm_labels: tuple[str, ...],
+    empty_probe,
+    actions: list[Action],
+    planned_panes: set[str],
+) -> tuple[dict[str, str], dict[str, str]]:
     tab_candidates: dict[str, str] = {}
     protected_tabs: dict[str, str] = {}
-
-    # ① 总舵 tab 对账
     helm_tab_ids = sorted(
         str(tab.get("tab_id")) for tab in tabs
         if tab.get("tab_id") and pa.is_helm_tab(tab, helm_labels)
@@ -623,61 +667,85 @@ def reconcile(
             actions.append(Action("pane close", pane_id, view.reason, tab=tab_id))
             planned_panes.add(pane_id)
         tab_candidates[tab_id] = view.reason
+    return tab_candidates, protected_tabs
 
-    # ② 旧 helm agent 残留（workspace 未定位时整段跳过：无法证明 pane 属于本项目）
-    if not unknown and workspace:
-        for name in sorted(stale_helm_names(handoff, registry, current.agent)):
-            for agent in agents_by_name.get(name, []):
-                pane_id = str(agent.get("pane_id") or "")
-                status = str(agent.get("agent_status") or "")
-                tab_id = str(agent.get("tab_id") or "") or str(
-                    pane_by_id.get(pane_id, {}).get("tab_id") or ""
+
+def _reconcile_old_helm(
+    report: Report,
+    handoff: dict[str, str],
+    registry: dict,
+    current: CurrentHelm,
+    agents_by_name: dict[str, list[dict]],
+    pane_by_id: dict[str, dict],
+    tab_by_id: dict[str, dict],
+    panes_by_tab: dict[str, list[dict]],
+    whitelist_prefixes: tuple[str, ...],
+    protected_tabs: dict[str, str],
+    planned_panes: set[str],
+    tab_candidates: dict[str, str],
+    actions: list[Action],
+) -> None:
+    for name in sorted(stale_helm_names(handoff, registry, current.agent)):
+        for agent in agents_by_name.get(name, []):
+            pane_id = str(agent.get("pane_id") or "")
+            status = str(agent.get("agent_status") or "")
+            tab_id = str(agent.get("tab_id") or "") or str(
+                pane_by_id.get(pane_id, {}).get("tab_id") or ""
+            )
+            finding = OldHelmFinding(
+                name, pane_id or "-", tab_id or "-", status or "unknown",
+            )
+            report.old_helm.append(finding)
+            if pane_id and pane_id == current.pane:
+                finding.decision = "keep"
+                finding.reason = "现役总舵 pane，永不关闭"
+                continue
+            if tab_id and tab_id == current.tab:
+                finding.reason = "位于现役总舵 tab，保守只报告"
+                continue
+            if tab_id and tab_id in protected_tabs:
+                finding.reason = (
+                    f"所属 tab 未通过安全回收（{protected_tabs[tab_id]}），只报告"
                 )
-                finding = OldHelmFinding(
-                    name, pane_id or "-", tab_id or "-", status or "unknown",
-                )
-                report.old_helm.append(finding)
-                if pane_id and pane_id == current.pane:
-                    finding.decision = "keep"
-                    finding.reason = "现役总舵 pane，永不关闭"
-                    continue
-                if tab_id and tab_id == current.tab:
-                    finding.reason = "位于现役总舵 tab，保守只报告"
-                    continue
-                if tab_id and tab_id in protected_tabs:
-                    finding.reason = (
-                        f"所属 tab 未通过安全回收（{protected_tabs[tab_id]}），只报告"
-                    )
-                    continue
-                tab_label = str((tab_by_id.get(tab_id) or {}).get("label") or "")
-                if tab_label.startswith(whitelist_prefixes):
-                    finding.decision = "skip"
-                    finding.reason = "白名单前缀，整体跳过"
-                    continue
-                if tab_id and _tab_focused(
-                    tab_by_id.get(tab_id), panes_by_tab.get(tab_id, []),
-                ):
-                    finding.reason = "tab 当前聚焦，只报告"
-                    continue
-                if not pane_id:
-                    finding.reason = "registry 缺 pane，无法关闭"
-                    continue
-                if status not in pa.IDLE_AGENT_STATUSES:
-                    finding.reason = f"agent 状态 {status or 'unknown'}，不自动关闭"
-                    continue
-                if pane_id in planned_panes:
-                    finding.decision = "close"
-                    finding.reason = "已随旧总舵 tab 一并回收"
-                    continue
+                continue
+            tab_label = str((tab_by_id.get(tab_id) or {}).get("label") or "")
+            if tab_label.startswith(whitelist_prefixes):
+                finding.decision = "skip"
+                finding.reason = "白名单前缀，整体跳过"
+                continue
+            if tab_id and _tab_focused(
+                tab_by_id.get(tab_id), panes_by_tab.get(tab_id, []),
+            ):
+                finding.reason = "tab 当前聚焦，只报告"
+                continue
+            if not pane_id:
+                finding.reason = "registry 缺 pane，无法关闭"
+                continue
+            if status not in pa.IDLE_AGENT_STATUSES:
+                finding.reason = f"agent 状态 {status or 'unknown'}，不自动关闭"
+                continue
+            if pane_id in planned_panes:
                 finding.decision = "close"
-                finding.reason = "旧 helm agent 残留且 idle/done，非现役"
-                actions.append(Action("pane close", pane_id, finding.reason,
-                                      tab=tab_id))
-                planned_panes.add(pane_id)
-                if tab_id:
-                    tab_candidates.setdefault(tab_id, "旧 helm 残留回收后 tab 为空")
+                finding.reason = "已随旧总舵 tab 一并回收"
+                continue
+            finding.decision = "close"
+            finding.reason = "旧 helm agent 残留且 idle/done，非现役"
+            actions.append(Action("pane close", pane_id, finding.reason,
+                                  tab=tab_id))
+            planned_panes.add(pane_id)
+            if tab_id:
+                tab_candidates.setdefault(tab_id, "旧 helm 残留回收后 tab 为空")
 
-    # ③ tab 关闭统一排到所有 pane 关闭之后（先 pane 后 tab）
+
+def _plan_tab_closes(
+    tab_candidates: dict[str, str],
+    current: CurrentHelm,
+    tab_by_id: dict[str, dict],
+    panes_by_tab: dict[str, list[dict]],
+    whitelist_prefixes: tuple[str, ...],
+    planned_panes: set[str],
+) -> list[Action]:
+    actions: list[Action] = []
     for tab_id, reason in sorted(tab_candidates.items()):
         if tab_id == current.tab:
             continue
@@ -695,6 +763,54 @@ def reconcile(
         if remaining:
             continue
         actions.append(Action("tab close", tab_id, reason))
+    return actions
+
+
+def reconcile(
+    snapshot: dict,
+    registry: dict,
+    handoff: dict[str, str],
+    *,
+    whitelist_prefixes: tuple[str, ...],
+    helm_labels: tuple[str, ...],
+    empty_probe=None,
+) -> Report:
+    current = resolve_current_helm(handoff, registry, snapshot)
+    unknown = current.source == "unknown"
+    report = Report(current=current)
+
+    tabs, panes, agents, workspace = _filter_workspace(snapshot, current)
+    if not workspace and not unknown:
+        report.workspace_note = (
+            "workspace=unknown（无法从 tab/pane/agent 定位现役总舵 workspace，"
+            "不执行任何关闭，只报告）"
+        )
+    (tab_by_id, pane_by_id, panes_by_tab, agents_by_pane,
+     agents_by_name) = _reconcile_indexes(tabs, panes, agents)
+
+    actions: list[Action] = []
+    planned_panes: set[str] = set()
+
+    # ① 总舵 tab 对账
+    tab_candidates, protected_tabs = _reconcile_helm_tabs(
+        report, tabs, tab_by_id, panes_by_tab, agents_by_pane, current,
+        unknown, workspace, whitelist_prefixes, helm_labels, empty_probe,
+        actions, planned_panes,
+    )
+
+    # ② 旧 helm agent 残留（workspace 未定位时整段跳过：无法证明 pane 属于本项目）
+    if not unknown and workspace:
+        _reconcile_old_helm(
+            report, handoff, registry, current, agents_by_name, pane_by_id,
+            tab_by_id, panes_by_tab, whitelist_prefixes, protected_tabs,
+            planned_panes, tab_candidates, actions,
+        )
+
+    # ③ tab 关闭统一排到所有 pane 关闭之后（先 pane 后 tab）
+    actions.extend(_plan_tab_closes(
+        tab_candidates, current, tab_by_id, panes_by_tab,
+        whitelist_prefixes, planned_panes,
+    ))
 
     report.actions = actions
     return report
