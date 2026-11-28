@@ -671,7 +671,22 @@ def validate_descriptor(parsed: dict, config: dict, base_gates: list[str]) -> tu
     rel = parsed["rel_path"]
     runtime = parsed["runtime"]
     custom = parsed["custom"]
+    base_role = _validate_descriptor_identity(
+        descriptor, rel, runtime, custom, errors)
+    _validate_descriptor_capabilities(descriptor, rel, base_role, custom, errors)
+    composed_gates = _validate_descriptor_gates(
+        descriptor, rel, config, base_gates, errors)
+    return {
+        "id": descriptor.get("id"),
+        "base_role": base_role,
+        "capabilities": list(CORE_ROLES.get(base_role or "", {}).get("capabilities", [])),
+        "gates": composed_gates,
+    }, errors
 
+
+def _validate_descriptor_identity(
+        descriptor: dict, rel: str, runtime: str, custom: bool,
+        errors: list[str]) -> str | None:
     unknown = sorted(set(descriptor) - DESCRIPTOR_FIELDS)
     if unknown:
         errors.append(f"{rel}: 描述符未知字段 {unknown}（schema 固定）")
@@ -689,7 +704,6 @@ def validate_descriptor(parsed: dict, config: dict, base_gates: list[str]) -> tu
         errors.append(f"{rel}: 自定义角色不得与核心角色同名：{role_id}")
     if descriptor.get("runtime") != runtime:
         errors.append(f"{rel}: 描述符 runtime={descriptor.get('runtime')!r} 与文件落点 {runtime} 不一致")
-
     extends = descriptor.get("extends")
     base_role = extends[6:] if isinstance(extends, str) and extends.startswith("skill:") else None
     if base_role is None:
@@ -704,7 +718,12 @@ def validate_descriptor(parsed: dict, config: dict, base_gates: list[str]) -> tu
         errors.append(
             f"{rel}: lifecycle 必须取基类 {CORE_ROLES.get(base_role or '', {}).get('lifecycle')!r}"
         )
+    return base_role
 
+
+def _validate_descriptor_capabilities(
+        descriptor: dict, rel: str, base_role: str | None, custom: bool,
+        errors: list[str]) -> None:
     caps = descriptor.get("capabilities")
     if not isinstance(caps, list) or not caps or not all(isinstance(item, str) for item in caps):
         errors.append(f"{rel}: capabilities 必须是非空字符串数组")
@@ -728,6 +747,10 @@ def validate_descriptor(parsed: dict, config: dict, base_gates: list[str]) -> tu
                 f"{rel}: 核心角色 capabilities 必须等于基类 {base_role}：{base_caps}"
             )
 
+
+def _validate_descriptor_gates(
+        descriptor: dict, rel: str, config: dict, base_gates: list[str],
+        errors: list[str]) -> list[str]:
     gates = descriptor.get("gates")
     if not isinstance(gates, list) or not all(isinstance(item, str) for item in gates):
         errors.append(f"{rel}: gates 必须是字符串数组")
@@ -743,12 +766,7 @@ def validate_descriptor(parsed: dict, config: dict, base_gates: list[str]) -> tu
             )
         elif gate not in composed_gates:
             composed_gates.append(gate)
-    return {
-        "id": role_id,
-        "base_role": base_role,
-        "capabilities": list(CORE_ROLES.get(base_role or "", {}).get("capabilities", [])),
-        "gates": composed_gates,
-    }, errors
+    return composed_gates
 
 
 # ---------------------------------------------------------------------------
@@ -2283,16 +2301,38 @@ def read_message_argument(args: argparse.Namespace) -> str:
         raise DispatchError(f"消息文件不可读（{path}）：{exc}", 1) from exc
 
 
+def _message_with_receipt(args: argparse.Namespace) -> tuple[str, bool]:
+    """读消息文件并按需追加回执要求行（prompt/notify 同源，FB-057②/B3）。
+
+    2.2.32/T76/B3：消息体只从文件读（--message-file / --message 路径形态），
+    内联文本拒绝（BUG-010 收口：$(cat) 经 shell 展开仍是内联，模板已同步）。
+    """
+    receipt_required = not args.no_require_receipt
+    message = read_message_argument(args)
+    if receipt_required and not message.rstrip("\n").endswith(RECEIPT_LINE):
+        message = message.rstrip("\n") + "\n" + RECEIPT_LINE
+    return message, receipt_required
+
+
 def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
     registry = load_registry(root)
     info = registry.get(args.agent)
     if not isinstance(info, dict):
         raise DispatchError(f"{args.agent} 不是 dispatch 托管的 agent；不能用 prompt 直发")
+    ctx_note = _prompt_check_ctx(args, info, root)
+    message, receipt_required = _message_with_receipt(args)
+    _prompt_check_focus(args, info, ctx_note, receipt_required, root)
+    _prompt_check_approvals(args, info, ctx_note, receipt_required, root)
+    _prompt_deliver(args, info, ctx_note, receipt_required, root, message)
+    return 0
+
+
+def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path) -> str:
     # T69①：worker ctx 硬性限制（>40% 拒派新切片、≥60% 拒派关闭重建、解析不出
     # fail-closed；helm/firstmate 编排角色豁免）。安全门（聚焦/审批）在其后照常。
     # S-4：拒派必须落 agent-log（result=refused-ctx），事后可查「为何没派出去」。
     try:
-        ctx_ratio, ctx_note = check_worker_ctx(
+        _ctx_ratio, ctx_note = check_worker_ctx(
             args.agent, info.get("role"), getattr(args, "allow_unknown_ctx", False))
     except DispatchError as exc:
         append_log(root, {
@@ -2311,14 +2351,11 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
             "reason": str(exc)[:200],
         })
         raise
-    # FB-057②：prompt 是派单主通道，默认追加回执要求行（与 notify 的 RECEIPT_LINE
-    # 同源），防止工单/提示漏写回执要求导致 worker 完成后静默。
-    # 2.2.32/T76/B3：消息体只从文件读（--message-file / --message 路径形态），
-    # 内联文本拒绝（BUG-010 收口：$(cat) 经 shell 展开仍是内联，模板已同步）。
-    receipt_required = not args.no_require_receipt
-    message = read_message_argument(args)
-    if receipt_required and not message.rstrip("\n").endswith(RECEIPT_LINE):
-        message = message.rstrip("\n") + "\n" + RECEIPT_LINE
+    return ctx_note
+
+
+def _prompt_check_focus(args: argparse.Namespace, info: dict, ctx_note: str,
+                        receipt_required: bool, root: Path) -> None:
     focused, focus_reason, _present = pane_focus_state(args.agent)
     if focused is not False:
         append_log(root, {
@@ -2344,36 +2381,45 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
         raise DispatchError(
             f"无法判定目标 {args.agent} 的 pane 聚焦状态（{focus_reason}）："
             "按 fail-safe 拒绝注入。先检查 `herdr pane list`，恢复后重试。", 2)
+
+
+def _prompt_check_approvals(args: argparse.Namespace, info: dict, ctx_note: str,
+                            receipt_required: bool, root: Path) -> None:
     approvals = pending_approval_for(args.agent)
-    if approvals:
-        first = approvals[0]
-        age_minutes = int(first.get("age_seconds") or 0) // 60
-        reason = (
-            f"目标有未闭合审批（{args.agent}，callId {first.get('call_id') or '?'}，"
-            f"tool={first.get('tool') or '?'}，等待 {age_minutes} 分钟）："
-            "已拒绝注入，避免注入被审批对话框消费为批准。"
-            "请先人工处置对话框，或改用 crew-msg.py write 落 inbox + 通知。")
-        append_log(root, {
-            "ts": utc_now(),
-            "action": "prompt",
-            "agent": args.agent,
-            "role": info.get("role"),
-            "runtime": info.get("runtime"),
-            "delivery": "inbox_fallback",
-            "focus": "unfocused",
-            "sender": sender_agent_name(),
-            "task": getattr(args, "task", None),
-            "ctx": ctx_note,
-            "receipt_required": receipt_required,
-            "result": "refused",
-            "approvalPending": {
-                "callId": first.get("call_id"),
-                "tool": first.get("tool"),
-                "ageSeconds": first.get("age_seconds"),
-            },
-        })
-        herdr_notify("dispatch prompt 未注入", reason)
-        raise DispatchError(reason, 2)
+    if not approvals:
+        return
+    first = approvals[0]
+    age_minutes = int(first.get("age_seconds") or 0) // 60
+    reason = (
+        f"目标有未闭合审批（{args.agent}，callId {first.get('call_id') or '?'}，"
+        f"tool={first.get('tool') or '?'}，等待 {age_minutes} 分钟）："
+        "已拒绝注入，避免注入被审批对话框消费为批准。"
+        "请先人工处置对话框，或改用 crew-msg.py write 落 inbox + 通知。")
+    append_log(root, {
+        "ts": utc_now(),
+        "action": "prompt",
+        "agent": args.agent,
+        "role": info.get("role"),
+        "runtime": info.get("runtime"),
+        "delivery": "inbox_fallback",
+        "focus": "unfocused",
+        "sender": sender_agent_name(),
+        "task": getattr(args, "task", None),
+        "ctx": ctx_note,
+        "receipt_required": receipt_required,
+        "result": "refused",
+        "approvalPending": {
+            "callId": first.get("call_id"),
+            "tool": first.get("tool"),
+            "ageSeconds": first.get("age_seconds"),
+        },
+    })
+    herdr_notify("dispatch prompt 未注入", reason)
+    raise DispatchError(reason, 2)
+
+
+def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
+                    receipt_required: bool, root: Path, message: str) -> None:
     run_herdr(["herdr", "agent", "prompt", args.agent, message])
     append_log(root, {
         "ts": utc_now(),
@@ -2391,7 +2437,6 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
     })
     print(f"已发送提示：{args.agent}" if not args.json else json.dumps(
         {"agent": args.agent, "result": "ok", "delivery": "herdr"}, ensure_ascii=False))
-    return 0
 
 
 def cmd_notify(args: argparse.Namespace, root: Path) -> int:
@@ -2406,10 +2451,19 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
         return cmd_notify_ack(args.ack, root)
     # 2.2.32/T76/B3：notify 同批收窄——--message 只接受文件路径（--ack 除外），
     # 不保留内联通道（否则 BUG-010 残留一条口子，与 Captain「不再手拼参数」矛盾）。
-    receipt_required = not args.no_require_receipt
-    message = read_message_argument(args)
-    if receipt_required and not message.rstrip("\n").endswith(RECEIPT_LINE):
-        message = message.rstrip("\n") + "\n" + RECEIPT_LINE
+    message, receipt_required = _message_with_receipt(args)
+    target, resolution, target_entry, agents, list_error = _notify_resolve_target(args)
+    inbox_status, inbox_path, inbox_reason = _notify_write_inbox(
+        root, target, target_entry, message, receipt_required, list_error)
+    channel, prompt_skipped, focus_reason, notified, skip_reason = _notify_deliver(
+        target, target_entry, agents, message, list_error)
+    return _notify_finish(
+        args, root, target, resolution, channel, prompt_skipped, focus_reason,
+        notified, receipt_required, inbox_status, inbox_path, inbox_reason,
+        skip_reason)
+
+
+def _notify_resolve_target(args: argparse.Namespace):
     if args.agent:
         if args.workspace or args.role:
             raise DispatchError("--agent 与 --workspace/--role 不能同时使用", 1)
@@ -2431,7 +2485,12 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
         resolution = "resolved"
         target_entry = resolve_agent_entry(agents, target)
         list_error = ""
+    return target, resolution, target_entry, agents, list_error
 
+
+def _notify_write_inbox(root: Path, target: str, target_entry: dict | None,
+                        message: str, receipt_required: bool,
+                        list_error: str) -> tuple[str, Path | None, str]:
     # 文件真源先落盘（R1/P3）；解析失败不阻断 prompt，但必须在输出与日志显式说明。
     inbox, inbox_reason = resolve_peer_inbox(target_entry)
     if inbox is None and list_error:
@@ -2462,7 +2521,11 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
         except OSError as exc:
             inbox_status, inbox_path = "skipped", None
             inbox_reason = f"收件方 inbox 写入失败：{exc}"
+    return inbox_status, inbox_path, inbox_reason
 
+
+def _notify_deliver(target: str, target_entry: dict | None, agents: list,
+                    message: str, list_error: str):
     focused, focus_reason, present = pane_focus_state(
         target, None if list_error else agents)
     prompt_skipped = None
@@ -2494,7 +2557,15 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
         )
     else:
         run_herdr(["herdr", "agent", "prompt", target, message])
+    return channel, prompt_skipped, focus_reason, notified, skip_reason
 
+
+def _notify_finish(args: argparse.Namespace, root: Path, target: str,
+                   resolution: str, channel: str, prompt_skipped: str | None,
+                   focus_reason: str | None, notified: bool,
+                   receipt_required: bool, inbox_status: str,
+                   inbox_path: Path | None, inbox_reason: str,
+                   skip_reason: str) -> int:
     result = "ok"
     if prompt_skipped and inbox_status not in ("written", "dedup"):
         result = "degraded"
@@ -2738,6 +2809,16 @@ def cmd_worktree(args: argparse.Namespace, root: Path) -> int:
     if args.worktree_command != "create":
         raise DispatchError(f"未知 worktree 子命令：{args.worktree_command}")
     ww = _worktree_watch()
+    target, base, base_source = _worktree_validate(args, root, ww)
+    path, workspace_id, pane_id = _worktree_create(args, root, target, base)
+    entry, sidecar, warnings = _worktree_register(
+        root, args, path, workspace_id, pane_id, base, base_source)
+    _worktree_report(args, path, base, base_source, workspace_id, pane_id,
+                     entry, sidecar, warnings)
+    return 0
+
+
+def _worktree_validate(args: argparse.Namespace, root: Path, ww):
     if worktree_is_linked(root, ww):
         raise DispatchError(
             "拒绝建树：当前根是 linked worktree；只在主仓根创建 worktree（WT1）")
@@ -2750,7 +2831,11 @@ def cmd_worktree(args: argparse.Namespace, root: Path) -> int:
     if target.exists():
         raise DispatchError(f"拒绝建树：目标路径已存在：{target}")
     base, base_source = resolve_worktree_base(root, args.base)
+    return target, base, base_source
 
+
+def _worktree_create(args: argparse.Namespace, root: Path, target: Path,
+                     base: str):
     argv = ["herdr", "worktree", "create", "--cwd", str(root),
             "--branch", args.branch, "--base", base]
     if args.path:
@@ -2779,7 +2864,12 @@ def cmd_worktree(args: argparse.Namespace, root: Path) -> int:
             f"herdr worktree create 未返回 worktree.path：{output.strip()!r}", 3)
     workspace_id = str(workspace.get("workspace_id") or "")
     pane_id = str(pane.get("pane_id") or "")
+    return path, workspace_id, pane_id
 
+
+def _worktree_register(root: Path, args: argparse.Namespace, path: str,
+                       workspace_id: str, pane_id: str, base: str,
+                       base_source: str):
     entry = {
         "path": path,
         "branch": args.branch,
@@ -2801,6 +2891,12 @@ def cmd_worktree(args: argparse.Namespace, root: Path) -> int:
         })
     except OSError as exc:
         warnings.append(f"agent-log 写入失败：{exc}")
+    return entry, sidecar, warnings
+
+
+def _worktree_report(args: argparse.Namespace, path: str, base: str,
+                     base_source: str, workspace_id: str, pane_id: str,
+                     entry: dict, sidecar, warnings: list[str]) -> None:
     for warning in warnings:
         print(f"dispatch: warning: {warning}", file=sys.stderr)
     report = {
@@ -2815,7 +2911,6 @@ def cmd_worktree(args: argparse.Namespace, root: Path) -> int:
         print(f"worktree 已创建：{path}（分支 {args.branch}，base {base}"
               f"（{base_source}），workspace {workspace_id or '-'}，"
               f"pane {pane_id or '-'}）")
-    return 0
 
 
 def cmd_status(args: argparse.Namespace, root: Path) -> int:
@@ -3017,6 +3112,16 @@ def create_tab_near(args: argparse.Namespace, root: Path) -> int:
     （insert_index 为「移动前前插索引」：新 tab 在末尾、source 恒在 insert
     右侧，最终位置=insert_index）。锚已在末尾时新 tab 天然就位、不调 move。
     """
+    anchor_tab, workspace, anchor_idx = _tab_near_anchor(args)
+    pane_id, new_tab = _tab_near_create(args, workspace)
+    insert_index, final_idx = _tab_near_move(
+        anchor_tab, workspace, anchor_idx, new_tab)
+    _tab_near_report(root, args, new_tab, pane_id, anchor_tab,
+                     insert_index, final_idx)
+    return 0
+
+
+def _tab_near_anchor(args: argparse.Namespace):
     agents = herdr_agents()
     entry = next((a for a in agents if a.get("name") == args.near), None)
     if entry is None:
@@ -3038,7 +3143,10 @@ def create_tab_near(args: argparse.Namespace, root: Path) -> int:
     except StopIteration:
         raise DispatchError(
             f"锚 tab {anchor_tab} 不在 workspace {workspace} 的 tab list", 3) from None
+    return anchor_tab, workspace, anchor_idx
 
+
+def _tab_near_create(args: argparse.Namespace, workspace: str):
     argv = ["herdr", "tab", "create", "--workspace", workspace]
     if args.cwd:
         argv.extend(["--cwd", args.cwd])
@@ -3053,7 +3161,11 @@ def create_tab_near(args: argparse.Namespace, root: Path) -> int:
     if not new_tab:
         raise DispatchError(
             "herdr tab create 未返回 tab_id，无法定位新 tab 执行 move", 3)
+    return pane_id, new_tab
 
+
+def _tab_near_move(anchor_tab: str, workspace: str, anchor_idx: int,
+                   new_tab: str):
     tabs_after = tab_list(workspace)
     # S-3（4b⑥ 同批）：锚下标按 create 后快照重取——create 与 move 之间第三
     # 方建/关 tab 会让 create 前快照的锚位漂移一位；锚消失时保持旧值（不放大
@@ -3088,6 +3200,12 @@ def create_tab_near(args: argparse.Namespace, root: Path) -> int:
         tabs_final = tabs_after
     final_idx = next((i for i, t in enumerate(tabs_final)
                       if t.get("tab_id") == new_tab), new_idx)
+    return insert_index, final_idx
+
+
+def _tab_near_report(root: Path, args: argparse.Namespace, new_tab: str,
+                     pane_id: str | None, anchor_tab: str,
+                     insert_index: int | None, final_idx: int) -> None:
     append_log(root, {
         "ts": utc_now(), "action": "tab", "op": "create",
         "tab": new_tab, "pane": pane_id, "label": args.label,
@@ -3100,7 +3218,6 @@ def create_tab_near(args: argparse.Namespace, root: Path) -> int:
         "anchorTab": anchor_tab, "insertIndex": insert_index,
         "finalIndex": final_idx,
     })
-    return 0
 
 
 def cmd_tab(args: argparse.Namespace, root: Path) -> int:
@@ -3196,20 +3313,15 @@ def cmd_pane(args: argparse.Namespace, root: Path) -> int:
 # CLI
 # ---------------------------------------------------------------------------
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="dispatch.py",
-        description="唯一派单入口：compose/start/prompt/close/notify/status/list/tab/pane/worktree",
-    )
-    parser.add_argument("--root", default=".", help="项目仓根（默认 cwd）")
-    sub = parser.add_subparsers(dest="command", required=True)
-
+def _add_compose_parser(sub) -> None:
     compose_p = sub.add_parser("compose", help="组合 dry-run（不启动、不写项目）")
     compose_p.add_argument("--role", required=True)
     compose_p.add_argument("--runtime", choices=list(RUNTIMES))
     compose_p.add_argument("--json", action="store_true")
     compose_p.set_defaults(func=cmd_compose)
 
+
+def _add_start_parser(sub) -> None:
     start_p = sub.add_parser("start", help="启动角色（组合 + 运行时交付）")
     start_p.add_argument("--role", required=True)
     start_p.add_argument("--runtime", choices=list(RUNTIMES))
@@ -3228,6 +3340,8 @@ def build_parser() -> argparse.ArgumentParser:
     start_p.add_argument("--json", action="store_true")
     start_p.set_defaults(func=cmd_start)
 
+
+def _add_prompt_parser(sub) -> None:
     prompt_p = sub.add_parser(
         "prompt",
         help="向 dispatch 托管的 agent 发提示（目标 pane 聚焦/无法判定时拒绝注入，rc=2）")
@@ -3246,6 +3360,8 @@ def build_parser() -> argparse.ArgumentParser:
     prompt_p.add_argument("--json", action="store_true")
     prompt_p.set_defaults(func=cmd_prompt)
 
+
+def _add_notify_parser(sub) -> None:
     notify_p = sub.add_parser(
         "notify",
         help="跨项目通知：先落收件方 inbox，再 herdr agent prompt（目标聚焦则只落"
@@ -3268,6 +3384,8 @@ def build_parser() -> argparse.ArgumentParser:
     notify_p.add_argument("--json", action="store_true")
     notify_p.set_defaults(func=cmd_notify)
 
+
+def _add_close_parser(sub) -> None:
     close_p = sub.add_parser("close", help="关闭 dispatch 托管的 agent")
     close_p.add_argument("--agent", required=True)
     close_p.add_argument("--force", action="store_true",
@@ -3277,6 +3395,8 @@ def build_parser() -> argparse.ArgumentParser:
     close_p.add_argument("--json", action="store_true")
     close_p.set_defaults(func=cmd_close)
 
+
+def _add_status_parser(sub) -> None:
     status_p = sub.add_parser("status", help="角色/agent/工位状态")
     status_p.add_argument("--json", action="store_true")
     status_p.add_argument(
@@ -3286,6 +3406,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     status_p.set_defaults(func=cmd_status)
 
+
+def _add_capacity_parser(sub) -> None:
     cap_p = sub.add_parser(
         "capacity",
         help="本仓 crew 工位计数（07B）：含 firstmate/worker pane；排除总舵、"
@@ -3295,12 +3417,16 @@ def build_parser() -> argparse.ArgumentParser:
     cap_p.add_argument("--json", action="store_true")
     cap_p.set_defaults(func=cmd_capacity)
 
+
+def _add_list_parser(sub) -> None:
     list_p = sub.add_parser("list", help="列出角色文件与可发现性")
     list_p.add_argument("--stale", action="store_true",
                         help="只读列出 registry 死记录（agent 不在 herdr 且 pane 不存在；不删除）")
     list_p.add_argument("--json", action="store_true")
     list_p.set_defaults(func=cmd_list)
 
+
+def _add_tab_parser(sub) -> None:
     tab_p = sub.add_parser("tab", help="建/关 tab")
     tab_sub = tab_p.add_subparsers(dest="tab_command", required=True)
     tab_create = tab_sub.add_parser("create")
@@ -3322,6 +3448,8 @@ def build_parser() -> argparse.ArgumentParser:
              "原样透传进 agent-log；缺省按环境变量 CREW_CALLER，再缺省记 dispatch")
     tab_close.set_defaults(func=cmd_tab)
 
+
+def _add_pane_parser(sub) -> None:
     pane_p = sub.add_parser("pane", help="split/close pane")
     pane_sub = pane_p.add_subparsers(dest="pane_command", required=True)
     pane_split = pane_sub.add_parser("split")
@@ -3339,6 +3467,8 @@ def build_parser() -> argparse.ArgumentParser:
              "原样透传进 agent-log；缺省按环境变量 CREW_CALLER，再缺省记 dispatch")
     pane_close.set_defaults(func=cmd_pane)
 
+
+def _add_worktree_parser(sub) -> None:
     wt_p = sub.add_parser(
         "worktree",
         help="worktree 创建唯一入口（herdr worktree create + 登记 sidecar）")
@@ -3353,6 +3483,25 @@ def build_parser() -> argparse.ArgumentParser:
     wt_create.add_argument("--json", action="store_true")
     wt_create.set_defaults(func=cmd_worktree)
 
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dispatch.py",
+        description="唯一派单入口：compose/start/prompt/close/notify/status/list/tab/pane/worktree",
+    )
+    parser.add_argument("--root", default=".", help="项目仓根（默认 cwd）")
+    sub = parser.add_subparsers(dest="command", required=True)
+    _add_compose_parser(sub)
+    _add_start_parser(sub)
+    _add_prompt_parser(sub)
+    _add_notify_parser(sub)
+    _add_close_parser(sub)
+    _add_status_parser(sub)
+    _add_capacity_parser(sub)
+    _add_list_parser(sub)
+    _add_tab_parser(sub)
+    _add_pane_parser(sub)
+    _add_worktree_parser(sub)
     return parser
 
 
