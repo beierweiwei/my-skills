@@ -16,7 +16,7 @@
    SendMessage false 与 `"*": ask` 底限不变。
 
 位置约束：reviewer 断言钉在「## 动作清单」段内；firstmate 断言钉在收口条目
-（「收口：核 F1 三件」行到下一个顶层编号条目之间），防文本漂移。
+（「收口：核 F1 四件」行到下一个顶层编号条目之间），防文本漂移。
 `templates/playbooks/release.md` 不在本单范围（Phase 8 成对由 FB-043 补），
 本测试不对其做断言。
 """
@@ -41,7 +41,7 @@ TICKET = "templates/_templates/ticket.md"
 OPENCODE_REVIEWER = "templates/agents/opencode/reviewer.md"
 
 GATE_NEEDLE = "报告落盘后立即发回执"
-CLOSE_NEEDLE = "收口：核 F1 三件"
+CLOSE_NEEDLE = "收口：核 F1 四件"
 NUMBERED_ITEM = re.compile(r"^\d+\. ")
 FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 

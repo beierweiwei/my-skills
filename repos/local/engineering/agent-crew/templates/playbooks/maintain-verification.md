@@ -36,7 +36,7 @@
 ## 运行记录
 
 - 记录落 `.scratch/maintain-verification-<日期>/`（或项目约定的 scratch 位置），**不提交**；至少含 covered（feature 清单）、unreachable（feature + 前置 + 尝试路径）、drift（确认漂移与证据）、outcome。
-- 驱动证据优先用 `python3 scripts/crew-evidence.py --out <file> -- <命令>` 采集（命令/rc/stdout/stderr/时间/git status 一次落盘）；缺该工具时按验证技能 Evidence 段手写落盘；每次清理/teardown 后按命名位置复查仍在（`test -f` 或复读），不默认假设。
+- 需要落盘时（不可复跑场景或需留档的 drift 现场）可用 `python3 scripts/crew-evidence.py --out <file> -- <命令>` 采集；可复跑结论在回执写命令 → 通过/失败即可。已落盘件在每次清理/teardown 后复查仍在（`test -f` 或复读），不默认假设。
 - 运行记录/outcome 报告落盘：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测。
 
 ## Phases
@@ -65,7 +65,7 @@
 - owner: builder
 - [ ] 真实驱动每个 feature 至少一次：按验证技能自己的 Launch 模型（长驻实例串行驱动，或短命 CLI 每驱动一个新会话）；首次驱动前先跑 Doctor，不通过不驱动
 - [ ] doctor 不变式：首次驱动前、每个新会话、任何失败驱动后都 doctor；doctor 看不到的失败（健康进程里的 UI 卡死）复位到已知状态或重启，不赌
-- [ ] 证据不变式：已采集证据在每次清理后仍在——按命名位置复查，不默认假设
+- [ ] 已落盘件不变式（如有）：清理后仍在——按命名位置复查，不默认假设
 - [ ] 残留不变式：驱动启动的任何东西不超过该驱动的有用期；失败迭代残留必清理（实例卡死、已退出或共享都要清；共享实例清残留不清实例）
 - [ ] 失败先清理再重试：技能漂移导致的 doctor 失败按 Edit scope 修，再重启被该修复失效的东西（只重启必要的），重试一次；仍失败才判 blocked
 - [ ] 无法到达的 feature 记 `verified-unreachable`，必须给具体前置（认证/权限/OS/外部状态）与尝试路径；map 漏写该前置即 drift

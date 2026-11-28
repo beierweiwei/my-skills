@@ -91,9 +91,8 @@ class FirstMateBoundaryTest(unittest.TestCase):
         for rel in FIRSTMATE:
             with self.subTest(rel=rel):
                 text = read(rel)
-                self.assertIn("非空且本轮生成", text)
-                self.assertIn("F6/A1.3", text)
-                self.assertIn("test -f", text)
+                self.assertIn("可选", text)
+                self.assertIn("命令 → 通过/失败", text)
                 self.assertIn("假完成", text)
 
     def test_feedback_relay_to_helm(self):

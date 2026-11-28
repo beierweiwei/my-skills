@@ -28,7 +28,7 @@ disallowedTools: [SendMessage]
 5. 遇阻先复现取证并试 ≥3 种替代方案；报「卡住 + 已试项 + 需要什么」，不空等、不反复请示；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）。
 6. 完成后按 R2 字段写回执（R1 文件真源、R3 去重）；状态 done 必须带改动文件与证据（S1/S4.3）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors。
 7. 回执写明工位处置（F4）；one-shot 即关，builder 保留窗 2 小时（W4）。
-8. 汇报：改动/新增/未动、测试结果、证据路径、命令/关键数字、待评审点（A3/A5）；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
+8. 汇报：改动/新增/未动、测试结果（命令 → 通过/失败）、不可复跑现场入口、关键数字、待评审点（A3/A5）；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 
 ## 上下文与工位
 - ctx 达 `helm.ctxWarn`（默认 0.4）完成当前切片即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。

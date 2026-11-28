@@ -43,9 +43,11 @@ D1_SNAPSHOT = (
 )
 F6_SNAPSHOT = (
     "- **F6 prove-it-works**：结论只认真实运行证据（测试、复现、真实数据回放、可执行命令输出）；"
-    "运行态证据分两类：行为/脚本改动必须驱动项目验证技能（`verify-<app>`）对应 feature 的真实驱动证据；"
-    "规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 安装后 1 个 smoke feature 为辅证，"
-    "并在回执写清 feature 名、命令 + stdout/stderr + 退出码、证据路径。"
+    "运行态证据分两类：行为/脚本改动必须驱动项目验证技能（`verify-<app>`）对应 feature 的真实驱动；"
+    "规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 安装后 1 个 smoke feature 为辅证。"
+    "合并前执行对应测试/验证，回执写一行结果（命令 → 通过/失败）；失败时附输出摘要。"
+    "证据默认不另存文件——改动看 commit/diff，问题/决策/遗留看 plan；不可复跑场景"
+    "（真实数据、UI、人工确认、发布快照、blocked 复现）保留一个入口。"
     "diff、接口 200、自述完成只作旁证；无验证技能先按 create-verification-skill 生成"
     "（外部工程技能，需环境已安装；未安装则暂停该交付门并 ⏸ 上抛 Captain 记录缺口，"
     "不得跳过或用人肉清单替代），不以人工核对代替（pstack 原名 prove-it-works）。"
@@ -124,12 +126,12 @@ class VerificationGateTest(unittest.TestCase):
         for keyword in (
             "项目验证技能",
             "verify-<app>",
-            "对应 feature 的真实驱动证据",
+            "对应 feature 的真实驱动",
             "行为/脚本改动必须驱动项目验证技能",
             "规则/模板/提示词文本改动",
             "grep/lint/schema 测试为主证据",
             "smoke feature 为辅证",
-            "feature 名、命令 + stdout/stderr + 退出码、证据路径",
+            "命令 → 通过/失败",
             "diff、接口 200、自述完成只作旁证",
             "create-verification-skill",
         ):
@@ -178,7 +180,7 @@ class VerificationGateTest(unittest.TestCase):
                 "grep/lint/schema 测试为主证据",
                 "smoke feature 为辅证",
                 "feature 名",
-                "命令 + stdout/stderr + 退出码",
+                "命令 → 通过/失败",
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
 
@@ -189,7 +191,7 @@ class VerificationGateTest(unittest.TestCase):
                 "实测",
                 "项目验证技能",
                 "对应 feature",
-                "命令 + stdout/stderr + 退出码",
+                "命令 → 通过/失败",
                 "旁证",
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")

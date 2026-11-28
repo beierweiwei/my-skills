@@ -43,11 +43,12 @@ ORIGINAL_RELEASE_PHASES = (
 
 # Phase 6④ 证据清单整行快照：删 `verify-skill.txt` 即红（rereview M8）。
 PHASE6_EVIDENCE_LINE = (
-    "- [ ] ④ 证据落 `.planning/<task>/evidence/release/`（`myskills-push.txt`、"
-    "`user-install.txt`、`upgrade-apply.txt`、`init-check.txt`、`doctor-after.json`、"
-    "`guard-once.json`、`guard-restart.txt`、`handover-readiness.txt`、`verify-skill.txt`、"
-    "`maintain-verification.txt`（Phase 7 维护 outcome，产出后补入））；"
-    "任一未完成或无证据不得报发布收口"
+    "- [ ] ④ 证据落点：机器件保留在 `.planning/<task>/evidence/release/`"
+    "（`doctor-after.json`、`guard-once.json`、`config-snapshot-pre/`、"
+    "`config-snapshot-post/`、`upgrade-apply.txt`）；人读输出合并为单个 "
+    "`release-evidence.md`（同步与 push / 用户目录 / 发布前检查 / init-check / "
+    "guard 重启 / 可交接性 / 验证技能 / 维护 outcome）。机器件缺失或 "
+    "release-evidence.md 未汇总不得报发布收口"
 )
 
 # 原有 7 Phase 的关键步骤行快照：防只保留标题、步骤被整体改写。
@@ -65,7 +66,7 @@ ORIGINAL_STEP_SNAPSHOTS = {
         "先无锁取证、再启动 guard",
         "compose 在启动时快照",
         "herdr pane read",
-        "证据落 `.planning/<task>/evidence/release/`",
+        "证据落点：机器件保留在 `.planning/<task>/evidence/release/`",
     ),
     "收口回执": ("按 R2 写回执", "plan-status.py --write"),
 }
@@ -157,7 +158,7 @@ class MaintainVerificationPlaybookTest(unittest.TestCase):
 
     def test_live_pass_invariants(self):
         for phrase in (
-            "证据不变式",
+            "已落盘件不变式",
             "清理后仍在",
             "失败先清理再重试",
             "重试一次",
@@ -281,11 +282,10 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
             "规则/模板/提示词文本改动",
             "grep/lint/schema 测试为主证据",
             "smoke feature",
-            "feature 名、命令、退出码、证据路径",
+            "feature 名与命令 → 结果",
             "<skills>/verify-<app>/",
             "项目层安装、不随技能分发",
-            "verify-skill.txt",
-            "test -f",
+            "release-evidence.md",
             "create-verification-skill",
             "外部工程技能",
             "需环境已安装",
@@ -319,7 +319,7 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
         ):
             self.assertIn(phrase, maintenance_chunk)
         receipt_chunk = phase_by_title(self.text, "收口回执")
-        for phrase in ("Phase 6 验证技能交付门证据", "Phase 7 维护 outcome"):
+        for phrase in ("Phase 6 验证技能交付门结果", "Phase 7 维护 outcome"):
             self.assertIn(phrase, receipt_chunk)
 
     def test_trigger_wording_matches_readme_and_maintain(self):

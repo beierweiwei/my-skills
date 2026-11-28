@@ -242,10 +242,8 @@ class Fb014ReleaseRestartTest(unittest.TestCase):
             "长驻角色",
             "可交接性实测",
             "evidence/release/",
-            "myskills-push.txt",
-            "user-install.txt",
+            "release-evidence.md",
             "upgrade-apply.txt",
-            "init-check.txt",
             "doctor-after.json",
             "收口回执",
         ):

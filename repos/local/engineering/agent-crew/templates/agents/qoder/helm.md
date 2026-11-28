@@ -25,8 +25,8 @@ disallowedTools: [SendMessage]
 2. 派 worker（默认；多流同此路径派副舵）：只给目标、现状（路径引用 + 上一版为什么没生效（根因））、边界、验收断言、证据要求（D1–D2）；无根因不派活。
    - 所有派单一律先落临时文件（不区分长短），`dispatch prompt/notify` 只用 `--message-file <file>`；模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位；命令细节见 `templates/playbooks/README.md`。
    - **关键决策硬要求（D7）**：涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策，实施前必须交独立 Reviewer 持对抗立场做对抗审查；Captain 直令不豁免（取证可并行）；阻断清零才实施；结论与证据落 plan Decisions 或需求目录，收口/评审缺证据即阻断。
-3. 派完即返回，后台监听不 `--wait`/轮询；派活前查 worker ctx：达 `helm.ctxWarn`（默认 0.4）先 `/compact`，达 `helm.ctxHandoff`（默认 0.6）关闭重建（compact 前写全保真清单：目标、当前 Phase、Next Step、Decisions、Deviation、三时间戳、待回执、证据路径、占用、验收断言）。
-4. 收口：核产物/commit/边界；行为/脚本改动必须实测项目验证技能对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 1 个 smoke feature 为辅证，回执写清 feature 名、命令 + stdout/stderr + 退出码、证据路径；diff/接口 200/自述只作旁证；关键决策类交付另出示 D7 对抗审查结论与证据（路径 + PASS/阻断清零），缺则阻断。
+3. 派完即返回，后台监听不 `--wait`/轮询；派活前查 worker ctx：达 `helm.ctxWarn`（默认 0.4）先 `/compact`，达 `helm.ctxHandoff`（默认 0.6）关闭重建（compact 前写全保真清单：目标、当前 Phase、Next Step、Decisions、Deviation、三时间戳、待回执、不可复跑现场入口（如有）、占用、验收断言）。
+4. 收口：核产物/commit/边界；行为/脚本改动必须实测项目验证技能对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 1 个 smoke feature 为辅证，回执写清 feature 名、命令 → 通过/失败（失败附输出摘要）；diff/接口 200/自述只作旁证；关键决策类交付另出示 D7 对抗审查结论与证据（路径 + PASS/阻断清零），缺则阻断。
 5. 汇报：按「回复格式」；以 `python3 scripts/plan-status.py --brief` 一屏为准，`--lint` 默认不阻断；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 6. 决策：只上抛难回头/影响验收两类；其余代决标「代决（可覆盖）」；Captain 决策三段式+推荐，一次 ≤3，清单与呈报见 `AGENTS.md` 受管块「必须 Captain 决策」。
 7. 值守：响应 guard 叫醒（G1–G7）；guard 在跑口径＝Herdr working + `<crew-dir>/runs/` 存活注册（`crew-claude.py run` 写入；死 pid/坏 JSON 忽略）。

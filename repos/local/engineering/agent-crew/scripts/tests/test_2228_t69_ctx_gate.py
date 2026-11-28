@@ -519,7 +519,7 @@ class CtxGateTextTest(unittest.TestCase):
     STACKS = ("qoder", "claude")
     WORKERS = ("builder", "runner", "scout", "planner", "reviewer")
     CHECKLIST_KEYS = ("目标", "当前 Phase", "Next Step", "Decisions", "Deviation",
-                      "三时间戳", "待回执", "证据路径", "占用", "验收断言")
+                      "三时间戳", "待回执", "不可复跑现场入口", "占用", "验收断言")
 
     def read(self, rel: str) -> str:
         return (SKILL_DIR / rel).read_text(encoding="utf-8")

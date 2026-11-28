@@ -155,29 +155,29 @@ class ReceiptCursorIntegrationTest(unittest.TestCase):
 
 
 class EvidenceToolIntegrationTest(unittest.TestCase):
-    """T40：证据用 crew-evidence.py 一次落盘；缺工具退回手写口径。"""
+    """S3：crew-evidence.py 为可选落盘工具，不再是完成前置。"""
 
-    def test_runner_templates_use_evidence_tool(self):
+    def test_runner_templates_mention_optional_evidence_tool(self):
         for rel in RUNNER:
             text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn(EVIDENCE_CMD, text)
-                self.assertIn(EVIDENCE_FIELDS, text)
-                self.assertIn(EVIDENCE_FALLBACK, text)
+                self.assertIn("crew-evidence.py", text)
+                self.assertIn("可选", text)
+                self.assertNotIn(EVIDENCE_FIELDS, text)
 
-    def test_firstmate_templates_use_evidence_tool(self):
+    def test_firstmate_templates_mention_optional_evidence_tool(self):
         for rel in FIRSTMATE:
             text = read(rel)
             with self.subTest(rel=rel):
                 self.assertIn(EVIDENCE_CMD, text)
-                self.assertIn(EVIDENCE_FIELDS, text)
-                self.assertIn(EVIDENCE_FALLBACK, text)
+                self.assertIn("可选", text)
+                self.assertNotIn(EVIDENCE_FIELDS, text)
 
-    def test_ticket_template_requires_evidence_tool(self):
+    def test_ticket_template_uses_pointer_and_optional_tool(self):
         text = read(TICKET)
-        self.assertIn(EVIDENCE_CMD, text)
-        self.assertIn(EVIDENCE_FIELDS, text)
-        self.assertIn(EVIDENCE_FALLBACK, text)
+        self.assertIn("回执写四要素", text)
+        self.assertIn("测试一行结果", text)
+        self.assertIn("可选", text)
 
 
 class PlanStatusBriefLintIntegrationTest(unittest.TestCase):
@@ -208,9 +208,9 @@ class ReleaseCheckIntegrationTest(unittest.TestCase):
                     "release-check.py --dry-run", chunk,
                     f"release Phase {number} 缺少聚合核验",
                 )
-        self.assertIn("release-check-pre.txt", release_phase(text, 5))
+        self.assertIn("「发布前检查」段", release_phase(text, 5))
         self.assertIn("全 pass", release_phase(text, 6))
-        self.assertIn("release-check-post.txt", release_phase(text, 6))
+        self.assertIn("「发布后检查」段", release_phase(text, 6))
         self.assertIn("全 pass", release_phase(text, 8))
 
     def test_stepwise_commands_kept(self):
@@ -242,12 +242,13 @@ class PaneAuditIntegrationTest(unittest.TestCase):
 
 
 class MaintainEvidenceIntegrationTest(unittest.TestCase):
-    """maintain-verification：证据优先一次落盘，六段式结构不变。"""
+    """maintain-verification：落盘为可选，六段式结构不变。"""
 
-    def test_evidence_tool_preferred(self):
+    def test_evidence_tool_optional(self):
         text = read(MAINTAIN)
         self.assertIn(EVIDENCE_CMD, text)
-        self.assertIn("缺该工具时", text)
+        self.assertIn("需要落盘时", text)
+        self.assertIn("可复跑结论在回执写命令 → 通过/失败即可", text)
 
     def test_six_phases_and_outcomes_unchanged(self):
         text = read(MAINTAIN)

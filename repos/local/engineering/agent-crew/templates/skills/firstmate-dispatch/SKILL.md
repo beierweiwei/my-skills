@@ -132,7 +132,7 @@ python3 scripts/agent-watch.py --interval 15
 
 ## 5. 收口
 
-- 不采信口头「完成」；核对 diff、命令输出、测试结果与证据路径。
+- 不采信口头「完成」；核对 diff、测试结果（命令 → 通过/失败）与回执四要素；不可复跑场景看现场或落盘入口。
 - 完成报告必须含：改动文件、执行命令、测试结果、未决问题、下一步。
 - 每次状态变化改对应 plan 的阶段 Status 并刷新 Next Step；看板由 `scripts/plan-status.py --write` 重新生成。
 - Builder 的自检 `code-review` 不能替代独立 Reviewer。
@@ -167,7 +167,7 @@ python3 scripts/agent-watch.py --interval 15
 - 主控 `ctx` 达 `helm.ctxHandoff`（默认 0.6）停止接新任务；运行中不压缩。
 - 恢复顺序：`python3 scripts/plan-status.py --brief` 一屏 → `python3 scripts/plan-status.py --handover` 摘要 → 活跃流 plan 的 Next Step/Status（grep）→ 工单/当前需求章节；`{{doc_context}}`/AGENTS.md 仍必读（小文件）；禁整读 看板/progress/task_plan/feedback/历史流 plan/共识；单文件 >20KB 不整读；看板仅按关键词 grep、不整读。
 - opencode 的配置、agent、skill 不热重载；改完必须重启会话。
-- 不另建台账文件；每轮回复前更新 `{{portfolio_dir}}/progress.md`（各流由对应 owner 更新自己的 `progress.md`），记四项：①近三轮待决策；②当前待决策（来源/选项/推荐）；③将来事项与已派 worker；④本切片完成摘要 + 证据/commit。
+- 不另建台账文件；每轮回复前更新 `{{portfolio_dir}}/progress.md`（各流由对应 owner 更新自己的 `progress.md`），记四项：①近三轮待决策；②当前待决策（来源/选项/推荐）；③将来事项与已派 worker；④本切片完成摘要 + commit / 测试结果。
 - 汇报前先读 portfolio plan 的 Backlog/Deviation 与各流 Next Step；交接＝`--brief` 一屏 + `--handover` 摘要 + 活跃流 Next Step/Status（grep）+ 在跑清单 + 待接/待 Captain；看板仅按关键词 grep、不整读；只给路径，不复述正文；交接前 `--check-fresh`。
 
 ## 8. 常见故障
@@ -179,7 +179,7 @@ python3 scripts/agent-watch.py --interval 15
 | opencode 模型不对 | `opencode debug config` 看 `model`；报告 Captain，不擅自改项目配置 |
 | worker 卡在权限 | 读屏；只读且相关才 `send-keys enter`，否则取消 |
 | 长任务把副舵阻塞住 | 改用 agent-watch + `agent read`，不要重复提交 |
-| 只有「完成」没有证据 | 要 diff / 命令 / 测试输出 / 证据路径；没有就退回 |
+| 只有「完成」没有依据 | 要 diff / 测试命令与结果 / 回执四要素；没有就退回 |
 | 技能没出现 | 确认 `.opencode/skills/<name>/SKILL.md`；`opencode debug skill`；重启 |
 | 角色/技能改动不生效 | opencode 不热重载，重启会话 |
 
@@ -187,7 +187,7 @@ python3 scripts/agent-watch.py --interval 15
 
 ```text
 状态：<完成 / 阻塞 / 待确认>
-事实：<改动文件 / 命令 / 证据路径>
+事实：<改动文件 / 测试命令 → 结果 / 不可复跑现场入口>
 红线/授权：<待 Captain 事项 / 是否可推进>
 阻塞：<谁 / 何时 / 需要什么>
 下一步：<一个动作>
