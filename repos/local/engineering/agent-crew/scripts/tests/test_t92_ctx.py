@@ -124,6 +124,15 @@ class DoctorCtxHelmTest(unittest.TestCase):
         self.assertIn("不可观测", result.detail)
         self.assertTrue(result.next, "warn 必须给 next")
 
+    def test_name_drift_resolves_newest_helm(self):
+        """舵名漂移（helm-x-2 在册、配置名 helm-x）仍应可观测。"""
+        drift = [{"name": "helm-x-2", "pane_id": "p2"}]
+        with mock.patch.object(DOCTOR_MOD.herdr_cli, "agents", return_value=drift), \
+                mock.patch.object(DOCTOR_MOD.herdr_cli, "pane_read",
+                                  return_value="ctx 300k/1M"):
+            result = self.doctor.check_ctx_helm()
+        self.assertEqual("pass", result.status, result.detail)
+
 
 if __name__ == "__main__":
     unittest.main()

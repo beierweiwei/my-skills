@@ -2235,8 +2235,7 @@ class Doctor:
         except herdr_cli.HerdrError as exc:
             return Result("ctx.helm", "env", f"herdr 不可用：{exc}",
                           next="确认 herdr 可用（HERDR_ENV=1）后重跑 doctor")
-        agent = next((item for item in agents
-                      if str(item.get("name") or "") == name), None)
+        agent = self._resolve_helm_agent(agents, name)
         if agent is None:
             return Result("ctx.helm", "warn", f"总舵 agent 不在 herdr 列表：{name}",
                           next="确认总舵在跑（bash scripts/start-helm.sh）后重跑")
@@ -2269,6 +2268,32 @@ class Doctor:
                                "总舵 pane 状态行与 herdr 版本")
         return Result("ctx.helm", "pass",
                       f"总舵 ctx 可观测：{ctx_k / 10:.0f}%（{pane}）")
+
+    def _resolve_helm_agent(self, agents: list[dict], name: str) -> dict | None:
+        """精确名 → dispatch registry 最近 role=helm → 配置名 + '-N' 漂移名。"""
+        exact = next((item for item in agents
+                      if str(item.get("name") or "") == name), None)
+        if exact is not None:
+            return exact
+        crew = self.crew()
+        if crew is not None:
+            try:
+                registry = json.loads(
+                    (crew / "dispatch-agents.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                registry = {}
+            entries = [
+                (str(info.get("startedAt") or ""), str(entry_name))
+                for entry_name, info in (registry or {}).items()
+                if isinstance(info, dict) and info.get("role") == "helm"]
+            for _started, entry_name in sorted(entries, reverse=True):
+                found = next((item for item in agents
+                              if str(item.get("name") or "") == entry_name), None)
+                if found is not None:
+                    return found
+        drift = [item for item in agents
+                 if str(item.get("name") or "").startswith(name + "-")]
+        return drift[0] if len(drift) == 1 else None
 
     @staticmethod
     def _guard_start_command() -> str:
