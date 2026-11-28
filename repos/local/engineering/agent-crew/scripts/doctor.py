@@ -20,7 +20,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -64,7 +63,6 @@ ROLE_OVERLAY_HELM_FIRSTMATE_MAX = 1536
 ROLE_OVERLAY_OTHER_MAX = 1024
 EVIDENCE_FILE_WARN_BYTES = 64 * 1024
 CONTEXT_BASELINE_MAX_BYTES = 60 * 1024
-ROLE_OVERLAY_NEXT = "把业务规则外移到项目文档（如 docs/），角色覆盖层只留角色特有约束"
 CONTEXT_BASELINE_NEXT = (
     "先摘要/关键词 grep 缩小交接必读；精简 AGENTS/CONTEXT 或把业务规则外移到项目文档"
 )

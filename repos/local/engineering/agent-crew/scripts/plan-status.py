@@ -1104,10 +1104,6 @@ def _read_head(path: Path, max_bytes: int = PROGRESS_TAIL_BYTES) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _one_line(lines: list[str]) -> str:
-    return " ".join(line.strip() for line in lines if line.strip())
-
-
 def _recent_progress(path: Path, count: int = HANDOVER_RECENT) -> list[str]:
     """`## 自动驾驶里程` 节顶部最新 count 个条目块（progress 倒序，最新在顶部），
     每块压成一行（续行并入条目行，不输出碎片）。头部 16KB 内条目块不足 count

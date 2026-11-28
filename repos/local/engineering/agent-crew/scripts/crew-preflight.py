@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / flock 探测唯一实现
-from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
+from crew_util import parse_ctx_k  # noqa: E402
 
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 PLAN_STATUS = Path(__file__).resolve().parent / "plan-status.py"

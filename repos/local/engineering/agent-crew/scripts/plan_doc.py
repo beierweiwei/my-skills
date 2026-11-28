@@ -11,9 +11,7 @@
 
 from __future__ import annotations
 
-import json
 import re
-from datetime import datetime
 from pathlib import Path
 
 PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
@@ -112,19 +110,6 @@ def promise_row_done(cells: list[str]) -> bool:
 def promise_row_paused(cells: list[str]) -> bool:
     """承诺行暂停态：任一列含 ⏸/待 Captain/待 C/留 Captain。"""
     return any(mark in " ".join(cells) for mark in PROMISE_PAUSED_MARKS)
-
-
-def promise_stamp(value: object) -> datetime | None:
-    """解析回执/工单时间戳（ISO 或 `YYYY-MM-DD HH:MM`）；失败返回 None。"""
-    text = str(value or "").strip().replace("Z", "+00:00")
-    if not text:
-        return None
-    for fmt in (None, "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.fromisoformat(text) if fmt is None else datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-    return None
 
 
 def todo_body(text: str) -> str:

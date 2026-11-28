@@ -136,7 +136,6 @@ def _render_tail(portfolio: Plan, out: list[str], cfg: dict, pdir: str) -> None:
 
 def render(plans: list[Plan], cfg: dict, archive: str | None = None) -> str:
     _ensure()
-    root = plans[0].root if plans else SCRIPT_ROOT
     pattern = cfg["portfolioMatch"]
     portfolio = next((p for p in plans
                       if fnmatch.fnmatch(p.path.parent.name, pattern)), None)

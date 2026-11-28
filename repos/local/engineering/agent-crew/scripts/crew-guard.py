@@ -474,8 +474,7 @@ def _config_backlog(config: dict, backlog: dict) -> None:
 
 
 def _config_helm(config: dict, helm: dict) -> None:
-    for key, default in (("ctxWarn", DEFAULT_CTX_WARN),
-                         ("ctxHandoff", DEFAULT_CTX_HANDOFF)):
+    for key in ("ctxWarn", "ctxHandoff"):
         value = helm.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 1:
             config[key] = float(value)
@@ -2460,7 +2459,7 @@ class Guard:
         ctx, early = self._reclaim_context(fields, agents)
         if early is not None:
             return early
-        tab_id, pane_entry, early = self._reclaim_tab_target(ctx, fields, agents)
+        tab_id, _pane_entry, early = self._reclaim_tab_target(ctx, fields, agents)
         if early is not None:
             return early
         return self._reclaim_close(ctx, tab_id)

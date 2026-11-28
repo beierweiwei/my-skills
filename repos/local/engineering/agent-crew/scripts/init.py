@@ -1031,7 +1031,6 @@ def rendered_agents_text(current: str | None, section: str) -> str:
 
 
 def pending_text(section: str) -> str:
-    indented = "\n".join("    " + line if line else line for line in section.splitlines())
     return f"""# AGENTS.md 编排节待插入（pending）
 
 > init 检测到 `AGENTS.md` 存在但没有 agent-crew 受管标记：按契约零写入 AGENTS，只生成本文件。

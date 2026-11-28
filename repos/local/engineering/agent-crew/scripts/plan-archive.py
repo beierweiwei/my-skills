@@ -138,7 +138,7 @@ def plan_task_plan(rel: str, lines: list[str]) -> dict | None:
         if sec_i is None:
             notes.append(f"缺「{keyword}」节，跳过该节裁剪")
             continue
-        start, end = sec_ranges[sec_i]
+        start, _end = sec_ranges[sec_i]
         _, sec_lines = sections[sec_i]
         # 节体 = 标题行之后（全局下标 start+1 起与 sec_lines[1:] 一一对应）
         targets = [(start + 1 + k, ln) for k, ln in enumerate(sec_lines[1:])

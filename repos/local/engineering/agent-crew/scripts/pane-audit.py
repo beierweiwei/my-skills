@@ -1411,7 +1411,7 @@ def _explicit_entry_findings(
     findings: list[Finding] = []
     if yolo_entries is None:
         yolo_entries = []
-    for name, cmdline in yolo_missing_entries(yolo_entries):
+    for name, _cmdline in yolo_missing_entries(yolo_entries):
         findings.append(Finding(
             "yolo-missing", name, "（进程）",
             f"{name} 的 qodercli 进程缺 --permission-mode bypass_permissions"
@@ -1448,7 +1448,7 @@ def audit(
     yolo_entries: list[tuple[str, str]] | None = None,
     opencode_entries: list[tuple[str, str]] | None = None,
 ) -> list[Finding]:
-    (tabs, panes, agents, tab_by_id, agents_by_pane, panes_by_tab,
+    (_tabs, panes, agents, tab_by_id, agents_by_pane, panes_by_tab,
      agents_by_tab, pane_ids, pane_by_id) = _index_audit_snapshot(snapshot)
 
     def probe(pane_id: str) -> bool | None:
