@@ -20,13 +20,18 @@
 from __future__ import annotations
 
 import re
+import sys
 import unittest
 from pathlib import Path
 
 import template_loader
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CREW_RULES = REPO_ROOT / "references" / "crew-rules.md"
+CORE = REPO_ROOT / "references" / "orchestration-core.md"
 PLAN_DISCIPLINE = REPO_ROOT / "references" / "plan-discipline.md"
 GUIDE = REPO_ROOT / "references" / "orchestration-guide.md"
 PLAYBOOK_README = REPO_ROOT / "templates" / "playbooks" / "README.md"
@@ -91,11 +96,9 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
 
     def test_crew_rules_adds_g6_and_indexes_g7(self):
         rules = read(CREW_RULES)
-        self.assertIn("| G | 值守 | G1–G7 |", rules)
-        g6_line = next(
-            (line for line in rules.splitlines() if line.startswith("- **G6 ")),
-            "",
-        )
+        self.assertIn("| G1–G7 | `orchestration-core.md` |", rules)
+        self.assertIn("G1–G7", read(CORE))
+        g6_line = rule_text("G6")
         self.assertIn("G6 口头决策落盘", g6_line)
         for phrase in (
             "当轮",
@@ -121,9 +124,10 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
                 offenders.append(str(path.relative_to(REPO_ROOT)))
         self.assertEqual([], offenders)
 
-    def test_guide_helm_firstmate_reference_g1_g7(self):
-        paths = [GUIDE, *HELM.values(), *FIRSTMATE.values()]
-        for path in paths:
+    def test_core_helm_firstmate_reference_g1_g7(self):
+        self.assertIn("G1–G7", read(CORE))
+        self.assertIn("orchestration-core.md", read(GUIDE))
+        for path in (*HELM.values(), *FIRSTMATE.values()):
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
                 self.assertIn("G1–G7", read(path))
 
@@ -172,22 +176,22 @@ class Fb013ErrorsTest(unittest.TestCase):
                 ):
                     self.assertIn(phrase, text)
 
-    def test_worker_templates_carry_errors_in_findings(self):
+    def test_worker_templates_point_to_receipts_r2(self):
+        # S1 瘦身后 worker 只留 receipts 指针；findings/错误带出由 R2 唯一正文承担。
         for path in WORKERS:
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
                 text = read(path)
-                self.assertIn("findings", text)
-                self.assertIn("Error/Resolution", text)
-                self.assertIn("Errors", text)
+                self.assertIn("receipts.md", text)
+        self.assertIn("findings[]", rule_text("R2"))
 
 
 class Fb014ReleaseRestartTest(unittest.TestCase):
     """FB-014：发布后重启与可交接检查进入 guide 与 release 剧本。"""
 
-    def test_guide_has_release_restart_section(self):
-        text = read(GUIDE)
+    def test_release_restart_section_lives_in_release_playbook(self):
+        text = read(RELEASE_PLAYBOOK)
         for phrase in (
-            "### 5.11 发布后重启与可交接检查",
+            "### Phase 6: 升级后重启与可交接检查",
             "无 guard 持锁",
             "非空 JSON",
             "不得作为证据",
@@ -195,8 +199,6 @@ class Fb014ReleaseRestartTest(unittest.TestCase):
             "长驻角色",
             "compose 在启动时快照",
             "可交接性",
-            "release.md",
-            "Phase 6",
         ):
             self.assertIn(phrase, text)
 
@@ -281,12 +283,12 @@ class Fb012NotifyRuleTest(unittest.TestCase):
     """AMEND1/FB-012：跨项目通知只走 dispatch.py notify，禁止直写 herdr agent prompt。"""
 
     def test_dispatcher_list_includes_notify(self):
-        rules = read(CREW_RULES)
+        rules = read(CORE)
         self.assertIn("dispatch.py", rules)
         self.assertIn("notify", rules)
 
     def test_cross_project_notify_boundary(self):
-        rules = read(CREW_RULES)
+        rules = read(CORE)
         for phrase in (
             "跨项目通知（外部 agent）",
             "dispatch.py notify",

@@ -19,8 +19,16 @@ from pathlib import Path
 
 import template_loader
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RULES = "references/crew-rules.md"
+CORE = "references/orchestration-core.md"
+DISPATCH = "references/dispatch.md"
+RECEIPTS = "references/receipts.md"
+RELEASE_PLAYBOOK = "templates/playbooks/release.md"
+MAINTAIN_PLAYBOOK = "templates/playbooks/maintain-verification.md"
 HELM = (
     "templates/agents/qoder/helm.md",
     "templates/agents/opencode/helm.md",
@@ -37,22 +45,16 @@ RUNNER = (
 FIRSTMATE_RUNNER = (*FIRSTMATE, *RUNNER)
 CHANGED = (RULES, *HELM_FIRSTMATE, *RUNNER)
 
-# S1/S6：关键句原文快照，防止措辞被改写后关键词仍绿。
+# S1/S3：关键句原文快照，防止措辞被改写后关键词仍绿。
 D1_SNAPSHOT = (
-    "- **D1 工单五段**：每张工单必须写齐目标、现状入口、验收断言、边界规则、回执要求五段；"
-    "现状入口必须含「上一版为什么没生效（根因）」——返工/修复/升级类工单必填，"
-    "首版/新建写「无（首版）」；缺段或缺根因不得派出（无根因不派活）。"
+    "- **D1 工单五段**：每张工单写齐目标（业务状态一句话）、现状（路径引用 + 根因；返工/修复/升级必填，"
+    "首版写「无（首版）」）、边界（能改/不能改；合并/推送/清理须 Captain 授权）、验收断言（可现场复现）、"
+    "证据落点（回执 evidence 指向哪里）+ 一行「按你的角色回执规范回执」指针；不抄回执字段、角色职责、常用命令。"
+    "缺段或缺根因不得派出（无根因不派活）。"
 )
 F6_SNAPSHOT = (
-    "- **F6 prove-it-works**：结论只认真实运行证据（测试、复现、真实数据回放、可执行命令输出）；"
-    "运行态证据分两类：行为/脚本改动必须驱动项目验证技能（`verify-<app>`）对应 feature 的真实驱动；"
-    "规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + 安装后 1 个 smoke feature 为辅证。"
-    "合并前执行对应测试/验证，回执写一行结果（命令 → 通过/失败）；失败时附输出摘要。"
-    "证据默认不另存文件——改动看 commit/diff，问题/决策/遗留看 plan；不可复跑场景"
-    "（真实数据、UI、人工确认、发布快照、blocked 复现）保留一个入口。"
-    "diff、接口 200、自述完成只作旁证；无验证技能先按 create-verification-skill 生成"
-    "（外部工程技能，需环境已安装；未安装则暂停该项检查并 ⏸ 上抛 Captain 记录缺口，"
-    "不得跳过或用人肉清单替代），不以人工核对代替（pstack 原名 prove-it-works）。"
+    "- 结论只认真实运行证据：测试、复现、真实数据回放、可执行命令输出；"
+    "diff、接口 200、自述完成只作旁证。"
 )
 X2_SNAPSHOT = (
     "- **X2 不可逆与凭据**：push、删除、覆盖既有产物、清理 worktree/分支/数据，"
@@ -124,26 +126,22 @@ class VerificationGateTest(unittest.TestCase):
     """A. F6：运行态证据＝项目验证技能对应 feature 的真实驱动证据。"""
 
     def test_f6_runtime_evidence_contract(self):
-        text = read(RULES)
+        text = rule_text("F6")
         for keyword in (
-            "项目验证技能",
-            "verify-<app>",
-            "对应 feature 的真实驱动",
-            "行为/脚本改动必须驱动项目验证技能",
-            "规则/模板/提示词文本改动",
+            "真实运行证据",
+            "自述完成只作旁证",
+            "命令 → 通过/失败",
+            "不可复跑场景",
             "grep/lint/schema 测试为主证据",
             "smoke feature 为辅证",
-            "命令 → 通过/失败",
-            "diff、接口 200、自述完成只作旁证",
-            "create-verification-skill",
         ):
-            self.assertIn(keyword, text, f"{RULES} 缺少：{keyword}")
+            self.assertIn(keyword, text, f"F6 缺少：{keyword}")
 
     def test_f6_snapshot(self):
-        self.assertIn(F6_SNAPSHOT, read(RULES))
+        self.assertIn(F6_SNAPSHOT, rule_text("F6"))
 
     def test_create_verification_skill_is_external(self):
-        text = read(RULES)
+        text = read(RELEASE_PLAYBOOK)
         for keyword in (
             "外部工程技能",
             "需环境已安装",
@@ -151,16 +149,21 @@ class VerificationGateTest(unittest.TestCase):
             "⏸ 上抛 Captain",
             "不得跳过或用人肉清单替代",
         ):
-            self.assertIn(keyword, text, f"{RULES} 缺少：{keyword}")
+            self.assertIn(keyword, text, f"{RELEASE_PLAYBOOK} 缺少：{keyword}")
 
     def test_each_create_verification_reference_has_external_skill_note(self):
-        lines = [
-            line for line in read(RULES).splitlines() if "create-verification-skill" in line
-        ]
-        self.assertTrue(lines, f"{RULES} 未找到 create-verification-skill 引用")
+        paths = sorted((REPO_ROOT / "references").rglob("*.md"))
+        paths += sorted((REPO_ROOT / "templates").rglob("*.md"))
+        lines = []
+        for path in paths:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "create-verification-skill" in line:
+                    lines.append(line)
+        self.assertTrue(lines, "未找到 create-verification-skill 引用")
         for line in lines:
-            self.assertIn("外部工程技能", line)
             self.assertIn("⏸ 上抛", line)
+        self.assertIn("外部工程技能", read(RELEASE_PLAYBOOK))
+        self.assertIn("外部工程技能", read(MAINTAIN_PLAYBOOK))
 
     def test_no_source_chain_residue(self):
         paths = sorted((REPO_ROOT / "references").rglob("*.md"))
@@ -203,22 +206,24 @@ class RootCauseDispatchTest(unittest.TestCase):
     """E. FB-025：D1/D2 与派活模板必填根因，无根因不派活。"""
 
     def test_d1_d2_require_root_cause(self):
-        text = read(RULES)
+        d1 = rule_text("D1")
+        d2 = rule_text("D2")
         for keyword in (
-            "上一版为什么没生效（根因）",
-            "返工/修复/升级类工单必填",
-            "首版/新建写「无（首版）」",
+            "根因",
+            "返工/修复/升级必填",
+            "首版写「无（首版）」",
             "无根因不派活",
-            "根因属上下文",
-            "不属实现步骤",
         ):
-            self.assertIn(keyword, text, f"{RULES} 缺少：{keyword}")
+            self.assertIn(keyword, d1, f"D1 缺少：{keyword}")
+        for keyword in ("根因属上下文", "不属实现步骤"):
+            self.assertIn(keyword, d2, f"D2 缺少：{keyword}")
 
     def test_d1_snapshot_and_closure(self):
-        text = read(RULES)
-        self.assertIn(D1_SNAPSHOT, text)
-        for keyword in ("D1 优先于本表", "根因：成立", "根因：修正为", "闭环"):
-            self.assertIn(keyword, text, f"{RULES} 缺少：{keyword}")
+        self.assertIn(D1_SNAPSHOT, rule_text("D1"))
+        self.assertIn("D1 优先于本表", read(DISPATCH))
+        receipts = rule_text("R2")
+        for keyword in ("根因：成立", "根因：修正为", "闭环"):
+            self.assertIn(keyword, receipts, f"R2 缺少：{keyword}")
 
     def test_dispatch_templates_require_root_cause(self):
         for rel in HELM_FIRSTMATE:
@@ -232,7 +237,7 @@ class CredentialRedlineTest(unittest.TestCase):
     """D. FB-023：凭据存放边界、复制禁区、上抛与检查器取舍。"""
 
     def test_x2_credential_clause(self):
-        text = read(RULES)
+        text = rule_text("X2")
         self.assertIn(X2_SNAPSHOT, text)
         for keyword in (
             "凭据/会话文件",
@@ -241,16 +246,16 @@ class CredentialRedlineTest(unittest.TestCase):
             "平台 env",
             "禁止复制进仓库、平台、共享目录、证据与对话",
             "涉凭据操作上抛 Captain",
-            "红线优先于 F12",
         ):
-            self.assertIn(keyword, text, f"{RULES} 缺少：{keyword}")
+            self.assertIn(keyword, text, f"X2 缺少：{keyword}")
+        self.assertIn("红线优先于 F12", read(CORE))
 
     def test_firstmate_runner_credential_selfcheck(self):
-        """凭据句纯指针化——模板不复述 X2 条款，只留指针+自检动作。"""
+        """凭据句纯指针化——模板不复述 X2 条款，只留 receipts 指针+自检动作。"""
         for rel in FIRSTMATE_RUNNER:
             text = read(rel)
-            for keyword in ("凭据/会话文件按 X2 执行", "`{{crew_rules}}` X2",
-                            "用前自检存落合规", "涉凭据一律上抛"):
+            for keyword in ("凭据/会话文件按 `receipts.md`", "回执与证据落点",
+                            "涉凭据一律上抛"):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
             # 复述句必须清除（X2 为唯一正文）
             for zone in ("沙箱", "共享目录", "线程工作区"):
@@ -329,13 +334,10 @@ class TicketTemplateTest(unittest.TestCase):
     def test_ticket_template_requires_root_cause_within_budget(self):
         rel = "templates/_templates/ticket.md"
         text = read(rel)
-        self.assertIn("上一版为什么没生效（根因）", text)
-        self.assertIn("首版写「无（首版）」", text)
-        budgets = dict(load_crew_lint().BUDGETS)
-        self.assertIn(rel, budgets)
-        self.assertLessEqual(
-            len(text.splitlines()), budgets[rel], f"{rel} 超过预算 {budgets[rel]}"
-        )
+        self.assertIn("根因", text)
+        self.assertIn("无（首版）", text)
+        # 工单模板按 ticket.slim 口径：基础正文 ≤15 行、含并行节 ≤19 行。
+        self.assertLessEqual(len(text.splitlines()), 19, f"{rel} 超过 19 行")
 
 
 # H 规则侧逐项快照：在正确的行内断言，删任一项即红。
@@ -377,9 +379,8 @@ class HandoverBudgetTest(unittest.TestCase):
                 self.assertIn(item, budget, f"{rel} 读取量预算缺项：{item}")
 
     def test_rules_f11_has_read_budget(self):
-        text = read(RULES)
-        line = next(line for line in text.splitlines() if "**F11 " in line)
-        for keyword in ("读取量预算", "plan-status.py --brief", "32KB",
+        line = rule_text("F11")
+        for keyword in ("上下文预算", "plan-status.py --brief", "32KB",
                         "Decisions", "Deviation", "Backlog", "不整读"):
             self.assertIn(keyword, line, f"F11 缺少：{keyword}")
 
@@ -416,10 +417,10 @@ class ModelSelectionTest(unittest.TestCase):
                 "templates/playbooks/README.md",
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
-        rules = read("references/crew-rules.md")
+        rules = read(DISPATCH)
         self.assertIn("`python3 scripts/dispatch.py start --model <model>`", rules)
         readme = read("templates/playbooks/README.md")
-        self.assertIn("references/crew-rules.md", readme)
+        self.assertIn("references/dispatch.md", readme)
         cheatsheet = read("references/herdr-cheatsheet.md")
         for keyword in (
             "backend=claude",
@@ -430,9 +431,9 @@ class ModelSelectionTest(unittest.TestCase):
         ):
             self.assertIn(keyword, cheatsheet, f"cheatsheet 缺少：{keyword}")
 
-    def test_crew_rules_model_selection(self):
-        """S14d：模型选择规则唯一正文在 crew-rules，剧本 README 只留指针。"""
-        text = read("references/crew-rules.md")
+    def test_dispatch_model_selection(self):
+        """S14d/S2：模型选择规则唯一正文在 dispatch.md §0，剧本 README 只留指针。"""
+        text = read(DISPATCH)
         for keyword in (
             "角色→模型选择",
             "配置位置",
@@ -443,7 +444,7 @@ class ModelSelectionTest(unittest.TestCase):
             "`agents.roles.<role>`",
             "`agents.playbooks.<playbook>.roles.<role>`",
             "`agents.default`",
-            "`model` 为空＝该通道默认模型",
+            "`model` 为空＝该通道默认",
             "`python3 scripts/dispatch.py start --model <model>`",
             "空 model 不传",
             "切换/切回",
@@ -463,10 +464,10 @@ class ModelSelectionTest(unittest.TestCase):
             "不走 `dispatch start`",
             "`dispatch start --runtime` 只支持 qoder/opencode",
         ):
-            self.assertIn(keyword, text, f"crew-rules 缺少：{keyword}")
+            self.assertIn(keyword, text, f"dispatch 缺少：{keyword}")
         self.assertNotIn("`agents.playbooks.<playbook>.<role>`", text)
         readme = read("templates/playbooks/README.md")
-        for pointer in ("references/crew-rules.md", "角色→模型选择"):
+        for pointer in ("references/dispatch.md", "角色→模型选择"):
             self.assertIn(pointer, readme, f"README 缺少模型选择指针：{pointer}")
 
     def test_playbooks_have_no_hardcoded_model_or_backend(self):
@@ -485,13 +486,13 @@ class NotifyActiveStateTest(unittest.TestCase):
     """S3：notify 目标活跃态判定口径。"""
 
     def test_notify_active_state_contract(self):
-        text = read(RULES)
+        text = read(CORE)
         for keyword in (
             "notify 目标活跃态判定",
             "`idle/working`",
             "其余状态拒绝",
         ):
-            self.assertIn(keyword, text, f"{RULES} 缺少：{keyword}")
+            self.assertIn(keyword, text, f"{CORE} 缺少：{keyword}")
 
 
 class LintTest(unittest.TestCase):

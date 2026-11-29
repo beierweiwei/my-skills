@@ -1372,7 +1372,7 @@ class HandoffTest(GuardTestBase):
         self.assertEqual("started", self.handoff_fields()["phase"])
 
     def test_handoff_prompt_uses_handover_read_set(self):
-        # FB-044 补口：自动交接 prompt 与 helm 模板同一白名单——brief 一屏优先，
+        # T96 C0：自动交接 prompt 与 helm 模板同一白名单——BOOT 一屏优先，
         # 整看板不整读、仅按关键词 grep。
         self.prepare_handoff(ctx_k=650)
         self.make_guard().run_once()
@@ -1381,9 +1381,9 @@ class HandoffTest(GuardTestBase):
         # 2.2.32/T76/B3：交接消息落 <crew>/handoff-message-*.md，prompt 传文件路径
         self.assertIn("--message-file", prompts[0])
         message = Path(prompts[0][-1]).read_text(encoding="utf-8")
-        for token in ("--brief", "--handover", "feedback.md", "Next Step/Status",
-                      "guard.handoff", "禁整读 看板", "32KB", "20KB",
-                      "看板仅按关键词 grep", "写明只读段", "首报"):
+        for token in ("--digest --boot", "Next Step", "feedback.md",
+                      "禁整读", "32KB", "20KB",
+                      "看板仅按关键词 grep", "首报"):
             self.assertIn(token, message)
         self.assertNotIn("派生看板（docs/进度追踪.md）+", message)
         self.assertNotIn("先读", message)

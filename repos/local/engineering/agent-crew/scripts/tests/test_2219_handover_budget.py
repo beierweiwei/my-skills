@@ -27,6 +27,9 @@ from pathlib import Path
 
 import template_loader
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _SPEC_PATH = REPO_ROOT / "scripts" / "plan-status.py"
 _spec = importlib.util.spec_from_file_location("plan_status_2219_handover", _SPEC_PATH)
@@ -520,8 +523,8 @@ class TemplateRulesSyncTest(unittest.TestCase):
         for keyword in ("实际要求读的段", "整看板", "输出硬 ≤8KB",
                         "必读预算 ≤32KB", "已截断，详情见 plan"):
             self.assertIn(keyword, discipline, f"§5.1.4 缺少：{keyword}")
-        f11 = next(line for line in read(RULES).splitlines() if "**F11 " in line)
-        for keyword in ("读取量预算", "≤32KB", "plan-discipline.md"):
+        f11 = rule_text("F11")
+        for keyword in ("上下文预算", "≤32KB", "plan-discipline.md"):
             self.assertIn(keyword, f11, f"F11 缺少：{keyword}")
 
     def test_status_grep_not_billed_in_discipline_and_helm(self):

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.37 — 2026-11-29
+
+2.2.37 文档重构 S1–S3 发布 + 流程修复（本地 commit，未 push）：
+
+- **references 按角色重组（S1–S3）**：`crew-rules.md` 改纯索引；新增 `receipts.md`（回执与写入纪律 R1–R6、D3–D6、O1–O3、P1–P3、W4、F4/F6、S4.3）、`reporting.md`（进度汇报）、`review.md`（P0/P1/P2 审查）、`parallel-worktree.md`（并行体）；`orchestration-core.md`/`dispatch.md` 拆分编排核心与派活；`orchestration-guide.md` 改指针页；`crew-lint --strict-links` 全链检查。
+- **T88 关闭**：文档重构验证项清零。
+- **T92**：ctx 告警重试与可观测（wake 生成时间戳、告警去重/重试记录）。
+- **T96**：读取预算行、首报检查、统一交接包（`--digest --boot`）、模板输出约束。
+- **换舵路由修正**：复合角色名（如 `crew-builder-release`）路由与识别纠正。
+
 ## 2.2.36 — 2026-11-29
 
 2.2.36 解绑方法论 + 回执模板捆绑（本地 commit，未 push）：

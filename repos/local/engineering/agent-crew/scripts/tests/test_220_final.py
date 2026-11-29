@@ -94,20 +94,20 @@ class RulesTest(unittest.TestCase):
         self.rules = read(CREW_RULES)
 
     def test_f13_to_f16_defined_with_index(self):
+        review = read(REPO_ROOT / "references" / "review.md")
         for number in range(13, 17):
-            self.assertRegex(self.rules, rf"\*\*F{number} ", f"缺少 F{number}")
-        self.assertIn("F1–F16", self.rules)
-        self.assertIn("## F 收口\n", self.rules)
-        self.assertNotIn("## F 收口与评审", self.rules)
-        self.assertNotRegex(self.rules, r"\*\*F2[12] ")
+            self.assertRegex(review, rf"\*\*F{number} ", f"缺少 F{number}")
+        self.assertIn("F13–F16", review)
+        self.assertIn("## 评审纪律", review)
+        self.assertNotRegex(review, r"\*\*F2[12] ")
 
     def test_reviewer_templates_embed_four_items(self):
         for path in REVIEWERS:
             text = read(path)
             for keyword in ("意图前置", "证据门槛", "防凑数", "盲审"):
                 self.assertIn(keyword, text, f"{path.name} 缺少 {keyword}")
-            self.assertIn("F1–F16", text, f"{path.name} 引用区间未更新")
-            for verdict in ("PASS", "BLOCK", "可延后"):
+            self.assertIn("P0/P1/P2", text, f"{path.name} 缺少分级口径")
+            for verdict in ("PASS", "BLOCK"):
                 self.assertIn(verdict, text, f"{path.name} 缺少结论枚举 {verdict}")
 
     def test_reviewer_templates_have_no_section_pointers(self):
@@ -123,7 +123,7 @@ class EconomyTest(unittest.TestCase):
             text = read(path)
             for token in ("interrogate", "arena", "swarm", "升档判断权在大副"):
                 self.assertIn(token, text, f"{path.name} 缺少经济档表要素 {token}")
-            self.assertIn("F1–F16", text, f"{path.name} 引用区间未更新")
+            self.assertIn("D7", text, f"{path.name} 缺少 D7 指针")
 
     def test_economy_table_in_dispatch_sop(self):
         text = read(DISPATCH)
@@ -181,10 +181,10 @@ class BugRegressionTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version_matches_in_three_places(self):
-        self.assertIn("version: 2.2.36", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.36"', read(INIT))
+        self.assertIn("version: 2.2.37", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.37"', read(INIT))
         self.assertIn("## 2.2.32", read(CHANGELOG))
-        self.assertIn('"2.2.36"', read(TEST_CREW_LINT))
+        self.assertIn('"2.2.37"', read(TEST_CREW_LINT))
         self.assertIn("## 2.2.17", read(CHANGELOG))
 
 

@@ -25,6 +25,9 @@ from pathlib import Path
 
 import template_loader
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 ROLE_FILES = (
     "templates/agents/qoder/helm.md",
@@ -124,12 +127,9 @@ class G7IndexSyncTest(unittest.TestCase):
 
     def test_rules_index_lists_g1_g7_and_g7_entry(self):
         rules = read(RULES)
-        self.assertIn("| G | 值守 | G1–G7 |", rules, "crew-rules 编号表未同步 G1–G7")
-        line = next(
-            (line for line in rules.splitlines() if line.startswith("- **G7 ")),
-            None,
-        )
-        self.assertIsNotNone(line, "crew-rules 缺少 G7 条目")
+        self.assertIn("| G1–G7 | `orchestration-core.md` |", rules,
+                      "crew-rules 索引未同步 G1–G7")
+        line = rule_text("G7")
         self.assertIn("guard 自动交接口径", line)
 
     def test_role_templates_reference_g1_g7_only(self):
@@ -215,12 +215,9 @@ class RulesGateTest(unittest.TestCase):
 
     def test_d7_defined_and_indexed(self):
         rules = read(RULES)
-        self.assertIn("D1–D9", rules)  # 2.2.28 FB-055 起 D 节扩至 D9
-        line = next(
-            (line for line in rules.splitlines() if line.startswith("- **D7 ")),
-            None,
-        )
-        self.assertIsNotNone(line, "crew-rules 缺少 D7 硬门")
+        self.assertIn("| D1–D2、D8–D9 | `dispatch.md` |", rules)
+        self.assertIn("| D7 | `review.md` |", rules)
+        line = rule_text("D7")
         for phrase in (
             "关键决策",
             "主数据",
@@ -232,7 +229,7 @@ class RulesGateTest(unittest.TestCase):
             "独立 Reviewer",
             "Captain 直令不豁免",
             "取证可并行",
-            "阻断项清零",
+            "P0 清零（阻断清零）",
             "plan Decisions",
             "需求目录",
             "PASS/阻断清零",
@@ -240,13 +237,8 @@ class RulesGateTest(unittest.TestCase):
             self.assertIn(phrase, line, f"D7 缺少：{phrase}")
 
     def test_f1_closure_requires_adversarial_evidence(self):
-        rules = read(RULES)
-        line = next(
-            (line for line in rules.splitlines() if line.startswith("- **F1 ")),
-            None,
-        )
-        self.assertIsNotNone(line, "crew-rules 缺少 F1")
-        for phrase in ("D7", "对抗审查", "报告路径", "PASS/阻断清零", "不收口"):
+        line = rule_text("F1")
+        for phrase in ("D7", "对抗审查", "报告路径", "PASS/P0 清零", "不收口"):
             self.assertIn(phrase, line, f"F1 收口门缺少：{phrase}")
 
     def test_acceptance_a33_requires_evidence(self):

@@ -63,7 +63,7 @@ class InterrogateSopTest(unittest.TestCase):
             "repro",
             "错误输出",
             "纯静态推断",
-            "「建议」",
+            "记 P2",
             "只报不修",
             "同根因合并",
             "「无发现」是合法结果",

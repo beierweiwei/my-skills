@@ -95,7 +95,11 @@ class ReportWritingClauseTest(unittest.TestCase):
         for rel in TARGETS:
             text = read(rel)
             with self.subTest(rel=rel):
-                if rel in POINTER_TARGETS:
+                if rel == "templates/_templates/ticket.md":
+                    # S1 瘦身：工单只留 receipts R2 指针，不抄落盘口径正文。
+                    self.assertIn("references/receipts.md", text)
+                    self.assertIn("R2", text)
+                elif rel in POINTER_TARGETS:
                     # 2.2.34 / S14d：正文单一真源留在 maintain-verification，
                     # firstmate 与 release 只保留指针与关键签名（防重复膨胀）。
                     self.assertIn(CLAUSE_POINTER, text, f"{rel} 缺少落盘口径指针")
@@ -129,10 +133,14 @@ class ReportWritingClauseTest(unittest.TestCase):
         chunk = section(text, "## 运行记录", "\n## Phases")
         self.assertIn(CLAUSE, chunk, "maintain-verification 运行记录缺少落盘口径")
 
-    def test_ticket_requirement_section_has_clause(self):
+    def test_ticket_requirement_points_to_receipts(self):
         text = read("templates/_templates/ticket.md")
-        chunk = section(text, "## 回执要求", None)
-        self.assertIn(CLAUSE, chunk, "工单模板回执要求缺少落盘口径")
+        chunk = section(text, "## 回执", None)
+        self.assertIn("references/receipts.md", chunk)
+        self.assertIn("R2", chunk)
+        receipts = read("references/receipts.md")
+        self.assertIn("报告落盘统一口径", receipts)
+        self.assertIn("禁止正文进 Bash 命令文本", receipts)
 
     def test_role_templates_clause_in_action_list(self):
         for rel in ROLE_TARGETS:

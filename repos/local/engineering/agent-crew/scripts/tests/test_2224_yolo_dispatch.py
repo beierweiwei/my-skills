@@ -36,7 +36,7 @@ def read(rel: str) -> str:
 
 class YoloDocsStaticTest(unittest.TestCase):
     def test_rules_have_d8(self):
-        rules = read("references/crew-rules.md")
+        rules = read("references/dispatch.md")
         self.assertIn("**D8 YOLO 派单**", rules)
         self.assertIn("agents.permissionMode", rules)  # 2.2.33/B：配置解析口径
         self.assertIn("yolo-missing", rules)

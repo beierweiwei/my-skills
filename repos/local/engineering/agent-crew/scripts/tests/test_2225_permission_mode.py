@@ -52,7 +52,7 @@ class ProductionDocsNoAutoFlagTest(unittest.TestCase):
         self.assertEqual([], offenders, offenders)
 
     def test_d8_points_to_template_permission(self):
-        rules = read("references/crew-rules.md")
+        rules = read("references/dispatch.md")
         self.assertIn("**D8 YOLO 派单**", rules)
         self.assertIn("角色模板", rules)
         self.assertIn("permission", rules)

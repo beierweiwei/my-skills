@@ -1,0 +1,174 @@
+# 并行与工作树（parallel-worktree）
+
+> 唯一正文：并行依赖分析门槛、建树前硬校验、就绪与环境、开发落点防错、合并三验与清理恢复（WT1–WT5）。
+> 读者：总舵、大副。worker 不要求读全文，只执行工单写死的「落点与只写路径」；回执与证据的通用落点见 [receipts.md](receipts.md)「回执与证据落点」，本文只写 worktree 差异。编号索引见 [crew-rules.md](crew-rules.md)。
+
+## WT 规则
+
+- **WT1 一树一归属**：一条流一个 worktree、一个工作树只服务一条流；登记归属（流/分支/负责人）并由 `worktree-watch.py --whereami` 可核验。禁止在 linked worktree 内再建工作树；合并与清理必须在主仓根执行。
+- **WT2 建树前硬校验**：创建前逐项核对仓库身份、主仓根、基线解析、基线 commit、分支未挂载、目标路径存在性；任一项不符即停，只允许「换正确 base 重建」，不得在错树继续开发。
+- **WT3 就绪与环境**：创建后、开工前按项目类型补齐依赖；能软链不复制、能装不搬、凭据不进仓库；就绪证据写回执。
+- **WT4 合并三验**：合并前查未合并分支与源树干净；合并后验目标分支包含全部 commit、目标分支测试复跑通过、主仓工作区干净；缺一不得报「合并完成」。
+- **WT5 清理与写回**：清理只做 dry-run 报告，实删须 Captain 授权并手工执行；未通过 WT4 的分支不得清理；清理后释放占用、关闭工位、更新 plan。
+
+## 并行依赖分析（派发门槛）
+
+派发并行任务前必须先产出依赖分析；落点唯一：写入工单文件的固定节 `## 并行依赖分析`（派单证据），不另选回执或 plan。工单模板见 `templates/_templates/ticket.md`；缺失或格式不合法时，派单前置检查拒绝派出。
+
+### 分析步骤
+
+1. **列输入/输出**：每个切片分别列出——
+   - 输入：读哪些文件、接口/契约、数据、上游产物；
+   - 输出：写哪些文件、是否改接口/契约、是否改安装根、验收顺序。
+2. **画依赖图**：节点＝切片，边＝「A 的输出是 B 的输入」。
+3. **按判定表定串并行**：
+
+| 关系 | 判定 | 做法 |
+|---|---|---|
+| 无依赖（不同文件、不同仓、无共享安装根） | parallel | 各起 worktree/工位，并行 ≤4 |
+| 单向依赖（A → B） | serial 或 interface-first | 先定接口/契约，A 完成后 B 接；或 A 先交接口桩 |
+| 双向/循环依赖 | serial | 先定契约、拆边界，再重新判定 |
+| 共享同一文件 | serial | 单写者（P1）；或先合并为一片 |
+| 共享同一安装根（如技能源安装目录） | serial | 安装/同步回主仓串行执行；worktree 只改源、不装 |
+| 验收顺序有依赖 | serial | 前一片验收通过再开下一片 |
+
+### 固定节格式（机器可校验）
+
+```markdown
+## 并行依赖分析
+- 切片与输入输出：<A：读…写…>；<B：读…写…>
+- 依赖：<A → B（接口：…）｜无>
+- 判定：<parallel｜serial｜interface-first>
+- 并行上限：<N/4>
+- 冲突点：<无｜具体文件/安装根>
+- 依据：<为什么安全/为什么串行>
+```
+
+### 硬规则与校验
+
+- 并行上限 ≤4；共享文件或安装根一律串行；判定不在枚举内、上限大于 4、`冲突点` 字段缺失/空或仍是未填占位符 → 不得派发。
+- `判定：parallel` 且各切片无共享文件时，`冲突点：无` 合法（无冲突即写「无」），不得因写「无」拒绝。
+- **`--ticket` 适用口径**：单切片工单可不带 `## 并行依赖分析`，检查跳过并记「不适用」（rc=0）；多切片或声明并行的工单必须带该节，缺失即拒绝（rc=1）。多切片的机械判据：`## 切片` 节下条目 ≥2，或 `切片：A；B` 这类列表 ≥2 项；单条目不触发。
+- 派单前置检查对并行/多切片工单执行 `python3 scripts/crew-preflight.py --ticket <工单>`；该模式要求固定节六个字段齐全且格式合法，退出码非 0 即拒绝派出。
+- 派单记录与回执 `evidence[]` 引用工单路径，作为依赖分析已做的证据。
+
+## 建树前硬校验（事故一：拉错主分支/基线）
+
+```bash
+python3 scripts/dispatch.py --root <主仓根> worktree create \
+  --stream <流> --branch <分支> [--base <基线>] [--path <路径>] [--label <标签>]
+```
+
+| 校验 | 命令 | 通过判据 | 失败处置 |
+|---|---|---|---|
+| 仓库身份 | `git -C <根> rev-parse --show-toplevel`、`--git-common-dir`、`git remote -v` | 与派单记录的 expected 主仓/common-dir/remote 一致 | 停止，回执 `blocked`，列「实际 vs 预期」 |
+| 主仓根 | 同上 + `worktree-watch.py --whereami --json` | `is_linked=false`，toplevel＝主仓 | 停止；不得在 linked worktree 内再建树（WT1） |
+| 基线解析 | `dispatch.py worktree create` 的 `baseSource` 输出 | 解析顺序 `--base` > 配置 `worktree.baseBranch` > `symbolic-ref`；结果与预期主分支一致 | detached/多远程歧义/不符 → 停止；显式 `--base` |
+| 基线 commit | `git rev-parse <base>^{commit}` | 记录完整 sha，写入回执/派单证据 | 取不到 → 停止 |
+| 分支未挂载 | `git worktree list` / dispatch 校验 | 同分支未挂第二棵树 | 停止；换分支或先清理（Captain 授权） |
+| 目标路径 | dispatch 校验 | 路径不存在 | 停止，不覆盖 |
+
+证据写法：命令 + 关键输出 + `baseSource` + base commit；失败恢复只允许「换正确 base 重建」。
+
+> 现状缺口：`dispatch.py worktree create` 已做「主仓根/分支未挂载/目标不存在/base 解析」，但未校验 expected 仓库身份/remote、未记录 base commit、未校验 base 是否等于预期主分支。这些归 T93（工具增强，独立验收）；T93 落地前由派单方人工跑上表并把输出写进派单证据，本片不改 worktree 工具脚本。
+
+## 就绪与环境（WT3）
+
+| 项目类型 | 典型依赖 | 建议做法 |
+|---|---|---|
+| Node | `node_modules`、包管理器缓存、`.env*`、`.npmrc` | `node_modules` 软链主仓或本树安装；`.env*` 软链（0600）；缓存走全局 |
+| Python | `.venv`/`venv`、`.env*`、playwright 浏览器 | 软链 venv 或本树 `python -m venv`；`.env*` 软链 |
+| Go | `vendor/`、`GOMODCACHE`（全局）、`.env*` | module cache 全局共享；vendor 按需复制/软链 |
+| Java | `~/.m2`/`~/.gradle`（全局）、wrapper | 全局缓存；不复制 |
+| 数据 | `data/raw/`、夹具 | 按数据红线只读必要列/行；软链只读；不全量复制 |
+| 本地配置 | `config.local.*`、IDE 配置 | 软链；IDE 目录可选 |
+
+- `worktree-watch.py --env-diff` 只报告白名单顶层存在性（`.env/.env.*/.venv/node_modules/vendor/config.local.*`），不复制、不判定失败；缺失项与建议命令写回执。
+- 凭据：`.env` 含密钥时按 X2 只放 `.scratch/`（0600）或平台 env；软链目标也不得进 git。
+
+## 开发中的落点防错
+
+- **代码/测试**：只写 worktree 分支，随合并带回。
+- **plan/progress/findings**：只在主仓写，由派单方（总舵/大副）落盘；worker 不写 `.planning/**`，需要补 plan 行时在回执 `findings` 提「建议 plan 行」。
+- **回执/占用**：按 [receipts.md](receipts.md)「回执与证据落点」执行，天然共享，无需合并带回。
+- **证据**：按 receipts.md 的目录约定；worktree 代码切片的证据随分支提交、随合并带回；计划级/不可复跑证据由 owner 在主仓落。
+- **引用一致性**：回执 `work_slot` 与流/工位一致；`task_refs` 的 `plan:` 指向主仓 plan。
+
+| 检测 | 现状 | 处置 |
+|---|---|---|
+| 当前树归属 | `worktree-watch.py --whereami --expect-path/--expect-branch`（可用） | 开工/合并前必跑，输出写证据 |
+| worktree 改了 `.planning` | 无 | T93 评估：`--check-scope` 或 claim 拒绝 linked worktree 下的 `.planning/**` |
+| 回执闸门 plan 引用指向哪棵树 | `resolve_gate_root()` 从 cwd 向上找 `.planning`，linked worktree 内可能读到过期副本 | T93 修正为主仓 `.planning`；缺失时 fail-open 并记 `gate:root=worktree` |
+| 越界写文件 | `crew-ticket precommit` 有 numstat 提示（不阻断） | 工单写明只写路径；收口核验 diff 范围 |
+
+## 收尾四步
+
+### Step 1 合并前检查
+
+```bash
+python3 scripts/worktree-watch.py --pre-merge --base <目标分支>   # 有未合并分支则 rc=1
+git -C <源 worktree> status --porcelain                          # 必须为空
+```
+
+- `--pre-merge` 只列相对目标分支的未合并分支（`--abandon`/`--squash` 核销项不计入阻塞）；有未合并分支 → 停止。
+- 源树干净由 `git status --porcelain` 空输出确认（`--check-merge` 也会复核）。
+- 证据：两条命令 + 输出 + rc。
+
+### Step 2 合并三验
+
+```bash
+python3 scripts/worktree-watch.py --check-merge <源分支> --base <目标分支>
+# 目标分支测试复跑（项目验证技能命令）
+```
+
+- 目标分支已包含源分支全部 commit（`merge-base --is-ancestor`）；
+- 目标分支测试复跑通过（一行结果）；
+- 主仓工作区干净；
+- 缺一不得报「合并完成」（WT4）。
+
+### Step 3 合并（Captain 授权后）
+
+| 校验 | 命令 | 失败处置 |
+|---|---|---|
+| 在正确主仓根 | `worktree-watch.py --whereami --expect-path <主仓> --expect-branch <目标分支>` | 停止；不得在 linked worktree 或错仓合并 |
+| 目标仓身份 | `git rev-parse --git-common-dir` + `git remote -v` 与派单记录一致 | 停止，回执 blocked |
+| 源分支归属 | WT1 登记 sidecar / `git worktree list` | 归属不符 → 停止 |
+| 目标分支正确 | 同上 `--expect-branch` | 停止 |
+
+```bash
+git -C <主仓> merge --no-ff <源分支>          # 合并动作
+# 目标分支测试复跑（项目验证技能命令）→ 一行结果
+python3 scripts/worktree-watch.py --check-merge <源分支> --base <目标分支>
+```
+
+合并动作只由总舵/大副在主仓根执行；`push` 与清理另需 Captain 授权（X2）。提交/合并用显式路径（FB-071），不夹带他人改动。
+
+### Step 4 清理与写回（WT5）
+
+```bash
+# 1) 清理检查：只允许 dry-run；不带 --dry-run 会 rc=2 拒绝
+python3 scripts/worktree-watch.py --cleanup --dry-run --json
+
+# 2) Captain 授权后，仅对 --check-merge 已通过的分支手工删除（无 --apply）
+git -C <主仓> worktree remove <worktree 路径>
+git -C <主仓> branch -d <源分支>
+
+# 3) 复核
+git -C <主仓> worktree list
+git -C <主仓> branch --list
+```
+
+- `cleanup` 没有 apply 模式：只做 dry-run 报告（worktrees/branches/ignored/backups + 备份提示），实删须 Captain 授权并手工执行；未通过 WT4 的分支不得清理。
+- 未合并但决定放弃的分支走 `--abandon <branch>`（只核销状态，不删）；已 squash 的走 `--squash <commit>`；二者都只是核销标记，不等于删除。
+- 清理后释放占用、关闭工位、更新 plan（F3/F4/WT5）；sidecar 条目当前无自动删除命令（列入 T93 评估），以 `git worktree list` 与实际路径为收口证据。
+- 写回内容：合并 commit、测试结果、`--cleanup --dry-run` 输出、手工删除命令与 `worktree list` 结果、plan 指针。
+
+## 失败恢复
+
+| 事故 | 现场处置 | 恢复 |
+|---|---|---|
+| 建树拉错 base | 不开发；保留现场证据 | 删除刚建的空树（Captain 授权），用正确 `--base` 重建 |
+| 建到错仓库 | 立即停 | 关闭工位；在原仓重新建树；不得跨仓搬代码 |
+| 合并到错主仓 | 停止，不 push；保留现场 | 由 Captain 决定 revert/reset；记录 blocked 与证据 |
+| 漏合 | `--check-merge` 红 | 补合并、复跑测试、再走 WT4；未合不得清理 |
+| 目标分支脏 | 停止 | 先处理未提交/越界文件，再合并 |

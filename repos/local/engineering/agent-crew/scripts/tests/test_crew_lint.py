@@ -23,7 +23,6 @@ BUDGET_CASES = (
     ("templates/agents/opencode/helm.md", 81, 80),
     ("templates/agents/opencode/firstmate.md", 81, 80),
     ("templates/agents/opencode/builder.md", 51, 50),
-    ("templates/_templates/ticket.md", 16, 15),
 )
 ROLE_FILES = (
     "templates/agents/qoder/helm.md",
@@ -52,14 +51,48 @@ SHARED_FILES = (
 )
 
 
-def rules_text() -> str:
-    blocks = []
-    counts = {"D": 6, "R": 4, "W": 5, "O": 3, "F": 12, "P": 3, "G": 5, "S": 4, "X": 5}
-    for prefix, count in counts.items():
-        blocks.append(f"## {prefix} 组")
-        blocks.extend(f"- **{prefix}{i} 规则{i}**：说明。" for i in range(1, count + 1))
-        blocks.append("")
-    return "\n".join(blocks) + "\n"
+def index_text() -> str:
+    """S1 索引页夹具：覆盖全部编号，正文在（可缺省的）目标文档。"""
+    rows = [
+        ("§0 入口与角色继承", "orchestration-core.md"),
+        ("§0 角色→模型选择", "dispatch.md"),
+        ("D1–D2、D8–D9", "dispatch.md"),
+        ("D3–D6", "receipts.md"),
+        ("D7", "review.md"),
+        ("R1–R6", "receipts.md"),
+        ("W1–W3、W5", "orchestration-core.md"),
+        ("W4", "receipts.md"),
+        ("WT1–WT5", "parallel-worktree.md"),
+        ("O1–O3", "receipts.md"),
+        ("F1–F3", "dispatch.md"),
+        ("F4", "receipts.md"),
+        ("F5", "review.md"),
+        ("F6", "receipts.md"),
+        ("F7–F9", "dispatch.md"),
+        ("F10", "reporting.md"),
+        ("F11–F12", "orchestration-core.md"),
+        ("F13–F16", "review.md"),
+        ("P1–P3", "receipts.md"),
+        ("G1–G7", "orchestration-core.md"),
+        ("S1–S4、S4.1–S4.2、S4.4–S4.8", "dispatch.md"),
+        ("S4.3", "receipts.md"),
+        ("X1–X2", "orchestration-core.md"),
+        ("A1–A5", "crew-acceptance.md"),
+        ("VR1–VR6", "verification-redlines.md"),
+    ]
+    lines = ["# 规则索引", "", "| 编号 | 唯一正文 | 主题 |", "|---|---|---|"]
+    lines += [f"| {ident} | `{doc}` | 夹具 |" for ident, doc in rows]
+    return "\n".join(lines) + "\n"
+
+
+def receipts_text() -> str:
+    fields = (
+        "`receipt_id` `from` `runtime` `task` `ts` `status` `commit` "
+        "`changed_files[]` `evidence[]` `work_slot` `findings[]` `summary` "
+        "`missing[]` `task_refs` `completion` `remaining[]` `kind` "
+        "`decisions_needed[]` `phase` `to` `handoff_read_bytes` `gate`"
+    )
+    return "# 回执\n\n" + fields + "\n"
 
 
 def acceptance_text() -> str:
@@ -91,8 +124,16 @@ class CrewLintTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def make_skill(self) -> None:
-        self.write("references/crew-rules.md", rules_text())
+        self.write("references/crew-rules.md", index_text())
         self.write("references/crew-acceptance.md", acceptance_text())
+        self.write("references/receipts.md", receipts_text())
+        self.write(
+            "scripts/crew-msg.py",
+            "RECEIPT_FIELDS = (\"receipt_id\", \"from\", \"runtime\", "
+            "\"task\", \"ts\", \"status\", \"commit\", "
+            "\"changed_files\", \"evidence\", \"work_slot\", "
+            "\"findings\", \"summary\", \"missing\")\n",
+        )
         self.write("templates/AGENTS-编排节.md", self.portable_agents())
         for rel in ROLE_FILES:
             self.write(rel, "# 角色\n\n规则：{{crew_rules}}（D1–D6）。\n")
@@ -145,7 +186,7 @@ class CrewLintTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(repo.returncode, 0, repo.stderr)
-        self.assertEqual(repo.stdout.strip(), "2.2.36")
+        self.assertEqual(repo.stdout.strip(), "2.2.37")
 
     # ---- 行数预算 --------------------------------------------------------
 
@@ -168,25 +209,72 @@ class CrewLintTest(unittest.TestCase):
 
     def test_rule_reference_missing_endpoint(self):
         self.make_skill()
-        self.write("templates/AGENTS-编排节.md", self.portable_agents(rules="D1–D9"))
+        self.write("templates/AGENTS-编排节.md", self.portable_agents(rules="D1–D10"))
         proc = self.lint()
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("D9 not defined", proc.stdout)
+        self.assertIn("D10 not indexed/defined", proc.stdout)
 
     def test_rule_reference_missing_interior(self):
         self.make_skill()
-        self.write("references/crew-rules.md", rules_text().replace("- **D4 规则4**：说明。\n", ""))
+        self.write("references/crew-rules.md",
+                   index_text().replace("| D3–D6 |", "| D3、D5–D6 |"))
         self.write("templates/AGENTS-编排节.md", self.portable_agents())
         proc = self.lint()
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("D4 not defined", proc.stdout)
+        self.assertIn("D4 not indexed/defined", proc.stdout)
 
     def test_acceptance_reference_missing(self):
         self.make_skill()
         self.write("templates/AGENTS-编排节.md", self.portable_agents(accept="A1–A6"))
         proc = self.lint()
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("A6 not defined", proc.stdout)
+        self.assertIn("A6 not indexed/defined", proc.stdout)
+
+    # ---- 索引与字段一致性（S3 新增） ------------------------------------
+
+    def test_index_body_definition_rejected(self):
+        self.make_skill()
+        self.write("references/crew-rules.md",
+                   index_text() + "- **D1 正文**：说明。\n")
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("索引页含编号正文定义", proc.stdout)
+
+    def test_index_missing_id_rejected(self):
+        self.make_skill()
+        self.write("references/crew-rules.md",
+                   index_text().replace("| VR1–VR6 | `verification-redlines.md` | 夹具 |\n", ""))
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("索引缺号", proc.stdout)
+        self.assertIn("VR1", proc.stdout)
+
+    def test_index_extra_id_rejected(self):
+        self.make_skill()
+        self.write("references/crew-rules.md",
+                   index_text() + "| D10 | `dispatch.md` | 野号 |\n")
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("索引野号", proc.stdout)
+        self.assertIn("D10", proc.stdout)
+
+    def test_worker_dispatch_pointer_rejected(self):
+        self.make_skill()
+        self.write("templates/agents/qoder/builder.md",
+                   "# 角色\n\n见 `references/dispatch.md`。\n")
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("role-pointer", proc.stdout)
+        self.assertIn("templates/agents/qoder/builder.md", proc.stdout)
+
+    def test_receipt_field_mismatch_rejected(self):
+        self.make_skill()
+        self.write("references/receipts.md",
+                   receipts_text().replace("`gate`", ""))
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("receipt-fields", proc.stdout)
+        self.assertIn("gate", proc.stdout)
 
     # ---- 指针写法 --------------------------------------------------------
 

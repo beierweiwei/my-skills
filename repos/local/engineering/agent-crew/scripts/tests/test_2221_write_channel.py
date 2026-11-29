@@ -437,7 +437,6 @@ class TemplateClauseTest(unittest.TestCase):
     TARGETS = (
         "templates/playbooks/release.md",
         "templates/playbooks/maintain-verification.md",
-        "templates/_templates/ticket.md",
         "templates/agents/qoder/firstmate.md",
         "templates/agents/qoder/reviewer.md",
         "templates/agents/qoder/runner.md",
@@ -471,6 +470,10 @@ class TemplateClauseTest(unittest.TestCase):
             for signature in self.NEW_SIGNATURES:
                 with self.subTest(rel=rel, signature=signature):
                     self.assertIn(signature, text, f"{rel} 缺少新落盘条款")
+
+    def test_ticket_points_to_receipts_for_writing_clause(self):
+        text = self.read("templates/_templates/ticket.md")
+        self.assertIn("references/receipts.md", text)
 
     def test_release_has_two_places(self):
         text = self.read("templates/playbooks/release.md")

@@ -68,10 +68,10 @@ class DispatchMessageFileTest(unittest.TestCase):
                                  f"{stack}/{role} 教手传 --permission-mode")
 
     def test_crew_rules_d8_no_manual_permission_flag(self):
-        text = read(SKILL / "references/crew-rules.md")
+        text = read(SKILL / "references/dispatch.md")
         match = re.search(r"^- \*\*D8 YOLO 派单\*\*：(.*?)(?=^- \*\*D9|\Z)",
                           text, re.MULTILINE | re.DOTALL)
-        self.assertIsNotNone(match, "crew-rules.md 缺 D8 条目")
+        self.assertIsNotNone(match, "dispatch.md 缺 D8 条目")
         body = match.group(1)
         self.assertIn("不手传", body, "D8 未写明不手传口径")
         self.assertNotIn("一律带 `--permission-mode", body, "D8 残留手传祈使句")

@@ -44,8 +44,7 @@ lint = load("crew_lint_w2", "crew-lint.py")
 
 ROLES = ("builder", "firstmate", "helm")
 STACKS = ("claude", "qoder", "opencode")
-RECEIPT_FIELDS = ("--ref", "--completion", "--kind", "accept", "decision",
-                  "evidence-template.md")
+RECEIPT_FIELDS = ("receipts.md",)
 
 
 def read(rel: str) -> str:
@@ -55,6 +54,7 @@ def read(rel: str) -> str:
 class TemplateFieldsTest(unittest.TestCase):
 
     def test_all_stacks_roles_carry_receipt_fields(self):
+        # S1/S2 瘦身：回执字段正文只在 receipts R2，角色只留指针。
         for stack in STACKS:
             for role in ROLES:
                 with self.subTest(stack=stack, role=role):
@@ -62,6 +62,22 @@ class TemplateFieldsTest(unittest.TestCase):
                         read(f"templates/agents/{stack}/{role}.md"), SKILL_ROOT)
                     for field in RECEIPT_FIELDS:
                         self.assertIn(field, text, f"{stack}/{role} 缺 {field}")
+        self.assertIn("## R2 回执字段", read("references/receipts.md"))
+
+    def test_helm_firstmate_carry_gate_flags(self):
+        for stack in STACKS:
+            for role in ("firstmate", "helm"):
+                with self.subTest(stack=stack, role=role):
+                    text = template_include.expand_includes(
+                        read(f"templates/agents/{stack}/{role}.md"), SKILL_ROOT)
+                    for flag in ("--ref", "--completion", "--kind"):
+                        self.assertIn(flag, text, f"{stack}/{role} 缺 {flag}")
+
+    def test_builder_points_to_gate_fields(self):
+        for stack in STACKS:
+            text = template_include.expand_includes(
+                read(f"templates/agents/{stack}/builder.md"), SKILL_ROOT)
+            self.assertIn("闸门字段 ref/completion/kind", text, stack)
 
     def test_role_parity_clean(self):
         issues: list = []
@@ -73,15 +89,19 @@ class TemplateFieldsTest(unittest.TestCase):
         for stack in STACKS:
             text = template_include.expand_includes(
                 read(f"templates/agents/{stack}/builder.md"), SKILL_ROOT)
-            self.assertIn("worker 不调用", text, stack)
+            self.assertNotIn("crew-backlog.py accept", text, stack)
 
 
 class DocPointersTest(unittest.TestCase):
 
-    def test_ticket_has_evidence_template_and_budget(self):
+    def test_ticket_has_evidence_pointer_and_budget(self):
+        # S1 瘦身：工单只留证据落点一行；证据模板正文在 receipts F6。
         text = read("templates/_templates/ticket.md")
-        self.assertIn("evidence-template.md", text)
-        self.assertLessEqual(len(text.splitlines()), 15)
+        self.assertIn("证据落点", text)
+        self.assertIn("references/receipts.md", text)
+        self.assertLessEqual(len(text.splitlines()), 19)
+        self.assertIn("templates/evidence-template.md",
+                      read("references/receipts.md"))
 
     def test_preflight_has_evidence_requirement(self):
         text = read("templates/playbooks/dispatch-preflight.md")
@@ -93,10 +113,11 @@ class DocPointersTest(unittest.TestCase):
         self.assertIn("guard+parser 同版本", text)
         self.assertIn("receipt.gate", text)
 
-    def test_rules_r2_exception_and_gate_interface(self):
-        text = read("references/crew-rules.md")
+    def test_receipts_f6_and_gate_interface(self):
+        text = read("references/receipts.md")
         self.assertIn("evidence-template.md", text)
-        self.assertIn("evidence:format:warn", text)
+        self.assertIn("EVIDENCE_FORMAT_MARK",
+                      read("scripts/receipt_gate.py"))
 
     def test_evidence_template_six_keys(self):
         text = read("templates/evidence-template.md")

@@ -25,11 +25,14 @@ from pathlib import Path
 
 import template_loader
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 RULES = "references/crew-rules.md"
+CORE = "references/orchestration-core.md"
 CHEATSHEET = "references/herdr-cheatsheet.md"
-GUIDE = "references/orchestration-guide.md"
 Q_HELM = "templates/agents/qoder/helm.md"
 Q_FIRSTMATE = "templates/agents/qoder/firstmate.md"
 Q_RUNNER = "templates/agents/qoder/runner.md"
@@ -84,17 +87,17 @@ class RulesDeliveryAndRunsTest(unittest.TestCase):
     """crew-rules：R1 投递语义 + G4 在跑口径。"""
 
     def test_r1_documents_receipt_delivery_semantics(self):
-        line = line_with(read(RULES), "**R1 ", RULES)
+        text = read("references/receipts.md")
         for phrase in (
             "crew-msg.py ls --unread",
             "--mark-read",
-            "已读≠已处置",
-            "herdr-cheatsheet.md",
+            "已读 ≠ 已处置",
+            "不需要合并带回",
         ):
-            self.assertIn(phrase, line, f"R1 缺少投递语义：{phrase}")
+            self.assertIn(phrase, text, f"R1 缺少投递语义：{phrase}")
 
     def test_g4_running_scope_includes_claude_runs(self):
-        line = line_with(read(RULES), "**G4 ", RULES)
+        line = rule_text("G4")
         for phrase in (
             "Herdr `agent_status=working`",
             "<crew-dir>/runs/` 存活注册",
@@ -168,12 +171,12 @@ class GuideSyncTest(unittest.TestCase):
     """orchestration-guide：registry 只存例外 + Herdr 目标直推；守卫段引用 G4。"""
 
     def test_registry_row_documents_herdr_direct_push(self):
-        line = line_with(read(GUIDE), "只存 Herdr 不知道的路由", GUIDE)
+        line = line_with(read(CORE), "只存 Herdr 不知道的路由", CORE)
         self.assertIn("默认直推收件方 pane", line, "registry 段未说明 Herdr 目标默认直推")
 
     def test_guard_section_references_g4_runs_scope(self):
-        line = line_with(read(GUIDE), "待办/在跑口径见 G1–G7", GUIDE)
-        for phrase in ("G4", "runs/` 存活注册", "crew-claude.py run"):
+        line = rule_text("G4")
+        for phrase in ("G4", "runs/` 存活注册", "idle/done/unknown 不算在跑"):
             self.assertIn(phrase, line, f"守卫段缺少在跑口径：{phrase}")
 
 

@@ -179,7 +179,7 @@ class PromptTextTest(unittest.TestCase):
         "templates/playbooks/session-pickup.md",
         "templates/AGENTS-编排节.md",
         "references/herdr-cheatsheet.md",
-        "references/orchestration-guide.md",
+        "references/orchestration-core.md",
         "templates/agents/qoder/helm.md",
         "templates/agents/opencode/helm.md",
         "templates/agents/claude/helm.md",

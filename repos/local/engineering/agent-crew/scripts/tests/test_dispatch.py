@@ -329,10 +329,12 @@ class DispatchTest(unittest.TestCase):
                     self.assertEqual([], report["unresolvedTokens"])
                     outcome = dispatch_mod.build_compose(self.root, role, runtime)
                     self.assertTrue(outcome.ok, outcome.errors)
-                    self.assertIn(
-                        str(self.skill / "references" / "verification-redlines.md"),
-                        outcome.composed_body,
-                    )
+                    vr = str(self.skill / "references" / "verification-redlines.md")
+                    if role in ("builder", "reviewer", "runner"):
+                        self.assertIn(vr, outcome.composed_body)
+                    else:
+                        # 设计 §3.3：helm/firstmate 不读 VR，按 A5/验收口径。
+                        self.assertNotIn(vr, outcome.composed_body)
 
     # ---------- ③ token 渲染 ----------
 

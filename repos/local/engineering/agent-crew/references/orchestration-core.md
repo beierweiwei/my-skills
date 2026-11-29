@@ -2,7 +2,7 @@
 
 > 唯一正文：入口与角色继承（§0）、分层与真源、角色与边界、Herdr 拓扑、工位 W1–W3/W5、上下文预算 F11、自主推进 F12、值守 G1–G7、红线 X1–X2、决策分流。
 > 读者：总舵、大副；全体角色只读本文「红线与授权（X）」一节。编号索引见 [crew-rules.md](crew-rules.md)。
-> 派活/状态机/收口见 [dispatch.md](dispatch.md)；并行/worktree 见 `parallel-worktree.md`；审查见 `review.md`；回执与写入纪律见 [receipts.md](receipts.md)；进度汇报见 [reporting.md](reporting.md)。
+> 派活/状态机/收口见 [dispatch.md](dispatch.md)；并行/worktree 见 [parallel-worktree.md](parallel-worktree.md)；审查见 `review.md`；回执与写入纪律见 [receipts.md](receipts.md)；进度汇报见 [reporting.md](reporting.md)。
 
 ## §0 入口与角色继承（非编号动作）
 

@@ -27,6 +27,9 @@ from pathlib import Path
 
 import template_loader
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 Q_HELM = "templates/agents/qoder/helm.md"
@@ -128,7 +131,7 @@ class ReceiptCursorIntegrationTest(unittest.TestCase):
     """T42：R1 与角色模板改用已读游标，inbox 文件仍是唯一真源。"""
 
     def test_r1_documents_unread_cursor(self):
-        line = next(line for line in read(RULES).splitlines() if "**R1 " in line)
+        line = rule_text("R1")
         for phrase in (
             "crew-msg.py ls --unread",
             "--mark-read",
@@ -145,9 +148,9 @@ class ReceiptCursorIntegrationTest(unittest.TestCase):
 
     def test_r1_marks_read_is_not_disposed(self):
         """S-3：R1 明示游标只记读取进度，处置看回执 status + plan。"""
-        line = next(line for line in read(RULES).splitlines() if "**R1 " in line)
-        self.assertIn("已读≠已处置", line)
-        self.assertIn("回执 status + plan", line)
+        text = read("references/receipts.md")
+        self.assertIn("已读 ≠ 已处置", text)
+        self.assertIn("回执 `status` + plan", text)
 
     def test_helm_firstmate_document_cursor_initialization(self):
         """S-9：历史积压时一次性初始化游标的动作写进四个角色模板。"""
@@ -178,11 +181,13 @@ class EvidenceToolIntegrationTest(unittest.TestCase):
                 self.assertIn("可选", text)
                 self.assertNotIn(EVIDENCE_FIELDS, text)
 
-    def test_ticket_template_uses_pointer_and_optional_tool(self):
+    def test_ticket_template_points_to_receipts_and_landing(self):
+        # S1 瘦身：工单只留回执指针与证据落点一行，不抄回执字段/工具细节。
         text = read(TICKET)
-        self.assertIn("回执写四要素", text)
-        self.assertIn("测试一行结果", text)
-        self.assertIn("可选", text)
+        self.assertIn("references/receipts.md", text)
+        self.assertIn("并行依赖分析", text)
+        self.assertIn("证据落点", text)
+        self.assertIn("parallel-worktree.md", text)
 
 
 class PlanStatusBriefLintIntegrationTest(unittest.TestCase):
@@ -235,7 +240,7 @@ class PaneAuditIntegrationTest(unittest.TestCase):
                 self.assertIn("working 永不关", text)
 
     def test_w5_empty_pane_autoclose_and_helm_tab_single_pane(self):
-        line = next(line for line in read(RULES).splitlines() if "**W5 " in line)
+        line = rule_text("W5")
         for phrase in (
             "空 pane",
             "只关",

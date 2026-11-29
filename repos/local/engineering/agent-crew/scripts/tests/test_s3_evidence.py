@@ -15,10 +15,14 @@
 
 from __future__ import annotations
 
+import sys
 import unittest
 from pathlib import Path
 
 import template_loader
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -29,26 +33,24 @@ def read(rel: str) -> str:
 
 class RulesEvidenceTest(unittest.TestCase):
     def test_f1_has_four_items_and_test_result(self):
-        line = next(ln for ln in read("references/crew-rules.md").splitlines()
-                    if ln.startswith("- **F1 "))
+        line = rule_text("F1")
         for phrase in ("numstat", "工作区状态", "回执四要素", "测试结果",
                        "命令 → 通过/失败"):
             self.assertIn(phrase, line, f"F1 缺少：{phrase}")
 
     def test_f6_no_stdout_evidence_file_requirement(self):
-        line = next(ln for ln in read("references/crew-rules.md").splitlines()
-                    if ln.startswith("- **F6 "))
+        line = rule_text("F6")
         self.assertIn("命令 → 通过/失败", line)
         self.assertIn("不可复跑场景", line)
         self.assertNotIn("stdout/stderr", line)
         self.assertNotIn("证据路径", line)
 
     def test_r2_evidence_is_pointer(self):
-        line = next(ln for ln in read("references/crew-rules.md").splitlines()
-                    if ln.startswith("- **R2 "))
-        self.assertIn("`evidence[]` 是指针", line)
-        self.assertIn("不要求每切片独立证据文件", line)
-        self.assertIn("commit / plan 路径", line)
+        # S1：R2 字段表 + 「回执与证据落点」唯一正文；可复跑证据优先指针。
+        text = read("references/receipts.md")
+        self.assertIn("`evidence[]`", text)
+        self.assertIn("优先回执指针 `commit:<sha>` + 一行命令结果", text)
+        self.assertIn("不强制落文件", text)
 
 
 class AcceptanceEvidenceTest(unittest.TestCase):

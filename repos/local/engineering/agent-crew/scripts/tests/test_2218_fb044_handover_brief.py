@@ -20,6 +20,9 @@ from pathlib import Path
 
 import template_loader
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _SPEC_PATH = REPO_ROOT / "scripts" / "plan-status.py"
 _spec = importlib.util.spec_from_file_location("plan_status_fb044", _SPEC_PATH)
@@ -130,12 +133,11 @@ class TemplateRulesTest(unittest.TestCase):
         for keyword in ("白名单", "32KB", "Decisions", "Deviation", "Backlog", "不整读"):
             self.assertIn(keyword, line, f"§5.1 第 4 条缺少：{keyword}")
 
-    def test_crew_rules_f11_synced(self):
-        line = next(
-            line for line in read(RULES).splitlines() if "**F11 " in line)
+    def test_core_f11_synced(self):
+        line = rule_text("F11")
         self.assertIn("plan-status.py --brief", line)
         self.assertIn("看板仅按关键词 grep", line)
-        for keyword in ("读取量预算", "32KB", "Decisions", "Deviation", "Backlog", "不整读"):
+        for keyword in ("上下文预算", "32KB", "Decisions", "Deviation", "Backlog", "不整读"):
             self.assertIn(keyword, line, f"F11 缺少：{keyword}")
 
 

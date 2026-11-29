@@ -155,10 +155,11 @@ class RulesDocConsistencyTest(unittest.TestCase):
     """G. 规则文档：notify 新模式与 projectExt 配置指针。"""
 
     def test_notify_new_mode_documented(self):
-        text = read("references/crew-rules.md")
+        text = read("references/orchestration-core.md")
         self.assertIn("dispatch.py notify", text)
         self.assertIn("只收文件路径", text)
-        self.assertIn("收件方 inbox", text)
+        self.assertIn("收件方", text)
+        self.assertIn("inbox", text)
 
     def test_project_ext_pointer_notes_config(self):
         text = read("templates/AGENTS-编排节.md")

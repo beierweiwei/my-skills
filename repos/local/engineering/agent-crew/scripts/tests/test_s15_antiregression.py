@@ -81,12 +81,12 @@ class DanglingIdTest(unittest.TestCase):
             "# 机制\n\n见 D9、A1.5、VR7。\n",
         )
         issues: list[tuple[str, int, str, str]] = []
-        lint.check_rule_refs(self.root, rules, acceptance, redlines, issues)
+        lint.check_rule_refs(self.root, set(), rules, acceptance, redlines, issues)
         self.assertEqual(1, len(issues), issues)
         message = issues[0][3]
         self.assertIn("3 处悬空编号", message)
         for ident in ("D9", "A1.5", "VR7"):
-            self.assertIn(f"{ident} not defined", message)
+            self.assertIn(f"{ident} not indexed/defined", message)
 
     def test_dangling_range_interior(self):
         self.write(
@@ -98,8 +98,8 @@ class DanglingIdTest(unittest.TestCase):
         rules, acceptance, redlines = lint.parse_defined_ids(self.root)
         self.write("references/guide.md", "范围 D1–D3。\n")
         issues: list[tuple[str, int, str, str]] = []
-        lint.check_rule_refs(self.root, rules, acceptance, redlines, issues)
-        self.assertTrue(any("D2 not defined" in item[3] for item in issues), issues)
+        lint.check_rule_refs(self.root, set(), rules, acceptance, redlines, issues)
+        self.assertTrue(any("D2 not indexed/defined" in item[3] for item in issues), issues)
 
     def test_defined_ids_and_priority_marker_green(self):
         rules, acceptance, redlines = self.definitions()
@@ -108,7 +108,7 @@ class DanglingIdTest(unittest.TestCase):
             "# 机制\n\n见 D1–D4、W1、WT1、A1.1、VR1；优先级 [P0]/P1。\n",
         )
         issues: list[tuple[str, int, str, str]] = []
-        lint.check_rule_refs(self.root, rules, acceptance, redlines, issues)
+        lint.check_rule_refs(self.root, set(), rules, acceptance, redlines, issues)
         self.assertEqual([], issues)
 
 

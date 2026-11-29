@@ -18,7 +18,7 @@
 
 ## 并行原则
 
-- 独立切片（不同文件/不同仓/无共享安装根）用 worktree 并行；仅共享同一文件或同一安装根才串行。判定表与派单步骤见 `parallel-worktree.md` §5.6.1，本剧本只定原则。
+- 独立切片（不同文件/不同仓/无共享安装根）用 worktree 并行；仅共享同一文件或同一安装根才串行。判定表与派单步骤见 [parallel-worktree.md](../../references/parallel-worktree.md) §5.6.1，本剧本只定原则。
 
 ## Phases
 

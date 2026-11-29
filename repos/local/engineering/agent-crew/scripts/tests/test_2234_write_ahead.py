@@ -20,6 +20,9 @@ from pathlib import Path
 
 import template_loader
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RUNTIMES = ("qoder", "claude", "opencode")
 ROLES = ("builder", "firstmate", "helm")
@@ -64,10 +67,8 @@ class SingleWriterClauseTest(unittest.TestCase):
                     self.assertIn(SINGLE_WRITER, read(rel))
 
     def test_rules_p1_and_f3_carry_same_clause(self):
-        rules = read("references/crew-rules.md")
-        p1 = next(line for line in rules.splitlines() if line.startswith("- **P1 "))
-        f3 = next(line for line in rules.splitlines() if line.startswith("- **F3 "))
-        self.assertIn(SINGLE_WRITER, p1)
+        self.assertIn(SINGLE_WRITER, rule_text("P1"))
+        f3 = rule_text("F3")
         self.assertIn(WRITE_AHEAD, f3)
         self.assertIn("Next Step", f3)
 

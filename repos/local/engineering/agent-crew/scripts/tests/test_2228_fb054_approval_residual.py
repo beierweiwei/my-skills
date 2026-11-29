@@ -187,14 +187,10 @@ class G2RulesTextTest(unittest.TestCase):
     """S5：crew-rules.md G2 正文同步（快速叫醒条款 + idleWakeRounds 漂移修正）。"""
 
     def read_g2(self) -> str:
-        text = (REPO_ROOT / "references" / "crew-rules.md").read_text(
-            encoding="utf-8")
-        marker = "- **G2 唤醒条件**"
-        begin = text.find(marker)
-        if begin < 0:
-            raise AssertionError("crew-rules.md 缺少 G2 唤醒条件条目")
-        nxt = text.find("\n- **G", begin + len(marker))
-        return text[begin:nxt if nxt > 0 else len(text)]
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from rule_docs import rule_text
+        return rule_text("G2")
 
     def test_g2_has_diff_edge_wake_clause(self):
         g2 = self.read_g2()

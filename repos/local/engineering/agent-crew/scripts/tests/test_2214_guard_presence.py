@@ -2,7 +2,7 @@
 """2.2.14 清单「必核 guard 存在」防回退断言（FB-028）。
 
 覆盖两类落点：
-- 技能源模板/指南（本轮随技能分发）：release 剧本、orchestration-guide §5.11、
+- 技能源模板/指南（本轮随技能分发）：release 剧本 Phase 6、
   AGENTS 编排节「安装 / 升级 / 体检」、qoder/opencode 的 helm「自动交接」与
   firstmate「上下文与工位」、session-pickup。
 - 项目侧（本仓开发副本布局下才存在）：`docs/crew/使用指南-新增技能与编排.md` 与
@@ -31,7 +31,6 @@ COMMAND = "runtime.guard"
 
 SKILL_CHECKLIST_FILES = (
     "templates/playbooks/release.md",
-    "references/orchestration-guide.md",
     "templates/AGENTS-编排节.md",
     "templates/agents/qoder/helm.md",
     "templates/agents/opencode/helm.md",
@@ -121,17 +120,19 @@ class SkillChecklistTest(unittest.TestCase):
         self.assertIn("guard 存在核验", exit_line)
         self.assertIn("pass 且 detail 带 pid", exit_line)
 
-    def test_guide_section_5_11_has_verify_step_and_redline(self):
-        chunk = section(read("references/orchestration-guide.md"), "### 5.11", "\n## 6.")
+    def test_release_phase6_has_verify_step_and_redline(self):
+        # S2 起 §5.11 正文迁入 release 剧本 Phase 6；guide 只作指针页。
+        chunk = section(read("templates/playbooks/release.md"),
+                        "### Phase 6:", "\n### Phase 7:")
         for phrase in (
             PHRASE,
             "runtime.guard",
             "status=pass 且 detail 带 pid",
             "不得报发布收口",
-            "release.md",
-            "Phase 6",
         ):
-            self.assertIn(phrase, chunk, f"§5.11 缺少：{phrase}")
+            self.assertIn(phrase, chunk, f"release Phase 6 缺少：{phrase}")
+        self.assertIn("orchestration-core.md",
+                      read("references/orchestration-guide.md"))
 
     def test_agents_template_upgrade_line_command(self):
         lines = lines_with(read("templates/AGENTS-编排节.md"), PHRASE)
@@ -194,7 +195,7 @@ class ChangelogVersionSectionTest(unittest.TestCase):
         text = read("CHANGELOG.md")
         top = re.search(r"^## (2\.2\.\d+)(?:\s|$)", text, flags=re.MULTILINE)
         self.assertIsNotNone(top, "CHANGELOG 缺少发布段")
-        self.assertEqual("2.2.36", top.group(1), "CHANGELOG 顶部发布段应为 2.2.36")
+        self.assertEqual("2.2.37", top.group(1), "CHANGELOG 顶部发布段应为 2.2.37")
         self.assertIsNotNone(
             re.search(r"^## 2\.2\.24(?:\s|$)", text, flags=re.MULTILINE),
             "CHANGELOG 缺少 2.2.24 段",

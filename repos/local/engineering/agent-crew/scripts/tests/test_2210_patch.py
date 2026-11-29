@@ -9,10 +9,14 @@ guide 与两 helm 模板引用 F1–F16。
 
 from __future__ import annotations
 
+import sys
 import unittest
 from pathlib import Path
 
 import template_loader
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CREW_RULES = REPO_ROOT / "references" / "crew-rules.md"
@@ -32,8 +36,7 @@ def read(path: Path) -> str:
 
 
 def r6_line() -> str:
-    rules = read(CREW_RULES)
-    return next(line for line in rules.splitlines() if line.startswith("- **R6 "))
+    return rule_text("R6")
 
 
 class R6DispositionMappingTest(unittest.TestCase):
@@ -44,36 +47,28 @@ class R6DispositionMappingTest(unittest.TestCase):
 
     def test_re_task_and_close_map_to_done(self):
         line = r6_line()
-        self.assertIn("`re-task` → `status=done`", line)
-        self.assertIn("已转出：<新工单/工位/接手人>", line)
-        self.assertIn("`close` → `status=done`", line)
-        self.assertIn("已闭环：<原因/动作>", line)
+        self.assertIn("re-task → `status=done`", line)
+        self.assertIn("已转出：<新工单/工位>", line)
+        self.assertIn("close → `status=done`", line)
+        self.assertIn("已闭环：<原因>", line)
 
     def test_escalate_maps_to_captain(self):
         line = r6_line()
-        self.assertIn("`escalate` → `status=captain`", line)
+        self.assertIn("escalate → `status=captain`", line)
         self.assertIn("待 Captain：<决策项>", line)
 
-    def test_unresolved_stays_blocked(self):
+    def test_unresolved_is_handled_same_round(self):
         line = r6_line()
-        self.assertIn("未处置保持 `status=blocked`", line)
-        self.assertIn("不得用 `done`/`captain` 掩盖", line)
+        self.assertIn("当轮处置", line)
+        self.assertIn("视为未处置", line)
 
 
 class TicketTemplateTest(unittest.TestCase):
-    def test_receipt_section_references_r1_r6_and_mapping(self):
+    def test_receipt_section_points_to_receipts_r2(self):
         text = read(TICKET_TPL)
-        self.assertIn("按 R1–R6", text)
-        for phrase in (
-            "re-task",
-            "close",
-            "escalate",
-            "已转出",
-            "已闭环",
-            "待 Captain",
-            "保持 `blocked`",
-        ):
-            self.assertIn(phrase, text)
+        self.assertIn("references/receipts.md", text)
+        self.assertIn("R2", text)
+        self.assertIn("按你的角色回执规范回执", text)
         self.assertNotIn("R1–R4", text)
 
 
@@ -89,10 +84,19 @@ class RuleNumberRegressionTest(unittest.TestCase):
         ]
         self.assertEqual([], offenders)
 
-    def test_guide_and_helm_templates_reference_f1_f16(self):
-        for path in (GUIDE, HELM_QODER, HELM_OPENCODE):
+    def test_guide_points_to_split_docs(self):
+        text = read(GUIDE)
+        for target in ("dispatch.md", "receipts.md", "review.md",
+                       "orchestration-core.md", "parallel-worktree.md"):
+            self.assertIn(target, text)
+
+    def test_helm_templates_reference_closure_rules(self):
+        for path in (HELM_QODER, HELM_OPENCODE):
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
-                self.assertIn("F1–F16", read(path))
+                text = read(path)
+                self.assertIn("收口", text)
+                self.assertIn("命令 → 通过/失败", text)
+                self.assertIn("D7", text)
 
 
 class Fb008CtxThresholdRegressionTest(unittest.TestCase):

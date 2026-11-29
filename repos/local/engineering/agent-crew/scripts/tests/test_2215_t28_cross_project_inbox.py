@@ -397,8 +397,9 @@ class HandoverNotificationTest(unittest.TestCase):
 
 
 class RulesAndTemplatesSyncTest(unittest.TestCase):
-    def test_crew_rules_cross_project_section(self):
-        text = (SKILL_DIR / "references" / "crew-rules.md").read_text(encoding="utf-8")
+    def test_crew_core_cross_project_section(self):
+        text = (SKILL_DIR / "references" / "orchestration-core.md").read_text(
+            encoding="utf-8")
         for needle in ("收件方 inbox", "未落收件方 inbox", "--ack",
                        "跨项目通知", "跨项目回执落点"):
             self.assertIn(needle, text)

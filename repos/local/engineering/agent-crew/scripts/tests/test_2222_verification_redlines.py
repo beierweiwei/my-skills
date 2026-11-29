@@ -26,6 +26,9 @@ from pathlib import Path
 
 import template_loader
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rule_docs import rule_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 VR_FILE = "references/verification-redlines.md"
 RULES = "references/crew-rules.md"
@@ -54,8 +57,8 @@ A32_SNAPSHOT = (
 )
 A33_SNAPSHOT = (
     "- **A3.3 关键决策证据**：涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策交付，"
-    "完成声明须附独立对抗审查报告路径与 PASS（或阻断清零）记录；"
-    "缺失按 `crew-rules.md` D7 阻断，不得声明完成。"
+    "完成声明须附独立对抗审查报告路径与 PASS（或 P0 清零/阻断清零）记录；"
+    "缺失按 `review.md` D7 阻断，不得声明完成。"
 )
 
 
@@ -116,7 +119,7 @@ class VerificationRedlinesDocTest(unittest.TestCase):
         self.assertIn("X2", vr4, "VR4 未指向 X2")
         for banned in X2_BANNED_IN_VR4:
             self.assertNotIn(banned, vr4, f"VR4 复制了 X2 原句：{banned}")
-        x2 = line_with(read(RULES), "- **X2 ")
+        x2 = rule_text("X2")
         self.assertIn(X2_LOCATIONS, x2, "X2 缺少句级禁止位置清单")
 
 
@@ -182,22 +185,21 @@ class RulesWiringTest(unittest.TestCase):
     """断言 6：F6 指针、G6/R5 无改动、防三角引用、VR5 与 A3.4 一致。"""
 
     def test_f6_pointer_without_rewriting(self):
-        rules = read(RULES)
-        f6 = line_with(rules, "- **F6 ")
-        for phrase in ("prove-it-works", "行为/脚本改动", "grep/lint/schema 测试为主证据"):
+        receipts = read("references/receipts.md")
+        f6 = rule_text("F6")
+        for phrase in ("真实运行证据", "grep/lint/schema 测试为主证据", "smoke feature"):
             self.assertIn(phrase, f6, f"F6 原正文被改动，缺少：{phrase}")
         pointers = [
-            ln for ln in rules.splitlines()
+            ln for ln in receipts.splitlines()
             if "verification-redlines.md" in ln and "VR1" in ln and "VR5" in ln
         ]
         self.assertEqual(1, len(pointers), "F6 缺少唯一的 VR1/VR5 指针行")
 
     def test_g6_and_r5_untouched(self):
-        rules = read(RULES)
-        g6 = line_with(rules, "- **G6 ")
+        g6 = rule_text("G6")
         self.assertIn("口头决策落盘", g6)
         self.assertNotIn("verification-redlines.md", g6, "G6 不应新增 VR 指针")
-        r5 = line_with(rules, "- **R5 ")
+        r5 = rule_text("R5")
         self.assertIn("反馈分诊", r5)
         self.assertNotIn("verification-redlines.md", r5, "R5 不应新增 VR 指针")
 

@@ -104,7 +104,7 @@ class ReviewerHardGateTest(unittest.TestCase):
                     "crew-msg.py write",
                     "报告路径",
                     "PASS/BLOCK",
-                    "阻断+建议数",
+                    "P0/P1/P2",
                     "工位处置",
                     "缺回执视为评审/终验未完成",
                 ):
@@ -140,24 +140,14 @@ class FirstmateClosurePairingTest(unittest.TestCase):
 
 
 class TicketReceiptPairingTest(unittest.TestCase):
-    """验收 3：工单模板回执要求段含评审/终验类成对要求。"""
+    """验收 3（S1 瘦身后）：工单只留回执指针，成对要求在角色规范。"""
 
-    def test_receipt_section_requires_pairing(self):
-        chunk = section(read(TICKET), "## 回执要求", None)
-        hits = [line for line in chunk.splitlines() if "评审/终验类" in line]
-        self.assertEqual(
-            len(hits), 1, f"{TICKET} 回执要求段应恰有 1 行评审/终验成对要求")
-        line = hits[0]
-        for phrase in (
-            "报告路径",
-            "结论",
-            "PASS/BLOCK",
-            "阻断+建议数",
-            "工位处置",
-            "缺回执",
-            "退回补发",
-        ):
-            self.assertIn(phrase, line, f"{TICKET} 成对要求缺少：{phrase}")
+    def test_receipt_section_points_to_role_spec(self):
+        chunk = section(read(TICKET), "## 回执", None)
+        for phrase in ("按你的角色回执规范回执", "references/receipts.md", "R2"):
+            self.assertIn(phrase, chunk, f"{TICKET} 回执指针缺少：{phrase}")
+        reviewer = read(OPENCODE_REVIEWER)
+        self.assertIn("报告+回执成对", reviewer)
 
 
 class OpencodeReviewerReceiptPermissionTest(unittest.TestCase):

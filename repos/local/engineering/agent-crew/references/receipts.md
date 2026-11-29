@@ -113,7 +113,7 @@
 - **回执 inbox**：`<git-common-dir>/crew/inbox/<receipt_id>.json`；`crew_paths.py` 解析 common-dir，linked worktree 共享主仓，不需要合并带回；原子落盘先于推送（R1/P3）。
 - **计划级/不可复跑证据**：主仓 `.planning/<task>/evidence/<YYYYMMDD>-<slug>.md`。
 - **可复跑证据**：优先回执指针 `commit:<sha>` + 一行命令结果，不强制落文件。
-- **worktree 代码切片**：证据随分支放 `docs/evidence/<task>/<YYYYMMDD>-<slug>.md`（worktree 差异见 `parallel-worktree.md` §5.6.4）。
+- **worktree 代码切片**：证据随分支放 `docs/evidence/<task>/<YYYYMMDD>-<slug>.md`（worktree 差异见 [parallel-worktree.md](parallel-worktree.md) §5.6.4）。
 - **plan 与证据路径**：plan 固定 `.planning/<task>/task_plan.md`；证据指针写项目根相对路径，禁止绝对路径；跨树只允许主仓 `.planning` 或分支内 `docs/evidence`。
 - **命名**：`<YYYYMMDD>-<task>-<slug>.md`；一文件一主题；同日多份加 `-2`/`-3`，不覆盖。
 - **脱敏与数据安全**：证据不得含凭据/会话 cookie/令牌/客户敏感数据；按 X2/VR4 脱敏或哈希；原始数据只读必要列/行；不确定即停并标「待 Captain」。

@@ -536,7 +536,7 @@ class CtxGateTextTest(unittest.TestCase):
                     self.assertIn("helm.ctxWarn", text,
                                   f"{stack}/{role} 缺 ctxWarn 口径")
                     self.assertIn("helm.ctxHandoff", text)
-                    self.assertIn("保真清单", text)
+                    self.assertIn("plan/progress/findings", text)
                     self.assertNotIn("30%", text,
                                      f"{stack}/{role} 仍有旧 30% worker 口径")
 

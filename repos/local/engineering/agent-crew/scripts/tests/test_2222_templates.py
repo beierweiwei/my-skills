@@ -20,7 +20,7 @@ import template_loader
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RUNTIMES = ("qoder", "opencode")
-POINTER_ROLES = ("builder", "reviewer", "firstmate", "runner", "helm")
+POINTER_ROLES = ("builder", "reviewer", "runner")
 PLAYBOOK_ROLES = ("builder", "runner")
 VR_POINTER = "{{skill_root}}/references/verification-redlines.md"
 PLAYBOOK_POINTER = "{{skill_root}}/templates/playbooks/real-action-verification.md"
@@ -64,7 +64,9 @@ class TemplatePointerTest(unittest.TestCase):
         for rel in X2_TEMPLATES:
             text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn("按 X2 执行", text, f"{rel} 缺少 X2 指针")
+                self.assertIn("凭据/会话文件按 `receipts.md`", text,
+                              f"{rel} 缺少凭据落点指针")
+                self.assertIn("回执与证据落点", text, f"{rel} 缺少落点节指针")
             for zone in ("沙箱", "共享目录", "线程工作区"):
                 with self.subTest(rel=rel, zone=zone):
                     self.assertNotIn(zone, text, f"{rel} 残留 X2 落点复述：{zone}")

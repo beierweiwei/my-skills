@@ -2,7 +2,7 @@
 """轮次预检：一次输出七项开工检查；缺失或命令失败一律标注「不可用/未知」，
 不崩、不误报（检查器语义）。
 
-七项：
+七项（`--ticket` 追加第八项）：
   ① guard.wake 新鲜度：有无 / 首行 generated_at / 是否超过 TTL（默认 7200s）
   ② 未读回执：inbox 文件；T42 已读游标（inbox-read-cursor.json）就绪时按其扣减，
      未就绪或损坏时按全部回执计数并标注
@@ -15,10 +15,13 @@
      session JSONL，统计 tool_result 累计字节（>64KB warn）、首报前 Bash 命令数
      （>4 warn）、首报前是否派单（dispatch.py prompt/start）。首报锚点＝会话中第一条
      纯文本 assistant 回复；未首报时按当前全部命令计。定位失败标不可用。
+  ⑧ 并行依赖分析（S3，仅 `--ticket`）：工单固定节 `## 并行依赖分析` 的六字段、
+     判定枚举与并行上限 ≤4；parallel 可写「无」（无共享文件），仅冲突点缺失/空/
+     未填占位符拒绝。单切片工单可省略该节（不适用跳过）；多切片（切片条目 ≥2）或声明并行缺失 → rc=1。
 
 每项输出「值 / 来源 / 是否可用」；`--json` 输出同一结构。
 退出码：0 检查完成（默认检查器语义）；`--strict` 时任一检查不可用或不健康 → 1
-（⑥⑦ 为附项/warn 项，不改变退出码语义）。
+（⑥⑦ 为附项/warn 项，不改变退出码语义；⑧ 不合法恒为 1）。
 
 用法：
   python3 scripts/crew-preflight.py [--root <仓根>] [--json] [--strict] \\
@@ -68,7 +71,13 @@ TITLES = {
     "board": "看板新鲜度",
     "guard": "guard pid",
     "session": "会话读量 + 首报",
+    "parallel": "并行依赖分析",
 }
+
+PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)
+PARALLEL_FIELDS = ("切片与输入输出", "依赖", "判定", "并行上限", "冲突点", "依据")
+PARALLEL_VERDICTS = ("parallel", "serial", "interface-first")
+PARALLEL_HINT_RE = re.compile(r"多切片|多个切片|多工位|并行工单|并行切片|并行执行|片并行")
 
 SESSION_BUDGET_BYTES = 64 * 1024      # 累计 tool_result 读量 warn 线
 FIRST_REPORT_MAX_COMMANDS = 4         # 首报前 Bash 命令数 warn 线
@@ -632,8 +641,130 @@ def check_session(root: Path, projects_dir: Path | None = None,
     return check_session_budget(path)
 
 
+def _parallel_section(text: str) -> str | None:
+    """取 `## 并行依赖分析` 节正文；缺失返回 None。"""
+    heading = PARALLEL_HEADING_RE.search(text)
+    if heading is None:
+        return None
+    start = heading.end()
+    following = re.search(r"^##\s", text[start:], re.MULTILINE)
+    end = start + following.start() if following else len(text)
+    return text[start:end]
+
+
+def _field_value(section: str, field: str) -> str:
+    # `[ \t]*` 而非 `\s*`：空值不得跨行吃掉下一条 bullet（P1-1）。
+    match = re.search(rf"{re.escape(field)}[ \t]*[:：][ \t]*([^\n；;]*)", section)
+    return match.group(1).strip() if match else ""
+
+
+def _slice_section(text: str) -> str | None:
+    heading = re.search(r"^##\s+切片\b.*$", text, re.MULTILINE)
+    if heading is None:
+        return None
+    start = heading.end()
+    following = re.search(r"^##\s", text[start:], re.MULTILINE)
+    end = start + following.start() if following else len(text)
+    return text[start:end]
+
+
+def ticket_needs_parallel_analysis(text: str) -> bool:
+    """结构/开关判定：有固定节、声明并行、或切片条目 ≥2 即需要依赖分析。"""
+    if _parallel_section(text) is not None:
+        return True
+    if PARALLEL_HINT_RE.search(text):
+        return True
+    section = _slice_section(text)
+    if section is not None and len(
+            re.findall(r"^[ \t]*(?:[-*+]|\d+[.)])\s+", section, re.MULTILINE)) >= 2:
+        return True
+    if len(re.findall(
+            r"^[ \t]*(?:[-*+]\s*)?切片[0-9A-Za-z一二三四五六七八九十]+[ \t]*[:：]",
+            text, re.MULTILINE)) >= 2:
+        return True
+    for match in re.finditer(
+            r"^[ \t]*(?:[-*+]\s*)?切片[^:：\n]*[:：][ \t]*(.+)$",
+            text, re.MULTILINE):
+        parts = [part for part in re.split(r"[；;、,，/]", match.group(1))
+                 if part.strip()]
+        if len(parts) >= 2:
+            return True
+    return False
+
+
+def _clean_verdict(value: str) -> str:
+    return value.strip().strip("`*<>[]｜| ").strip()
+
+
+def validate_parallel_section(text: str) -> tuple[list[str], dict]:
+    """校验工单并行依赖分析；返回 (错误清单, 解析结果)。
+
+    单切片工单可省略该节（不适用，检查跳过）；多切片/含「并行」的工单缺失即拒绝。
+    """
+    section = _parallel_section(text)
+    if section is None:
+        if ticket_needs_parallel_analysis(text):
+            return ["多切片/并行工单缺少固定节 `## 并行依赖分析`"], {}
+        return [], {"applicable": False}
+    errors: list[str] = []
+    values: dict[str, str] = {}
+    for field in PARALLEL_FIELDS:
+        raw = _field_value(section, field)
+        values[field] = raw
+        if not raw:
+            errors.append(f"字段「{field}」缺失或为空")
+    verdict = _clean_verdict(values.get("判定", ""))
+    values["判定"] = verdict
+    if verdict and verdict not in PARALLEL_VERDICTS:
+        errors.append(
+            "判定须为 parallel/serial/interface-first，实际 "
+            f"「{values.get('判定') or '空'}」")
+    cap_raw = values.get("并行上限", "")
+    cap_match = re.fullmatch(r"(\d+)\s*/\s*4", cap_raw.strip()) if cap_raw else None
+    if cap_raw and not cap_match:
+        errors.append(f"并行上限须写成 `N/4`，实际「{cap_raw}」")
+    elif cap_match:
+        value = int(cap_match.group(1))
+        values["并行上限"] = f"{value}/4"
+        if not 1 <= value <= 4:
+            errors.append(f"并行上限 {value}/4 超过上限 4")
+    conflict_raw = values.get("冲突点", "")
+    conflict = _clean_verdict(conflict_raw)
+    values["冲突点"] = conflict
+    # parallel 且无共享文件时写「无」合法；只拒绝缺失/空/未填占位符。
+    if conflict_raw and (conflict in ("具体文件/安装根",)
+                         or any(ch in conflict_raw for ch in "<>｜|")):
+        errors.append(f"冲突点格式非法（未填写完整）：{conflict_raw}")
+    return errors, values
+
+
+def check_parallel_analysis(ticket: Path) -> dict:
+    """⑧ 工单并行依赖分析固定节校验（派单前置检查）。"""
+    source = str(ticket)
+    try:
+        text = ticket.read_text(encoding="utf-8")
+    except OSError as exc:
+        return _unavailable("parallel", f"工单不可读：{exc}", source)
+    errors, values = validate_parallel_section(text)
+    if values.get("applicable") is False:
+        return _check("parallel", available=True, ok=True,
+                      value="不适用（单切片工单未带并行依赖分析，检查跳过）",
+                      source=source)
+    if errors:
+        return _check("parallel", available=True, ok=False,
+                      value=f"不合法（{len(errors)} 项）：" + "；".join(errors),
+                      source=source, detail="\n".join(errors))
+    return _check(
+        "parallel", available=True, ok=True,
+        value=(f"通过（判定={values.get('判定')}；"
+               f"并行上限={values.get('并行上限')}；"
+               f"冲突点={values.get('冲突点')}）"),
+        source=source)
+
+
 def collect_checks(root: Path, wake_ttl: int,
-                   full: bool = False) -> tuple[list[dict], Path | None, str]:
+                   full: bool = False,
+                   ticket: Path | None = None) -> tuple[list[dict], Path | None, str]:
     try:
         crew = resolve_crew_dir(root)
         crew_error = ""
@@ -657,7 +788,10 @@ def collect_checks(root: Path, wake_ttl: int,
     }
     # T96 Phase A：⑦ 会话读量 + 首报（warn 不阻断，见模块 docstring）
     session_check = check_session(root)
-    return [*checks, capacity_check, session_check], crew, crew_error
+    items = [*checks, capacity_check, session_check]
+    if ticket is not None:  # S3：⑧ 并行依赖分析（仅 --ticket 模式）
+        items.append(check_parallel_analysis(ticket))
+    return items, crew, crew_error
 
 
 _AGENT_CTX_RE = re.compile(
@@ -760,13 +894,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--full", action="store_true",
         help="展开 inbox 未读全量明细（默认只展示前 3 条并折叠计数）")
+    parser.add_argument(
+        "--ticket", metavar="工单",
+        help="派单前置检查：校验工单 `## 并行依赖分析`（不合法 rc=1）")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = Path(args.root).expanduser().resolve() if args.root else SCRIPT_ROOT
-    checks, crew, crew_error = collect_checks(root, args.wake_ttl, full=args.full)
+    ticket = Path(args.ticket).expanduser().resolve() if args.ticket else None
+    checks, crew, crew_error = collect_checks(
+        root, args.wake_ttl, full=args.full, ticket=ticket)
     # 附项（capacity/session）只展示，不改变退出码语义（07B / T96 warn 不阻断）
     healthy = all(item["available"] and item["ok"] for item in checks
                  if item.get("id") not in ("capacity", "session"))
@@ -784,6 +923,10 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(render_text(root, crew, crew_error, checks))
     if args.strict and not healthy:
         return 1
+    if ticket is not None:
+        parallel = next(item for item in checks if item.get("id") == "parallel")
+        if not parallel["ok"]:
+            return 1
     return 0
 
 

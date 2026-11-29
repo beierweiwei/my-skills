@@ -261,7 +261,7 @@ class ReportIntegrityTest(unittest.TestCase):
             with self.subTest(template=rel):
                 text = template_loader.read_template(rel, SKILL)
                 self.assertIn("行数: N 字节: M", text)
-                self.assertIn("R1 回执", text)
+                self.assertIn("receipts.md", text)
                 self.assertIn("不一致=未完成", text)
 
 
