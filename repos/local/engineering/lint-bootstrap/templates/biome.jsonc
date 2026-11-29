@@ -1,0 +1,30 @@
+{
+  // 按项目安装的 Biome 版本校对 schema 与字段名
+  "$schema": "https://biomejs.dev/schemas/2.0.0/schema.json",
+  "formatter": { "enabled": true, "lineWidth": 100 },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "recommended": true,
+      "complexity": {
+        "noExcessiveCognitiveComplexity": {
+          "level": "error",
+          "options": { "maxAllowedComplexity": 15 }
+        },
+        "noExcessiveLinesPerFunction": {
+          "level": "warn",
+          "options": { "maxLines": 100, "skipBlankLines": true }
+        },
+        "noExcessiveLinesPerFile": {
+          "level": "warn",
+          "options": { "maxLines": 500 }
+        },
+        "useMaxParams": { "level": "warn", "options": { "max": 5 } },
+        "noExcessiveNestedTernary": "error"
+      }
+    }
+  },
+  "files": {
+    "includes": ["src/**", "app/**", "lib/**", "packages/**"]
+  }
+}

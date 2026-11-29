@@ -1,0 +1,37 @@
+name: lint
+on: [pull_request]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Node：按包管理器保留一组
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec biome ci --changed --error-on-warnings
+
+      # Python：按需保留
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - run: uv run ruff check --output-format sarif . > reports/ruff.sarif
+
+      # Go：按需保留
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          args: --new-from-rev=${{ github.event.pull_request.base.sha }}
+
+      # 重复代码
+      - run: npx jscpd --threshold 5 --reporters sarif --output reports/jscpd .
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: reports

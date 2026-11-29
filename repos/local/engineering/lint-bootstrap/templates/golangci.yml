@@ -1,0 +1,21 @@
+# golangci-lint v2 配置；字段名按实际安装版本校对
+version: "2"
+linters:
+  enable:
+    - gocognit   # 认知复杂度（主）
+    - funlen     # 函数长度兜底
+    - nestif     # 深层嵌套
+    - gosec      # 安全问题
+  settings:
+    gocognit:
+      min-complexity: 20
+    funlen:
+      lines: 100
+      statements: 50
+    nestif:
+      min-complexity: 4
+issues:
+  # 只报本次改动：CI 用 origin/main，本地可去掉
+  new-from-rev: origin/main
+run:
+  timeout: 5m

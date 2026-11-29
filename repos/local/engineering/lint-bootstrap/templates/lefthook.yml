@@ -1,0 +1,13 @@
+# 只跑改动文件；命令与 CI 保持一致
+pre-commit:
+  parallel: true
+  commands:
+    biome:
+      glob: "*.{js,jsx,ts,tsx,json,jsonc}"
+      run: npx biome check --staged --error-on-warnings
+    ruff:
+      glob: "*.py"
+      run: uv run ruff check {staged_files}
+    golangci:
+      glob: "*.go"
+      run: golangci-lint run --new-from-rev=HEAD

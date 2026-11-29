@@ -1,0 +1,16 @@
+{
+  "_comment": "示例：合并到 .claude/settings.json 的 hooks，不覆盖已有项；命令按项目实际工具替换",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx biome check --changed --error-on-warnings 2>&1 | head -40"
+          }
+        ]
+      }
+    ]
+  }
+}

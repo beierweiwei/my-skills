@@ -1,0 +1,20 @@
+# 合并到项目 pyproject.toml；已有 [tool.ruff] 时只补缺失项
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+  "E", "F", "I", "UP", "B", "S",
+  "C90",       # mccabe 圈复杂度
+  "PLR0912",   # 分支过多
+  "PLR0913",   # 参数过多
+  "PLR0915",   # 语句过多
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-statements = 50
+max-args = 5
+max-branches = 12

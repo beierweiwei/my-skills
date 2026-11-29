@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "languages": ["typescript"],
+  "tools": [
+    {
+      "name": "biome",
+      "language": "typescript",
+      "config": "biome.jsonc",
+      "command": "pnpm exec biome check .",
+      "ratchet": "changed-files"
+    },
+    {
+      "name": "jscpd",
+      "language": "all",
+      "config": ".jscpd.json",
+      "command": "npx jscpd .",
+      "ratchet": "baseline"
+    }
+  ],
+  "thresholds": {
+    "cognitiveComplexity": 15,
+    "functionLines": 100,
+    "fileLines": 1000,
+    "params": 5,
+    "nesting": 4,
+    "duplicationPercent": 5
+  },
+  "notes": "写清沿用/新建理由、存量基线位置、下次纠偏触发条件"
+}
