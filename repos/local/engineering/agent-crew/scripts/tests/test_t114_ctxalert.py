@@ -25,7 +25,7 @@ from test_2234_digest import (
     make_repo, portfolio_body, run as run_digest, stream_body,
 )
 from test_crew_guard import cg
-from test_t92_ctx import OLD_T92_PLAN
+from test_t92_ctx import OLD_T92_PLAN, read_ctxalert
 
 _SCRIPTS = Path(__file__).resolve().parent.parent
 GUARD = _SCRIPTS / "crew-guard.py"
@@ -157,6 +157,18 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
                 for line in self.notify_log.read_text(encoding="utf-8").splitlines()
                 if line.strip()]
 
+    def write_ctx_file(self, *, pane: str = "w:p1", pct: float = 45.0,
+                       age: float = 0.0) -> None:
+        """T119 端到端夹具：写 statusline ctx 快照到隔离 crew-dir。"""
+        folder = self.crew / "ctx"
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
+        (folder / "sess.json").write_text(json.dumps({
+            "session_id": "sess", "pane": pane, "cwd": str(self.root),
+            "context_window_size": 1000000, "used_percentage": pct, "ts": stamp,
+        }), encoding="utf-8")
+
     @staticmethod
     def handoff_fields(path: Path) -> dict[str, str]:
         if not path.is_file():
@@ -185,8 +197,9 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
         fields = self.handoff_fields(self.crew / "guard.handoff")
         self.assertEqual("warn", fields.get("phase"))
         self.assertEqual("450", fields.get("warnCtx"))
-        alert = (self.crew / "guard.ctxalert").read_text(encoding="utf-8")
-        self.assertIn("guard 交接预警", alert)
+        alert = read_ctxalert(self.crew, "w:p1", "warn")
+        self.assertEqual("warn", alert.get("kind"))
+        self.assertIn("guard 交接预警", alert.get("line", ""))
 
     # —— B：10 轮非连续失败 + 重启持久化 ——
     def test_b_intermittent_failures_alert_once_and_survive_restart(self):
@@ -206,10 +219,11 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
                 self.assertTrue(
                     (self.crew / "guard.ctxfail-w-p1.txt").is_file())
             if round_index == 3:
-                alert = (self.crew / "guard.ctxalert").read_text(encoding="utf-8")
-                self.assertIn("guard ctx 告警", alert)
+                alert = read_ctxalert(self.crew, "w:p1", "alert")
+                self.assertEqual("alert", alert.get("kind"))
+                self.assertIn("guard ctx 告警", alert.get("line", ""))
             if round_index == 4:
-                self.assertFalse((self.crew / "guard.ctxalert").exists(),
+                self.assertFalse(read_ctxalert(self.crew),
                                  "恢复可读后应清理 ctxalert")
         log = self.guard_log()
         self.assertEqual(1, log.count("guard ctx 告警"), log)
@@ -217,11 +231,32 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
                             for text in self.notifications()), self.notifications())
         self.assertFalse((self.crew / "guard.wake").exists(),
                          "ctx 告警不得占用 guard.wake")
-        self.assertFalse((self.crew / "guard.ctxalert").exists())
+        self.assertFalse(read_ctxalert(self.crew))
         state = self.ctx_state()["w:p1"]
         self.assertEqual(0, state["consecutive"], "恢复可读后计数应复位")
         self.assertEqual(4, sum(state["history"]))
         self.assertLessEqual(len(state["history"]), 10)
+
+    # —— T119：文件源优先 / 过期回退（隔离 crew-dir + 假 herdr 端到端） ——
+    def test_e_file_source_wins_over_pane_text(self):
+        self.write_ctx_file(pct=45.0)
+        proc = self.run_once(ctx_text="ctx 999k/1M")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        fields = self.handoff_fields(self.crew / "guard.handoff")
+        self.assertEqual("warn", fields.get("phase"))
+        self.assertEqual("450", fields.get("warnCtx"),
+                         "应使用 statusline 文件值 45%，不是抓屏 999k")
+        self.assertNotIn("ctx 不可观测", self.guard_log())
+
+    def test_e_stale_file_falls_back_to_pane_text(self):
+        self.write_ctx_file(pct=55.0, age=3600)
+        proc = self.run_once(ctx_text="ctx 450k/1M")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        fields = self.handoff_fields(self.crew / "guard.handoff")
+        self.assertEqual("450", fields.get("warnCtx"),
+                         "文件过期应回退抓屏 450k（不是文件 55%）")
+        self.assertTrue(any("ctx 文件源不可用" in line
+                            for line in self.guard_log().splitlines()))
 
     # —— D：失败快照 ——
     def test_d_failure_snapshot_readable(self):
@@ -259,7 +294,7 @@ class CtxAlertVisibilityTest(unittest.TestCase):
         self.assertTrue(check["available"])
         self.assertTrue(check["ok"])
         self.assertIn("新鲜", check["value"])
-        self.assertIn("pane=w1:p1", check["value"])
+        self.assertIn("w1:p1", check["value"])
         self.assertIn("guard ctx 告警", check["detail"])
         missing = PF.check_ctxalert(self.tmp / "absent")
         self.assertIn("缺失", missing["value"])

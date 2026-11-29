@@ -40,6 +40,8 @@
                未落地不阻断）；`--strict-links` 时 fail（S3 终检用）。
  12. warn-only ticket.slim（工单基础正文 ≤15 行、含并行节 ≤19 行；出现回执字段规范词
                → warn）与 role.landing-pointer（角色/工单出现落点细节 → warn）。
+ 13. reporting-split  helm/firstmate 模板按 include 展开后的正文必须承接汇报分流
+               （日常三句 / 进度三块 / A5.6 反向边界），缺失即 fail。
 
 输出：每个违规一行 `<文件>:<行号>: <规则>: <说明>`；全绿只输出一行摘要。
 退出码：0 全绿；1 有违规；3 根目录/规则正文缺失或 SKILL.md 无法解析。
@@ -201,6 +203,27 @@ SHARED_RUNTIME_EXCEPTIONS = {
     "templates/agents/_shared/runner.body.md": (
         "crew-claude.py", "backend=claude", "claude flag"),
 }
+# 汇报分流：日常三句与进度三块名称近似，helm/firstmate 常读面必须显式分流。
+REPORTING_SPLIT_FILES = (
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/claude/helm.md",
+    "templates/agents/claude/firstmate.md",
+    "templates/agents/qoder/helm.md",
+    "templates/agents/qoder/firstmate.md",
+    "templates/agents/opencode/helm.md",
+    "templates/agents/opencode/firstmate.md",
+)
+REPORTING_SPLIT_REQUIRED = (
+    ("三句", "日常三句"),
+    ("三块", "进度三块"),
+    ("汇报", "汇报触发词"),
+    ("到哪一步", "到哪一步触发词"),
+    ("对应节", "对应节映射"),
+    ("reporting.md", "reporting.md 指针"),
+    ("A5.6", "A5.6 完成口径"),
+    ("不得用于进度", "A5.6 反向边界"),
+)
 
 
 class Failure(Exception):
@@ -707,6 +730,136 @@ def check_shared_runtime_words(root: Path,
         ))
 
 
+def check_reporting_split(root: Path,
+                          issues: list[tuple[str, int, str, str]]) -> None:
+    """helm/firstmate 模板（include 展开后）必须承接汇报分流与 A5.6 反向边界。
+
+    日常三句（对话）与进度三块（进度答问）名称近似，分流句必须出现在角色常读面。
+    按渲染正文校验：共享正文经 include 进入各运行时面，独立正文面也须自带关键词。
+    """
+    for rel in REPORTING_SPLIT_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        try:
+            text = expand_includes(read_text(path), root)
+        except ValueError as exc:
+            issues.append((rel, 1, "reporting-split", f"include 展开失败：{exc}"))
+            continue
+        missing = [label for keyword, label in REPORTING_SPLIT_REQUIRED
+                   if keyword not in text]
+        if missing:
+            issues.append((
+                rel, 1, "reporting-split",
+                "汇报分流缺失：" + "、".join(missing),
+            ))
+
+
+WORKER_STATUS_ROLE_FILES = (
+    "templates/agents/claude/helm.md",
+    "templates/agents/qoder/helm.md",
+    "templates/agents/opencode/helm.md",
+    "templates/agents/claude/firstmate.md",
+    "templates/agents/qoder/firstmate.md",
+    "templates/agents/opencode/firstmate.md",
+)
+
+
+def check_worker_status_weave(root: Path,
+                              issues: list[tuple[str, int, str, str]]) -> None:
+    """T130 编织检查：「在跑」只有一个判据，脚本/清单/规则/角色四处不得漂移。
+
+    同一状态模型分散在 guard、单一口径命令与角色文案，任何一处漏改都会重现
+    「guard 说没人、总舵说在跑」的分裂（FB-088/FB-089）。最小防线：
+    - 唯一实现 `crew_workers.py` 与 CLI `crew-workers.py` 必须存在；
+    - init SCRIPT_MANIFEST 必须安装两者（否则项目侧命令缺失）；
+    - orchestration-core G4 与全部 helm/firstmate 动作清单必须提到 CLI。
+    """
+    # 最小夹具（无 guard、无判定模块）不强制；真实技能源两者至少其一存在即校验。
+    if not ((root / "scripts/crew_workers.py").is_file()
+            or (root / "scripts/crew-guard.py").is_file()):
+        return
+    for rel in ("scripts/crew_workers.py", "scripts/crew-workers.py"):
+        if not (root / rel).is_file():
+            issues.append((rel, 1, "worker-status", f"缺少在跑判定文件：{rel}"))
+    init_path = root / "scripts/init.py"
+    if init_path.is_file():
+        init_text = read_text(init_path)
+        for name in ("crew_workers.py", "crew-workers.py"):
+            if name not in init_text:
+                issues.append((
+                    "scripts/init.py", 1, "worker-status",
+                    f"SCRIPT_MANIFEST 未登记 {name}（安装后命令缺失）"))
+    core = root / "references/orchestration-core.md"
+    if core.is_file() and "crew-workers.py" not in read_text(core):
+        issues.append((
+            "references/orchestration-core.md", 1, "worker-status",
+            "G4 在跑口径未指向单一口径命令 crew-workers.py"))
+    guard = root / "scripts/crew-guard.py"
+    if guard.is_file() and "crew_workers" not in read_text(guard):
+        issues.append((
+            "scripts/crew-guard.py", 1, "worker-status",
+            "guard 未复用 crew_workers 唯一判定"))
+    for rel in WORKER_STATUS_ROLE_FILES:
+        path = root / rel
+        if path.is_file() and "crew-workers.py" not in read_text(path):
+            issues.append((
+                rel, 1, "worker-status",
+                "动作清单未指向 crew-workers.py --active（在跑口径漂移）"))
+
+
+def check_triage_rule_weave(root: Path,
+                            issues: list[tuple[str, int, str, str]]) -> None:
+    """T131 编织检查：流程问题必须按 bug 闭环，规则/回执/角色三面不得漂移。
+
+    最小防线（不判断语义、不猜 backlog 重复）：
+    - orchestration-core 有「反馈分诊」节，含禁止「下次注意」、举一反三、归因去向、总舵自纠；
+    - receipts.md R5 是规则真源，同样含四类硬词；
+    - 全部 helm/firstmate 角色面（含共享正文展开）必须点到「下次注意」与「举一反三」。
+    """
+    core = root / "references/orchestration-core.md"
+    if not core.is_file():
+        return
+    core_text = read_text(core)
+    for phrase, label in (
+            ("反馈分诊", "分诊节"),
+            ("下次注意", "禁止只记录不修复"),
+            ("举一反三", "举一反三"),
+            ("同源合并", "归因去向"),
+            ("自身判断错误", "总舵自纠")):
+        if phrase not in core_text:
+            issues.append((
+                "references/orchestration-core.md", 1, "triage-rule",
+                f"反馈分诊缺少：{label}（{phrase}）"))
+    receipts = root / "references/receipts.md"
+    if receipts.is_file():
+        receipts_text = read_text(receipts)
+        for phrase in ("下次注意", "举一反三", "同源合并", "自身判断错误"):
+            if phrase not in receipts_text:
+                issues.append((
+                    "references/receipts.md", 1, "triage-rule",
+                    f"R5 缺少硬规则关键词：{phrase}"))
+    for rel in WORKER_STATUS_ROLE_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        try:
+            text = expand_includes(read_text(path), root)
+        except ValueError as exc:
+            issues.append((rel, 1, "triage-rule", f"include 展开失败：{exc}"))
+            continue
+        for phrase in ("下次注意", "举一反三"):
+            if phrase not in text:
+                issues.append((
+                    rel, 1, "triage-rule",
+                    f"动作清单缺少流程问题 bug 化硬规则：{phrase}"))
+        # P1-1 写权一致：副舵不得直写 portfolio，crew-bug.py 只能由总舵立项。
+        if "firstmate" in rel and "crew-bug.py" in text and "交总舵" not in text:
+            issues.append((
+                rel, 1, "triage-rule",
+                "副舵流程问题须「交总舵 crew-bug.py 立项」，不得直写 portfolio"))
+
+
 def check_pointers(root: Path, issues: list[tuple[str, int, str, str]]) -> None:
     for rel in TEMPLATE_FILES:
         path = root / rel
@@ -1020,6 +1173,9 @@ def main(argv: list[str] | None = None) -> int:
     check_landing_pointer(root, warnings)
     check_role_parity(root, issues)
     check_shared_runtime_words(root, issues)
+    check_reporting_split(root, issues)
+    check_worker_status_weave(root, issues)
+    check_triage_rule_weave(root, issues)
     check_pointers(root, issues)
     check_duplicates(root, issues)
     project_root = find_project_root(root, args.project)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""总舵输入区检测（唯一实现）：聚焦且输入区空才允许注入（D7 审查 2026-11-28）。
+"""注入目标输入区检测（唯一实现）：聚焦且输入区空才允许注入（D7 2026-11-28）。
 
 主判据 `herdr agent explain <target> --json`（结构化，约 5ms）：
   empty := state==idle
@@ -14,7 +14,7 @@
 不一致/不可解析一律 unknown（不注入）。任一异常/格式漂移 → unknown，不注入。
 
 `focused_empty_inject` 做双采样（默认间隔 1.5s）+ agent 状态序号不变校验；
-调用方只在「目标=helm、配置开关开、pane 聚焦、审批硬门已过」时调用。
+调用方只在「配置开关开、pane 聚焦、审批硬门已过」时调用（T132 起不再限 helm）。
 仅本模块实现判定；crew-msg / crew-guard / dispatch 三入口共用。
 """
 
@@ -45,7 +45,8 @@ def _utc_now() -> str:
 
 
 def focused_empty_enabled(root: Path) -> bool:
-    """配置 `guard.focusedEmptyInject`（默认 false；只认严格布尔 true）。"""
+    """配置 `guard.focusedEmptyInject`（全局开关，默认 true，非法值 fail-closed
+    按关闭；只认严格布尔 true）。"""
     try:
         guard = crew_config.load_config(Path(root)).get("guard") or {}
     except Exception:  # noqa: BLE001 - 配置不可读按关闭处理

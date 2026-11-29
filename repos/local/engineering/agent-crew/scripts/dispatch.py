@@ -1710,6 +1710,190 @@ def lookup_tab_id(pane_id: str | None) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# T118：worker 禁止占用总舵 tab（FB-087）
+# ---------------------------------------------------------------------------
+
+def _herdr_items(args: list[str], key: str) -> list[dict]:
+    """herdr 只读列表；调用/解析失败抛 DispatchError/HerdrError（调用方 fail-open）。"""
+    return herdr_cli.parse_list(run_herdr(["herdr", *args]), key)
+
+
+def pane_tab_id(pane_id: str) -> str:
+    """pane 所在 tab_id；pane 缺失或 herdr 不可读返回空串（无法判定）。"""
+    pane_id = str(pane_id or "").strip()
+    if not pane_id:
+        return ""
+    try:
+        panes = _herdr_items(["pane", "list"], "panes")
+    except (DispatchError, herdr_cli.HerdrError):
+        return ""
+    entry = next((item for item in panes
+                  if str(item.get("pane_id") or "") == pane_id), None)
+    return str((entry or {}).get("tab_id") or "")
+
+
+def resolve_helm_tab(config: dict) -> dict:
+    """按 `helm.agentName` 找 herdr 实际 pane → 所在 tab。
+
+    返回 `{agent,pane,tab,label,workspace,reason}`；解析不到时 reason 非空，
+    调用方按 fail-open 处理并记日志（不误伤普通工位）。
+    """
+    name = str((config.get("helm") or {}).get("agentName") or "").strip()
+    base = {"agent": name, "pane": "", "tab": "", "label": "",
+            "workspace": "", "reason": ""}
+    if not name:
+        return {**base, "reason": "helm.agentName 为空"}
+    try:
+        agents = _herdr_items(["agent", "list"], "agents")
+    except (DispatchError, herdr_cli.HerdrError) as exc:
+        return {**base, "reason": f"herdr agent list 不可用：{exc}"}
+    agent = next((item for item in agents
+                  if str(item.get("name") or "") == name), None)
+    if agent is None:
+        return {**base, "reason": f"herdr agent list 未找到 helm {name}"}
+    pane = str(agent.get("pane_id") or agent.get("pane") or "").strip()
+    workspace = str(agent.get("workspace_id") or "").strip()
+    if not pane:
+        return {**base, "reason": f"helm {name} 缺 pane_id"}
+    tab = str(agent.get("tab_id") or "").strip()
+    if not tab:
+        try:
+            panes = _herdr_items(["pane", "list"], "panes")
+        except (DispatchError, herdr_cli.HerdrError) as exc:
+            return {**base, "pane": pane,
+                    "reason": f"herdr pane list 不可用：{exc}"}
+        entry = next((item for item in panes
+                      if str(item.get("pane_id") or "") == pane), None)
+        tab = str((entry or {}).get("tab_id") or "")
+        workspace = workspace or str((entry or {}).get("workspace_id") or "")
+    if not tab:
+        return {**base, "pane": pane,
+                "reason": f"helm {name}（pane {pane}）无法定位 tab"}
+    label = ""
+    try:
+        tabs = _herdr_items(["tab", "list"], "tabs")
+    except (DispatchError, herdr_cli.HerdrError):
+        tabs = []
+    tab_entry = next((item for item in tabs
+                      if str(item.get("tab_id") or "") == tab), None)
+    label = str((tab_entry or {}).get("label") or "").strip()
+    workspace = workspace or str((tab_entry or {}).get("workspace_id") or "")
+    return {"agent": name, "pane": pane, "tab": tab, "label": label,
+            "workspace": workspace, "reason": ""}
+
+
+HELM_TAB_GUARD_BY_RESULT = {
+    "blocked": "blocked", "override": "blocked",
+    "unresolved": "unknown", "unknown-pane": "unknown",
+    "warn": "warn",
+}
+
+
+def _log_helm_tab(root: Path, op: str, info: dict, *, pane: str = "",
+                  result: str = "ok", **extra) -> None:
+    """T118/P1：工位门判定留痕（拒绝/override/解析降级/告警均可审计）。"""
+    row = {
+        "ts": utc_now(), "action": "helm-tab", "op": op,
+        "agent": info.get("agent", ""), "helmPane": info.get("pane", ""),
+        "tab": info.get("tab", ""), "label": info.get("label", ""),
+        "targetPane": pane, "result": result,
+        "source": extra.pop("source", ""),
+        "helmTabGuard": extra.pop(
+            "helmTabGuard", HELM_TAB_GUARD_BY_RESULT.get(result, "clean")),
+        "helmTabOverride": extra.pop("helmTabOverride", result == "override"),
+    }
+    if info.get("reason"):
+        row["reason"] = info["reason"]
+    row.update(extra)
+    append_log(root, row)
+
+
+def _helm_tab_hint(root: Path, role: str, info: dict) -> str:
+    """可复制的独立 tab 建工位指引。"""
+    workspace = info.get("workspace") or "<ws>"
+    return (
+        "worker 请用独立 tab：\n"
+        f"  python3 scripts/dispatch.py --root {root} tab create "
+        f"--workspace {workspace} --label <流>·<角色> --cwd {root}\n"
+        f"  python3 scripts/dispatch.py --root {root} start --role {role} "
+        "--pane <新pane>")
+
+
+def _start_helm_tab_gate(args: argparse.Namespace, root: Path,
+                         config: dict) -> int | None:
+    """start 硬门：非 helm 角色目标 pane 与当前 helm agent 同 tab → rc=2。
+
+    helm 解析失败 fail-open 并记日志；--allow-helm-tab 放行并留痕 override。
+    """
+    if str(args.role).strip().lower() == "helm":
+        return None  # 总舵换舵允许在总舵 tab 内启动
+    pane = str(getattr(args, "pane", "") or "").strip()
+    if not pane:
+        return None
+    info = resolve_helm_tab(config)
+    if info["reason"]:
+        _log_helm_tab(root, "start", info, pane=pane, result="unresolved")
+        args._helm_tab_guard = "unknown"  # fail-open：解析不到不误伤但留痕
+        return None
+    target_tab = pane_tab_id(pane)
+    if not target_tab:
+        _log_helm_tab(root, "start", info, pane=pane, result="unknown-pane")
+        args._helm_tab_guard = "unknown"
+        return None
+    if target_tab != info["tab"]:
+        args._helm_tab_guard = "clean"
+        return None
+    if getattr(args, "allow_helm_tab", False):
+        _log_helm_tab(root, "start", info, pane=pane, result="override",
+                      before=target_tab)
+        args._helm_tab_guard = "blocked"
+        args._helm_tab_override = {"helmTab": info["tab"], "before": target_tab,
+                                   "after": None}
+        return None
+    _log_helm_tab(root, "start", info, pane=pane, result="blocked")
+    message = (
+        f"拒绝：目标 pane {pane} 与总舵 {info['agent']}（pane {info['pane']}）"
+        f"同在 tab「{info['label'] or info['tab']}」。\n"
+        + _helm_tab_hint(root, args.role, info))
+    if args.json:
+        print_json({"errors": [message]})
+    print(f"[拒绝] {message}", file=sys.stderr)
+    return 2
+
+
+def _helm_tab_after(args: argparse.Namespace) -> None:
+    """T118：override 启动后记录目标 pane 的落点 tab（前后状态留痕）。"""
+    override = getattr(args, "_helm_tab_override", None)
+    if not override:
+        return
+    after_tab = pane_tab_id(str(getattr(args, "pane", "") or ""))
+    override["after"] = {"tab": after_tab,
+                         "sameAsHelm": after_tab == override["helmTab"]}
+
+
+def _warn_pane_split_helm_tab(root: Path, pane: str) -> None:
+    """T118：split 源 pane 在总舵 tab 时告警不阻断（worker 应走独立 tab）。"""
+    try:
+        config = load_config(root)
+    except DispatchError:
+        return  # 非项目目录：保持 split 原行为
+    info = resolve_helm_tab(config)
+    if info["reason"]:
+        _log_helm_tab(root, "split", info, pane=pane, result="unresolved",
+                      source=pane)
+        return
+    target_tab = pane_tab_id(pane)
+    if not target_tab or target_tab != info["tab"]:
+        return
+    print(
+        "dispatch: 警告：源 pane "
+        f"{pane} 在总舵 tab「{info['label'] or info['tab']}」——仅为临时操作，"
+        "worker 请用独立 tab（dispatch.py tab create ...，见 dispatch.py start --help）。",
+        file=sys.stderr)
+    _log_helm_tab(root, "split", info, pane=pane, result="warn", source=pane)
+
+
+# ---------------------------------------------------------------------------
 # 注册表与 agent-log
 # ---------------------------------------------------------------------------
 
@@ -2459,6 +2643,14 @@ def _start_log_row(args: argparse.Namespace, outcome: ComposeOutcome,
         "result": "ok",
     }
     row.update(capacity_row)  # 2.2.31 工单 07B：helm 豁免/--force 覆盖留痕
+    override = getattr(args, "_helm_tab_override", None)
+    # T118/P1：每行显式标注守卫结论（clean/blocked/unknown），异常放行不得与正常行无差别
+    row["helmTabGuard"] = getattr(args, "_helm_tab_guard", "clean")
+    row["helmTabOverride"] = bool(override)
+    if override:  # --allow-helm-tab 覆盖与前后 tab 留痕
+        row["helmTab"] = override.get("helmTab")
+        row["helmTabBefore"] = override.get("before")
+        row["helmTabAfter"] = override.get("after")
     return row
 
 
@@ -2537,6 +2729,9 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         return code
     permission_mode, permission_source, name = _start_resolve_target(
         args, config, root, outcome, runtime)
+    code = _start_helm_tab_gate(args, root, config)  # T118：worker 不得落总舵 tab
+    if code is not None:
+        return code
     run_dir = crew_dir(root) / "compose" / run_id()
     # 2.2.32/T76/C2：模型按配置级联解析（roles.<role> > default；三栈通用），
     # registry/agent-log 记 modelSource 保审计链（手传已在上方拒绝）。
@@ -2545,6 +2740,7 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
                               permission_mode, model)
     _start_save_registry(root, args, outcome, runtime, name, delivery, model,
                          model_source, permission_mode, permission_source)
+    _helm_tab_after(args)  # T118：override 启动后记录落点 tab（前后状态留痕）
     row = _start_log_row(args, outcome, runtime, name, delivery, model,
                          model_source, permission_mode, permission_source,
                          config, capacity_row)
@@ -2731,27 +2927,25 @@ def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path) -> str:
     return ctx_note
 
 
-def _helm_focused_inject(root: Path, info: dict) -> bool:
-    """D7 2026-11-28：仅 helm 目标 + `guard.focusedEmptyInject` 开时启用。"""
-    if str((info or {}).get("role") or "").strip().lower() != "helm":
-        return False
-    return crew_prompt_box.focused_empty_enabled(root)
-
-
-def _helm_name_matches(root: Path, name: str) -> bool:
+def _target_role(root: Path, target: str) -> str:
+    """dispatch 注册表中的目标角色（未注册/不可读返回空串）。"""
     try:
-        helm = load_config(root).get("helm") or {}
+        info = load_registry(root).get(target)
     except DispatchError:
-        return False
-    return name == str(helm.get("agentName") or "")
+        return ""
+    return str((info or {}).get("role") or "") if isinstance(info, dict) else ""
 
 
-def _audit_prompt_box(root: Path, target: str, verdict: dict, action: str) -> None:
+def _audit_prompt_box(root: Path, target: str, verdict: dict, action: str,
+                      role: str | None = None) -> None:
     try:
         crew = crew_dir(root)
     except CrewPathsError:
         return
-    crew_prompt_box.audit(crew, target, verdict, action, {"entry": "dispatch"})
+    if role is None:
+        role = _target_role(root, target)
+    crew_prompt_box.audit(crew, target, verdict, action,
+                          {"entry": "dispatch", "role": str(role or "")})
     warning = crew_prompt_box.drift_warning(crew, verdict)
     if warning:
         print(warning, file=sys.stderr)
@@ -2759,17 +2953,37 @@ def _audit_prompt_box(root: Path, target: str, verdict: dict, action: str) -> No
 
 def _prompt_check_focus(args: argparse.Namespace, info: dict, ctx_note: str,
                         receipt_required: bool, root: Path) -> bool:
-    """聚焦守卫；返回 True 表示「聚焦+输入区空（双采样）」放行并加醒目前缀。"""
+    """聚焦守卫；返回 True 表示「聚焦+输入区空（双采样）」放行并加醒目前缀。
+
+    T132：开关 `guard.focusedEmptyInject` 对所有目标生效（不再限 helm）。
+    """
     focused, focus_reason, _present = pane_focus_state(args.agent)
-    if focused is True and _helm_focused_inject(root, info):
+    if focused is True and crew_prompt_box.focused_empty_enabled(root):
         if pending_approval_for(args.agent):
             return False  # 审批硬门交给 _prompt_check_approvals 拒绝
         verdict = crew_prompt_box.focused_empty_inject(args.agent)
         empty = verdict.get("verdict") == "empty"
         _audit_prompt_box(root, args.agent, verdict,
-                          "inject" if empty else "skip")
+                          "inject" if empty else "skip",
+                          role=str(info.get("role") or ""))
         if empty:
             return True
+        append_log(root, {
+            "ts": utc_now(),
+            "action": "prompt",
+            "agent": args.agent,
+            "role": info.get("role"),
+            "runtime": info.get("runtime"),
+            "delivery": "none",
+            "focus": "focused",
+            "focus_reason": verdict.get("reason"),
+            "sender": sender_agent_name(),
+            "task": getattr(args, "task", None),
+            "ctx": ctx_note,
+            "receipt_required": receipt_required,
+            "result": "refused",
+            "promptBox": {"verdict": verdict.get("verdict"), "action": "skip"},
+        })
         raise DispatchError(
             f"目标 {args.agent} 的 pane 聚焦且输入区不可注入"
             f"（{verdict.get('reason')}）：已拒绝注入，避免并入 Captain 正在写的内容。"
@@ -2971,14 +3185,22 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
         )
     elif focused is True or (focused is None and present):
         focused_empty = False
+        detail = ""
+        # T132：开关对所有注入目标生效（不再限 helm）；审批硬门不变。
         if (focused is True and root is not None
-                and _helm_name_matches(root, target)
-                and crew_prompt_box.focused_empty_enabled(root)
-                and not pending_approval_for(target)):
-            verdict = crew_prompt_box.focused_empty_inject(target)
-            focused_empty = verdict.get("verdict") == "empty"
-            _audit_prompt_box(root, target, verdict,
-                              "inject" if focused_empty else "skip")
+                and crew_prompt_box.focused_empty_enabled(root)):
+            approvals = pending_approval_for(target)
+            if approvals:
+                first = approvals[0]
+                detail = (f"未闭合审批（callId {first.get('call_id') or '?'}，"
+                          f"tool={first.get('tool') or '?'}）")
+            else:
+                verdict = crew_prompt_box.focused_empty_inject(target)
+                focused_empty = verdict.get("verdict") == "empty"
+                _audit_prompt_box(root, target, verdict,
+                                  "inject" if focused_empty else "skip")
+                if not focused_empty:
+                    detail = f"输入区不可注入（{verdict.get('reason')}）"
         if focused_empty:
             run_herdr(["herdr", "agent", "prompt", target,
                        crew_prompt_box.prefixed(message)])
@@ -2990,6 +3212,8 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
             if focused
             else f"无法判定目标 pane 聚焦状态（{focus_reason}）"
         )
+        if detail:
+            skip_reason = f"{skip_reason}；{detail}"
         notified = herdr_notify(
             "跨项目通知（未注入）",
             f"{target}：{skip_reason}；已跳过注入，请查收件方 inbox。\n{message}",
@@ -3026,6 +3250,8 @@ def _notify_finish(args: argparse.Namespace, root: Path, target: str,
     }
     if args.role:
         row["role"] = args.role
+    if skip_reason:
+        row["skip_reason"] = skip_reason
     append_log(root, row)
     payload = {
         "agent": target,
@@ -3044,6 +3270,8 @@ def _notify_finish(args: argparse.Namespace, root: Path, target: str,
     }
     if args.role:
         payload["role"] = args.role
+    if skip_reason:
+        payload["skip_reason"] = skip_reason
     if args.workspace:
         payload["workspace"] = args.workspace
     if args.json:
@@ -3729,6 +3957,8 @@ def cmd_tab(args: argparse.Namespace, root: Path) -> int:
 
 def cmd_pane(args: argparse.Namespace, root: Path) -> int:
     if args.pane_command == "split":
+        # T118：源 pane 在总舵 tab 仅告警不阻断（临时操作；worker 应走独立 tab）。
+        _warn_pane_split_helm_tab(root, args.pane)
         # S9：--cwd 缺省补 <root>（与 cmd_tab 同根因：不传时新 pane 落 home）。
         cwd = args.cwd or str(root)
         argv = ["herdr", "pane", "split", args.pane]
@@ -3782,7 +4012,13 @@ def _add_compose_parser(sub) -> None:
 
 
 def _add_start_parser(sub) -> None:
-    start_p = sub.add_parser("start", help="启动角色（组合 + 运行时交付）")
+    start_p = sub.add_parser(
+        "start", help="启动角色（组合 + 运行时交付）",
+        description="启动角色（组合 + 运行时交付）。worker 必须先用 "
+                    "`dispatch.py tab create --workspace <ws> --label <流>·<角色> "
+                    "--cwd <项目根>` 建独立 tab，再对该 tab 的 pane start；"
+                    "在总舵 agent 所在 tab 启动会被拒绝（rc=2，仅 "
+                    "--allow-helm-tab 显式放行并留痕，T118/FB-087）。")
     start_p.add_argument("--role", required=True)
     start_p.add_argument("--runtime", choices=list(RUNTIMES))
     start_p.add_argument("--pane", help="Qoder/claude 目标 pane；opencode 为 split 源 pane")
@@ -3793,6 +4029,10 @@ def _add_start_parser(sub) -> None:
                               "bypassPermissions 等形态）；缺省取配置 agents.permissionMode；"
                               "opencode 由角色模板承担（传即拒绝 rc=2）")
     start_p.add_argument("--model", help="透传运行时模型（qoder/opencode：-m <model>；claude：--model <model>；空不传）")
+    start_p.add_argument(
+        "--allow-helm-tab", action="store_true",
+        help="显式允许目标 pane 与总舵 agent 同 tab 启动；默认 rc=2 拒绝，"
+             "agent-log 记 helmTabOverride 与前后 tab（T118/FB-087）")
     start_p.add_argument(
         "--force", action="store_true",
         help="容量超限人工覆盖（07B）：>hard 拒建时显式放行，agent-log 记 "
@@ -3916,7 +4156,12 @@ def _add_tab_parser(sub) -> None:
 def _add_pane_parser(sub) -> None:
     pane_p = sub.add_parser("pane", help="split/close pane")
     pane_sub = pane_p.add_subparsers(dest="pane_command", required=True)
-    pane_split = pane_sub.add_parser("split")
+    pane_split = pane_sub.add_parser(
+        "split",
+        description="临时拆 pane。worker 请勿用 split 建工位：先用 "
+                    "`dispatch.py tab create --workspace <ws> --label <流>·<角色> "
+                    "--cwd <项目根>`；源 pane 在总舵 tab 时仅告警不阻断"
+                    "（T118/FB-087）。")
     pane_split.add_argument("--pane", required=True)
     pane_split.add_argument("--direction", choices=["right", "down"])
     pane_split.add_argument("--cwd")

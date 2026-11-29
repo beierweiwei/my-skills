@@ -48,6 +48,11 @@ class CrewDirTestBase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.crew = Path(self._tmp.name) / ".git" / "crew"
+        # T132 起 focusedEmptyInject 默认开；本组旧 T37 用例显式关闭，保持原语义。
+        planning = Path(self._tmp.name) / ".planning"
+        planning.mkdir()
+        (planning / "orchestration.json").write_text(
+            '{"guard": {"focusedEmptyInject": false}}', encoding="utf-8")
 
     def _run(self, argv):
         out, err = io.StringIO(), io.StringIO()

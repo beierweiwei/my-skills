@@ -77,10 +77,17 @@ with open(os.environ["CREW_TEST_HERDR_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
 args = sys.argv[1:]
 if args[:2] == ["agent", "list"]:
-    names = json.loads(os.environ.get("CREW_TEST_HERDR_AGENTS", "[]"))
-    print(json.dumps({"result": {"agents": [{"name": name} for name in names]}}))
+    items = json.loads(os.environ.get("CREW_TEST_HERDR_AGENTS", "[]"))
+    agents = [item if isinstance(item, dict) else {"name": item} for item in items]
+    print(json.dumps({"result": {"agents": agents}}))
 elif args[:2] == ["pane", "split"]:
     print(json.dumps({"result": {"pane_id": "wX:pNEW"}}))
+elif args[:2] == ["pane", "list"]:
+    panes = json.loads(os.environ.get("CREW_TEST_HERDR_PANES", "[]"))
+    print(json.dumps({"result": {"panes": panes}}))
+elif args[:2] == ["tab", "list"]:
+    tabs = json.loads(os.environ.get("CREW_TEST_HERDR_TABS", "[]"))
+    print(json.dumps({"result": {"tabs": tabs}}))
 elif args[:2] == ["tab", "create"]:
     print(json.dumps({"result": {
         "tab": {"tab_id": "wX:tNEW"}, "root_pane": {"pane_id": "wX:pNEW"},
@@ -133,6 +140,8 @@ class DispatchTest(unittest.TestCase):
         stub.chmod(0o755)
         self.herdr_log = self.base / "herdr.log"
         self.herdr_agents: list[str] = []
+        self.herdr_panes: list[dict] = []
+        self.herdr_tabs: list[dict] = []
 
     # ---------- fixture ----------
 
@@ -216,6 +225,8 @@ class DispatchTest(unittest.TestCase):
         env["PATH"] = str(self.bin) + os.pathsep + env.get("PATH", "")
         env["CREW_TEST_HERDR_LOG"] = str(self.herdr_log)
         env["CREW_TEST_HERDR_AGENTS"] = json.dumps(self.herdr_agents)
+        env["CREW_TEST_HERDR_PANES"] = json.dumps(self.herdr_panes)
+        env["CREW_TEST_HERDR_TABS"] = json.dumps(self.herdr_tabs)
         return env
 
     def run_dispatch(self, *args: str) -> subprocess.CompletedProcess:
@@ -258,12 +269,33 @@ class DispatchTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def start(self, role: str, runtime: str, pane: str = "wX:p1",
-              name: str | None = None) -> subprocess.CompletedProcess:
+              name: str | None = None,
+              allow_helm_tab: bool = False) -> subprocess.CompletedProcess:
         self._write_composed(runtime, role)
         args = ["start", "--role", role, "--runtime", runtime, "--pane", pane, "--json"]
         if name is not None:
             args.extend(["--name", name])
+        if allow_helm_tab:
+            args.append("--allow-helm-tab")
         return self.run_dispatch(*args)
+
+    def set_layout(self, *, with_helm: bool = True) -> None:
+        """T118：helm agent + 独立 tab 的 herdr 现场（start 默认 pane wX:p1 在 flow tab）。"""
+        self.config["helm"] = {"agentName": "proj-helm"}
+        self.write_config()
+        self.herdr_agents = (
+            [{"name": "proj-helm", "pane_id": "wX:pHELM",
+              "tab_id": "wX:tHELM", "workspace_id": "wX"}]
+            if with_helm else [])
+        self.herdr_panes = [
+            {"pane_id": "wX:pHELM", "tab_id": "wX:tHELM", "workspace_id": "wX"},
+            {"pane_id": "wX:pFLOW", "tab_id": "wX:tFLOW", "workspace_id": "wX"},
+            {"pane_id": "wX:p1", "tab_id": "wX:tFLOW", "workspace_id": "wX"},
+        ]
+        self.herdr_tabs = [
+            {"tab_id": "wX:tHELM", "label": "总舵", "workspace_id": "wX"},
+            {"tab_id": "wX:tFLOW", "label": "t118·builder", "workspace_id": "wX"},
+        ]
 
     def herdr_calls(self) -> list[list[str]]:
         if not self.herdr_log.exists():
@@ -802,6 +834,94 @@ class DispatchTest(unittest.TestCase):
         row = self.agent_log()[-1]
         self.assertEqual("partial", row["result"])
         self.assertIsNone(row["tab"])
+
+    # ---------- T118：worker 禁止占用总舵 tab（FB-087） ----------
+
+    def test_pane_split_helm_tab_warns_not_blocks(self):
+        self.set_layout()
+        proc = self.run_dispatch("pane", "split", "--pane", "wX:pHELM")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("仅为临时操作", proc.stderr)
+        self.assertIn("独立 tab", proc.stderr)
+        self.assertTrue(
+            [c for c in self.herdr_calls() if c[:2] == ["pane", "split"]])
+        rows = [row for row in self.agent_log()
+                if row.get("action") == "helm-tab"]
+        self.assertTrue(rows and rows[-1]["result"] == "warn", rows)
+        self.assertEqual("wX:pHELM", rows[-1]["source"])
+        self.assertEqual("warn", rows[-1]["helmTabGuard"])
+
+    def test_pane_split_flow_tab_no_warning(self):
+        self.set_layout()
+        proc = self.run_dispatch("pane", "split", "--pane", "wX:pFLOW")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotIn("仅为临时操作", proc.stderr)
+
+    def test_start_worker_in_helm_tab_rejected_rc2(self):
+        self.set_layout()
+        proc = self.start("builder", "qoder", pane="wX:pHELM")
+        self.assertEqual(2, proc.returncode, proc.stderr)
+        self.assertIn("同在 tab", proc.stderr)
+        self.assertIn("tab create", proc.stderr)
+        self.assertIn("--workspace wX", proc.stderr)
+        self.assertFalse(
+            [c for c in self.herdr_calls() if c[:2] == ["agent", "start"]])
+        blocked = [row for row in self.agent_log()
+                   if row.get("action") == "helm-tab"
+                   and row.get("result") == "blocked"]
+        self.assertTrue(blocked, self.agent_log())
+        self.assertEqual("blocked", blocked[-1]["helmTabGuard"])
+
+    def test_start_allow_helm_tab_logs_override(self):
+        self.set_layout()
+        proc = self.start("builder", "qoder", pane="wX:pHELM",
+                          allow_helm_tab=True)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        row = self.agent_log()[-1]
+        self.assertEqual("start", row["action"])
+        self.assertTrue(row["helmTabOverride"])
+        self.assertEqual("blocked", row["helmTabGuard"])
+        self.assertEqual("wX:tHELM", row["helmTabBefore"])
+        self.assertEqual({"tab": "wX:tHELM", "sameAsHelm": True},
+                         row["helmTabAfter"])
+        overrides = [item for item in self.agent_log()
+                     if item.get("action") == "helm-tab"
+                     and item.get("result") == "override"]
+        self.assertEqual(1, len(overrides), overrides)
+        self.assertTrue(overrides[0]["helmTabOverride"])
+        self.assertEqual("blocked", overrides[0]["helmTabGuard"])
+
+    def test_start_independent_tab_no_override(self):
+        self.set_layout()
+        proc = self.start("builder", "qoder", pane="wX:pFLOW")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        row = self.agent_log()[-1]
+        self.assertFalse(row["helmTabOverride"])
+        self.assertEqual("clean", row["helmTabGuard"])
+
+    def test_start_helm_role_in_helm_tab_allowed(self):
+        self.set_layout()
+        self.write_role("qoder", "helm")
+        proc = self.start("helm", "qoder", pane="wX:pHELM",
+                          name="proj-helm-next")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+
+    def test_start_helm_resolution_failure_fail_open_and_logs(self):
+        self.set_layout(with_helm=False)
+        proc = self.start("builder", "qoder", pane="wX:pHELM")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        rows = [row for row in self.agent_log()
+                if row.get("action") == "helm-tab"
+                and row.get("result") == "unresolved"]
+        self.assertTrue(rows, self.agent_log())
+        self.assertIn("未找到 helm", rows[-1]["reason"])
+        self.assertEqual("unknown", rows[-1]["helmTabGuard"])
+        start_row = [row for row in self.agent_log()
+                     if row.get("action") == "start"][-1]
+        self.assertEqual("unknown", start_row["helmTabGuard"])
+        self.assertFalse(start_row["helmTabOverride"])
+        self.assertTrue(
+            [c for c in self.herdr_calls() if c[:2] == ["agent", "start"]])
 
     def test_project_role_file_zero_write_and_no_second_copy(self):
         self._write_composed("qoder", "builder")

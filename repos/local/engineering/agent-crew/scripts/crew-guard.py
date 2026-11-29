@@ -23,14 +23,20 @@ guard.wake 首行 `generated_at: <ISO8601 Z>`（兼容旧格式裸 ISO 首行）
 - portfolio Backlog 的 T 行按 `backlog_doc` 状态词表（设计 v0.7 §7.1）分桶：
   仅 todo 进待办；paused/blocked/review/done 等不叫醒（映射见 `_parse_backlog`）；
 - 已完成 Phase 的残留 `[ ]` 只记日志，不叫醒。
-在跑口径：Herdr agent_status == working + `<crew-dir>/runs/` 存活注册
+在跑口径（T130 起三源同刻，唯一实现在 `crew_workers.py`）：Herdr
+agent_status == working + `<crew-dir>/runs/` 存活注册 + 非 working 在途工位
+（done/idle 但 pane 后台 shell 仍在跑 / 有未消费回执 / prompt-queue 有在途任务）；
+任一项命中即不算空闲，读不到状态标 unknown 不默认 idle。空闲叫醒与 `crew-workers.py`
+共用同一判定，总舵回答「有无工位在跑」必须现场跑该命令。`runs/` 存活注册
 （`crew-claude.py run` 写入；死 pid/坏 JSON/缺 pid 忽略并记日志；存活注册需进程
 身份/年龄核验——cmdline 不含 crew-claude 视为 pid 复用、按死删除，cmdline 不可读
 且 started_at >24h 忽略并保留取证，缺 started_at 按存活计入 fail-safe），排除
 总舵自身与 Captain*；blocked 单独叫醒。
-cwd 隔离：只统计 cwd 在本仓或 `git worktree list --porcelain` 列出的 linked worktree
-内的 agent；外部项目（其他仓）不参与 running/blocked/快速叫醒。cwd 缺失或不可解析时
-沿用旧口径包含（无法确认归属时不改变既有行为）。
+cwd 隔离：统计 cwd 在本仓或 `git worktree list --porcelain` 列出的 linked worktree
+内的 agent，以及 `dispatch-agents.json` 托管（按 pane/名字命中，role=helm 除外）
+的工位——dispatch 可把切片工位启在外部仓 worktree，只看 cwd 会误报「无在跑」；
+外部项目（其他仓）的非托管 agent 不参与 running/blocked/快速叫醒。cwd 缺失或
+不可解析时沿用旧口径包含（无法确认归属时不改变既有行为）。
 快速叫醒（FB-057①）：完成差集边沿——任一 worker 从 working 消失（herdr 或
 claude runs 口径，探针排除）即叫醒核收，不要求全部转 idle、不要求有待办；
 受全局冷却 `guard.wakeCooldownMinutes`（默认 10 分钟），被冷却吞掉的边沿记
@@ -66,10 +72,12 @@ Backlog ⏸ 两态（AMEND）：含外部条件语义
 （待 Captain/待 C/留 Captain/待拍板/待评审/待授权/待窗口）→ 暂停桶「⏸ 待外部」
 不计待办；其余 ⏸（下批/batch/评估中等排队语义）→ 暂停桶「⏸ 排队」（文本带阻塞列
 全文），计入待办数据但不触发即时叫醒。
-自动交接：每轮读总舵 pane 的 `ctx Nk/1M`（多源长窗口：recent×3 → visible →
+自动交接：每轮读总舵 pane 的 `ctx Nk/1M`（T119：先读 statusline 原子写的
+<crew-dir>/ctx/<session>.json，未命中再走多源长窗口：recent×3 → visible →
 detection → recent，总延迟 ≥4s，失败落 <crew-dir>/guard.ctxfail-<pane>.txt 快照；
 不可观测按「连续 3 轮 / 近 10 轮 ≥3 次 / 最后已知 ctx ≥ 阈值」告警，30 分钟去重、
-持久化 guard.state.json 跨重启保留，恢复后复位，告警/预警写 guard.ctxalert 留痕），
+持久化 guard.state.json 跨重启保留，恢复后复位，告警/预警写 <crew-dir>/guard.ctxalert.json
+（T117：pane 键控多条目、过期/失联归档）留痕），
 兼容小数与百分比（`ctx 75.4k/1M`、`ctx 62.3%`）；pane 先按 agent 名解析，
 名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json（按名或最近 role=helm 条目反查，
 反查关系不可解释时 fail-safe），解析不到则 fail-safe 不动作。按 config
@@ -128,6 +136,7 @@ import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 import backlog_doc  # noqa: E402  # Backlog 状态词表/表解析唯一实现（v0.7 §7.1）
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
+import crew_workers  # noqa: E402  # T130：在跑工位三源判定唯一实现
 import helm_agent_name  # noqa: E402  # T102：换舵写 helm.agentName（唯一实现）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
 import guard_core  # noqa: E402  # 检测规则唯一实现
@@ -187,9 +196,9 @@ DEFAULT_PENDING_HEARTBEAT_MINUTES = 15
 # fail-safe 到 notify 并记日志。
 DEFAULT_WAKE_MODE = "notify"
 WAKE_MODES = ("silent", "notify", "interrupt")
-# D7 2026-11-28：总舵 pane 聚焦且输入区为空才注入（独立开关，默认关；
+# D7 2026-11-28 / T132：目标 pane 聚焦且输入区为空才注入（独立全局开关，默认开；
 # 不复用/新增 wakeMode 语义）。判定实现唯一在 crew_prompt_box。
-DEFAULT_FOCUSED_EMPTY_INJECT = False
+DEFAULT_FOCUSED_EMPTY_INJECT = True
 SILENT_WAKE_PROMPT_MINUTES = 30
 # 2.2.26 T63 空闲兜底叫醒：连续 N 轮全仓安静（无 pending/无在跑/无卡住）且 helm
 # idle/done → 报平安 + Backlog 全量清单（含 ⏸ 条目）。2.2.31（guard-noise 流）：
@@ -253,7 +262,14 @@ CTX_FAIL_WINDOW_COUNT = 3
 CTX_FAIL_ALERT_DEDUPE_SECONDS = 1800
 # T114 round-2：告警/预警落独立 `guard.ctxalert`（不占用 guard.wake 单槽，
 # 避免顶掉未消费的新鲜叫醒）；plan-status digest 与 crew-preflight 合并展示。
-CTX_ALERT_FILE = "guard.ctxalert"
+# T117：改为按 pane 键控的结构化文件（多 pane 并存，不再单槽覆盖）；旧
+# 单文件只读兼容，首次写入时迁移/归档。过期或 pane 消失自动归档，preflight
+# 不再因过期告警失败。
+CTX_ALERT_FILE = "guard.ctxalert"  # 旧格式（只读兼容）
+CTX_ALERT_JSON_FILE = "guard.ctxalert.json"
+CTX_ALERT_ARCHIVE_FILE = "guard.ctxalert.archive"
+CTX_ALERT_TTL_SECONDS = 7200  # 与 preflight 默认 TTL 一致；活跃告警每轮刷新
+CTX_ALERT_PANE_GONE_SECONDS = 600  # pane 连续消失超过 10 分钟即归档
 # 失败快照只留状态行邻域（最多 2 行、每行 160 字符），并打码凭据样长串。
 CTX_SNAPSHOT_MAX_LINES = 2
 CTX_SNAPSHOT_LINE_MAX = 160
@@ -566,12 +582,14 @@ def _config_guard(config: dict, guard: dict) -> None:
         config["wakeMode"] = mode.strip().lower()
     elif "wakeMode" in guard:
         config["wakeModeInvalid"] = mode
-    # P0（D7 2026-11-28）：聚焦且输入区空才注入的开关；只认严格布尔，默认 false。
-    # 非法值保持关闭并留标记（不静默放行）。
+    # P0（D7 2026-11-28 / T132）：聚焦且输入区空才注入的全局开关；只认严格布尔，
+    # 缺失默认开。非法值 fail-closed 按关闭处理（与 crew_prompt_box 一致），并留
+    # 标记供 guard 首见记一次日志（不静默吞配置错误）。
     flag = guard.get("focusedEmptyInject")
     if isinstance(flag, bool):
         config["focusedEmptyInject"] = flag
     elif "focusedEmptyInject" in guard:
+        config["focusedEmptyInject"] = False
         config["focusedEmptyInjectInvalid"] = flag
     # helmMissingRounds（2.2.34/13）：整数夹取；非整数非法值 fail-safe 到
     # 默认 3，原值留给 guard 首见记一次日志（不静默吞配置错误）。
@@ -856,6 +874,14 @@ def herdr_pane_read(pane: str, lines: int = 80) -> str:
         raise RuntimeError(str(exc)) from exc
 
 
+def herdr_process_info(pane: str) -> dict:
+    """T130：pane 前台进程信息（crew_workers 判后台 shell 用；失败抛 RuntimeError）。"""
+    try:
+        return herdr_cli.pane_process_info(pane)
+    except herdr_cli.HerdrError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+
 def run_dispatch(root: Path, args: list[str]) -> tuple[int, str, str]:
     script = Path(__file__).resolve().parent / "dispatch.py"
     proc = subprocess.run(
@@ -931,6 +957,7 @@ def acquire_lock(crew_dir: Path):
 
 
 atomic_write_text = crew_util.atomic_write_text
+atomic_write_json = crew_util.atomic_write_json
 
 
 def read_handoff_state(crew_dir: Path) -> dict[str, str]:
@@ -1087,6 +1114,8 @@ class Guard:
     prompt: Callable[[str, str], bool] = herdr_prompt
     notify: Callable[[str, str], bool] = herdr_notify
     pane_read: Callable[[str, int], str] = herdr_pane_read
+    # T130：pane 前台进程信息（在跑三源判定；可注入便于单测）。
+    process_info: Callable[[str], dict] = herdr_process_info
     # T92/T114：面板重绘瞬间快照可能缺状态行；多源长窗口回退（可注入免真睡）。
     pane_read_visible: Callable[[str, int], str] = herdr_cli.pane_read_visible
     pane_read_detection: Callable[[str, int], str] = herdr_cli.pane_read_detection
@@ -1102,6 +1131,9 @@ class Guard:
     # FB-057①（2.2.28 S0 A1）：上一轮 working 名单集合（herdr + claude runs 口径，
     # 探针排除）；差集边沿替代旧「全部清零」总数边沿，部分完成也触发快速叫醒。
     prev_working: set[str] = field(default_factory=set, init=False)
+    # T130：因非 working 在途工位（后台 shell/未消费回执/排队任务/unknown）而
+    # 不判空闲的日志指纹（同一集合只记一次，防每轮刷屏）。
+    active_block_logged: set[tuple] = field(default_factory=set, init=False)
     # 2.2.26 T63：空闲兜底计数——无 pending/无在跑/无卡住且 helm idle/done 的连续轮数
     idle_quiet_rounds: int = field(default=0, init=False)
     last_wake_at: float | None = field(default=None, init=False)
@@ -1109,7 +1141,7 @@ class Guard:
     # 2.2.34/10-B：wakeMode 每轮从配置重读；silent 升级按「未读完成 episode」
     # 去重（最老未读回执 id + 数量变化即新 episode），进程内一次。
     wake_mode: str = field(default="", init=False)
-    # D7 2026-11-28：聚焦且输入区空才注入（每轮从配置热读；默认关）。
+    # D7 2026-11-28 / T132：聚焦且输入区空才注入（每轮从配置热读；默认开）。
     focused_empty_inject: bool = field(default=False, init=False)
     focused_empty_invalid_logged: set[str] = field(default_factory=set, init=False)
     wake_mode_invalid_logged: set[str] = field(default_factory=set, init=False)
@@ -1132,6 +1164,8 @@ class Guard:
     residual_logged: set[str] = field(default_factory=set, init=False)
     # 4c②：worker ctx 解析失败已告警过的 agent（恢复可读时移除，防每轮刷屏）。
     ctx_unresolved_logged: set[str] = field(default_factory=set, init=False)
+    # T119：statusline ctx 文件源不可用的日志去重（过期/损坏/无匹配按文本键）。
+    ctx_file_notes: set[str] = field(default_factory=set, init=False)
     handoff_attempted: bool = field(default=False, init=False)
     handoff_failed_noted: bool = field(default=False, init=False)
     # 2.2.34/13：连续找不到总舵的轮数（找到清零；换舵窗口不累计）。
@@ -1971,6 +2005,33 @@ class Guard:
                 return value.strip()
         return ""
 
+    @staticmethod
+    def _agent_cwd(agent: dict | None) -> str:
+        """agent 工作目录（statusline ctx 文件的 cwd 兜底匹配用）。"""
+        if not isinstance(agent, dict):
+            return ""
+        for key in ("cwd", "foreground_cwd"):
+            value = agent.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return ""
+
+    @staticmethod
+    def _agent_session(agent: dict | None) -> str:
+        """agent 会话 id（herdr `agent_session.value`，ctx 文件最可靠匹配键）。"""
+        if not isinstance(agent, dict):
+            return ""
+        info = agent.get("agent_session")
+        if isinstance(info, dict):
+            value = info.get("value")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        for key in ("session_id", "sessionId"):
+            value = agent.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return ""
+
     def _dispatch_registry(self) -> dict:
         try:
             data = json.loads(
@@ -2050,11 +2111,22 @@ class Guard:
             )
         return None
 
-    def _read_ctx_retry(self, pane: str) -> tuple[float | None, str]:
-        """T114：多源长窗口读取（recent×3 → visible → detection → recent）。
+    def _read_ctx_retry(self, pane: str, *, cwd: str = "",
+                        session: str = "") -> tuple[float | None, str]:
+        """T119/T114：先读 statusline 原子写的 ctx 文件，未命中再走多源抓屏。
 
-        正常路径首读即返回、无额外延迟；失败时把最近一次原始输出（截断、剥
-        ANSI）落 `guard.ctxfail-<pane>.txt` 供取证。"""
+        文件匹配 session → pane → cwd（仅 pane 为空且唯一）；文件过期/损坏/
+        不匹配时记一次日志后回退（recent×3 → visible → detection → recent）。
+        抓屏仍失败时把最近一次原始输出（截断、剥 ANSI）落
+        `guard.ctxfail-<pane>.txt` 供取证。
+        """
+        ctx_k, file_note = crew_util.read_ctx_file(
+            self.crew_dir, pane=pane, cwd=cwd, session=session,
+            now=self.clock())
+        if ctx_k is not None and ctx_k > 0:
+            return ctx_k, ""
+        if file_note and file_note != "ctx 文件目录不存在":
+            self._note_ctx_file_fallback(file_note)
         ctx_k, reason, last_text = crew_util.read_ctx_k(
             pane, self._ctx_source_read, sleep=self.pause)
         if ctx_k is None:
@@ -2123,14 +2195,20 @@ class Guard:
 
         T114 round-2：无失败历史时，若已到阈值线也建一条 consecutive=0 条目并
         持久化——否则重启后首轮失败会丢失「最后已知 ctx」，临近阈值告警失效。
-        恢复可读时清理该 pane 的 guard.ctxalert 文件。
+        T117：成功读只清「不可观测」类告警；交接预警按自身生命周期（ctx 降到
+        预警线以下才清，仍在线上则刷新时间戳保持新鲜），不被普通成功读清掉。
         """
         self._ensure_ctx_read_restored()
         self.ctx_last_known[pane] = ctx_k
-        self._clear_ctx_alert_file(pane)
+        self._clear_ctx_alert(pane, kinds={"alert"})
+        ratio = ctx_k / 1000.0
+        if threshold is not None and ratio < threshold:
+            self._clear_ctx_alert(pane, kinds={"warn"})
+        else:
+            self._refresh_ctx_alert(pane, kinds={"warn"})
         entry = self.ctx_read_state.get(pane)
         if entry is None:
-            if threshold is None or ctx_k / 1000.0 < threshold:
+            if threshold is None or ratio < threshold:
                 return
             self.ctx_read_state[pane] = {
                 "consecutive": 0, "history": [], "lastKnownCtx": float(ctx_k)}
@@ -2143,7 +2221,8 @@ class Guard:
         self._persist_ctx_read()
 
     def _track_ctx_read(self, pane: str, reason: str,
-                        *, threshold: float | None = None) -> None:
+                        *, threshold: float | None = None,
+                        name: str = "") -> None:
         """记录一次失败；触发条件任一成立且 30 分钟去重窗已过 → 告警（不注入）。"""
         self._ensure_ctx_read_restored()
         now = self.clock()
@@ -2174,41 +2253,238 @@ class Guard:
                          or now - entry["lastAlertAt"]
                          >= CTX_FAIL_ALERT_DEDUPE_SECONDS):
             entry["lastAlertAt"] = now
-            self._ctx_alert(pane, triggers, reason)
+            self._ctx_alert(pane, triggers, reason, name=name)
         self._persist_ctx_read()
 
-    def _write_ctx_alert_file(self, pane: str, line: str) -> None:
-        """ctx 告警/预警独立留痕（不占用 guard.wake 单槽）。"""
-        try:
-            atomic_write_text(
-                self.crew_dir / CTX_ALERT_FILE,
-                f"generated_at: {utc_now()}\npane: {pane}\n{line}\n")
-        except OSError as exc:
-            self.log(f"guard.ctxalert 写入失败：{type(exc).__name__}: {exc}")
-
-    def _clear_ctx_alert_file(self, pane: str) -> None:
-        """该 pane 恢复可读时清理告警文件（其它 pane 的告警不动）。"""
+    def _read_legacy_ctx_alert(self) -> dict | None:
+        """旧单文件（T114）→ 一条内存条目；缺失/坏格式返回 None。"""
         path = self.crew_dir / CTX_ALERT_FILE
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:
-            return
-        if len(lines) < 2 or lines[1].strip() != f"pane: {pane}":
-            return
+            return None
+        generated = next((line.split(":", 1)[1].strip() for line in lines
+                          if line.startswith("generated_at:")), "")
+        pane = next((line.split(":", 1)[1].strip() for line in lines
+                     if line.startswith("pane:")), "")
+        body = "\n".join(line for line in lines
+                         if not line.startswith(("generated_at:", "pane:"))).strip()
+        if not pane or not body:
+            return None
+        epoch = crew_util.parse_iso_epoch(generated) or 0.0
+        return {"pane": pane,
+                "kind": "warn" if "交接预警" in body else "alert",
+                "line": body.splitlines()[0][:500],
+                "generated_at": generated,
+                "generated_epoch": epoch}
+
+    def _read_ctx_alerts(self) -> dict[str, dict[str, dict]]:
+        """读结构化告警：`{pane: {kind: entry}}`。
+
+        P2-1：按 pane+kind 键控，warn 与 alert 并存到各自生命周期。兼容
+        v1（pane → entry，单条）与旧单文件（T114）。
+        """
+        path = self.crew_dir / CTX_ALERT_JSON_FILE
         try:
-            path.unlink()
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raw = None
+        except (OSError, ValueError) as exc:
+            self._log_ctx_alert_bad(
+                f"无法解析（{type(exc).__name__}: {exc}）")
+            raw = None
+        alerts: dict[str, dict[str, dict]] = {}
+        if isinstance(raw, dict):
+            items = raw.get("alerts")
+            if isinstance(items, dict):
+                for pane, value in items.items():
+                    if not isinstance(value, dict):
+                        continue
+                    if "kind" not in value and all(
+                            isinstance(item, dict) for item in value.values()):
+                        # v2：{pane: {kind: entry}}
+                        kinds = {
+                            str(kind): dict(entry)
+                            for kind, entry in value.items()
+                            if isinstance(entry, dict)}
+                        if kinds:
+                            alerts[str(pane)] = kinds
+                    elif "kind" in value or "line" in value:
+                        # v1：{pane: entry}；同 pane+kind 已存在时不覆盖新条目
+                        kind = str(value.get("kind") or "alert")
+                        alerts.setdefault(str(pane), {}).setdefault(
+                            kind, dict(value))
+        elif raw is not None:
+            self._log_ctx_alert_bad("结构非法（非对象）")
+        # P2-3：旧单文件只补缺失的 pane+kind（不覆盖 v2 新条目），且无论
+        # JSON 是否非空都要合并，避免 prune 删旧文件时丢另一 pane 的告警。
+        legacy = self._read_legacy_ctx_alert()
+        if legacy:
+            legacy_pane = str(legacy.get("pane") or "")
+            legacy_kind = str(legacy.get("kind") or "alert")
+            legacy["pane"] = legacy_pane
+            alerts.setdefault(legacy_pane, {}).setdefault(legacy_kind, legacy)
+        return alerts
+
+    def _log_ctx_alert_bad(self, note: str) -> None:
+        """结构化告警文件损坏：按文本去重记一次，忽略并按无告警处理。"""
+        key = f"ctxalert:{note}"[:200]
+        if key in self.ctx_file_notes:
+            return
+        if len(self.ctx_file_notes) >= 100:
+            self.ctx_file_notes.clear()
+        self.ctx_file_notes.add(key)
+        self.log(f"{CTX_ALERT_JSON_FILE} {note}，按空处理（忽略）")
+
+    def _save_ctx_alerts(self, alerts: dict[str, dict[str, dict]]) -> None:
+        try:
+            atomic_write_json(
+                self.crew_dir / CTX_ALERT_JSON_FILE,
+                {"version": 2, "alerts": alerts}, mode=0o600)
+        except OSError as exc:
+            self.log(f"{CTX_ALERT_JSON_FILE} 写入失败："
+                     f"{type(exc).__name__}: {exc}")
+
+    def _drop_legacy_ctx_alert(self) -> None:
+        try:
+            (self.crew_dir / CTX_ALERT_FILE).unlink()
         except FileNotFoundError:
             return
         except OSError as exc:
-            self.log(f"guard.ctxalert 清理失败：{type(exc).__name__}: {exc}")
-            return
-        self.log(f"guard.ctxalert 已清理（{pane} 恢复可读）")
+            self.log(f"{CTX_ALERT_FILE} 清理失败：{type(exc).__name__}: {exc}")
 
-    def _ctx_alert(self, pane: str, triggers: list[str], reason: str) -> None:
+    def _update_ctx_alert(self, pane: str, *, kind: str, line: str,
+                          name: str = "") -> None:
+        """写入/刷新该 pane 该类型告警（多 pane、多类型并存，不互相覆盖）。"""
+        alerts = self._read_ctx_alerts()
+        entries = alerts.setdefault(pane, {})
+        entry = entries.get(kind) or {}
+        entry.update(
+            pane=pane, kind=kind, line=line,
+            name=(name or str(entry.get("name") or "")),
+            generated_at=utc_now(), generated_epoch=self.clock())
+        entries[kind] = entry
+        self._save_ctx_alerts(alerts)
+        self._drop_legacy_ctx_alert()
+
+    def _refresh_ctx_alert(self, pane: str,
+                           *, kinds: set[str] | None = None) -> None:
+        """已有告警条目只更新时间戳（活跃告警不因 TTL 被归档）。"""
+        alerts = self._read_ctx_alerts()
+        entries = alerts.get(pane)
+        if not entries:
+            return
+        targets = [kind for kind in entries
+                   if kinds is None or kind in kinds]
+        if not targets:
+            return
+        for kind in targets:
+            entries[kind].update(generated_at=utc_now(),
+                                 generated_epoch=self.clock())
+        self._save_ctx_alerts(alerts)
+        self._drop_legacy_ctx_alert()
+
+    def _clear_ctx_alert(self, pane: str, *, kinds: set[str] | None = None) -> bool:
+        """清理该 pane 的告警；kinds 限定只清指定类型。返回是否清理。"""
+        alerts = self._read_ctx_alerts()
+        entries = alerts.get(pane)
+        if not entries:
+            return False
+        targets = [kind for kind in list(entries)
+                   if kinds is None or kind in kinds]
+        if not targets:
+            return False
+        for kind in targets:
+            del entries[kind]
+            self.log(f"guard.ctxalert 已清理（{pane}，{kind}）")
+        if not entries:
+            del alerts[pane]
+        if alerts:
+            self._save_ctx_alerts(alerts)
+        else:
+            try:
+                (self.crew_dir / CTX_ALERT_JSON_FILE).unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                self.log(f"{CTX_ALERT_JSON_FILE} 清理失败："
+                         f"{type(exc).__name__}: {exc}")
+        self._drop_legacy_ctx_alert()
+        return True
+
+    def _archive_ctx_alerts(self, entries: list[dict], reason: str = "") -> None:
+        """过期/失联告警归档到 guard.ctxalert.archive（保留可查，不破 strict）。"""
+        if not entries:
+            return
+        path = self.crew_dir / CTX_ALERT_ARCHIVE_FILE
+        try:
+            with open(path, "a", encoding="utf-8") as handle:
+                for entry in entries:
+                    record = {"archived_at": utc_now(), **entry}
+                    record.setdefault("reason", reason)
+                    handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            self.log(f"{CTX_ALERT_ARCHIVE_FILE} 写入失败："
+                     f"{type(exc).__name__}: {exc}")
+
+    def _prune_ctx_alerts(self, active_panes: set[str]) -> None:
+        """归档过期告警与消失 pane 的告警；顺带把旧单文件迁移到新结构。"""
+        alerts = self._read_ctx_alerts()
+        if not alerts:
+            self._drop_legacy_ctx_alert()
+            return
+        now = self.clock()
+        kept: dict[str, dict[str, dict]] = {}
+        archived: list[dict] = []
+        for pane, entries in alerts.items():
+            kept_kinds: dict[str, dict] = {}
+            for kind, entry in entries.items():
+                epoch = _float_or_none(entry.get("generated_epoch"))
+                if epoch is None:
+                    epoch = crew_util.parse_iso_epoch(
+                        entry.get("generated_at")) or 0.0
+                age = max(0.0, now - epoch) if epoch else CTX_ALERT_TTL_SECONDS + 1
+                gone = pane not in active_panes
+                if age > CTX_ALERT_TTL_SECONDS or (
+                        gone and age > CTX_ALERT_PANE_GONE_SECONDS):
+                    archived.append({
+                        **entry, "pane": pane, "kind": kind,
+                        "reason": "pane 消失" if gone else "过期"})
+                    continue
+                kept_kinds[kind] = entry
+            if kept_kinds:
+                kept[pane] = kept_kinds
+        if archived:
+            self._archive_ctx_alerts(archived)
+            self.log(f"guard.ctxalert 归档 {len(archived)} 条"
+                     f"（{'；'.join(str(e.get('pane')) + '/' + str(e.get('kind'))
+                                   for e in archived)}）")
+        legacy_exists = (self.crew_dir / CTX_ALERT_FILE).exists()
+        if archived or legacy_exists or kept != alerts:
+            self._save_ctx_alerts(kept)
+        if legacy_exists:
+            # P2-3：legacy 条目已在上面的 kept/archived 中落定（合并或归档），
+            # 删除旧文件不会丢告警。
+            self.log("guard.ctxalert legacy 单文件已合并/归档后删除")
+        self._drop_legacy_ctx_alert()
+
+    def _note_ctx_file_fallback(self, note: str) -> None:
+        """ctx 文件源不可用（过期/损坏/无匹配）时记一次日志，防每轮刷屏。"""
+        key = note[:200]
+        if key in self.ctx_file_notes:
+            return
+        if len(self.ctx_file_notes) >= 100:
+            self.ctx_file_notes.clear()
+        self.ctx_file_notes.add(key)
+        self.log(f"ctx 文件源不可用，回退抓屏：{note}")
+
+    def _ctx_alert(self, pane: str, triggers: list[str], reason: str,
+                   *, name: str = "") -> None:
         """ctx 告警：通知记投递结果 + guard.ctxalert 持久留痕 + guard.log（不注入）。"""
         line = f"guard ctx 告警：{pane} 不可观测（{'；'.join(triggers)}；{reason}）"
         sent = self._notify_logged("guard ctx 告警", line, "ctx 不可观测")
-        self._write_ctx_alert_file(pane, line)
+        self._update_ctx_alert(pane, kind="alert", line=line, name=name)
         self.log(f"{line}（通知={'成功' if sent else '失败'}，guard.ctxalert 留痕，"
                  "不注入总舵）")
 
@@ -2221,9 +2497,13 @@ class Guard:
             threshold: float | None = load_config(self.root)["helm"]["ctxWarn"]
         except Exception:  # noqa: BLE001 - 配置不可读时不启用临近判定
             threshold = None
-        ctx_k, reason = self._read_ctx_retry(pane)
+        agent = self._find_agent(agents, helm_name)
+        ctx_k, reason = self._read_ctx_retry(
+            pane, cwd=self._agent_cwd(agent),
+            session=self._agent_session(agent))
         if ctx_k is None:
-            self._track_ctx_read(pane, reason, threshold=threshold)
+            self._track_ctx_read(pane, reason, threshold=threshold,
+                                 name=helm_name)
             self.log(f"ctx 不可观测（{pane}）：{reason}；本轮不动作")
             return None
         self._record_ctx_success(pane, ctx_k, threshold=threshold)
@@ -2966,6 +3246,8 @@ class Guard:
                       or ctx_k - last_warn_ctx >= CTX_WARN_REMIND_STEP_K
                       or now_epoch - last_warn_at >= CTX_WARN_REMIND_SECONDS)
             if not remind:
+                # 仍在预警线以上：只刷新 warn 时间戳，保持告警新鲜，不重复通知。
+                self._refresh_ctx_alert(pane, kinds={"warn"})
                 return {"action": "none"}
             reason = f"ctx {ctx_k:g}k/1M ≥ {cfg['ctxWarn']:.0%} 预警阈值"
             if phase == "done":
@@ -2986,7 +3268,8 @@ class Guard:
                     f"距 {cfg['ctxHandoff']:.0%} 交接线还差 {gap_k:g}k"
                     f"（{max(0.0, cfg['ctxHandoff'] - ratio):.0%}），该准备交接。")
             self._notify_logged("guard 交接预警", body, "交接预警")
-            self._write_ctx_alert_file(pane, f"guard 交接预警：{body}")
+            self._update_ctx_alert(
+                pane, kind="warn", line=f"guard 交接预警：{body}", name=self.helm)
             self.log(f"交接预警：{self.helm} ctx {ctx_k:g}k/1M")
             return {"action": "warn", "reason": reason}
         return {"action": "none"}
@@ -3048,6 +3331,31 @@ class Guard:
         except (OSError, RuntimeError):
             return True
         return any(path == root or root in path.parents for root in self._roots())
+
+    def _in_scope(self, agent: dict, registry: dict) -> bool:
+        """T130/FB-088：本仓 cwd 或本 dispatch 注册表托管的工位都算本仓工位。
+
+        dispatch 可把工位启在外部仓的 worktree（如技能源切片树）；只看 cwd 会把
+        这类 working 工位过滤掉，导致 guard 误报「无在跑 worker」。按 pane/名字
+        命中 `dispatch-agents.json`（role=helm 除外）即纳入，来源精确、不误收邻居。
+        """
+        if self._in_project(agent):
+            return True
+        if not isinstance(registry, dict) or not registry:
+            return False
+        pane = self._agent_pane(agent)
+        name = str(agent.get("name") or "").strip()
+        for key, info in registry.items():
+            if not isinstance(info, dict):
+                continue
+            if str(info.get("role") or "").strip().lower() == "helm":
+                continue
+            if pane and self._registry_pane(info) == pane:
+                return True
+            if name and (str(key) == name
+                         or str(info.get("agent") or "") == name):
+                return True
+        return False
 
     def _claude_runs(self) -> list[dict]:
         """读 `<crew-dir>/runs/*.json` 的存活注册（FB-040）。
@@ -3126,6 +3434,25 @@ class Guard:
             })
         return alive
 
+    def _active_workers(self, registry: dict, agents: list[dict]) -> dict | None:
+        """T130：三源在跑快照（working / 后台 shell / 未消费回执+在途任务）。
+
+        与 `crew-workers.py` 共用 `crew_workers.evaluate` 唯一实现；取数失败返回
+        None（不额外阻断既有叫醒路径，异常记日志）。
+        """
+        try:
+            return crew_workers.evaluate(
+                registry=registry,
+                agents=agents,
+                receipts=self._inbox_receipts(),
+                read_ids=self._read_cursor_ids(),
+                queue_counts=crew_workers.read_queue_counts(self.crew_dir),
+                process_info=self.process_info,
+            )
+        except Exception as exc:  # noqa: BLE001 - 判定异常不阻断值守
+            self.log(f"在跑工位判定异常：{type(exc).__name__}: {exc}")
+            return None
+
     def _scan_worker_ctx(self, workers: list[dict], now: float) -> list[dict]:
         """T69②：逐非编排角色 worker 扫 ctx（>40%/≥60% 收集）；失败可见不静默。
 
@@ -3160,11 +3487,13 @@ class Guard:
             if not pane:
                 unresolved.append(f"{name}（缺 pane_id）")
                 continue
-            ctx_k, reason = self._read_ctx_retry(pane)
+            ctx_k, reason = self._read_ctx_retry(
+                pane, cwd=self._agent_cwd(agent),
+                session=self._agent_session(agent))
             if ctx_k is None:
                 unresolved.append(f"{name}（pane {pane}）")
                 self._track_ctx_read(pane, reason,
-                                     threshold=WORKER_CTX_COMPACT)
+                                     threshold=WORKER_CTX_COMPACT, name=name)
                 continue
             self._record_ctx_success(pane, ctx_k,
                                      threshold=WORKER_CTX_COMPACT)
@@ -4010,7 +4339,8 @@ class Guard:
                         self.log(f"聚焦空输入注入异常：{type(exc).__name__}: {exc}")
                     crew_prompt_box.audit(
                         self.crew_dir, self.helm, verdict,
-                        "inject" if prompted else "inject_failed")
+                        "inject" if prompted else "inject_failed",
+                        {"entry": "guard", "role": "helm"})
                     if prompted:
                         self.log("叫醒（helm 聚焦+输入区空，双采样通过，注入）："
                                  f"{message.splitlines()[0]}")
@@ -4055,7 +4385,7 @@ class Guard:
                              ensure_ascii=False)
             if raw not in self.focused_empty_invalid_logged:
                 self.focused_empty_invalid_logged.add(raw)
-                self.log(f"focusedEmptyInject 非法值 {raw}，按 false 处理")
+                self.log(f"focusedEmptyInject 非法值 {raw}，按关闭处理")
         rework = self._scan_rework()
         try:
             promise_drifts = self._scan_promise_drifts(now)
@@ -4083,8 +4413,14 @@ class Guard:
     def _collect_round(self, agents: list[dict], guard_cfg: dict, now: float) -> dict:
         """采集本轮 agent/待办/审批/未消费唤醒等事实到 ctx（不改叫醒判定）。"""
         self._ensure_ctx_read_restored()
+        try:
+            registry = self._dispatch_registry()
+        except Exception as exc:  # noqa: BLE001 - 注册表不可读按既有 cwd 口径
+            self.log(f"dispatch 注册表读取异常：{type(exc).__name__}: {exc}")
+            registry = {}
         workers = [agent for agent in agents
-                   if not self._excluded(agent) and self._in_project(agent)]
+                   if not self._excluded(agent) and self._in_scope(agent, registry)]
+        active_workers = self._active_workers(registry, agents)
         running = [agent for agent in workers
                    if str(agent.get("agent_status")) == "working"]
         blocked = [agent for agent in workers
@@ -4130,6 +4466,7 @@ class Guard:
             "stuck": stuck, "approval_due": approval_due,
             "approval_repeat_due": approval_repeat_due,
             "pending": pending, "residual": residual, "paused": paused,
+            "active_workers": active_workers,
         }
 
     def _update_signals(self, ctx: dict, guard_cfg: dict, now: float) -> None:
@@ -4158,13 +4495,16 @@ class Guard:
         self.prev_completion_seq = {**carry, **seqs}
         fast_wake = bool(finished)
         self.prev_working = working_keys
-        condition = guard_core.wake_condition(bool(pending), running, claude_runs)
+        active_extra = self._active_extra_workers(ctx, running, pending, claude_runs)
+        condition = guard_core.wake_condition(
+            bool(pending), running, claude_runs, active_extra)
         self.consecutive = guard_core.next_consecutive(self.consecutive, condition)
         pending_idle = condition and not blocked and not stuck
         idle_wake_cfg = guard_cfg["idleWakeRounds"]
         helm_agent = self._find_agent(ctx["agents"], self.helm)
         helm_status = str(helm_agent.get("agent_status") or "") if helm_agent else ""
         idle_quiet = (not pending and not running and not claude_runs
+                      and not active_extra
                       and not blocked and not stuck
                       and helm_status in ("idle", "done"))
         if idle_quiet:
@@ -4194,8 +4534,38 @@ class Guard:
                     "finished_seqs": {key: finished_seqs.get(key)
                                       for key in finished},
                     "fast_wake": fast_wake, "pending_idle": pending_idle,
+                    "active_extra": active_extra,
                     "idle_wake_cfg": idle_wake_cfg, "idle_quiet": idle_quiet,
                     "pending_notify": pending_notify, "buckets": buckets})
+
+    def _active_extra_workers(self, ctx: dict, running: list[dict],
+                              pending: list, claude_runs: list) -> list[dict]:
+        """T130：非 working 但在途的工位（后台 shell/未消费回执/排队任务/unknown）。
+
+        只参与空闲判定，不改完成边沿与快速叫醒；同一集合只记一次日志（防刷屏）。
+        """
+        running_names = {key for agent in running if (key := self._blocked_key(agent))}
+        active_extra = [
+            worker for worker in (ctx.get("active_workers") or {}).get("workers", [])
+            if worker.get("active")
+            and worker.get("name") not in running_names
+            and worker.get("name") != self.helm
+        ]
+        if active_extra and pending and not running and not claude_runs:
+            signature = tuple(sorted(
+                (str(worker.get("name") or ""),
+                 ",".join(worker.get("reasons") or []))
+                for worker in active_extra))
+            if signature not in self.active_block_logged:
+                self.active_block_logged.add(signature)
+                detail = "；".join(
+                    f"{worker.get('name')}（{','.join(worker.get('reasons') or [])}）"
+                    for worker in active_extra[:5])
+                self.log(f"在跑口径：{len(active_extra)} 个工位非 working 但在途，"
+                         f"不判空闲：{detail}")
+        elif not active_extra:
+            self.active_block_logged.clear()
+        return active_extra
 
     def _queued_prompt_agents(self) -> set[str]:
         """主队列与中断残留 inflight 的 agent 名（T111 round-3）。"""
@@ -4553,6 +4923,11 @@ class Guard:
         ctx = self._collect_round(agents, guard_cfg, now)
         ctx["agents"] = agents
         ctx["guard_cfg"] = guard_cfg
+        # T117：先归档过期/失联 pane 的告警，再进入本轮交接/扫描（本轮的活跃
+        # pane 不会被误清；旧单文件在此迁移到结构化文件）。
+        self._prune_ctx_alerts({
+            self._agent_pane(agent) for agent in agents
+            if self._agent_pane(agent)})
         self._update_signals(ctx, guard_cfg, now)
         self._flush_prompt_queues(agents, ctx["finished"], now)
         reason, ctx_alerts = self._build_reason(ctx, now)
@@ -4587,7 +4962,8 @@ GUARD_EPILOG = """\
 零参数长驻：helm 取配置 helm.agentName（缺省派生 helm-<project slug>），轮询默认
 120s；--root/--helm/--interval 均可选，仅在排障或换舵后显式覆盖。
 
-叫醒口径：有待办 + 无在跑 worker 连续 2 轮；完成差集边沿（FB-057①）——任一
+叫醒口径：有待办 + 无在跑 worker 连续 2 轮（在跑三源见 crew-workers.py：working
++ 后台 shell 在跑 + 未消费回执/在途任务；非 working 在途同样不算空闲）；完成差集边沿（FB-057①）——任一
 worker 从 working 消失（探针排除）即叫醒核收（不要求全部转 idle/有待办；受
 guard.wakeCooldownMinutes 全局冷却，默认 10 分钟，被吞边沿记 guard.log）；无回执
 的完成在叫醒正文点名工位（总舵据此读 pane 催办），有回执只报计数；新工位排队
@@ -4606,13 +4982,16 @@ pending/在跑/blocked/审批变化打断安静期、由既有通道承载（不
 Backlog ⏸ 两态：含外部条件语义（待 Captain/待 C/留 Captain/待拍板/待评审/待授权/
 待窗口）→「⏸ 待外部」不计待办；其余 ⏸（排队语义）→「⏸ 排队」计入待办数据但不
 触发即时叫醒（文本带阻塞列全文，供到期解析）；
-在跑 worker = Herdr agent_status == working + `<crew-dir>/runs/` 存活注册
+在跑 worker = Herdr agent_status == working + `<crew-dir>/runs/` 存活注册 +
+非 working 在途工位（后台 shell 在跑 / 未消费回执 / prompt-queue 在途；唯一实现
+`crew_workers.py`，CLI `crew-workers.py --active`；读不到标 unknown 不默认 idle）
 （`crew-claude.py run` 写入；死 pid/坏 JSON/缺 pid 忽略并记日志；存活注册需进程
 身份/年龄核验，pid 复用按死处理并删除注册）；
 排除总舵自身与 Captain*（按 agent 名）；blocked 判定排除测试探针（agent 名
-s9-/probe-/test- 前缀，或 cwd 在 /tmp 下），真实 blocked 仍叫醒。cwd 隔离：只统计
-cwd 在本仓或 linked worktree（git worktree list --porcelain）内的 agent，外部项目
-忽略；cwd 缺失/不可解析时沿用旧口径包含。优先 herdr agent prompt <helm>；总舵 pane
+s9-/probe-/test- 前缀，或 cwd 在 /tmp 下），真实 blocked 仍叫醒。cwd 隔离：统计
+cwd 在本仓或 linked worktree（git worktree list --porcelain）内的 agent，以及
+dispatch-agents.json 托管（按 pane/名字命中，role=helm 除外）的工位；外部项目
+非托管 agent 忽略；cwd 缺失/不可解析时沿用旧口径包含。优先 herdr agent prompt <helm>；总舵 pane
 聚焦时写 <crew-dir>/guard.wake + 通知。叫醒时执行 plan-status.py --check-fresh；
 每 5 分钟顺带执行 plan-status.py --write。正常零 stdout，事件写 <crew-dir>/guard.log。
 

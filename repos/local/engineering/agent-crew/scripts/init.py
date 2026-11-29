@@ -57,7 +57,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.38"
+SKILL_VERSION_FALLBACK = "2.2.39"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -113,6 +113,7 @@ SCRIPT_MANIFEST = [
     "plan_checks.py",  # 2.2.34/S12a：plan 结构 lint / 内容卫生唯一实现
     "crew_config.py",  # 2.2.34/S10：配置默认值/重复常量
     "guard_core.py",  # 2.2.34/S11a：guard 检测规则唯一实现
+    "crew_workers.py",  # T130：在跑工位三源判定唯一实现（guard/CLI 共用）
     "plan_board.py",  # 2.2.34/S11b：看板渲染
     "plan_digest.py",  # 2.2.34/S11b：digest/摘要
     "crew_approvals.py",
@@ -125,6 +126,7 @@ SCRIPT_MANIFEST = [
     "plan-status.py",
     "crew-state.py",
     "crew-guard.py",
+    "crew-workers.py",  # T130：单一口径命令（crew-workers --active）
     "crew-ticket.py",
     "crew-bug.py",  # T83/T97：一键 FB→T 立项（feedback + Backlog 原子追加）
     "crew-msg.py",

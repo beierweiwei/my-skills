@@ -21,6 +21,8 @@ herdr                 # 进入 TUI；已在 Herdr 内则跳过
 
 workspace 按 cwd 识别；日常布局建议：主控（Captain + 编排者）、需求探讨（Captain + Planner）、各角色 tab（实现阶段才开）、「杂活」tab（Runner 临时任务）。新建 tab 只走 `dispatch.py tab create`（`--root` 指向项目根，`--no-focus` 不抢焦点），返回 `{"tab": <tab_id>, "pane": <pane_id>}`。
 
+**工位来源硬门（T118/FB-087）**：worker 一律先 `dispatch.py tab create` 建独立 tab（命名 `<流>·<角色>`），再 `dispatch.py start --role <角色> --pane <新pane>`；`start` 对与总舵 agent 同 tab 的目标 fail-closed（rc=2，仅 `--allow-helm-tab` 显式放行并留痕）；`pane split` 在总舵 tab 仅告警不阻断（临时操作，worker 仍须独立 tab）。
+
 ## 3. 启动 Agent（只走 dispatch）
 
 Agent 生命周期与工位变更的唯一入口是 `python3 scripts/dispatch.py`；`start-agent.sh` / `start-helm.sh` 只是薄包装。只读查看仍用 `herdr agent list` / `tab list` / `pane list`。
@@ -49,7 +51,7 @@ herdr agent get <task>-builder
 
 - 提示走 dispatch（写 agent-log）；`herdr agent read/get` 只读；派活/重发只走 dispatch，排障先看 dispatch 日志，不把手工生命周期命令当主路径。
 - **聚焦守卫**：qoder 直推、`dispatch notify`、guard 叫醒注入前都查目标 pane 的 `focused`（`herdr pane list`）。目标聚焦（Captain 正在输入）或无法判定时**不注入**：回执/通知落 inbox，输出 `delivery=inbox_fallback`；`dispatch prompt` 直接拒绝并返回 rc=2。**默认直推**：同项目 herdr 目标的 `crew-msg.py write` 默认直推收件方 pane（`delivery=herdr`）；跨项目/不可达只写文件 + 通知（`delivery=notification`），显式 `--target-runtime herdr` 保持通知。
-  - **聚焦且输入区空（D7 2026-11-28，`guard.focusedEmptyInject` 默认 false）**：仅当目标＝总舵（`helm.agentName`）且开关打开时，聚焦不再一律不注入。判定唯一实现 `scripts/crew_prompt_box.py`：`herdr agent explain <target> --json` 须 `state=idle`、`matched_rule.id=live_prompt_box`、`visible_blocker/visible_working=false`、`screen_detection_skipped=false`、`warning=null`、输入区去首个 `❯` 与空白后为空、`region_bytes≤8`、`manifest_version=2026.10.11.1`；双采样间隔 ≥1.5s 且 `revision/state_change_seq` 不变，并用 `pane read --source visible` 最后两条 `─` 边框之间的 body 交叉校验（不一致/含 `esc to cancel` 等提示词/任何异常 → `unknown`）。注入文本带固定前缀 `[guard 叫醒]`。残余风险（Captain 2026-11-28 接受）：检测→注入毫秒竞态、IME preedit 不可判；claude 审批检测缺口未补，安全性依赖 herdr manifest 版本，版本/格式漂移即 `unknown` 并一次性告警。非 helm、开关关闭、非聚焦目标行为完全不变。
+  - **聚焦且输入区空（D7 2026-11-28，`guard.focusedEmptyInject` 默认 true）**：开关打开时对所有注入目标生效（T132 起不再限总舵），聚焦不再一律不注入。判定唯一实现 `scripts/crew_prompt_box.py`：`herdr agent explain <target> --json` 须 `state=idle`、`matched_rule.id=live_prompt_box`、`visible_blocker/visible_working=false`、`screen_detection_skipped=false`、`warning=null`、输入区去首个 `❯` 与空白后为空、`region_bytes≤8`、`manifest_version=2026.10.11.1`；双采样间隔 ≥1.5s 且 `revision/state_change_seq` 不变，并用 `pane read --source visible` 最后两条 `─` 边框之间的 body 交叉校验（不一致/含 `esc to cancel` 等提示词/任何异常 → `unknown`）。注入文本带固定前缀 `[guard 叫醒]`。残余风险（Captain 2026-11-28 接受）：检测→注入毫秒竞态、IME preedit 不可判；claude 审批检测缺口未补，安全性依赖 herdr manifest 版本，版本/格式漂移即 `unknown` 并一次性告警。开关关闭、非聚焦目标行为完全不变；开关非法值按关闭（fail-closed）处理，guard 与各注入入口一致。
   - **`--via herdr` 同此口径**：聚焦/不可判定同样不注入、落 inbox + 通知，结果仍是 `inbox_fallback`；只有 herdr 调用本身失败才回退 DELEGATE 并返回诊断错误。
   - **目标不可达 ≠ 聚焦回退（A-1）**：① 显式 `--target-runtime qoder` 且目标不在本机 agent list 或调用失败 → 不注入，`ok=false` + rc=3（`delegate ok=false`，不冒充 `inbox_fallback ok=true`）；② 默认 auto 且目标从一开始不在列表 → 只写文件 + 通知，`delivery=notification`、`ok=true`；③ 默认 auto 且已判定同项目、随后焦点/可达性检查失败 → 聚焦或不可判定为 `delivery=inbox_fallback`（ok=true），二次列表失败或目标消失则 `delegate ok=false` + rc=3。
   - **已知限制（A-4）**：focused 判定与注入是两次独立 CLI 调用，herdr 未提供原子 `--if-unfocused`；Captain 恰在两步之间切入时注入仍会发生，本守卫只收窄不归零。
@@ -71,7 +73,7 @@ python3 scripts/dispatch.py --root . pane close --pane <pane_id>
 ```
 
 - TUI 里 `Ctrl+B` 然后 `Q` detach；Agent 继续后台跑，重新 `herdr` 回来。不要裸跑 `herdr` 做命令发现，它会启动 TUI；用 `herdr <命令组>` 看帮助。
-- guard 值守（G1–G7）：`python3 scripts/crew-guard.py` 长驻（零参数，读配置 `helm.agentName`）；在跑 worker = Herdr `working` + `<crew-dir>/runs/` 存活注册（`crew-claude.py run` 写入；死 pid/坏 JSON 忽略），`--once --json` 输出含 `claudeRuns`。
+- guard 值守（G1–G7）：`python3 scripts/crew-guard.py` 长驻（零参数，读配置 `helm.agentName`）；「在跑」三源与单一口径见 `references/orchestration-core.md` G4，现场取证跑 `python3 scripts/crew-workers.py --active`（`--json` 全量），`--once --json` 输出含 `claudeRuns`。
 - 上下文：看 CLI 状态栏的 `ctx` 用量。运行中的会话**不压缩**；worker（Builder/Reviewer/Scout）达 `helm.ctxWarn`（见配置）不再接新切片，先 `/compact`（compact 前按保真清单写全 plan/progress/findings）后停；达 `helm.ctxHandoff`（见配置）立即停止（关闭重建）；主控/Planner 交接阈值同按 `helm.ctxWarn`/`helm.ctxHandoff`。Herdr 只保活进程，不保存对话上下文。
 - 后台监听：`python3 scripts/agent-watch.py --interval 15`（可加 `--workspace`/`--agent`）轮询 `herdr agent list`，状态变化发 Herdr 通知；`worktree-watch.py` 只监控 worktree。状态去重默认 `.git/agent-watch.state`（键 `workspace/agent`，`--state-file` 可另指）；手工抽查用 `--once --no-notify --state-file /tmp/aw-check.state`；通知只在 `HERDR_ENV=1` 生效。
 - worktree：创建只走 `python3 scripts/dispatch.py worktree create --stream <流> --branch <分支> [--base <base>] [--expect-toplevel <根>] [--expect-remote <url>] [--expect-base <主分支>]`（输出 `baseCommit`）；检查用 `worktree-watch.py --status`/`--pre-merge`/`--cleanup --dry-run`/`--whereami`/`--check-scope`/`--check-merge`/`--env-diff`，常驻 `--interval 60`。合并与清理须 Captain 同意，由大副执行。

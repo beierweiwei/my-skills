@@ -282,6 +282,9 @@ def _boot_runtime_lines(root, cfg) -> list[str]:
         alert_value = str(alert.get("value") or "")
         if alert and not alert_value.startswith("缺失"):
             state = "待处理" if alert.get("ok") else "过期/需关注"
+            # T117：过期条目已不阻断 strict（ok=True），但状态行仍要标出来。
+            if alert_value.startswith("过期"):
+                state = "过期（待归档）"
             body = _boot_first_line(alert.get("detail") or "")
             suffix = f"；正文首行：{body}" if body else ""
             lines.append(

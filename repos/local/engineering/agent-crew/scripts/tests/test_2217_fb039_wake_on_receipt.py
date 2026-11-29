@@ -148,6 +148,12 @@ class WakeOnReceiptTest(unittest.TestCase):
         self.other = self.base / "other-proj"
         for root in (self.repo, self.other):
             (root / ".git").mkdir(parents=True)
+        # T132 起 focusedEmptyInject 默认开；本组旧 T37 用例默认显式关闭，
+        # 需要聚焦空输入放行的用例由 write_helm_config(focused_empty=True) 覆盖。
+        planning = self.repo / ".planning"
+        planning.mkdir(parents=True, exist_ok=True)
+        (planning / "orchestration.json").write_text(
+            '{"guard": {"focusedEmptyInject": false}}', encoding="utf-8")
         self.crew = self.repo / ".git" / "crew"
         self.notify_calls: list[tuple] = []
 
@@ -166,8 +172,9 @@ class WakeOnReceiptTest(unittest.TestCase):
         data = json.loads(Path(result["path"]).read_text(encoding="utf-8"))
         return result, data
 
-    def target_agent(self, cwd: Path | None = None) -> dict:
-        return {"name": TARGET, "cwd": str(cwd or self.repo), "pane_id": "wQ:p1",
+    def target_agent(self, cwd: Path | None = None,
+                     name: str = TARGET) -> dict:
+        return {"name": name, "cwd": str(cwd or self.repo), "pane_id": "wQ:p1",
                 "revision": 1, "state_change_seq": 5}
 
     def write_helm_config(self, name: str = TARGET,
@@ -431,6 +438,90 @@ class WakeOnReceiptTest(unittest.TestCase):
             fake, status="blocked", receipt_id="r-fe-blocked")
         self.assertEqual("herdr", result["push"]["delivery"])
         self.assertEqual(1, len(fake.prompt_calls()))
+
+    def audit_rows(self) -> list[dict]:
+        path = self.crew / "prompt-box-audit.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in
+                path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def test_worker_focused_empty_injects_with_prefix(self):
+        """T132：worker 目标聚焦且输入区空 → 同样注入，带前缀并落审计。"""
+        self.write_helm_config(focused_empty=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
+        (self.crew / "dispatch-agents.json").write_text(
+            json.dumps({"crew-integrator": {"role": "builder"}}),
+            encoding="utf-8")
+        fake = FakeHerdr(
+            [self.target_agent(name="crew-integrator")],
+            [{"pane_id": "wQ:p1", "focused": True}])
+        result, data = self.run_write(
+            fake, to="crew-integrator", receipt_id="r-t132-empty")
+        self.assertEqual("herdr", result["push"]["delivery"])
+        calls = fake.prompt_calls()
+        self.assertEqual(1, len(calls))
+        self.assertEqual(calls[0][:4],
+                         ["herdr", "agent", "prompt", "crew-integrator"])
+        self.assertTrue(calls[0][4].startswith("[guard 叫醒]"))
+        rows = self.audit_rows()
+        self.assertEqual("inject", rows[-1]["action"])
+        self.assertEqual("empty", rows[-1]["verdict"])
+        self.assertEqual("crew-msg", rows[-1]["entry"])
+        self.assertEqual("builder", rows[-1]["role"])
+        self.assertEqual("herdr", data["delivery"])
+
+    def test_worker_focused_nonempty_falls_back(self):
+        """T132：worker 输入区有内容 → 不注入，回退 inbox+通知并落 skip 审计。"""
+        self.write_helm_config(focused_empty=True)
+        fake = FakeHerdr(
+            [self.target_agent(name="crew-integrator")],
+            [{"pane_id": "wQ:p1", "focused": True}],
+            explain_data=draft_explain(),
+            visible="────\n❯ 正在写的内容\n────\n  status\n")
+        result, data = self.run_write(
+            fake, to="crew-integrator", receipt_id="r-t132-content")
+        self.assertEqual("inbox_fallback", result["push"]["delivery"])
+        self.assertIn("输入区", result["push"]["note"])
+        self.assertEqual([], fake.prompt_calls())
+        rows = self.audit_rows()
+        self.assertEqual("skip", rows[-1]["action"])
+        self.assertEqual("content", rows[-1]["verdict"])
+        self.assertEqual("inbox_fallback", data["delivery"])
+
+    def test_worker_focused_unknown_state_falls_back(self):
+        """T132：worker 判定 unknown（working）→ 不注入并落 skip 审计。"""
+        self.write_helm_config(focused_empty=True)
+        working = empty_explain(state="working", matched_rule={
+            "id": "osc_title_working", "priority": 1100,
+            "region": "osc_title", "state": "working"})
+        fake = FakeHerdr(
+            [self.target_agent(name="crew-integrator")],
+            [{"pane_id": "wQ:p1", "focused": True}],
+            explain_data=working)
+        result, _data = self.run_write(
+            fake, to="crew-integrator", receipt_id="r-t132-unknown")
+        self.assertEqual("inbox_fallback", result["push"]["delivery"])
+        self.assertEqual([], fake.prompt_calls())
+        rows = self.audit_rows()
+        self.assertEqual("skip", rows[-1]["action"])
+        self.assertEqual("unknown", rows[-1]["verdict"])
+
+    def test_worker_focused_approval_gate_blocks(self):
+        """T132：worker 审批硬门先于输入区检测（不检测、不注入）。"""
+        self.write_helm_config(focused_empty=True)
+        fake = FakeHerdr(
+            [self.target_agent(name="crew-integrator")],
+            [{"pane_id": "wQ:p1", "focused": True}])
+        with mock.patch.object(
+                cm, "pending_approval_block",
+                return_value=(True, "目标有未闭合审批")):
+            result, _data = self.run_write(
+                fake, to="crew-integrator", receipt_id="r-t132-ask")
+        self.assertEqual("inbox_fallback", result["push"]["delivery"])
+        self.assertIn("审批", result["push"]["note"])
+        self.assertEqual([], fake.prompt_calls())
+        self.assertEqual([], self.audit_rows())
 
     def test_done_receipt_to_helm_via_dispatch_registry(self):
         """P0-1：registry（dispatch-agents.json）role=helm 同样豁免。"""

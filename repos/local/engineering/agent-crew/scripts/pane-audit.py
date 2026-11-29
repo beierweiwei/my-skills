@@ -84,9 +84,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import herdr_cli  # noqa: E402  # herdr 解析唯一实现
 from crew_paths import crew_dir as resolve_crew_dir  # noqa: E402
 from crew_capacity import DEFAULT_WHITELIST_PREFIXES  # noqa: E402  # 工单 08 建议 7：白名单常量单源（crew_capacity 为唯一来源）
+from crew_config import (  # noqa: E402  # T118：总舵 tab 识别唯一实现（与 dispatch/doctor/preflight 共用）
+    HELM_TAB_LABEL, is_helm_tab, load_helm_labels)
 
 MAX_PANES_PER_TAB = 6
-HELM_TAB_PREFIX = "总舵"
+HELM_TAB_PREFIX = HELM_TAB_LABEL
 HELM_AGENT_PREFIX = "helm"
 DEFAULT_BLOCKED_GRACE_MINUTES = 30
 FLOW_PHASE_RE = re.compile(r"^###\s+[Pp]hase\b")
@@ -301,30 +303,6 @@ def is_whitelisted_tab(
 ) -> bool:
     label = str(tab.get("label") or "").strip()
     return label.startswith(prefixes) or is_helm_tab(tab, helm_labels)
-
-
-def is_helm_tab(tab: dict, helm_labels: tuple[str, ...] = (HELM_TAB_PREFIX,)) -> bool:
-    label = str(tab.get("label") or "").strip()
-    return any(name in label for name in helm_labels)
-
-
-def load_helm_labels(root: str | Path = ".") -> tuple[str, ...]:
-    """读取 <root>/.planning/orchestration.json 的 helm.tabLabel；非法时回落「总舵」。"""
-    try:
-        base = Path(root).expanduser()
-    except RuntimeError:
-        return (HELM_TAB_PREFIX,)  # 无法展开 ~user：与缺失配置同口径回落默认
-    path = base / ".planning/orchestration.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return (HELM_TAB_PREFIX,)
-    helm = data.get("helm") if isinstance(data, dict) else None
-    label = helm.get("tabLabel") if isinstance(helm, dict) else None
-    if not isinstance(label, str) or not label.strip():
-        return (HELM_TAB_PREFIX,)
-    label = label.strip()
-    return (HELM_TAB_PREFIX,) if label == HELM_TAB_PREFIX else (HELM_TAB_PREFIX, label)
 
 
 def is_helm_agent(agent: dict) -> bool:

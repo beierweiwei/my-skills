@@ -93,7 +93,7 @@ class S9CwdDefaultTest(unittest.TestCase):
         """路径③修：pane split 缺省同样补 --cwd（与 cmd_tab 同根因）。"""
         code, out, _err = self.run_main("pane", "split", "--pane", "wX:p1")
         self.assertEqual(0, code)
-        argv = self.calls[0]
+        argv = next(c for c in self.calls if c[:3] == ["herdr", "pane", "split"])
         self.assertIn("--cwd", argv)
         self.assertEqual(str(self.root), argv[argv.index("--cwd") + 1])
         row = self.agent_log()[-1]

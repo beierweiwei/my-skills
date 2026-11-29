@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.39 — 2026-11-29
+
+协作正确性与值守稳定性批次（本地 commit，未 push）：T113 汇报分流、T117/T119 上下文告警生命周期与 statusline 结构化源、T118 总舵 tab 工位硬门、T130/T131 在跑工位单一口径与流程问题闭环、T132 聚焦空输入放行通用化。
+
+- **T113 汇报分流（FB-083/FB-086）**：helm/firstmate 8 个模板面补「进度/验收询问 → 三块，对话 → 三句」分流句与 A5.6 反向边界（共享正文 + 运行时块 + 动作清单）；`reporting.md` 补触发词、条目排序与五条反例；`crew-lint` 新增 `reporting-split` 检查与单测。managed 角色文件由发布时 `init` 统一重生。
+- **T117 上下文告警生命周期（T114 round-2 P2-4）**：`guard.ctxalert` 改 pane 键控结构化文件 `guard.ctxalert.json`（旧单文件只读兼容并迁移）；成功读只清不可观测类告警，交接预警按自身生命周期刷新/清除；过期与失联 pane 自动归档 `guard.ctxalert.archive`；`crew-preflight` 过期不再失败（ok=True）并展示多 pane，`plan-status --digest` 标过期，doctor 摘要可见。
+- **T119 statusline 结构化 ctx 源**：statusline 渲染时原子写 `<git-common-dir>/crew/ctx/<session>.json`（session_id/current_usage/context_window_size/used_percentage/ts/pane/cwd）；guard/doctor 先读文件（pane 优先、cwd 兜底），过期/损坏回退抓屏并记录；写入失败不影响渲染。
+- **T118 总舵 tab 工位硬门（FB-087）**：`dispatch start` 对与 helm agent 同 tab 的 worker rc=2 拒绝并给独立 tab 指引，`--allow-helm-tab` 显式放行；helm 解析失败 fail-open 留痕；`agent-log` 新增 `helmTabGuard/helmTabOverride`（blocked/unknown/warn/clean）；pane split 在 helm tab 仅告警不阻断；识别按配置/registry 与 tab 标签整段匹配，不误伤自定义名/非总舵 tab；preflight/doctor 检查与契约测试补齐。
+- **T130/T131 在跑口径与流程闭环（FB-088/FB-089）**：新增 `crew_workers.py` 唯一判定与 `crew-workers.py --active/--json` 单一口径；guard 在跑判定纳入 dispatch 托管外部 worktree 工位、后台 shell、未消费回执与在途任务；三栈 helm/firstmate 动作清单同步，`crew-lint` 增加 `worker-status` 编织检查。流程问题改为按 bug 闭环（定向→根因→修复→验证→关闭）并强制举一反三扫描同类；`orchestration-core` 补反馈分诊（R5 强化），`receipts` R5 补硬规则，`crew-lint` 新增 `triage-rule` 检查与负向单测。
+- **T132 聚焦空输入放行通用化（不再限 helm）**：`dispatch` prompt/队列与 `notify`、`crew-msg` 投递统一走 `crew_prompt_box.focused_empty_inject` 双采样 + `[guard 叫醒]` 前缀 + `audit(inject/skip)`，保留审批硬门；`guard.focusedEmptyInject` 语义改为全局；文档同步 `herdr-cheatsheet`/`orchestration-core`/`project.config`；测试覆盖 worker 空输入注入、有内容拒绝、unknown 拒绝、审批拒绝与审计行。
+
 ## 2.2.38 — 2026-11-29
 
 运维收尾与稳定性批次（本地 commit，未 push）：P1 收尾（T89/T102/T83/T97）、T93 worktree 工具增强、T111 派单队列不丢单、T114 上下文告警修复。

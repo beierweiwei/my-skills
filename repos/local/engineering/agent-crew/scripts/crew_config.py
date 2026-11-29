@@ -28,6 +28,7 @@ IDLE_WAKE_ROUNDS = 0
 HELM_MISSING_ROUNDS = 3
 CTX_WARN = 0.4
 CTX_HANDOFF = 0.6
+HELM_TAB_LABEL = "总舵"  # 总舵 tab 默认标签；自定义 helm.tabLabel 时两者都算（T118）
 
 DEFAULT_CONFIG: dict = {
     "portfolioDir": ".planning/portfolio",
@@ -54,7 +55,7 @@ DEFAULT_CONFIG: dict = {
         "pendingHeartbeatMinutes": PENDING_HEARTBEAT_MINUTES,
         "idleWakeRounds": IDLE_WAKE_ROUNDS,
         "wakeMode": "notify",
-        "focusedEmptyInject": False,
+        "focusedEmptyInject": True,
         "helmMissingRounds": HELM_MISSING_ROUNDS,
     },
     "capacity": {"warn": CAPACITY_WARN_DEFAULT, "hard": CAPACITY_HARD_DEFAULT},
@@ -84,3 +85,94 @@ def load_config(root: Path, *, defaults: dict | None = None,
     if not isinstance(data, dict):
         return base
     return deep_merge(base, data)
+
+
+# --- 总舵 tab 识别（dispatch fail-closed / preflight / doctor / pane-audit 共用） ---
+
+def load_helm_labels(root: str | Path = ".",
+                     config_rel: str = CONFIG_REL) -> tuple[str, ...]:
+    """总舵 tab 标签集合：默认「总舵」+ 自定义 `helm.tabLabel`（非默认时追加）。
+
+    配置缺失/损坏/标签非法一律回落 `(HELM_TAB_LABEL,)`；`~user` 无法展开同口径。
+    """
+    try:
+        base = Path(root).expanduser()
+    except RuntimeError:
+        return (HELM_TAB_LABEL,)
+    helm = load_config(base, config_rel=config_rel).get("helm")
+    label = helm.get("tabLabel") if isinstance(helm, dict) else None
+    if not isinstance(label, str) or not label.strip():
+        return (HELM_TAB_LABEL,)
+    label = label.strip()
+    return (HELM_TAB_LABEL,) if label == HELM_TAB_LABEL else (HELM_TAB_LABEL, label)
+
+
+HELM_TAB_SEPARATORS = ("·", "-", "_", " ", "（", "(", "）", ")", "：", ":")
+
+
+def _label_segments(label: str) -> list[str]:
+    """按显式分隔符切分标签（不做子串包含判断）。"""
+    for sep in HELM_TAB_SEPARATORS:
+        label = label.replace(sep, " ")
+    return [part for part in label.split() if part]
+
+
+def is_helm_tab(tab: dict, helm_labels: tuple[str, ...] = (HELM_TAB_LABEL,)) -> bool:
+    """tab 是否总舵 tab：按分隔符切成整段后与总舵标签精确相等。
+
+    不用子串匹配，避免「非总舵」「总舵手」误判；「总舵·继任3」「Captain·总舵」
+    「实验·总舵」等带分隔符的标签按整段命中。
+    """
+    label = str(tab.get("label") or "").strip()
+    if not label:
+        return False
+    segments = _label_segments(label)
+    return any(str(name or "").strip() in segments
+               for name in helm_labels if str(name or "").strip())
+
+
+def helm_agents_from(config: dict, registry: dict | None = None) -> set[str]:
+    """总舵 agent 名集合：配置 `helm.agentName` + dispatch registry 的 role=helm。
+
+    按角色/配置判定，不按名字子串，避免自定义名（如 `captain`）被误判为工人。
+    """
+    names = {
+        str(((config or {}).get("helm") or {}).get("agentName") or "").strip()
+    }
+    names.discard("")
+    for name, info in (registry or {}).items():
+        if (isinstance(info, dict)
+                and str(info.get("role") or "").strip().lower() == "helm"):
+            names.add(str(name))
+    return names
+
+
+def agents_in_helm_tabs(agents: list[dict], panes: list[dict],
+                        tabs: list[dict],
+                        helm_labels: tuple[str, ...] = (HELM_TAB_LABEL,)
+                        ) -> list[dict]:
+    """返回位于总舵 tab 的 agent（纯数据判定，调用方负责预筛项目/角色）。
+
+    tab 归属优先取 agent 自带 `tab_id`，缺失时按 `pane_id` 从 pane list 反查；
+    两处都判定不出的 agent 跳过（未知不冒充违规）。
+    """
+    helm_tab_ids = {
+        str(tab.get("tab_id")) for tab in tabs or []
+        if isinstance(tab, dict) and tab.get("tab_id") and is_helm_tab(tab, helm_labels)
+    }
+    pane_tab = {
+        str(pane.get("pane_id")): str(pane.get("tab_id") or "")
+        for pane in panes or []
+        if isinstance(pane, dict) and pane.get("pane_id")
+    }
+    offenders: list[dict] = []
+    for agent in agents or []:
+        if not isinstance(agent, dict):
+            continue
+        tab_id = str(agent.get("tab_id") or "")
+        if not tab_id:
+            pane = str(agent.get("pane_id") or agent.get("pane") or "")
+            tab_id = pane_tab.get(pane, "")
+        if tab_id and tab_id in helm_tab_ids:
+            offenders.append(agent)
+    return offenders

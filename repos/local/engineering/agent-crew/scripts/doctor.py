@@ -31,6 +31,8 @@ from crew_paths import CrewPathsError, crew_dir  # noqa: E402
 import crew_util  # noqa: E402  # pid/utc/锁解析唯一实现
 import dispatch as dispatch_lib  # noqa: E402
 import crew_capacity  # noqa: E402  # 工单 08 建议 2：运行时容量检查同口径计数
+import crew_config  # noqa: E402  # T118：总舵 tab 标签/识别唯一实现
+import crew_gitops  # noqa: E402  # T118：linked worktree 归属
 import receipt_gate  # noqa: E402  # 证据文件结论头唯一实现（W3 起与闸门同口径）
 import herdr_cli  # noqa: E402  # T92：ctx 可观测检查（herdr 调用唯一实现）
 import helm_agent_name  # noqa: E402  # T92：总舵 agent 名派生唯一实现
@@ -2118,6 +2120,60 @@ class Doctor:
             return Result("runtime.names", "warn", "；".join(warns))
         return Result("runtime.names", "pass", f"Herdr {len(agents)} 个 agent 命名合法")
 
+    def check_runtime_helm_tab(self) -> Result:
+        """T118/FB-087：本仓非 helm agent 不得位于总舵 tab（worker 一律独立 tab）。"""
+        try:
+            agents = herdr_cli.agents()
+            panes = herdr_cli.panes()
+            tabs = herdr_cli.tabs()
+        except herdr_cli.HerdrError as exc:
+            return Result("runtime.helm_tab", "env", f"herdr 不可用：{exc}",
+                          next="确认 herdr 可用（HERDR_ENV=1）后重跑 doctor")
+        labels = crew_config.load_helm_labels(self.root)
+        if not any(crew_config.is_helm_tab(tab, labels) for tab in tabs):
+            return Result("runtime.helm_tab", "pass", "无总舵 tab（或未运行）")
+        roots = [self.root.resolve(), *crew_gitops.git_worktree_roots(self.root)]
+
+        def _under(cwd: object) -> bool:
+            if not isinstance(cwd, str) or not cwd.strip():
+                return False
+            try:
+                path = Path(cwd).expanduser().resolve()
+            except (OSError, RuntimeError):
+                return False
+            return any(path == root or root in path.parents for root in roots)
+
+        project = [agent for agent in agents if _under(agent.get("cwd"))]
+        config = self.config() or {}
+        try:
+            registry = dispatch_lib.load_registry(self.root)
+        except Exception:  # noqa: BLE001 - registry 不可读不阻断巡检
+            registry = {}
+        try:
+            resolved = helm_agent_name.resolve_agent_name(self.root, config)
+        except Exception:  # noqa: BLE001 - 解析失败不阻断巡检
+            resolved = ""
+        helm_names = crew_config.helm_agents_from(config, registry)
+        if resolved:
+            helm_names.add(resolved)
+        candidates = [
+            agent for agent in project
+            if str(agent.get("name") or "") not in helm_names
+        ]
+        offenders = crew_config.agents_in_helm_tabs(
+            candidates, panes, tabs, labels)
+        if not offenders:
+            return Result("runtime.helm_tab", "pass",
+                          f"{len(project)} 个本仓 agent 均不在总舵 tab")
+        names = "、".join(
+            str(agent.get("name") or agent.get("pane_id") or "-")
+            for agent in offenders)
+        return Result(
+            "runtime.helm_tab", "warn",
+            f"{len(offenders)} 个非 helm 工位在总舵 tab：{names}",
+            next="用 `python3 scripts/dispatch.py tab create` 建独立 tab"
+                 "（<流>·<角色>）后迁出；禁止 split 总舵 tab（T118/FB-087）")
+
     def check_runtime_helm_name(self) -> Result:
         """T102：配置 helm.agentName 与活 helm（registry 最新 role=helm）一致。
 
@@ -2283,19 +2339,39 @@ class Doctor:
         if not pane:
             return Result("ctx.helm", "warn", f"总舵 agent 缺 pane_id：{name}",
                           next="herdr agent list 核实后重跑")
-        ctx_k, reason, _last_text = crew_util.read_ctx_k(
-            pane, self._ctx_source_read, sleep=time.sleep)
-        if ctx_k is None:
-            return Result("ctx.helm", "warn",
-                          f"总舵 ctx 不可观测（{pane}）：{reason or '状态行不可解析'}",
-                          evidence={"pane": pane},
-                          next="面板重绘瞬间可能缺状态行；重跑 doctor；持续不可读查"
-                               "总舵 pane 状态行与 herdr 版本")
-        detail = f"总舵 ctx 可观测：{ctx_k / 10:.0f}%（{pane}）"
+        crew = self.crew()
+        file_ctx: float | None = None
+        file_note = ""
+        if crew is not None:
+            session = str((agent.get("agent_session") or {}).get("value") or "")
+            file_ctx, file_note = crew_util.read_ctx_file(
+                crew, pane=pane, cwd=str(agent.get("cwd") or ""),
+                session=session, now=time.time())
+        if file_ctx is not None:
+            ctx_k, ctx_source = file_ctx, "statusline 文件"
+        else:
+            ctx_k, reason, _last_text = crew_util.read_ctx_k(
+                pane, self._ctx_source_read, sleep=time.sleep)
+            ctx_source = "pane 抓屏"
+            if file_note and file_note != "ctx 文件目录不存在":
+                ctx_source += f"（文件源：{file_note}）"
+            if ctx_k is None:
+                note = (f"；文件源：{file_note}"
+                        if file_note and file_note != "ctx 文件目录不存在" else "")
+                return Result("ctx.helm", "warn",
+                              f"总舵 ctx 不可观测（{pane}）："
+                              f"{reason or '状态行不可解析'}{note}",
+                              evidence={"pane": pane},
+                              next="面板重绘瞬间可能缺状态行；重跑 doctor；持续不可读查"
+                                   "总舵 pane 状态行与 herdr 版本")
+        detail = f"总舵 ctx 可观测：{ctx_k / 10:.0f}%（{pane}；{ctx_source}）"
         phase = self._guard_handoff().get("phase", "")
         if phase:
             detail += (f"；guard.handoff phase={phase}"
                        f"（最近 ctx {ctx_k / 10:.0f}%）")
+        summary = self._ctxalert_summary()
+        if summary:
+            detail += f"；{summary}"
         return Result("ctx.helm", "pass", detail)
 
     @staticmethod
@@ -2305,6 +2381,52 @@ class Doctor:
         if source == "detection":
             return herdr_cli.pane_read_detection(pane, 80)
         return herdr_cli.pane_read(pane, 80)
+
+    def _ctxalert_summary(self) -> str:
+        """T117：ctx 告警可见性（新鲜/过期条数）；无告警返回空串。
+
+        过期条目不改变 doctor 状态（guard 会归档），只做展示。
+        """
+        crew = self.crew()
+        if crew is None:
+            return ""
+        path = crew / "guard.ctxalert.json"
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return ""
+        except (OSError, ValueError):
+            return "ctx 告警文件损坏（已忽略）"
+        items = raw.get("alerts") if isinstance(raw, dict) else None
+        if not isinstance(items, dict):
+            return "ctx 告警文件结构非法（已忽略）"
+        now = time.time()
+        fresh = expired = 0
+        for value in items.values():
+            if not isinstance(value, dict):
+                continue
+            # v2：{pane: {kind: entry}}；v1：{pane: entry}
+            if "kind" not in value and all(
+                    isinstance(item, dict) for item in value.values()):
+                entries = list(value.values())
+            else:
+                entries = [value]
+            for entry in entries:
+                epoch = entry.get("generated_epoch")
+                if not isinstance(epoch, (int, float)):
+                    epoch = crew_util.parse_iso_epoch(entry.get("generated_at"))
+                if epoch is not None and now - float(epoch) <= 7200:
+                    fresh += 1
+                else:
+                    expired += 1
+        if not fresh and not expired:
+            return ""
+        parts: list[str] = []
+        if fresh:
+            parts.append(f"{fresh} 条新鲜")
+        if expired:
+            parts.append(f"{expired} 条过期（待归档）")
+        return "ctx 告警 " + "/".join(parts)
 
     def _guard_handoff(self) -> dict[str, str]:
         """T114：guard.handoff 现状（phase/最近 ctx 供检查展示；缺/坏返回空）。"""
@@ -2891,7 +3013,8 @@ CHECKS = [
     "role.discovery.qoder", "role.discovery.opencode", "role.discovery.claude",
     "role.runtime-direct",
     "role.orphan",
-    "runtime.dir", "runtime.state", "runtime.names", "runtime.lock", "runtime.guard",
+    "runtime.dir", "runtime.state", "runtime.names", "runtime.helm_tab",
+    "runtime.lock", "runtime.guard",
     "runtime.helm_name", "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
     "ctx.helm", "claim.coverage",
     "registry.runtime", "verify.version", "evidence.budget", "evidence.format",
@@ -2942,6 +3065,7 @@ METHODS = {
     "runtime.dir": "check_runtime_dir",
     "runtime.state": "check_runtime_state",
     "runtime.names": "check_runtime_names",
+    "runtime.helm_tab": "check_runtime_helm_tab",
     "runtime.lock": "check_runtime_lock",
     "runtime.guard": "check_runtime_guard",
     "runtime.helm_name": "check_runtime_helm_name",

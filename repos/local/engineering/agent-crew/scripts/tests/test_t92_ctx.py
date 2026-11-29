@@ -26,6 +26,39 @@ OLD_T92_PLAN = (("recent", 0.0), ("recent", 0.5), ("recent", 0.5),
                 ("visible", 0.0))
 
 
+def read_ctxalert(crew: Path, pane: str | None = None,
+                  kind: str | None = None):
+    """T117/P2-1：读结构化 guard.ctxalert.json（v2 pane→kind→entry）不抛。
+
+    返回归一化后的 `{pane: {kind: entry}}`；指定 pane 时返回该 pane 的
+    kind 字典；再指定 kind 时返回单条 entry。
+    """
+    try:
+        data = json.loads(
+            (crew / "guard.ctxalert.json").read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+    alerts = data.get("alerts") if isinstance(data, dict) else {}
+    if not isinstance(alerts, dict):
+        return {}
+    normalized: dict[str, dict] = {}
+    for key, value in alerts.items():
+        if not isinstance(value, dict):
+            continue
+        if "kind" not in value and all(
+                isinstance(item, dict) for item in value.values()):
+            normalized[str(key)] = dict(value)
+        elif "kind" in value or "line" in value:
+            normalized.setdefault(str(key), {})[
+                str(value.get("kind") or "alert")] = dict(value)
+    if pane is None:
+        return normalized
+    entries = normalized.get(pane, {})
+    if kind is not None:
+        return entries.get(kind, {})
+    return entries
+
+
 def _load_doctor():
     spec = importlib.util.spec_from_file_location("doctor_t92", _SCRIPTS / "doctor.py")
     module = importlib.util.module_from_spec(spec)
@@ -109,9 +142,9 @@ class CtxRetryTest(GuardTestBase):
         self.assertIn("连续 3 轮", alerts[0][1])
         self.assertIn("guard ctx 告警", alerts[0][1])
         self.assertTrue(any("不注入总舵" in line for line in self.logs), self.logs)
-        alert = (self.crew / "guard.ctxalert").read_text(encoding="utf-8")
-        self.assertIn("pane: p1", alert)
-        self.assertIn("guard ctx 告警", alert)
+        alert = read_ctxalert(self.crew, "p1", "alert")
+        self.assertEqual("alert", alert.get("kind"))
+        self.assertIn("guard ctx 告警", alert.get("line", ""))
         self.assertFalse((self.crew / "guard.wake").exists(),
                          "ctx 告警不得占用 guard.wake 单槽")
 
@@ -128,10 +161,10 @@ class CtxRetryTest(GuardTestBase):
         self.assertEqual(fresh,
                          (self.crew / "guard.wake").read_text(encoding="utf-8"))
         self.assertIn("guard ctx 告警",
-                      (self.crew / "guard.ctxalert").read_text(encoding="utf-8"))
+                      read_ctxalert(self.crew, "p1", "alert").get("line", ""))
         guard = self.make_ctx_guard(["ctx 100k/1M"], "")
         self.assertIsNotNone(guard._ctx_for_helm(self.agents))
-        self.assertFalse((self.crew / "guard.ctxalert").exists())
+        self.assertFalse(read_ctxalert(self.crew))
 
     def test_success_persists_last_known_for_restart_first_failure(self):
         """P1-1：成功读到 550k 后重启，新实例首轮失败仍按临近阈值告警。"""
@@ -181,8 +214,8 @@ class CtxRetryTest(GuardTestBase):
         alerts = [call for call in self.notify_calls if "ctx" in call[0]]
         self.assertEqual(1, len(alerts), self.notify_calls)
         self.assertIn("w1:p2", alerts[0][1])
-        alert = (self.crew / "guard.ctxalert").read_text(encoding="utf-8")
-        self.assertIn("pane: w1:p2", alert)
+        alert = read_ctxalert(self.crew, "w1:p2", "alert")
+        self.assertEqual("alert", alert.get("kind"))
 
     def test_intermittent_failures_alert_once_and_reset_after_recovery(self):
         """10 轮内非连续 3 次失败即告警；恢复可读后计数复位。"""
@@ -290,8 +323,9 @@ class HandoffWarnTest(GuardTestBase):
         self.assertIn("距 60% 交接线还差 100k", warns[1][1])
         self.assertTrue(any("交接预警 通知结果：成功" in line
                             for line in self.logs), self.logs)
-        alert = (self.crew / "guard.ctxalert").read_text(encoding="utf-8")
-        self.assertIn("guard 交接预警", alert)
+        alert = read_ctxalert(self.crew, "w1:p1", "warn")
+        self.assertEqual("warn", alert.get("kind"))
+        self.assertIn("guard 交接预警", alert.get("line", ""))
         self.assertFalse((self.crew / "guard.wake").exists(),
                          "交接预警不得占用 guard.wake 单槽")
         self.assertEqual("started", guard._check_handoff(self.agents)["action"])

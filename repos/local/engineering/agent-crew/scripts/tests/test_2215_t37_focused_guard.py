@@ -106,6 +106,11 @@ class CrewMsgFocusTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.crew = Path(self._tmp.name) / ".git" / "crew"
+        # T132 起 focusedEmptyInject 默认开；T37 回归显式关闭，保持原语义。
+        planning = Path(self._tmp.name) / ".planning"
+        planning.mkdir()
+        (planning / "orchestration.json").write_text(
+            '{"guard": {"focusedEmptyInject": false}}', encoding="utf-8")
 
     def run_write(self, fake: FakeHerdr, **overrides):
         via = overrides.pop("via", "auto")
@@ -271,6 +276,11 @@ class DispatchFocusTest(unittest.TestCase):
         self.root = self.base / "proj"
         self.root.mkdir()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        # T132 起 focusedEmptyInject 默认开；T37 回归显式关闭，保持原语义。
+        planning = self.root / ".planning"
+        planning.mkdir()
+        (planning / "orchestration.json").write_text(
+            '{"guard": {"focusedEmptyInject": false}}', encoding="utf-8")
         registry = dm.registry_path(self.root)
         registry.parent.mkdir(parents=True, exist_ok=True)
         registry.write_text(json.dumps({

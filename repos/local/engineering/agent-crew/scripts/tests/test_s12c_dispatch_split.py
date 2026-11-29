@@ -222,8 +222,12 @@ class PromptSplitTest(unittest.TestCase):
         log.assert_not_called()
 
         for focused in (True, None):
+            # T132 起 focusedEmptyInject 默认开；本用例测开关关闭时的 T37 拒绝路径。
             with mock.patch.object(dm, "pane_focus_state",
                                    mock.Mock(return_value=(focused, "why", True))), \
+                    mock.patch.object(dm.crew_prompt_box,
+                                      "focused_empty_enabled",
+                                      mock.Mock(return_value=False)), \
                     mock.patch.object(dm, "append_log", mock.Mock()) as log:
                 with self.assertRaises(dm.DispatchError) as ctx:
                     dm._prompt_check_focus(

@@ -170,6 +170,47 @@ function contextUsage(d) {
   };
 }
 
+/**
+ * T119：把 ctx 快照原子写到 `<git-common-dir>/crew/ctx/<session>.json`，
+ * guard/doctor 先读该文件、过期或缺失再回退 pane 抓屏。写入失败静默，
+ * 绝不影响状态栏渲染。只写数字/路径，不写提示词或会话正文。
+ */
+function writeCtxSnapshot(dir, d, used, size, pct) {
+  try {
+    const session = String(
+      first(d.session_id, d.sessionId, d.session?.id) || '',
+    ).trim();
+    if (!session) return;
+    if (!(Number.isFinite(size) && size > 0)) return;
+    // 首个 API 响应前可能全零/未上报；无信号时不覆盖上一次有效快照。
+    if (!(pct > 0 || used > 0)) return;
+    const common = execFileSync(
+      'git',
+      ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 500 },
+    ).trim();
+    if (!common) return;
+    const safe = session.replace(/[^A-Za-z0-9_.-]+/g, '-').slice(0, 120);
+    const folder = path.join(common, 'crew', 'ctx');
+    fs.mkdirSync(folder, { recursive: true });
+    const target = path.join(folder, `${safe}.json`);
+    const tmp = `${target}.${process.pid}.tmp`;
+    const payload = {
+      session_id: session,
+      pane: String(env.HERDR_PANE_ID || ''),
+      cwd: dir,
+      current_usage: d.context_window?.current_usage ?? null,
+      context_window_size: size,
+      used_percentage: pct,
+      ts: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    };
+    fs.writeFileSync(tmp, JSON.stringify(payload) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, target);
+  } catch {
+    // 状态栏与文件快照互不影响
+  }
+}
+
 function render(d) {
   const model = resolveModelName(d);
 
@@ -189,6 +230,7 @@ function render(d) {
     first(d.git?.branch, d.workspace?.git_branch, d.git_branch, env.GIT_BRANCH) || git.branch;
 
   const { used, size, pct } = contextUsage(d);
+  writeCtxSnapshot(dir, d, used, size, pct);
   const ctxColor = pct === null ? '36' : pct >= 80 ? '31' : pct >= 50 ? '33' : '32';
   let ctxText = '--';
   if (used !== null && size !== null) ctxText = `${formatTokens(used)}/${formatTokens(size)}`;

@@ -114,3 +114,20 @@ def agent_explain(target: str, *, timeout: float = HERDR_TIMEOUT) -> dict:
     if not isinstance(data, dict):
         raise HerdrError("herdr agent explain 输出不是 JSON 对象")
     return data
+
+
+def pane_process_info(pane: str, *, timeout: float = HERDR_TIMEOUT) -> dict:
+    """`herdr pane process-info` → process_info dict（T130 在跑判定）。
+
+    输出结构随 herdr 版本变化，只保证返回 `result.process_info` 对象；
+    调用方按 `foreground_processes` 判空/在跑，缺字段按解析失败处理。
+    """
+    payload = _payload(run(["pane", "process-info", "--pane", pane],
+                           timeout=timeout))
+    data = payload if isinstance(payload, dict) else {}
+    if isinstance(data.get("result"), dict):
+        data = data["result"]
+    info = data.get("process_info") if isinstance(data, dict) else None
+    if not isinstance(info, dict):
+        raise HerdrError("herdr pane process-info 输出缺少 process_info")
+    return info

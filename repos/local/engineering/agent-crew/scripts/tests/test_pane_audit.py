@@ -139,7 +139,7 @@ class AuditRulesTest(unittest.TestCase):
         self.assertEqual(pa.audit(data), [])
 
     def test_helm_tab_empty_reported_without_action(self):
-        data = snapshot([tab("t3", "crew总舵")], [], [])
+        data = snapshot([tab("t3", "crew·总舵")], [], [])
         findings = pa.audit(data)
         self.assertEqual(kinds(findings), [("empty-tab", "t3")])
         self.assertIsNone(findings[0].action)  # 总舵 tab 仅报告，不自动关
@@ -238,7 +238,7 @@ class AuditRulesTest(unittest.TestCase):
     def test_helm_recognition_precedes_whitelist_prefix(self):
         # 标签同时命中总舵与白名单前缀：按总舵 tab 处理（仅单 pane 检查）
         data = snapshot(
-            [tab("t3", "Captain·总舵支持")],
+            [tab("t3", "Captain·总舵")],
             [pane("p1", "t3"), pane("p2", "t3")],
             [agent("a1", "p1", tab_id="t3"), agent("a2", "p2", tab_id="t3")],
         )

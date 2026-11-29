@@ -10,9 +10,15 @@ HANDOFF_WINDOW_PHASES = ("warn", "started")
 RECLAIM_ALLOWED_STATUSES = ("", "idle", "done", "unknown")
 
 
-def wake_condition(has_pending: bool, running: list, claude_runs: list) -> bool:
-    """有待办且无在跑 worker（含 claude run）才进入两轮 debounce。"""
-    return bool(has_pending) and not running and not claude_runs
+def wake_condition(has_pending: bool, running: list, claude_runs: list,
+                   active_workers: list | None = None) -> bool:
+    """有待办且无在跑 worker（含 claude run / 在途工位）才进入两轮 debounce。
+
+    T130：`active_workers` 是 crew_workers 三源判定的非 working 在途工位
+    （done+后台 shell / 未消费回执 / 排队任务 / unknown）；非空同样不算空闲。
+    """
+    return (bool(has_pending) and not running and not claude_runs
+            and not active_workers)
 
 
 def next_consecutive(previous: int, condition: bool) -> int:

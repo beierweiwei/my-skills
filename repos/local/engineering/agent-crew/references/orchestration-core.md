@@ -1,6 +1,6 @@
 # 编排核心（orchestration-core）
 
-> 唯一正文：入口与角色继承（§0）、分层与真源、角色与边界、Herdr 拓扑、工位 W1–W3/W5、上下文预算 F11、自主推进 F12、值守 G1–G7、红线 X1–X2、决策分流。
+> 唯一正文：入口与角色继承（§0）、分层与真源、角色与边界、Herdr 拓扑、工位 W1–W3/W5、上下文预算 F11、自主推进 F12、值守 G1–G7、红线 X1–X2、决策分流、反馈分诊（R5 补强）。
 > 读者：总舵、大副；全体角色只读本文「红线与授权（X）」一节。编号索引见 [crew-rules.md](crew-rules.md)。
 > 派活/状态机/收口见 [dispatch.md](dispatch.md)；并行/worktree 见 [parallel-worktree.md](parallel-worktree.md)；审查见 `review.md`；回执与写入纪律见 [receipts.md](receipts.md)；进度汇报见 [reporting.md](reporting.md)。
 
@@ -62,7 +62,7 @@
 ## W 工位（W1–W3、W5）
 
 - **W1 建与复用**：同流任务复用已有工位；同类任务可共用专用组 tab 的分 pane；新建工位用独立 tab，核验 workspace 与 cwd 后再启动 agent。
-- **W2 容量与来源**：每 tab 最多 6 个 pane（含 root），超出另开组 tab；不得从总舵或他人 worker 的 tab 分裂出工位；迁移失败即关 pane，不留残位。总舵 tab 只保留总舵自身 1 个 pane，不得 split；总舵换舵另开新 tab，继任首报后关旧 pane/旧 tab。
+- **W2 容量与来源**：每 tab 最多 6 个 pane（含 root），超出另开组 tab；**worker 一律 `dispatch.py tab create` 建独立 tab（命名 `<流>·<角色>`），不得占用总舵 agent 所在 tab**——`dispatch.py start` 对与总舵 agent 同 tab 的目标 fail-closed（rc=2，仅 `--allow-helm-tab` 显式放行并留痕）；`dispatch.py pane split` 在总舵 tab 仅告警不阻断（临时操作，worker 仍须独立 tab）。迁移失败即关 pane，不留残位。总舵 tab 只保留总舵自身 1 个 pane，不得 split；总舵换舵另开新 tab，继任首报后关旧 pane/旧 tab。
 - **W3 标签**：工位标签必须含「需求·任务」，禁用角色泛称；一个 pane 只跑一个 agent。
 - **W5 巡检**：单 tab 超容、有 pane 无注册、有注册无 pane 均须告警；working 状态的 pane 不得关闭；白名单工位不自动清理。默认巡检 `pane-audit.py --apply` 只关非白名单、非 working 的明确空 pane/空 tab/完成流 tab，个人 tab 不动；总舵 tab 只允许 1 个 pane。
 
@@ -76,7 +76,7 @@
 - **G1 单实例轮询**：guard 单实例运行、固定周期轮询；多实例时后启动者退出。
 - **G2 唤醒条件**：仅当「有待办且无在跑 worker」连续两轮成立才叫醒；**快速叫醒**：任一 worker 从 working 消失即叫醒核收，不要求全部 idle、不要求有待办；受全局冷却约束，被冷却吞掉的边沿记 guard.log，消息带完成名单与核收指引；pending 且真 idle 持续时按心跳周期叫醒。**空闲兜底**：`guard.idleWakeRounds=0`（默认）为状态变化驱动——仅兜底盲区两桶（Backlog 暂停 ⏸/⛔ 与排队到期）逐轮集合 diff，有变化叫醒一次只含增量，无变化零叫醒；`>0` 为安静期连续 N 轮报平安 + Backlog 清单。**最低可见性**：看板 mtime、guard.log 心跳行、doctor `runtime.guard` pid 三件套独立证明在线；外置 cron 只查进程存活的建议保留。等待审批走 G4。参数与夹取范围见 `crew-guard.py --help` 与配置。
 - **G3 待办口径**：活跃流 plan 中未勾选且未标 ⏸/待 Captain 的 Phase 待办，加 portfolio Backlog 中可派的 T 行；已完成 Phase 的残留待办只记日志不叫醒。**Backlog ⏸ 两态**：含外部条件语义（待 Captain/待评审/待授权/待窗口）排除不计；其余纯排队语义计「⏸ 排队」，不触发即时叫醒，由空闲兜底承载；⛔ blocked 只进兜底清单不触发。
-- **G4 在跑口径**：在跑 = Herdr `agent_status=working` + `<crew-dir>/runs/` 存活注册；死 pid、坏 JSON、缺 pid 的注册忽略并记日志。blocked 单独作为「卡住」叫醒理由，带年龄与重复叫醒，达到宽限提示关闭或升级，不自动杀 agent；idle/done/unknown 不算在跑。**awaiting_approval**：qoder run 日志 `[permission-ask] prompt/settle` 按 callId 配对，未闭合 ask 超阈视为卡住（此时 herdr 可能仍 working）；重复叫醒按 agent+callId 去重，超最长时限停止重复并记日志。**安全矩阵**：目标有未闭合 ask 时 guard / crew-msg / dispatch 一律只通知不注入；绝不向等待审批的 pane 注入文本/按键，不自动 close。阈值见配置。**总舵聚焦+输入区空例外**：配置 `guard.focusedEmptyInject=true` 时，向总舵的注入在 pane 聚焦场景不再一律跳过——须先过审批硬门，再由 `crew_prompt_box` 以 herdr `agent explain` 主判据 + visible body 交叉校验 + 双采样（≥1.5s，状态序号不变）判定输入区为空；非空、`unknown`、异常均回退 inbox+通知；注入带 `[guard 叫醒]` 前缀。残余竞态与 IME 风险 Captain 已接受；claude 审批检测缺口未补齐，安全依赖 herdr manifest `2026.10.11.1`（版本变化按 unknown 处理）。非总舵目标、开关关闭、失焦路径不变。
+- **G4 在跑口径**：在跑 = Herdr `agent_status=working` + `<crew-dir>/runs/` 存活注册 + `dispatch-agents.json` 托管工位（按 pane/名字命中，不只按 cwd；dispatch 可把切片工位启在外部仓 worktree）+ 非 working 在途（done/idle 但 pane 后台 shell 仍在跑 / 有未消费回执 / prompt-queue 有在途任务）。唯一实现 `scripts/crew_workers.py`，单一口径命令 `python3 scripts/crew-workers.py --active`（`--json` 取全量）。**回答「有没有工位在跑」必须现场跑该命令、同一时刻取数，禁止凭早前采样推断；区分「工位存在（missing=残留注册）/ 在跑或在途（active）/ 完成待回执（receipt_pending）」**。读不到状态标 `unknown`，按未确认处理、不默认 idle（fail-safe）；死 pid、坏 JSON、缺 pid 的注册忽略并记日志。blocked 单独作为「卡住」叫醒理由，带年龄与重复叫醒，达到宽限提示关闭或升级，不自动杀 agent；idle/done 且无在途才算空闲。**awaiting_approval**：qoder run 日志 `[permission-ask] prompt/settle` 按 callId 配对，未闭合 ask 超阈视为卡住（此时 herdr 可能仍 working）；重复叫醒按 agent+callId 去重，超最长时限停止重复并记日志。**安全矩阵**：目标有未闭合 ask 时 guard / crew-msg / dispatch 一律只通知不注入；绝不向等待审批的 pane 注入文本/按键，不自动 close。阈值见配置。**聚焦+输入区空例外（所有注入目标）**：配置 `guard.focusedEmptyInject=true` 时，任何目标的注入在 pane 聚焦场景不再一律跳过——须先过审批硬门，再由 `crew_prompt_box` 以 herdr `agent explain` 主判据 + visible body 交叉校验 + 双采样（≥1.5s，状态序号不变）判定输入区为空；非空、`unknown`、异常均回退 inbox+通知；注入带 `[guard 叫醒]` 前缀。残余竞态与 IME 风险 Captain 已接受；claude 审批检测缺口未补齐，安全依赖 herdr manifest `2026.10.11.1`（版本变化按 unknown 处理）。开关关闭、失焦路径不变；开关非法值按关闭（fail-closed）处理，guard 与各注入入口一致。
 - **G5 零输出与边界**：正常零输出；可提示「回执 done 但 plan 未更新」，不代写 plan；外置定时只检查 guard 存活；人工抽查工具不承担自动叫醒。
 - **G6 口头决策落盘**：Captain 口头/会话决策由收到指令的 owner **当轮**写入对应 plan 的 `## Decisions Made` 或 portfolio `progress.md`（含生效口径与时间），并在回复回显「已落盘：<文件>/<条目>」；未落盘不得当作已决执行；交接 digest 必须列「未落盘决策」（无则写「无」）。
 - **G7 guard 自动交接口径**：交接前以 `oldPane` 反查 `oldTab`（pane list 权威、agent list 兜底）；缺失/不一致按反查为准并告警，反查不到 fail-soft，不按未验证 `oldTab` 关 tab。`phase=done` 后对残留旧 helm 做一次有界回收：仅 idle/done、非现役、非聚焦、非白名单才关；working/blocked/unknown 不关只记日志。guard 周期调用 `crew-reaper.py --apply --json`，失败只记日志不阻断。
@@ -95,3 +95,13 @@
 - **不做**：不自己实现、不替 worker 执行、不无限打磨；可逆事项代决后继续推进，不空等 Captain。
 - **当前 vs 将来**：会阻塞当前阶段的，副手直接三提 Captain + 推荐，一次最多 3 项；不阻塞的交 `future-<主题>` worker 与 Captain 多轮对齐，不占当前决策名额。
 - **落盘**：讨论中标「讨论中」不当作已决；收口后落 plan Decisions、需求「待澄清/澄清记录」或 ADR；无结论标「待续」并保留 worker，同议题复用同一 worker。
+
+## 反馈分诊（R5 补强）
+
+> 规则正文见 [receipts.md](receipts.md) R5；本节只写编排者的判断动作。
+
+- **流程问题一律按 bug 处理**：定性 → 根因 → 修复 → 验证 → 关闭，五步走完才算关闭；不得写「下次注意 / 待排期」了事，也不得只登记 feedback 不改。
+- **先归因再定去向**：同源合并、异源拆分、重排、关闭四选一——同源问题合并为一张工单；异源问题拆分子单；顺序/依赖变化重排；确认无价值关闭。四条去向都要在 feedback 行的「预判去向」或 plan Decisions 留痕（合并写「并入 <ID>」、拆分写子单、重排写新顺序、关闭写原因）。
+- **举一反三（硬）**：任何修法必须扫描同类——跨角色、跨 runtime、跨入口、跨检查项——列出同类清单并一并修；只改被点名的那一处视为未完成。
+- **总舵自身判断错误同样按 bug**：误报、错判、错误立项也要定性根因与回归样本，不因「出发点是好的」豁免。
+- 立项动作：`python3 scripts/crew-bug.py add --title … --evidence … --priority …`（feedback + Backlog 原子写，校验 ID/字段）；当轮完成，不顺延。

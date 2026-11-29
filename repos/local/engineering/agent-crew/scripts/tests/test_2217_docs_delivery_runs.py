@@ -7,8 +7,8 @@ test_2216_docs_integration.py::test_old_piecemeal_checks_removed 覆盖（Phase 
 
 覆盖：
 1. crew-rules R1 补投递语义（默认直推 / 聚焦回退 / 跨项目通知 / 显式 herdr 通知）；
-2. crew-rules G4 在跑口径 = Herdr working + `<crew-dir>/runs/` 存活注册；
-3. herdr-cheatsheet T37 段与 guard 段同步；
+2. crew-rules G4 在跑口径 = Herdr working + `<crew-dir>/runs/` 存活注册 + 后台 shell/未消费回执/在途任务（T130）；
+3. herdr-cheatsheet T37 段与 guard 段同步（guard 段只指向 G4/`crew-workers.py --active`，不复制口径）；
 4. orchestration-guide registry 段与守卫段同步；
 5. qoder/opencode 的 helm/firstmate/runner 通信行、helm/firstmate 值守行同步；
 6. `crew-msg.py --help` / `crew-guard.py --help` 含新语义关键词（脚本侧由代码工单改）。
@@ -103,7 +103,9 @@ class RulesDeliveryAndRunsTest(unittest.TestCase):
             "<crew-dir>/runs/` 存活注册",
             "死 pid",
             "坏 JSON",
-            "idle/done/unknown 不算在跑",
+            "crew-workers.py --active",
+            "不默认 idle",
+            "idle/done 且无在途才算空闲",
         ):
             self.assertIn(phrase, line, f"G4 缺少在跑口径：{phrase}")
         self.assertNotIn(
@@ -129,12 +131,15 @@ class CheatsheetSyncTest(unittest.TestCase):
     def test_guard_section_documents_runs_registry(self):
         line = line_with(read(CHEATSHEET), "guard 值守（G1–G7）", CHEATSHEET)
         for phrase in (
-            "runs/` 存活注册",
-            "crew-claude.py run",
-            "死 pid/坏 JSON 忽略",
+            "orchestration-core.md",
+            "G4",
+            "crew-workers.py --active",
             "claudeRuns",
         ):
             self.assertIn(phrase, line, f"cheatsheet guard 段缺少：{phrase}")
+        # P1-2：速查只指向 G4/命令，不得再复制旧两源口径（避免与 G4 漂移）。
+        for stale in ("在跑 worker = ", "runs/` 存活注册"):
+            self.assertNotIn(stale, line, f"cheatsheet 仍含旧在跑口径：{stale}")
 
     def test_a1_unreachable_semantics_documents_three_cases(self):
         """建议-1：A-1 行须限定显式 qoder 例外，并覆盖 auto 的 notification / 后续失败分支。"""
@@ -176,7 +181,8 @@ class GuideSyncTest(unittest.TestCase):
 
     def test_guard_section_references_g4_runs_scope(self):
         line = rule_text("G4")
-        for phrase in ("G4", "runs/` 存活注册", "idle/done/unknown 不算在跑"):
+        for phrase in ("G4", "runs/` 存活注册", "crew-workers.py --active",
+                       "不默认 idle"):
             self.assertIn(phrase, line, f"守卫段缺少在跑口径：{phrase}")
 
 
@@ -202,11 +208,15 @@ class RoleTemplateSyncTest(unittest.TestCase):
                 line = line_with(text, marker, rel)
                 for phrase in (
                     "guard 在跑口径",
-                    "runs/` 存活注册",
-                    "crew-claude.py run",
-                    "死 pid/坏 JSON 忽略",
+                    "G4",
+                    "三源",
+                    "crew-workers.py --active",
+                    "工位存在 / 在跑 / 完成待回执",
                 ):
                     self.assertIn(phrase, line, f"{rel} 值守行缺少：{phrase}")
+                # P1-2 举一反三：角色面不再复制旧两源定义（runs 存活注册），只留三源摘要 + G4 指针。
+                self.assertNotIn("runs/` 存活注册", line,
+                                 f"{rel} 仍含旧在跑口径")
 
     def test_runner_templates_document_delivery_only(self):
         """runner 无值守职责：只要求通信行同步，值守行不硬塞。"""

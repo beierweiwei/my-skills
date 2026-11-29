@@ -2,6 +2,10 @@
 # 一键启动总舵（helm）。重复执行安全：已在运行则提示并退出。
 # 本脚本是 dispatch.py 的薄包装：tab create / start / prompt / pane close 全部走 dispatcher，
 # 不直接拼 herdr 启动命令或 qodercli 参数。
+# 工位来源（T118/FB-087，硬）：worker 一律 `dispatch.py tab create` 建独立 tab
+# （命名 `<流>·<角色>`）；dispatch start 对与总舵 agent 同 tab 的目标 fail-closed
+# （rc=2，仅 `--allow-helm-tab` 显式放行并留痕）；pane split 在总舵 tab 仅告警。
+# 总舵 tab 只保留总舵自身 1 个 pane。
 # 2.2.34/14：启动总舵后自动确保值守 guard 在跑（零参数 setsid nohup，
 # guard 单实例锁兜底，重复执行安全）。
 set -euo pipefail

@@ -755,7 +755,7 @@ class BlockedSlaTest(GuardTestBase):
              "approvalGraceMinutes": 60, "approvalMaxAgeMinutes": 240,
              "wakeCooldownMinutes": 10, "pendingHeartbeatMinutes": 15,
              "idleWakeRounds": 0, "wakeMode": "notify",
-             "focusedEmptyInject": False,
+             "focusedEmptyInject": True,
              "helmMissingRounds": 3},
             cg.load_config(self.root)["guard"],
         )
@@ -778,6 +778,24 @@ class BlockedSlaTest(GuardTestBase):
         self.assertEqual(1, cg.load_config(self.root)["guard"]["blockedGraceMinutes"])
         self.write_guard_config(blockedGraceMinutes="30")
         self.assertEqual(30, cg.load_config(self.root)["guard"]["blockedGraceMinutes"])
+
+    def test_focused_empty_inject_invalid_values_fail_closed(self):
+        """T132/P1-1：非布尔非法值 guard 与 prompt_box 一致 fail-closed（False）。"""
+        for value in ("false", "true", 1, None):
+            with self.subTest(value=value):
+                self.write_guard_config(focusedEmptyInject=value)
+                cfg = cg.load_config(self.root)["guard"]
+                self.assertFalse(cfg["focusedEmptyInject"])
+                self.assertIn("focusedEmptyInjectInvalid", cfg)
+                self.assertFalse(
+                    cg.crew_prompt_box.focused_empty_enabled(self.root))
+        # 合法布尔保持原语义（与默认开一致）。
+        self.write_guard_config(focusedEmptyInject=True)
+        self.assertTrue(cg.load_config(self.root)["guard"]["focusedEmptyInject"])
+        self.assertTrue(cg.crew_prompt_box.focused_empty_enabled(self.root))
+        self.write_guard_config(focusedEmptyInject=False)
+        self.assertFalse(cg.load_config(self.root)["guard"]["focusedEmptyInject"])
+        self.assertFalse(cg.crew_prompt_box.focused_empty_enabled(self.root))
 
 
 class WakeChannelTest(GuardTestBase):
@@ -1230,6 +1248,114 @@ class CwdIsolationTest(GuardTestBase):
         result = guard.run_once()
         self.assertTrue(result["woke"])
         self.assertIn("builder-1", self.prompt_calls[0][1])
+
+
+class ActiveWorkerModelTest(GuardTestBase):
+    """T130：在跑三源（working / 后台 shell / 未消费回执+在途）共同压制空闲叫醒。"""
+
+    def write_registry(self, entries: dict) -> None:
+        self.crew.mkdir(parents=True, exist_ok=True)
+        (self.crew / "dispatch-agents.json").write_text(
+            json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+
+    def worker_registry(self, status: str = "done",
+                        pane: str = "pane-worker-1") -> dict:
+        self.write_registry({
+            "worker-1": {"role": "builder", "pane": pane, "agent": "worker-1"}})
+        self.agents = [{"name": "worker-1", "agent_status": status,
+                        "pane_id": pane, "cwd": str(self.root)}]
+        return {"worker-1": pane}
+
+    @staticmethod
+    def running_shell(_pane: str) -> dict:
+        return {"foreground_processes": [
+            {"name": "claude", "argv": ["claude"], "cmdline": "claude"},
+            {"name": "bash", "argv": ["bash", "-lc", "uv run pytest -q"],
+             "cmdline": "bash -lc uv run pytest -q"},
+        ]}
+
+    @staticmethod
+    def idle_pane(_pane: str) -> dict:
+        return {"foreground_processes": [
+            {"name": "claude", "argv": ["claude"], "cmdline": "claude"}]}
+
+    def test_registered_external_worktree_working_blocks_wake(self):
+        """FB-088：dispatch 启在外部仓 worktree 的 working 工位不得被 cwd 过滤。"""
+        self.write_fixture()
+        self.write_registry({
+            "worker-1": {"role": "builder", "pane": "wR:pX"}})
+        self.agents = [{"name": "worker-1", "agent_status": "working",
+                        "pane_id": "wR:pX", "cwd": "/home/other/repo-slice"}]
+        guard = self.make_guard(project_roots={self.root})
+        first = guard.run_once()
+        self.assertEqual(first["running"], 1)
+        second = guard.run_once()
+        self.assertFalse(second["woke"])
+        self.assertEqual(self.prompt_calls, [])
+        self.assertEqual(guard.consecutive, 0)
+
+    def test_done_with_background_shell_blocks_wake(self):
+        self.write_fixture()
+        self.worker_registry(status="done")
+        guard = self.make_guard(process_info=self.running_shell)
+        for _ in range(2):
+            result = guard.run_once()
+            self.assertFalse(result["woke"])
+        self.assertEqual(self.prompt_calls, [])
+        self.assertEqual(guard.consecutive, 0)
+        self.assertTrue(any("在跑口径" in line and "background-shell" in line
+                            for line in self.logs))
+
+    def test_done_with_unread_receipt_blocks_wake(self):
+        self.write_fixture()
+        self.worker_registry(status="done")
+        (self.crew / "inbox").mkdir(parents=True, exist_ok=True)
+        (self.crew / "inbox" / "r1.json").write_text(json.dumps({
+            "receipt_id": "r1", "from": "worker-1", "status": "done",
+            "task": "T130", "work_slot": "worker-1",
+        }), encoding="utf-8")
+        guard = self.make_guard(process_info=self.idle_pane)
+        for _ in range(2):
+            result = guard.run_once()
+            self.assertFalse(result["woke"])
+        self.assertEqual(self.prompt_calls, [])
+        self.assertTrue(any("receipt-pending" in line for line in self.logs))
+
+    def test_unknown_status_blocks_wake(self):
+        self.write_fixture()
+        self.write_registry({"worker-1": {"role": "builder", "pane": "wR:pX"}})
+        # 工位在 herdr 里存在但状态缺失 → unknown，不默认 idle
+        self.agents = [{"name": "worker-1", "pane_id": "wR:pX",
+                        "cwd": str(self.root)}]
+        guard = self.make_guard(process_info=self.idle_pane)
+        for _ in range(2):
+            result = guard.run_once()
+            self.assertFalse(result["woke"])
+        self.assertEqual(self.prompt_calls, [])
+        self.assertTrue(any("status-unknown" in line for line in self.logs))
+
+    def test_registered_truly_idle_still_wakes_after_debounce(self):
+        self.write_fixture()
+        self.worker_registry(status="idle")
+        guard = self.make_guard(process_info=self.idle_pane)
+        self.assertFalse(guard.run_once()["woke"])
+        second = guard.run_once()
+        self.assertTrue(second["woke"])
+        self.assertIn("有待办 3 条且无在跑 worker", self.prompt_calls[0][1])
+
+    def test_in_flight_queue_blocks_wake(self):
+        self.write_fixture()
+        self.worker_registry(status="done")
+        queue_dir = self.crew / "prompt-queue"
+        queue_dir.mkdir(parents=True, exist_ok=True)
+        (queue_dir / "worker-1.json").write_text(json.dumps({
+            "agent": "worker-1", "messages": [{"message": "todo"}]}),
+            encoding="utf-8")
+        guard = self.make_guard(process_info=self.idle_pane)
+        for _ in range(2):
+            self.assertFalse(guard.run_once()["woke"])
+        self.assertEqual(self.prompt_calls, [])
+        self.assertTrue(any("in-flight" in line for line in self.logs))
 
 
 class HandoffTest(GuardTestBase):

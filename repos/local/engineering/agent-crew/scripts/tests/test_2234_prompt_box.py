@@ -213,13 +213,15 @@ class ConfigAndAuditTest(unittest.TestCase):
             json.dumps({"guard": {"focusedEmptyInject": value}}),
             encoding="utf-8")
 
-    def test_flag_default_false_and_strict_bool(self):
-        self.assertFalse(pb.focused_empty_enabled(self.root))
-        for value in ("true", 1, "yes", None):
+    def test_flag_default_true_and_strict_bool(self):
+        self.assertTrue(pb.focused_empty_enabled(self.root))
+        for value in ("false", "true", "yes", 1, None):
             self.write_guard(value)
             self.assertFalse(pb.focused_empty_enabled(self.root), value)
         self.write_guard(True)
         self.assertTrue(pb.focused_empty_enabled(self.root))
+        self.write_guard(False)
+        self.assertFalse(pb.focused_empty_enabled(self.root))
 
     def test_audit_fields_and_drift_once(self):
         crew = self.root / ".git/crew"

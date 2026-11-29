@@ -141,6 +141,165 @@ def read_ctx_k(pane: str, read, *, sleep=time.sleep,
     return None, f"{last_reason}；多源重试仍不可解析", last_text
 
 
+# --- statusline ctx 文件源（T119） ---
+# statusline 渲染时原子写 `<git-common-dir>/crew/ctx/<session>.json`（只写数字），
+# guard/doctor 先读文件、10 分钟过期后回退 pane 抓屏；文件是快照，不替代实时读取。
+CTX_DIR_NAME = "ctx"
+CTX_FILE_TTL_SECONDS = 600  # 10 分钟无渲染即认为过期（空闲会话 ctx 不变，10 分钟足够新）
+CTX_FILE_MAX_K = 2000.0  # 每 1M 的 k 值上限，超限视为异常数据
+
+
+def parse_iso_epoch(value) -> float | None:
+    """ISO 时间戳（`YYYY-MM-DDTHH:MM:SSZ` 或 `+00:00`）→ epoch 秒；非法返回 None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def ctx_k_from_file(record) -> float | None:
+    """statusline ctx 文件 → 每 1M 的 k 值（与 parse_ctx_k 同口径）。
+
+    `used_percentage` 为官方预计算（input + cache 读写），优先使用；缺失时用
+    `current_usage` 三项和 ÷ `context_window_size`。无有效信号返回 None。
+    """
+    if not isinstance(record, dict):
+        return None
+    try:
+        pct = float(record.get("used_percentage"))
+    except (TypeError, ValueError):
+        pct = None
+    if pct is not None and pct > 0:
+        return pct * 10.0
+    cu = record.get("current_usage")
+    if not isinstance(cu, dict):
+        return None
+    try:
+        size = float(record.get("context_window_size"))
+        used = sum(float(cu.get(key) or 0) for key in (
+            "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    except (TypeError, ValueError):
+        return None
+    if size <= 0 or used <= 0:
+        return None
+    return used / size * 1000.0
+
+
+def read_ctx_file(crew_dir, *, pane: str = "", cwd: str = "",
+                  session: str = "", now: float | None = None,
+                  ttl: float = CTX_FILE_TTL_SECONDS) -> tuple[float | None, str]:
+    """读 statusline 原子写的 ctx 快照：返回 (ctx_k|None, 说明)。
+
+    匹配优先级（P1-1/P1-2 复核修复）：
+    1. `session` 精确匹配文件 `session_id`（herdr `agent_session.value`，最可靠）；
+    2. `pane` 精确匹配文件 `pane`（statusline 写 HERDR_PANE_ID）——仅当文件
+       `session_id` 为空或等于当前 `session` 时采用；同 pane 但 session 不同
+       视为会话重启前的旧快照，不采用（P1-2：否则重启后会误读旧值并误触发交接）；
+    3. `cwd` 兜底——**仅限文件 `pane` 为空且候选唯一**（旧数据兼容）。同 cwd
+       下带非空 pane 的其它会话快照一律不采用，宁可回退抓屏，也不把别人的
+       ctx 当目标读数。
+
+    会话 id 口径：Claude Code 的 herdr `agent_session.value` 与 statusline
+    stdin `session_id` 实测一致；Qoder 的 transcript `sessionId` 与 herdr
+    `agent_session.value` 实测一致（如进程 resume id），statusline 共用同一
+    schema，按同一口径处理。若某 runtime 未来不一致，pane 分支会因 session
+    不匹配回退抓屏——安全侧，不会误读。
+
+    ts 过期、schema 非法、无有效 ctx 信号一律忽略，原因写进说明（调用方决定
+    是否记日志）。没有可用匹配返回 `(None, 原因)`，调用方回退 pane 抓屏。
+    """
+    folder = Path(crew_dir) / CTX_DIR_NAME
+    if not folder.is_dir():
+        return None, "ctx 文件目录不存在"
+    current = time.time() if now is None else now
+    stale: list[str] = []
+    bad: list[str] = []
+    cwd_others: list[str] = []
+    buckets: dict[int, list[tuple[float, float, str]]] = {}  # priority → [(ts, ctx_k, name)]
+    cwd_key = str(cwd).rstrip("/") if cwd else ""
+    session_key = str(session).strip()
+    for path in sorted(folder.glob("*.json")):
+        if not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            bad.append(f"{path.name}（{type(exc).__name__}）")
+            continue
+        if not isinstance(record, dict):
+            bad.append(f"{path.name}（非对象）")
+            continue
+        ts = parse_iso_epoch(record.get("ts"))
+        if ts is None:
+            bad.append(f"{path.name}（缺 ts）")
+            continue
+        if current - ts > ttl or ts - current > 60:
+            stale.append(path.name)
+            continue
+        rec_pane = str(record.get("pane") or "").strip()
+        rec_cwd = str(record.get("cwd") or "").rstrip("/")
+        rec_session = str(record.get("session_id") or "").strip()
+        priority = None
+        if session_key and rec_session == session_key:
+            priority = 0
+        elif pane and rec_pane == pane:
+            if session_key and rec_session and rec_session != session_key:
+                # P1-2：同 pane 的旧会话快照（会话重启前），不采用。
+                stale.append(f"{path.name}（pane 同、session 旧）")
+                continue
+            priority = 1
+        elif cwd_key and rec_cwd == cwd_key and not rec_pane:
+            priority = 2  # cwd 兜底只认 pane 为空的记录
+        elif cwd_key and rec_cwd == cwd_key:
+            cwd_others.append(path.name)
+            continue
+        if priority is None:
+            continue
+        ctx_k = ctx_k_from_file(record)
+        if ctx_k is None or ctx_k <= 0 or ctx_k > CTX_FILE_MAX_K:
+            bad.append(f"{path.name}（无有效 ctx）")
+            continue
+        buckets.setdefault(priority, []).append((ts, ctx_k, path.name))
+    return _pick_ctx_candidate(buckets, stale, bad, cwd_others)
+
+
+def _pick_ctx_candidate(buckets, stale: list[str], bad: list[str],
+                        cwd_others: list[str]) -> tuple[float | None, str]:
+    """按 session → pane → 无 pane 的 cwd（唯一）选一个候选并给出来源/回退原因。"""
+    for priority in (0, 1, 2):
+        items = buckets.get(priority)
+        if not items:
+            continue
+        if priority == 2 and len(items) > 1:
+            stale.append(f"cwd 候选不唯一（{len(items)} 个）")
+            continue
+        ts, ctx_k, name = max(items, key=lambda item: item[0])
+        return ctx_k, f"statusline 文件 {name}"
+    notes: list[str] = []
+    if stale:
+        notes.append(f"过期/不采用 {len(stale)} 个：{'；'.join(stale[:3])}")
+    if cwd_others:
+        notes.append(f"同 cwd 其它会话 {len(cwd_others)} 个"
+                     "（pane 非空，不采用）")
+    if bad:
+        notes.append(f"忽略 {len(bad)} 个：{'；'.join(bad[:3])}")
+    if not notes:
+        notes.append("无匹配的 session/pane/cwd")
+    return None, "；".join(notes)
+
+
 # --- 原子写（同目录临时文件 + fsync + os.replace） ---
 def _existing_mode(path: Path) -> int | None:
     try:

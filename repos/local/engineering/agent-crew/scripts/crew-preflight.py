@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
-"""轮次预检：一次输出默认九项开工检查；缺失或命令失败一律标注「不可用/未知」，
+"""轮次预检：一次输出默认十项开工检查；缺失或命令失败一律标注「不可用/未知」，
 不崩、不误报（检查器语义）。
 
-九项（`--ticket` 追加第十项「并行依赖分析」；①b ctxalert 与⑥容量为附项）：
+十项（`--ticket` 追加第十一项「并行依赖分析」；①b ctxalert 与⑦容量为附项）：
   ① guard.wake 新鲜度：有无 / 首行 generated_at / 是否超过 TTL（默认 7200s）
   ①b guard.ctxalert（T114）：ctx 告警/交接预警独立留痕，与 wake 并列展示
   ② 未读回执：inbox 文件；T42 已读游标（inbox-read-cursor.json）就绪时按其扣减，
      未就绪或损坏时按全部回执计数并标注
   ③ herdr agent 状态 + ctx：本仓（含 `git worktree list` 的 linked worktree）cwd 的
      agent；`herdr pane read` 可解析时给出 ctx（与 crew-guard.py 同口径），不可解析标未知
-  ④ 看板新鲜度：调用 plan-status.py --check-fresh
-  ⑤ guard pid：guard.lock + 进程存活 + 锁持有
-  ⑥ 工位容量（附项）：本仓工位数与 warn/hard 阈值
-  ⑦ 会话读量 + 首报（T96 Phase A，warn 不阻断）：按当前 herdr pane 定位 claude
+  ④ 总舵 tab 工位违规（T118/FB-087）：本仓非 helm agent 不得位于总舵 tab（健康检查项）
+  ⑤ 看板新鲜度：调用 plan-status.py --check-fresh
+  ⑥ guard pid：guard.lock + 进程存活 + 锁持有
+  ⑦ 工位容量（附项）：本仓工位数与 warn/hard 阈值
+  ⑧ 会话读量 + 首报（T96 Phase A，warn 不阻断）：按当前 herdr pane 定位 claude
      session JSONL，统计 tool_result 累计字节（>64KB warn）、首报前 Bash 命令数
      （>4 warn）、首报前是否派单（dispatch.py prompt/start）。首报锚点＝会话中第一条
      纯文本 assistant 回复；未首报时按当前全部命令计。定位失败标不可用。
-  ⑧ 并行依赖分析（S3，仅 `--ticket`，追加为第 10 个检查项）：工单固定节
+  ⑨ 并行依赖分析（S3，仅 `--ticket`，追加为第 11 个检查项）：工单固定节
      `## 并行依赖分析` 的六字段、
      判定枚举与并行上限 ≤4；parallel 可写「无」（无共享文件），仅冲突点缺失/空/
      未填占位符拒绝。单切片工单可省略该节（不适用跳过）；多切片（切片条目 ≥2）或声明并行缺失 → rc=1。
-  ⑨ helm 名一致性（T102，warn 附项）：配置 `helm.agentName` 与 dispatch registry
+  ⑩ helm 名一致性（T102，warn 附项）：配置 `helm.agentName` 与 dispatch registry
      最新 role=helm 是否一致；registry 无 helm 记录时跳过。
 
 每项输出「值 / 来源 / 是否可用」；`--json` 输出同一结构。
@@ -58,7 +59,8 @@ SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 PLAN_STATUS = Path(__file__).resolve().parent / "plan-status.py"
 
 WAKE_FILE = "guard.wake"
-CTXALERT_FILE = "guard.ctxalert"  # T114 round-2：ctx 告警/预警独立留痕
+CTXALERT_FILE = "guard.ctxalert"  # T114 round-2：ctx 告警/预警独立留痕（旧格式只读兼容）
+CTXALERT_JSON_FILE = "guard.ctxalert.json"  # T117：pane 键控多条目
 LOCK_FILE = "guard.lock"
 INBOX_DIR = "inbox"
 CURSOR_FILE = "inbox-read-cursor.json"
@@ -76,6 +78,7 @@ TITLES = {
     "ctxalert": "guard.ctxalert 告警",
     "inbox": "未读回执",
     "agents": "agent 状态 + ctx",
+    "helmtab": "总舵 tab 工位违规（T118）",
     "board": "看板新鲜度",
     "guard": "guard pid",
     "session": "会话读量 + 首报",
@@ -181,44 +184,126 @@ def check_wake(crew: Path | None, ttl: int = DEFAULT_WAKE_TTL_SECONDS,
         source=source, detail=body[:500])
 
 
+def _read_legacy_ctxalert(crew: Path) -> tuple[dict | None, list[str]]:
+    """旧单文件（T114）→ 一条条目；缺失返回 (None, [])，坏格式记录问题。"""
+    path = crew / CTXALERT_FILE
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return None, []
+    except OSError as exc:
+        return None, [f"{path.name} 读取失败：{exc}"]
+    if not lines:
+        return None, []
+    generated = next((line.split(":", 1)[1].strip() for line in lines
+                      if line.startswith("generated_at:")), "")
+    pane = next((line.split(":", 1)[1].strip() for line in lines
+                 if line.startswith("pane:")), "")
+    body = "\n".join(line for line in lines
+                     if not line.startswith(("generated_at:", "pane:"))).strip()
+    if not pane or not body:
+        return None, [f"{path.name} 缺 pane/正文（忽略）"]
+    return {"pane": pane,
+            "kind": "warn" if "交接预警" in body else "alert",
+            "line": body.splitlines()[0][:500],
+            "generated_at": generated}, []
+
+
+def _read_ctxalert_entries(crew: Path) -> tuple[dict[str, dict[str, dict]], list[str]]:
+    """T117/P2-1：读结构化告警 `{pane: {kind: entry}}` + v1/旧单文件兼容。"""
+    alerts: dict[str, dict[str, dict]] = {}
+    problems: list[str] = []
+    path = crew / CTXALERT_JSON_FILE
+    raw = None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raw = None
+    except (OSError, ValueError) as exc:
+        problems.append(f"{path.name} 无法解析：{exc}")
+    if isinstance(raw, dict):
+        items = raw.get("alerts")
+        if isinstance(items, dict):
+            for pane, value in items.items():
+                if not isinstance(value, dict):
+                    problems.append(f"{path.name} 条目 {pane} 非对象（忽略）")
+                    continue
+                if "kind" not in value and all(
+                        isinstance(item, dict) for item in value.values()):
+                    # v2：{pane: {kind: entry}}
+                    for kind, entry in value.items():
+                        if isinstance(entry, dict):
+                            alerts.setdefault(str(pane), {})[
+                                str(kind)] = dict(entry)
+                elif "kind" in value or "line" in value:
+                    # v1：{pane: entry}；同 pane+kind 已存在时不覆盖新条目
+                    kind = str(value.get("kind") or "alert")
+                    alerts.setdefault(str(pane), {}).setdefault(
+                        kind, dict(value))
+        else:
+            problems.append(f"{path.name} 缺少 alerts 对象（忽略）")
+    elif raw is not None:
+        problems.append(f"{path.name} 非对象（忽略）")
+    # P2-3：旧单文件只补缺失的 pane+kind，不覆盖 v2 新条目。
+    legacy, legacy_problems = _read_legacy_ctxalert(crew)
+    problems.extend(legacy_problems)
+    if legacy:
+        pane = str(legacy.get("pane"))
+        kind = str(legacy.get("kind") or "alert")
+        alerts.setdefault(pane, {}).setdefault(kind, legacy)
+    return alerts, problems
+
+
 def check_ctxalert(crew: Path | None, ttl: int = DEFAULT_WAKE_TTL_SECONDS,
                    crew_error: str = "") -> dict:
-    """T114：guard.ctxalert（ctx 不可观测告警/交接预警）单行状态。
+    """T114/T117：ctx 告警（pane 键控多条目）状态。
 
-    缺失视为无告警；新鲜文件按待处理展示；过期降为需关注。正文去
-    `generated_at`/`pane` 头行后放进 detail，供 -v 与 digest 首行展示。
+    缺失视为无告警；新鲜条目按待处理展示，过期条目标「过期（待归档）」
+    但 **ok=True**——过期不应让 `--strict` 失败（guard 会自行归档）。
+    坏条目忽略并记录，不崩。detail 每行一条，供 -v 与 digest 首行展示。
     """
     if crew is None:
         return _crew_missing("ctxalert", crew_error)
-    path = crew / CTXALERT_FILE
-    source = str(path)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return _check("ctxalert", available=True, ok=True,
-                      value="缺失（无 ctx 告警）", source=source)
-    except OSError as exc:
-        return _unavailable("ctxalert", f"读取失败：{exc}", source)
-    lines = text.splitlines()
-    generated = parse_wake_generated_at(text)
-    pane = next((line.split(":", 1)[1].strip()
-                 for line in lines if line.startswith("pane:")), "")
-    body = "\n".join(line for line in lines
-                     if not line.startswith(("generated_at:", "pane:"))).strip()
-    if generated is None:
-        first = lines[0] if lines else ""
-        return _check("ctxalert", available=True, ok=False,
-                      value="首行无法解析（按过期处理）", source=source,
-                      detail=f"首行：{first[:200]}")
-    age = max(0, int(time.time() - generated.timestamp()))
-    expired = age > ttl
-    stamp = generated.isoformat().replace("+00:00", "Z")
-    pane_note = f"；pane={pane}" if pane else ""
-    return _check(
-        "ctxalert", available=True, ok=not expired,
-        value=(f"{'过期' if expired else '新鲜'}（generated_at={stamp}，"
-               f"age={age}s，TTL={ttl}s{pane_note}）"),
-        source=source, detail=body[:500])
+    source = str(crew / CTXALERT_JSON_FILE)
+    alerts, problems = _read_ctxalert_entries(crew)
+    if not alerts:
+        value = "缺失（无 ctx 告警）"
+        if problems:
+            value = "坏条目已忽略（无有效 ctx 告警）"
+        return _check("ctxalert", available=True, ok=True, value=value,
+                      source=source, detail="\n".join(problems)[:500])
+    now = time.time()
+    fresh: list[str] = []
+    expired: list[str] = []
+    lines: list[str] = []
+    for pane in sorted(alerts):
+        for kind in sorted(alerts[pane]):
+            entry = alerts[pane][kind]
+            epoch = entry.get("generated_epoch")
+            if not isinstance(epoch, (int, float)):
+                epoch = crew_util.parse_iso_epoch(entry.get("generated_at"))
+            line = str(entry.get("line") or "").replace("\n", " ")
+            label = f"{pane}/{kind}"
+            is_expired = epoch is None or now - float(epoch) > ttl
+            if is_expired:
+                expired.append(label)
+                if epoch is None:
+                    problems.append(f"{label} 缺时间戳（按过期）")
+                lines.append(f"（过期）[{kind}] {pane}: {line[:200]}")
+            else:
+                fresh.append(label)
+                lines.append(f"[{kind}] {pane}: {line[:200]}")
+    parts: list[str] = []
+    if fresh:
+        parts.append(f"新鲜 {len(fresh)} 条（{', '.join(fresh)}）")
+    if expired:
+        parts.append(f"过期 {len(expired)} 条（待归档）")
+    if problems:
+        parts.append(f"忽略 {len(problems)} 个异常项")
+    lines.extend(problems)
+    return _check("ctxalert", available=True, ok=True,
+                  value="；".join(parts), source=source,
+                  detail="\n".join(lines[:DETAIL_ITEMS_MAX])[:500])
 
 
 def _read_inbox(folder: Path) -> tuple[list[dict], list[str]]:
@@ -329,6 +414,38 @@ def _git_worktree_roots(root: Path) -> list[Path]:
     return sorted(crew_gitops.git_worktree_roots(root))
 
 
+def _project_agents(root: Path, agents: list[dict]) -> list[dict]:
+    """本仓（含 linked worktree）cwd 的 agent；其余项目 agent 不参与本仓巡检。"""
+    project_roots = [root.resolve(), *_git_worktree_roots(root)]
+    return [
+        item for item in agents
+        if isinstance(item, dict)
+        and any(_is_under(item.get("cwd"), candidate) for candidate in project_roots)
+    ]
+
+
+def _herdr_items(herdr_bin: str, args: list[str], key: str) -> list[dict] | None:
+    """跑 herdr 只读命令并取 `result.<key>`；不可用/非零/非 JSON 返回 None。"""
+    try:
+        proc = subprocess.run(
+            [herdr_bin, *args],
+            text=True, capture_output=True, check=False, timeout=HERDR_TIMEOUT,
+            env={**os.environ, "HERDR_ENV": "1"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    result = payload.get("result") if isinstance(payload, dict) else None
+    items = (result.get(key) if isinstance(result, dict)
+             else payload.get(key) if isinstance(payload, dict) else None)
+    return items if isinstance(items, list) else None
+
+
 def check_capacity(root: Path, herdr_bin: str = "herdr") -> dict:
     """容量检查（2.2.31 工单 07B）：与 dispatch capacity/guard 同口径计数；
     ok ≤warn / warn >warn / hard ≥hard（满编，dispatch 拒新增口径）；仅展示，
@@ -387,12 +504,7 @@ def check_agents(root: Path, herdr_bin: str = "herdr") -> dict:
     if not isinstance(agents, list):
         return _unavailable("agents", "herdr agent list 缺 agents", source)
 
-    project_roots = [root.resolve(), *_git_worktree_roots(root)]
-    project = [
-        item for item in agents
-        if isinstance(item, dict)
-        and any(_is_under(item.get("cwd"), candidate) for candidate in project_roots)
-    ]
+    project = _project_agents(root, agents)
     project.sort(key=lambda item: str(item.get("name") or ""))
     if not project:
         return _check("agents", available=True, ok=True,
@@ -421,6 +533,59 @@ def check_agents(root: Path, herdr_bin: str = "herdr") -> dict:
         "agents", available=True, ok=True,
         value=f"{len(project)} 个本仓 agent（{'，'.join(parts)}）",
         source=source, detail=_cap_lines(lines, CTX_READS_MAX + 2))
+
+
+def _helm_agent_names(root: Path) -> set[str]:
+    """总舵 agent 名集合：配置名 / helm_agent_name 解析 / registry role=helm。
+
+    按角色/配置判定（P2-1），不按名字子串，避免自定义名（如 captain）误判。
+    """
+    config = crew_config.load_config(root)
+    try:
+        resolved = helm_agent_name.resolve_agent_name(root, config)
+    except Exception:  # noqa: BLE001 - 解析失败不阻断巡检
+        resolved = ""
+    try:
+        registry = json.loads(
+            crew_identity.default_registry_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        registry = {}
+    names = crew_config.helm_agents_from(config, registry)
+    if resolved:
+        names.add(resolved)
+    return names
+
+
+def check_helm_tab(root: Path, herdr_bin: str = "herdr") -> dict:
+    """T118/FB-087：本仓非 helm agent 不得位于总舵 tab（worker 一律独立 tab）。"""
+    source = f"{herdr_bin} agent list + pane list + tab list"
+    agents = _herdr_agents(herdr_bin)
+    panes = _herdr_items(herdr_bin, ["pane", "list"], "panes")
+    tabs = _herdr_items(herdr_bin, ["tab", "list"], "tabs")
+    if agents is None or panes is None or tabs is None:
+        return _unavailable("helmtab", "herdr agent/pane/tab list 不可用", source)
+    labels = crew_config.load_helm_labels(root)
+    if not any(crew_config.is_helm_tab(tab, labels) for tab in tabs):
+        return _check("helmtab", available=True, ok=True,
+                      value="无总舵 tab（或未运行）", source=source)
+    project = _project_agents(root, agents)
+    helm_names = _helm_agent_names(root)
+    candidates = [
+        item for item in project
+        if str(item.get("name") or "") not in helm_names
+    ]
+    offenders = crew_config.agents_in_helm_tabs(candidates, panes, tabs, labels)
+    if not offenders:
+        return _check("helmtab", available=True, ok=True,
+                      value=f"{len(project)} 个本仓 agent 均不在总舵 tab",
+                      source=source)
+    names = "、".join(
+        str(item.get("name") or item.get("pane_id") or "-") for item in offenders)
+    return _check(
+        "helmtab", available=True, ok=False,
+        value=f"{len(offenders)} 个工位在总舵 tab：{names}", source=source,
+        detail=("worker 一律 `dispatch.py tab create` 建独立 tab（<流>·<角色>）后迁出；"
+                "禁止 split 总舵 tab（T118/FB-087）"))
 
 
 def check_board(root: Path, plan_status: Path = PLAN_STATUS) -> dict:
@@ -664,23 +829,7 @@ def check_helm_name(root: Path, crew: Path | None, crew_error: str = "") -> dict
 
 
 def _herdr_agents(herdr_bin: str = "herdr") -> list[dict] | None:
-    try:
-        proc = subprocess.run(
-            [herdr_bin, "agent", "list"],
-            text=True, capture_output=True, check=False, timeout=HERDR_TIMEOUT,
-            env={**os.environ, "HERDR_ENV": "1"},
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        payload = json.loads(proc.stdout)
-    except ValueError:
-        return None
-    result = payload.get("result") if isinstance(payload, dict) else None
-    agents = result.get("agents") if isinstance(result, dict) else None
-    return agents if isinstance(agents, list) else None
+    return _herdr_items(herdr_bin, ["agent", "list"], "agents")
 
 
 def locate_session_transcript(
@@ -870,6 +1019,7 @@ def collect_checks(root: Path, wake_ttl: int,
         check_ctxalert(crew, wake_ttl, crew_error),
         check_inbox(crew, crew_error, full=full),
         check_agents(root),
+        check_helm_tab(root),
         check_board(root),
         check_guard(crew, crew_error),
     ]
@@ -934,7 +1084,7 @@ def over_threshold_agents(detail: str, warn_ratio: float) -> list[str]:
 
 def render_text(root: Path, crew: Path | None, crew_error: str,
                 checks: list[dict]) -> str:
-    marks = "①②③④⑤⑥⑦⑧⑨"
+    marks = "①②③④⑤⑥⑦⑧⑨⑩⑪"
     lines = [f"preflight root={root} time={utc_now()}"]
     root_prefix = str(root) + "/"
 
@@ -984,7 +1134,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crew-preflight.py",
         description="轮次预检：一次输出 guard.wake/guard.ctxalert/未读回执/agent+ctx/"
-                    "看板新鲜度/guard pid/容量/会话读量/helm 名一致性九项。",
+                    "总舵 tab 工位/看板新鲜度/guard pid/容量/会话读量/helm 名一致性十项。",
     )
     parser.add_argument(
         "--root", help="目标仓根（默认脚本所在仓，即 scripts/ 的上一级）")

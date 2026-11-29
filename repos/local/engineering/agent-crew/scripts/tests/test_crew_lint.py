@@ -96,7 +96,8 @@ def receipts_text() -> str:
 
 
 def acceptance_text() -> str:
-    return "\n".join(f"## A{i} 规则{i}\n" for i in range(1, 6)) + "\n"
+    return ("\n".join(f"## A{i} 规则{i}\n" for i in range(1, 6))
+            + "\n- **A5.6 验收模板**（夹具）。\n")
 
 
 class CrewLintTest(unittest.TestCase):
@@ -139,6 +140,35 @@ class CrewLintTest(unittest.TestCase):
             self.write(rel, "# 角色\n\n规则：{{crew_rules}}（D1–D6）。\n")
         for rel in SHARED_FILES:
             self.write(rel, "## 引用\n\n规则：{{crew_rules}}（D1–D6）。\n")
+        # 汇报分流夹具：共享正文承接分流；运行时面覆盖 include 与独立正文两种渲染路径。
+        split = (
+            "## 引用\n\n规则：{{crew_rules}}（D1–D6）。\n\n"
+            "## 回复格式\n"
+            "- 分流：进度/汇报/日报/到哪一步/整体进度等进度问询 → 按 `reporting.md` "
+            "对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句；"
+            "完成或可验收 → A5/A5.6。A5.6 仅用于验收/阶段呈报，不得用于进度答问。\n"
+        )
+        for role in ("helm", "firstmate"):
+            self.write(f"templates/agents/_shared/{role}.body.md", split)
+            for runtime in ("claude", "qoder"):
+                self.write(
+                    f"templates/agents/{runtime}/{role}.md",
+                    "# 角色\n\n"
+                    f"{{{{include:templates/agents/_shared/{role}.body.md}}}}\n\n"
+                    "## 运行时补充\n",
+                )
+        self.write(
+            "templates/agents/opencode/helm.md",
+            "# 角色\n\n{{include:templates/agents/_shared/helm.body.md}}\n\n"
+            "## 运行时补充\n",
+        )
+        self.write(
+            "templates/agents/opencode/firstmate.md",
+            "# 角色\n\n## 回复格式\n"
+            "- 分流：进度/汇报/日报/到哪一步/整体进度等进度问询 → 按 `reporting.md` "
+            "对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句；"
+            "完成或可验收 → A5/A5.6。A5.6 仅用于验收/阶段呈报，不得用于进度答问。\n",
+        )
         self.write(
             "templates/_templates/ticket.md",
             "# 工单\n\n## 目标\n目标。\n## 验收断言\n- 断言。\n"
@@ -186,7 +216,7 @@ class CrewLintTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(repo.returncode, 0, repo.stderr)
-        self.assertEqual(repo.stdout.strip(), "2.2.38")
+        self.assertEqual(repo.stdout.strip(), "2.2.39")
 
     # ---- 行数预算 --------------------------------------------------------
 
@@ -352,6 +382,57 @@ class CrewLintTest(unittest.TestCase):
         self.write("templates/_templates/ticket.md", f"# 工单\n\n{sentence}\n")
         proc = self.lint()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    # ---- 汇报分流（T113） ------------------------------------------------
+
+    def test_reporting_split_missing_rejected(self):
+        self.make_skill()
+        self.write("templates/agents/_shared/helm.body.md",
+                   "## 引用\n\n规则：{{crew_rules}}（D1–D6）。\n")
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("reporting-split", proc.stdout)
+        self.assertIn("templates/agents/_shared/helm.body.md", proc.stdout)
+        self.assertIn("三块", proc.stdout)
+
+    def test_reporting_split_standalone_face_rejected(self):
+        self.make_skill()
+        self.write("templates/agents/opencode/firstmate.md",
+                   "# 角色\n\n## 回复格式\n- 结论：可用。\n")
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("reporting-split", proc.stdout)
+        self.assertIn("templates/agents/opencode/firstmate.md", proc.stdout)
+
+    def test_reporting_split_missing_reverse_boundary(self):
+        self.make_skill()
+        self.write(
+            "templates/agents/_shared/helm.body.md",
+            "## 回复格式\n"
+            "- 分流：进度/汇报/日报/到哪一步/整体进度按 `reporting.md` 对应节"
+            "（触发时三块 / 日报 / 整体进度）；日常三句；完成或可验收 A5/A5.6。\n",
+        )
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("reporting-split", proc.stdout)
+        self.assertIn("汇报分流缺失：A5.6 反向边界", proc.stdout)
+
+    def test_reporting_split_present_clean(self):
+        self.make_skill()
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("reporting-split", proc.stdout)
+
+    # ---- 流程问题 bug 化（T131） ----------------------------------------
+
+    def test_triage_rule_missing_rejected(self):
+        self.make_skill()
+        self.write("references/orchestration-core.md",
+                   "## 反馈分诊\n\n- 流程问题只记录不修复。\n")
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("triage-rule", proc.stdout)
+        self.assertIn("下次注意", proc.stdout)
 
     # ---- 共享正文运行时词（R3） -----------------------------------------
 

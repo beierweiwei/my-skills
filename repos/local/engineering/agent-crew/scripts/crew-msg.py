@@ -945,12 +945,21 @@ def _inbox_fallback_result(
     }
 
 
-def _prompt_box_applies(crew_dir: Path, target: str) -> bool:
-    """是否走「聚焦且输入区空才注入」：目标=helm 且配置开关开。"""
-    if not _is_helm_target(crew_dir, target):
-        return False
+def _prompt_box_applies(crew_dir: Path) -> bool:
+    """是否走「聚焦且输入区空才注入」：配置开关开（T132 起对所有目标生效）。"""
     return crew_prompt_box.focused_empty_enabled(
         _project_root_from_crew(crew_dir))
+
+
+def _target_role(crew_dir: Path, name: str) -> str:
+    """dispatch 注册表中的目标角色（未注册/不可读返回空串）。"""
+    try:
+        registry = json.loads((Path(crew_dir) / "dispatch-agents.json")
+                              .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    info = registry.get(name) if isinstance(registry, dict) else None
+    return str((info or {}).get("role") or "") if isinstance(info, dict) else ""
 
 
 def _guard_injection(
@@ -964,13 +973,13 @@ def _guard_injection(
 ) -> tuple[dict | None, bool]:
     """聚焦/未闭合审批守卫；返回 (inbox 兜底结果 或 None, 是否使用醒目前缀)。
 
-    D7 2026-11-28：仅当目标=helm、配置 `guard.focusedEmptyInject` 开、pane 聚焦
-    时，按共享检测器 `crew_prompt_box` 判定——审批硬门先过，双采样均空才放行注入；
-    非空/unknown/异常一律回退 inbox+通知。其余目标与失焦路径行为不变。
+    D7 2026-11-28 / T132：配置 `guard.focusedEmptyInject` 开且 pane 聚焦时，所有
+    注入目标（不再限 helm）按共享检测器 `crew_prompt_box` 判定——审批硬门先过，
+    双采样均空才放行注入；非空/unknown/异常一律回退 inbox+通知。失焦路径不变。
     """
     approval_blocked, approval_reason = pending_approval_block(
         target, timeout=timeout)
-    if focused is True and _prompt_box_applies(crew_dir, target):
+    if focused is True and _prompt_box_applies(crew_dir):
         if approval_blocked:
             reason = f"{approval_reason}；按安全矩阵跳过 herdr 注入"
             if via == "herdr":
@@ -980,7 +989,8 @@ def _guard_injection(
         verdict = crew_prompt_box.focused_empty_inject(target, timeout=timeout)
         crew_prompt_box.audit(
             crew_dir, target, verdict,
-            "inject" if verdict.get("verdict") == "empty" else "skip")
+            "inject" if verdict.get("verdict") == "empty" else "skip",
+            {"entry": "crew-msg", "role": _target_role(crew_dir, target)})
         if verdict.get("verdict") == "empty":
             return None, True
         warning = crew_prompt_box.drift_warning(crew_dir, verdict)
