@@ -332,7 +332,7 @@ class WakeConditionTest(GuardTestBase):
         second = guard.run_once()
         self.assertTrue(second["woke"])
         self.assertEqual(second["consecutive"], 1)
-        self.assertIn("worker 完成待核收（1 条）", self.prompt_calls[0][1])
+        self.assertIn("worker 完成待核收（1 条，无回执：worker-1）", self.prompt_calls[0][1])
 
         # 冷却内不再重复叫醒
         third = guard.run_once()
@@ -350,7 +350,7 @@ class WakeConditionTest(GuardTestBase):
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
         result = guard.run_once()
         self.assertTrue(result["woke"])
-        self.assertIn("worker 完成待核收（1 条）", self.prompt_calls[0][1])
+        self.assertIn("worker 完成待核收（1 条，无回执：worker-1）", self.prompt_calls[0][1])
 
     def test_consecutive_idle_with_pending_keeps_two_round_debounce(self):
         self.write_fixture()
@@ -1944,9 +1944,11 @@ class Fb008CtxHandoffTest(GuardTestBase):
 
         self.pane_outputs[self.OLD_PANE] = "ctx 590k/1M"
         still = guard.run_once()
-        self.assertEqual("none", still["handoff"]["action"])
+        # T114：warn 不再一次性——每 +5%（59% 相对 40% 已超）重提醒一次。
+        self.assertEqual("warn", still["handoff"]["action"])
         self.assertEqual("warn", self.handoff_fields()["phase"])
-        self.assertEqual(1, len(self.notify_calls))
+        self.assertEqual(2, len(self.notify_calls))
+        self.assertIn("距 60% 交接线还差 10k", self.notify_calls[1][1])
         self.assertEqual([], self.dispatch_calls)
 
         self.pane_outputs[self.OLD_PANE] = "ctx 600k/1M"
@@ -1978,9 +1980,14 @@ class Fb008CtxHandoffTest(GuardTestBase):
         result = guard.run_once()
         self.assertEqual("warn", result["handoff"]["action"])
         fields = self.handoff_fields()
-        self.assertEqual("warn", fields["phase"])
-        self.assertEqual("helm-1-2", fields["old"])
-        self.assertEqual(self.NEW_PANE, fields["oldPane"])
+        # T114 round-2：交接完成后 warn 只写独立字段，不回写 done 记录
+        # （否则 _ctx_observe 的继任 30 分钟观察窗提前终止）。
+        self.assertEqual("done", fields["phase"])
+        self.assertEqual("ok", fields["result"])
+        self.assertEqual("helm-1", fields["old"])
+        self.assertEqual("wX:pOLD", fields["oldPane"])
+        self.assertEqual("420", fields["warnCtx"])
+        self.assertIn("warnAtEpoch", fields)
         self.assertTrue(any("420k/1M" in body for _, body in self.notify_calls))
         self.assertEqual([], self.dispatch_calls)
 
@@ -2216,7 +2223,9 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
         self.assertEqual("failed", fields["result"])
         self.assertIn("旧舵收口", fields["error"])
         self.assertEqual([], self.closes())
-        body = self.notify_calls[0][1]
+        # T114：同轮可能有 ctx 告警通知，按标题精确认领交接失败正文。
+        body = next(body for title, body in self.notify_calls
+                    if "交接失败" in title)
         self.assertIn("旧舵", body)
         self.assertIn("wX:pNEW", body)
         self.assertIn("保留", body)
@@ -2351,7 +2360,8 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
         self.assertIn("idle", fields["error"])
         self.assertIn("首报等待", fields["error"])
         self.assertEqual([], self.closes())
-        body = self.notify_calls[0][1]
+        body = next(body for title, body in self.notify_calls
+                    if "交接失败" in title)
         self.assertIn("保留", body)
         self.assertNotIn("清理", body)
         self.assertEqual("none", guard.run_once()["handoff"]["action"])

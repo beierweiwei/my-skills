@@ -376,6 +376,70 @@ class AttachGateFailOpenTest(GateFixture):
                     self.receipt(), crew_dir=self.crew_dir)
         self.assertIsNone(field)  # mode 无从读取 → 按 off 不写 gate
 
+    def test_gate_root_recorded_in_field_and_log(self):
+        """P2-3：gate 字段与 gate 日志记录实际读取根，便于识别 linked worktree 回退。"""
+        receipt = self.receipt(
+            completion="complete",
+            task_refs=receipt_gate.parse_refs(["backlog:T1"]),
+            evidence=["report:evidence-ok.md"])
+        field = receipt_gate.attach_gate(
+            receipt, crew_dir=self.crew_dir, gate_root=self.root, environ={})
+        self.assertIsNotNone(field)
+        self.assertEqual(str(self.root), field["gateRoot"])
+        log = (self.crew_dir / receipt_gate.GATE_LOG_NAME).read_text(encoding="utf-8")
+        record = json.loads(log.splitlines()[-1])
+        self.assertEqual(str(self.root), record["gateRoot"])
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+         *args], check=True, capture_output=True, text=True)
+
+
+class LinkedWorktreeGateRootTest(unittest.TestCase):
+    """T93：linked worktree 内闸门根必须指向主仓，不读 worktree 过期副本。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        self.main = self.base / "main"
+        self.main.mkdir()
+        _git(self.main, "init", "-q", "-b", "master")
+        (self.main / ".planning").mkdir()
+        (self.main / ".planning/orchestration.json").write_text(json.dumps({
+            "projectId": "main-project",
+            "receiptGate": {"mode": "warn"},
+        }), encoding="utf-8")
+        (self.main / "README.md").write_text("probe\n", encoding="utf-8")
+        _git(self.main, "add", ".")
+        _git(self.main, "commit", "-qm", "init")
+        self.linked = self.base / "linked"
+        _git(self.main, "worktree", "add", "-q", str(self.linked), "-b", "feat")
+        # linked worktree 内的过期 .planning 副本（内容与主仓不同）
+        (self.linked / ".planning").mkdir(exist_ok=True)
+        (self.linked / ".planning/orchestration.json").write_text(json.dumps({
+            "projectId": "stale-copy",
+            "receiptGate": {"mode": "off"},
+        }), encoding="utf-8")
+
+    def test_resolve_gate_root_reads_main_worktree(self):
+        resolved = receipt_gate.resolve_gate_root(self.linked)
+        self.assertEqual(self.main.resolve(), resolved)
+
+    def test_load_gate_config_uses_main_copy(self):
+        config = receipt_gate.load_gate_config(
+            receipt_gate.resolve_gate_root(self.linked))
+        self.assertEqual("main-project", config["projectId"])
+        self.assertEqual("warn", config["mode"])
+
+    def test_plain_directory_still_falls_back_to_local_planning(self):
+        plain = self.base / "plain"
+        (plain / ".planning").mkdir(parents=True)
+        self.assertEqual(plain.resolve(),
+                         receipt_gate.resolve_gate_root(plain))
+
 
 if __name__ == "__main__":
     unittest.main()

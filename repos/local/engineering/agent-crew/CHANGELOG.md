@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.2.38 — 2026-11-29
+
+运维收尾与稳定性批次（本地 commit，未 push）：P1 收尾（T89/T102/T83/T97）、T93 worktree 工具增强、T111 派单队列不丢单、T114 上下文告警修复。
+
+- **P1 收尾批次（T89/T102/T83/T97）**：
+  - T89：`orchestration-core.md` 决策分流补「先定性（核心派审/编排代决/实施转派）、时间盒（第 2 轮重审、第 3 轮升级）、批量化、不做」；helm 基类加动作指针。
+  - T102：`helm_agent_name` 新增 `write_agent_name/--set`；guard 换舵写继任名、`start-helm` 启动后同步；doctor `runtime.helm_name` 与 preflight helmname 检查（含默认 CHECKS）。
+  - T83/T97：新增 `crew-bug.py` 一键 FB→T（feedback+Backlog 原子追加、ID/字段校验、重复拒绝）；`backlog_doc` 增加 feedback 解析与老化判定；guard 对超 7 天待复盘 FB 记 warn；R5/feedback 头/helm 模板补立项指针。
+  - 选主统一：registry 最新 helm 抽到 `crew_identity.pick_registry_helm`，doctor/preflight/reaper/release-check 共用；并列/缺 `startedAt` 不再按名字静默选主。
+- **T93 worktree 工具增强**：
+  - `receipt_gate`：linked worktree 优先取主仓 `.planning`，`gateRoot` 记录实际根。
+  - `dispatch worktree create`：`--expect-toplevel/--expect-remote/--expect-base` 硬校验，记录 baseCommit/remote/toplevel。
+  - `worktree-watch`：新增 `--check-scope`（linked worktree 改 `.planning` 即 rc=1，base 优先级 sidecar base 分支 → 主仓 HEAD → sidecar base_commit，三点 diff 以 merge-base 为准；`--no-renames` 检出 rename-out）；`--env-diff` 按项目类型给软链/环境建议。
+  - 文档：`parallel-worktree.md`、`herdr-cheatsheet.md` 对应句。
+- **T111 派单队列不丢单（FB-082）**：
+  - 首报窗口内（start 15 分钟内且无成功 prompt）的新工位派单入队 `prompt-queue`，首报后 `prompt --flush` 重投；claude 首注入补「首报后执行已收工单，不等待二次确认」。
+  - enqueue/flush/restore 共用 per-agent flock；flush 锁内认领（rename `.inflight`）后释放锁再投递，flush 期间新入队不被删除，失败把未投消息并回队列。
+  - flush 认领后每投一条原子重写 inflight 为剩余未投（journal），进程被 kill/中断后按剩余恢复，不静默丢单（at-least-once）；损坏 inflight 保留转人工。
+  - 无回执判定改为「任一未读回执 或 ts ≥ 当前任务起点」，复用工位历史已读回执不再掩盖本次无回执；无回执叫醒点名工位，有回执只报计数。
+  - 队列超过 1h 视为旧工单（dispatch rc=2 + guard 转人工、签名去重）；队列 JSON 损坏显式 rc=1 且保留文件。
+- **T114 上下文告警修复（FB-084，按 T115 验收）**：
+  - 读取改多源长窗口 `crew_util.read_ctx_k`（recent×3 → visible → detection → recent，失败路径总延迟 4.0s；正常首读零延迟），guard 与 doctor 共用。
+  - 失败计数持久化 `guard.state.json` 的 `ctxRead`（跨重启保留）：连续 3 轮 / 最近 10 轮 ≥3 次 / 任一失败且最后已知 ctx ≥ 阈值 三者任一即告警；同 pane 30 分钟去重，恢复可读后计数复位。成功读取在阈值线以上时也持久化最后已知 ctx，保证重启后首轮失败仍能按临近阈值告警。
+  - 告警与交接预警落**独立文件 `guard.ctxalert`**（不再占用 `guard.wake` 单槽，不顶掉未消费叫醒）；`plan-status --digest --boot` 与 `crew-preflight.py` 并列展示（无告警时不加行，旧格式兼容）；恢复可读后自动清理。
+  - 失败快照只留状态行邻域（≤2 行 ×160 字符，剥 ANSI、打码长串），0600，落 crew-dir。
+  - 40% 预警后每 +5%（50k）或 30 分钟重提醒（带当前值与距 60% 差值）；交接 `phase=done` 后只更新 `warnCtx/warnAtEpoch`，不回写 phase/result/doneAt。
+  - **worker ctx 读取失败沿用同一告警语义**（P2-3 代决保留）：连续 3 轮 / 近 10 轮 ≥3 次 / 最后已知 ctx ≥ 40% 任一即告警，30 分钟去重——与 helm 同一套规则，不是误报。
+  - 测试：扩展 `test_t92_ctx.py`；新增 `test_t114_ctxalert.py`（4s 瞬态对照、10 轮间歇、快照、digest/preflight 展示）。
+
 ## 2.2.37 — 2026-11-29
 
 2.2.37 文档重构 S1–S3 发布 + 流程修复（本地 commit，未 push）：

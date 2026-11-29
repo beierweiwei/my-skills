@@ -92,9 +92,33 @@ def evidence_header_missing(text: str) -> list[str]:
     return [key for key in EVIDENCE_FORMAT_KEYS if key not in head]
 
 
+def main_worktree_root(start: Path) -> Path | None:
+    """`git worktree list` 首项＝主 worktree 根（linked worktree 的共享真源）。"""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(start), "worktree", "list", "--porcelain"],
+            text=True, capture_output=True, check=False, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.splitlines():
+        if line.startswith("worktree "):
+            raw = line[len("worktree "):].strip()
+            return Path(raw).resolve() if raw else None
+    return None
+
+
 def resolve_gate_root(start: Path | None = None) -> Path | None:
-    """项目根：从 start 向上找 `.planning`，找不到用 git toplevel（设计 §3.5.1）。"""
+    """项目根：优先主 worktree（linked worktree 内不读过期 `.planning` 副本）。
+
+    主仓 `.planning` 缺失时 fail-open，回退到从 start 向上找 `.planning`
+    或 git toplevel（设计 §3.5.1；T93）。
+    """
     current = Path(start or Path.cwd()).resolve()
+    main = main_worktree_root(current)
+    if main is not None and (main / ".planning").is_dir():
+        return main
     for candidate in (current, *current.parents):
         if (candidate / ".planning").is_dir():
             return candidate
@@ -562,6 +586,7 @@ def gate_log_record(receipt: dict, gate_field: dict, *, to: str | None,
         "warnStartedAt": config.get("warnStartedAt"),
         "warnUntil": config.get("warnUntil"),
         "projectId": gate_field.get("projectId"),
+        "gateRoot": gate_field.get("gateRoot", ""),
         "fromClaimed": gate_field.get("fromClaimed"),
         "fromResolved": gate_field.get("fromResolved"),
         "identitySource": gate_field.get("identitySource"),
@@ -606,6 +631,8 @@ def attach_gate(receipt: dict, *, crew_dir: Path, gate_root: Path | None = None,
             agents_fn=agents_fn)
         field_value = outcome.as_gate_field()
         field_value["writeback"] = outcome.writeback
+        # 观测用：记录闸门实际读取的根（linked worktree 回退时便于识别 gate:root=worktree）
+        field_value["gateRoot"] = str(root) if root is not None else ""
     except Exception as exc:  # noqa: BLE001  fail-open：观测失败不影响回执
         field_value = {
             "result": "unchecked",
@@ -618,6 +645,7 @@ def attach_gate(receipt: dict, *, crew_dir: Path, gate_root: Path | None = None,
             "projectId": "",
             "checked_at": crew_util.utc_now(),
             "writeback": [],
+            "gateRoot": "",
         }
     receipt["gate"] = field_value
     record = gate_log_record(receipt, field_value, to=to, config=config)

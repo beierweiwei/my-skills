@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -91,6 +92,53 @@ def parse_ctx_k(text: str) -> float | None:
         return None
     total_k = total * (1000.0 if match.group("unit").lower() == "m" else 1.0)
     return used / total_k * 1000.0
+
+
+# --- ctx 多源重试读取（T114/FB-084，guard 与 doctor 共用唯一实现） ---
+# 单次 `herdr pane read` 实测约 0.34s。T92 的 3 次 recent + visible 总窗口约
+# 2.4s，短于面板重绘缺状态行的实测窗口约 3.6s，一次长重绘可让整轮读取失败。
+# 计划保持 T92 的前三读（成功路径零延迟），失败后继续 visible → detection →
+# 再补一次 recent，总延迟 4.0s，含调用耗时约 6s，覆盖 3.6s 瞬态。
+CTX_READ_PLAN: tuple[tuple[str, float], ...] = (
+    ("recent", 0.0),
+    ("recent", 0.5),
+    ("recent", 0.5),
+    ("visible", 0.0),
+    ("detection", 1.5),
+    ("recent", 1.5),
+)
+CTX_SOURCE_NAMES = {
+    "recent": "recent 快照",
+    "visible": "visible 快照",
+    "detection": "detection 快照",
+}
+
+
+def read_ctx_k(pane: str, read, *, sleep=time.sleep,
+               plan: tuple[tuple[str, float], ...] = CTX_READ_PLAN
+               ) -> tuple[float | None, str, str]:
+    """按计划多源读取 pane ctx；返回 (ctx_k|None, 失败原因, 最近一次原始文本)。
+
+    `read(source, pane) -> str` 由调用方注入（guard 可替换为可测桩，doctor 用
+    herdr_cli）。正常首读成功不 sleep；仅失败路径按计划的延迟序列等待。
+    """
+    last_reason = "快照缺 ctx 状态行"
+    last_text = ""
+    for source, delay in plan:
+        if delay:
+            sleep(delay)
+        label = CTX_SOURCE_NAMES.get(source, source)
+        try:
+            text = read(source, pane)
+        except Exception as exc:  # noqa: BLE001 - 单次失败按瞬态继续下一源
+            last_reason = f"{label}读取失败：{type(exc).__name__}: {exc}"
+            continue
+        last_text = text if isinstance(text, str) else ""
+        ctx_k = parse_ctx_k(last_text)
+        if ctx_k is not None:
+            return ctx_k, "", last_text
+        last_reason = f"{label}缺 ctx 状态行"
+    return None, f"{last_reason}；多源重试仍不可解析", last_text
 
 
 # --- 原子写（同目录临时文件 + fsync + os.replace） ---

@@ -393,8 +393,10 @@ sys.exit(2)
         proc = self.run_preflight(bindir=bindir)
         checks, data = self.checks(proc)
         self.assertEqual(
-            ["wake", "inbox", "agents", "board", "guard", "capacity", "session"],
-            [item["id"] for item in data["checks"]])  # capacity=07B；session=T96 Phase A
+            ["wake", "ctxalert", "inbox", "agents", "board", "guard",
+             "capacity", "session", "helmname"],
+            # capacity=07B；session=T96；helmname=T102；ctxalert=T114
+            [item["id"] for item in data["checks"]])
         for key in ("wake", "inbox", "agents", "board", "guard"):
             self.assertTrue(checks[key]["available"], checks[key])
             self.assertIn("value", checks[key])

@@ -56,6 +56,44 @@ class IdentityResult:
         return self.ok
 
 
+@dataclass(frozen=True)
+class RegistryHelm:
+    """registry 中一条 role=helm 记录。"""
+
+    name: str
+    info: dict
+
+
+def pick_registry_helm(registry: dict) -> tuple[RegistryHelm | None, str]:
+    """按 role=helm 的最新 startedAt 选主（doctor/preflight/reaper/release 共用）。
+
+    单条 helm 记录直接选中（缺 startedAt 也成立）；多条要求 startedAt 齐全且
+    最新唯一；无记录/缺时间/并列 → (None, 原因)。不按名字兜底，避免静默错选。
+    """
+    entries = [
+        (str(name), info) for name, info in registry.items()
+        if isinstance(info, dict) and str(info.get("role") or "") == "helm"
+    ]
+    if not entries:
+        return None, "registry 无 role=helm 记录"
+    if len(entries) == 1:
+        name, info = entries[0]
+        return RegistryHelm(name, info), ""
+    timestamps = [
+        (str(info.get("startedAt") or "").strip(), name, info)
+        for name, info in entries
+    ]
+    if any(not stamp for stamp, _name, _info in timestamps):
+        return None, "registry 多个 helm 且 startedAt 缺失，无法排序"
+    latest = max(stamp for stamp, _name, _info in timestamps)
+    latest_entries = [(name, info) for stamp, name, info in timestamps
+                      if stamp == latest]
+    if len(latest_entries) > 1:
+        return None, f"registry 多个 helm 最新 startedAt 并列（{latest}），无法判定"
+    name, info = latest_entries[0]
+    return RegistryHelm(name, info), ""
+
+
 def derive_role(agent_name: str) -> str:
     """按 agent 名推导角色（登记条目缺 role 时的兼容映射）。"""
     lowered = str(agent_name).lower()

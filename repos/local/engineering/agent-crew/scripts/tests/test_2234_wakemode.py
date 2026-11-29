@@ -162,12 +162,14 @@ class WakeModeBehaviorTest(GuardHarness):
         guard = self.make_guard()
 
         guard.run_once()
-        self.assertEqual(1, len(self.notify_calls))
-        self.assertTrue(any("静默" in title for title, _ in self.notify_calls))
+        # T114：同轮可能有 ctx 告警通知；只统计静默升级通知。
+        silent = [call for call in self.notify_calls if "静默" in call[0]]
+        self.assertEqual(1, len(silent))
         self.assertEqual([], self.helm_prompts())
 
         guard.run_once()  # 同一 episode 不重复通知
-        self.assertEqual(1, len(self.notify_calls))
+        self.assertEqual(1, len([c for c in self.notify_calls
+                                 if "静默" in c[0]]))
         self.assertEqual([], self.helm_prompts())
 
         # 未读 35 分钟未消费 → prompt 一次（不打断但不漏）
@@ -178,7 +180,8 @@ class WakeModeBehaviorTest(GuardHarness):
 
         guard.run_once()
         self.assertEqual(1, len(self.helm_prompts()))
-        self.assertEqual(1, len(self.notify_calls))
+        self.assertEqual(1, len([c for c in self.notify_calls
+                                 if "静默" in c[0]]))
 
     def test_silent_escalation_prompt_respects_helm_focus(self):
         self.write_fixture(pending=False)
@@ -204,12 +207,15 @@ class WakeModeBehaviorTest(GuardHarness):
         guard = self.make_guard()
 
         guard.run_once()  # 10 分钟：>5 分钟心跳，通知一次「仍未核收」
-        self.assertEqual(1, len(self.notify_calls))
-        self.assertTrue(any("仍未核收" in body for _t, body in self.notify_calls))
+        # T114：同轮可能有 ctx 告警通知；只统计未读提醒。
+        unread = [call for call in self.notify_calls if "未读提醒" in call[0]]
+        self.assertEqual(1, len(unread))
+        self.assertTrue(any("仍未核收" in body for _t, body in unread))
         self.assertEqual([], self.helm_prompts())
 
         guard.run_once()  # 同一 episode 不重复通知
-        self.assertEqual(1, len(self.notify_calls))
+        self.assertEqual(1, len([c for c in self.notify_calls
+                                 if "未读提醒" in c[0]]))
 
         self.now[0] += 25 * 60  # 35 分钟：过 30 分钟阈值，尝试注入一次
         guard.run_once()
@@ -219,7 +225,8 @@ class WakeModeBehaviorTest(GuardHarness):
 
         guard.run_once()  # 每档只升一次
         self.assertEqual(1, len(self.helm_prompts()))
-        self.assertEqual(1, len(self.notify_calls))
+        self.assertEqual(1, len([c for c in self.notify_calls
+                                 if "未读提醒" in c[0]]))
 
     def test_notify_escalation_respects_helm_focus(self):
         """P0-2：注入尝试受 T37 聚焦守卫——聚焦时保留通知并记日志。"""

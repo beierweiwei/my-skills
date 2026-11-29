@@ -4,8 +4,9 @@
 默认：监控未合并/未提交状态，状态变化时通过 Herdr 发通知；不执行合并、不删除。
 检查：
   --whereami [--expect-path P] [--expect-branch B]   当前 cwd 归属校验（WT2）
+  --check-scope                                       linked worktree 越界写 `.planning/` 检测（T93）
   --check-merge <source> [--base <target>]           合并后三验（WT4）
-  --env-diff                                         主仓有、worktree 缺的本地配置/依赖（WT3）
+  --env-diff                                         主仓有、worktree 缺的本地配置/依赖 + 类型建议（WT3/T93）
   --status                                            git + 登记 sidecar 并集（只读）
   --pre-merge [--base <target>]                       未合并分支清单（非空 rc=1）
   --abandon <branch>                                  核销未合并分支（只改状态，不删除）
@@ -24,6 +25,7 @@ sidecar 结构（可手写，也可由 --abandon/--squash 递增）：
   python3 scripts/worktree-watch.py --once
   python3 scripts/worktree-watch.py --interval 60
   python3 scripts/worktree-watch.py --whereami --expect-branch task/foo --json
+  python3 scripts/worktree-watch.py --check-scope --json
   python3 scripts/worktree-watch.py --check-merge task/foo --base master
   python3 scripts/worktree-watch.py --env-diff
   python3 scripts/worktree-watch.py --status --json
@@ -50,6 +52,26 @@ import crew_util  # noqa: E402  # 原子写唯一实现
 
 # WT3 环境就绪弱检查白名单：只查顶层存在性，不递归、不判定失败。
 ENV_PATTERNS = (".env", ".env.*", ".venv", "node_modules", "vendor", "config.local.*")
+
+# T93：项目类型识别（只认顶层标记文件）与对应软链/环境建议。
+PROJECT_TYPE_MARKERS = (
+    ("python", ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt",
+                "Pipfile", "uv.lock", "poetry.lock")),
+    ("node", ("package.json",)),
+    ("go", ("go.mod",)),
+    ("java", ("pom.xml", "build.gradle", "build.gradle.kts")),
+)
+TYPE_SUGGESTIONS = {
+    "python": "Python：本树 `python3 -m venv .venv` 或软链主仓 `.venv`；`.env*` 软链（0600）；playwright 浏览器装全局",
+    "node": "Node：`node_modules` 软链主仓或本树 `npm ci`；`.env*`/`.npmrc` 软链（0600），包缓存走全局",
+    "go": "Go：module cache 走全局 `GOMODCACHE`；`vendor/` 按需软链或复制",
+    "java": "Java：`~/.m2`/`~/.gradle` 用全局缓存，不复制",
+}
+CONFIG_SUGGESTION = ("本地配置：`.env*`、`config.local.*` 软链主仓；"
+                     "`.planning/` 不复制（主仓唯一真源）；凭据只放 `.scratch/`（0600）或平台 env")
+UNKNOWN_TYPE_SUGGESTION = ("未识别项目类型（顶层未见 package.json/pyproject.toml/"
+                           "requirements.txt/go.mod/pom.xml 等）：仅给通用建议——"
+                           "`.env*`/`config.local.*` 软链主仓，依赖按项目文档手工补齐")
 
 SIDECAR_NAME = "worktrees.json"
 
@@ -243,6 +265,142 @@ def whereami(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+# ---------- T93：linked worktree 越界写 `.planning/` 检测 ----------
+
+def _status_paths(root: Path) -> list[str]:
+    """`git status --porcelain -z -uall` 的文件路径（含 rename/copy 两侧）。"""
+    proc = git("-C", str(root), "status", "--porcelain", "-z", "--untracked-files=all", check=False)
+    tokens = proc.stdout.split("\0")
+    paths: list[str] = []
+    index = 0
+    while index < len(tokens):
+        entry = tokens[index]
+        index += 1
+        if not entry:
+            continue
+        if len(entry) > 3:
+            paths.append(entry[3:])
+        if entry[0] in "RC" and index < len(tokens) and tokens[index]:
+            paths.append(tokens[index])
+            index += 1
+    return paths
+
+
+def _is_planning_path(path: str) -> bool:
+    return path == ".planning" or path.startswith(".planning/")
+
+
+def _scope_violations(root: Path) -> list[str]:
+    return sorted({
+        path for path in _status_paths(root) if _is_planning_path(path)
+    })
+
+
+def _sidecar_entry(root: Path) -> dict | None:
+    """本 worktree 在登记 sidecar 里的条目。"""
+    data, _ = load_sidecar(sidecar_path(root))
+    target = root.resolve()
+    for entry in sidecar_entries(data):
+        raw = str(entry.get("path") or "").strip()
+        if raw and Path(raw).expanduser().resolve() == target:
+            return entry
+    return None
+
+
+def _main_head(main: Path) -> tuple[str, str] | None:
+    """主仓 HEAD 作基线；不可解析返回 None。"""
+    proc = git("-C", str(main), "rev-parse", "--verify", "HEAD^{commit}", check=False)
+    sha = proc.stdout.strip()
+    return (sha, "main:HEAD") if proc.returncode == 0 and sha else None
+
+
+def _scope_base_candidates(root: Path, main: Path) -> list[tuple[str, str]]:
+    """基线候选（按优先级）：sidecar base 分支名 → 主仓 HEAD → sidecar base_commit。
+
+    分支名/主仓 HEAD 都用三点 diff 以 merge-base 为准，避免把主仓侧 `.planning`
+    提交算作本树越界（P1-A）；`base_commit` 是建树时快照，仅作兜底。
+    """
+    entry = _sidecar_entry(root) or {}
+    candidates: list[tuple[str, str]] = []
+    base = str(entry.get("base") or "").strip()
+    if base:
+        candidates.append((base, "sidecar:base"))
+    head = _main_head(main)
+    if head is not None:
+        candidates.append(head)
+    base_commit = str(entry.get("base_commit") or "").strip()
+    if base_commit:
+        candidates.append((base_commit, "sidecar:base_commit"))
+    return candidates
+
+
+def _committed_scope_paths(root: Path, base: str) -> list[str] | None:
+    """`base...HEAD`（三点＝自动取 merge-base）已提交的 `.planning` 路径。
+
+    `--no-renames`：rename-out（`.planning/x` → 树外）会显示为 D+A，否则只报新路径。
+    """
+    proc = git("-C", str(root), "diff", "--no-renames", "--name-only",
+               f"{base}...HEAD", check=False)
+    if proc.returncode != 0:
+        return None
+    return sorted({
+        path for path in proc.stdout.splitlines() if _is_planning_path(path)
+    })
+
+
+def check_scope(args: argparse.Namespace) -> int:
+    try:
+        root = Path(rev_parse("--show-toplevel")).resolve()
+    except subprocess.CalledProcessError:
+        print("error: 当前目录不在 git 工作树内", file=sys.stderr)
+        return 1
+    worktrees = parse_worktrees()
+    main = worktrees[0].get("worktree") if worktrees else None
+    main_path = Path(main).resolve() if main else None
+    is_linked = main_path is not None and root != main_path
+    base = base_source = ""
+    committed: list[str] = []
+    uncommitted: list[str] = []
+    if is_linked:
+        committed_paths = None
+        for candidate, source in _scope_base_candidates(root, main_path):
+            committed_paths = _committed_scope_paths(root, candidate)
+            if committed_paths is not None:
+                base, base_source = candidate, source
+                break
+        if committed_paths is None:
+            print("error: 无法确定可用基线（sidecar base / 主仓 HEAD / "
+                  "sidecar base_commit 均不可用）", file=sys.stderr)
+            return 1
+        committed = committed_paths
+        uncommitted = _scope_violations(root)
+    violations = sorted(set(committed) | set(uncommitted))
+    ok = not violations
+    report = {"toplevel": str(root), "main_worktree": str(main_path) if main_path else None,
+              "is_linked": is_linked, "base": base, "base_source": base_source,
+              "committed": committed, "uncommitted": uncommitted,
+              "violations": violations, "ok": ok}
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"toplevel:   {root}")
+        print(f"类型:       {'linked worktree' if is_linked else '主 worktree'}")
+        if not is_linked:
+            print("主 worktree：`.planning/` 变更属正常，跳过越界检查")
+        else:
+            print(f"基线:       {base}（{base_source}）")
+            if violations:
+                print("越界：linked worktree 不得修改 `.planning/`（plan 只在主仓写）")
+                for path in committed:
+                    print(f"  - {path}（已提交）")
+                for path in uncommitted:
+                    print(f"  - {path}（工作区）")
+            else:
+                print("linked worktree 未改动 `.planning/`（已提交与工作区均无）")
+        print(f"结论: {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
 # ---------- WT4：合并后三验 ----------
 
 def check_merge(args: argparse.Namespace) -> int:
@@ -307,12 +465,35 @@ def local_entries(path: Path) -> set[str]:
     return entries
 
 
+def project_types(main: Path) -> list[str]:
+    """按顶层标记文件识别项目类型；无标记但有 Python 源码视为 python 仓。"""
+    types: list[str] = []
+    for name, markers in PROJECT_TYPE_MARKERS:
+        if any((main / marker).is_file() for marker in markers):
+            types.append(name)
+    scripts = main / "scripts"
+    if "python" not in types and (
+            any(main.glob("*.py")) or (scripts.is_dir() and any(scripts.glob("*.py")))):
+        types.append("python")
+    return types
+
+
+def env_suggestions(types: list[str]) -> list[str]:
+    """按项目类型给出软链/环境建议；类型未知时明确说明只给通用建议。"""
+    suggestions = [TYPE_SUGGESTIONS[name] for name in types]
+    if not suggestions:
+        suggestions.append(UNKNOWN_TYPE_SUGGESTION)
+    return suggestions + [CONFIG_SUGGESTION]
+
+
 def env_diff(args: argparse.Namespace) -> int:
     worktrees = parse_worktrees()
     if not worktrees:
         print("没有 worktree 记录")
         return 0
     main = Path(worktrees[0]["worktree"])
+    types = project_types(main)
+    suggestions = env_suggestions(types)
     expected = local_entries(main)
     rows: list[dict[str, object]] = []
     for wt in worktrees[1:]:
@@ -321,15 +502,21 @@ def env_diff(args: argparse.Namespace) -> int:
         rows.append({"worktree": str(path), "branch": branch_name(wt), "missing": missing})
 
     if args.json:
-        print(json.dumps({"main": str(main), "rows": rows}, ensure_ascii=False, indent=2))
+        print(json.dumps({
+            "main": str(main), "types": types,
+            "suggestions": suggestions, "rows": rows,
+        }, ensure_ascii=False, indent=2))
     else:
         print(f"主 worktree: {main}")
+        print(f"项目类型:   {', '.join(types) if types else '未识别'}")
         if not expected:
             print("  主仓未发现白名单本地配置/依赖，无需比对")
         for row in rows:
             missing = row["missing"]
             status = "OK" if not missing else f"缺 {', '.join(missing)}"
             print(f"  {row['branch']:24} {status}  {row['worktree']}")
+        for suggestion in suggestions:
+            print(f"建议: {suggestion}")
         print("提示：本检查只报告，不复制、不判定失败（WT3 就绪证据以回执为准）")
     return 0
 
@@ -840,6 +1027,9 @@ def main() -> int:
     parser.add_argument("--no-notify", action="store_true")
     parser.add_argument("--state-file", help="通知去重状态文件")
     parser.add_argument("--whereami", action="store_true", help="校验当前 cwd 归属（WT2）")
+    parser.add_argument(
+        "--check-scope", action="store_true",
+        help="linked worktree 越界写 .planning/ 检测（非空 rc=1，T93）")
     parser.add_argument("--expect-path", help="期望的 worktree 路径")
     parser.add_argument("--expect-branch", help="期望的当前分支")
     parser.add_argument("--check-merge", metavar="SOURCE", help="合并后三验（WT4）")
@@ -857,6 +1047,8 @@ def main() -> int:
 
     if args.whereami:
         return whereami(args)
+    if args.check_scope:
+        return check_scope(args)
     if args.check_merge:
         return check_merge(args)
     if args.env_diff:

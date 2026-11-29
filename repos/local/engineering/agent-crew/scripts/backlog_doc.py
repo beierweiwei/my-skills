@@ -29,6 +29,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Iterable
 
@@ -188,6 +189,11 @@ def _section_lines(lines: list[str], section: str) -> list[str]:
     return out
 
 
+def section_lines(text: str, section: str) -> list[str]:
+    """HTML 注释剥离后取 `## <section>` 段正文（含表头/分隔行）。"""
+    return _section_lines(_strip_comments(text.splitlines()), section)
+
+
 def _strip_parens(text: str) -> str:
     return PAREN_RE.sub("", text)
 
@@ -325,8 +331,7 @@ def parse_backlog_text(text: str, *, prefix: str = "T",
         doc.meta = {}
         doc.meta_error = str(exc)
         doc.warnings.append(f"元数据块损坏：{exc}")
-    rows = plan_doc.parse_tables(
-        _section_lines(_strip_comments(text.splitlines()), "Backlog"))
+    rows = plan_doc.parse_tables(section_lines(text, "Backlog"))
     meta_items = _meta_items(doc.meta)
     for cells in rows:
         if len(cells) < 2:
@@ -362,6 +367,60 @@ def parse_backlog(path: Path, *, prefix: str = "T",
     doc = parse_backlog_text(text, prefix=prefix, live_ids=live_ids)
     doc.path = path
     return doc
+
+
+FEEDBACK_SECTION = "流程反馈（复盘信箱）"
+FEEDBACK_ID_RE = re.compile(r"^FB-\d+$")
+
+
+@dataclass(frozen=True)
+class FeedbackRow:
+    """feedback 表一行：ID/场景/影响/建议/预判去向/上报者/日期/状态/去向。"""
+
+    id: str
+    cells: tuple[str, ...]
+    date: str
+    status: str
+    target: str
+
+    @property
+    def age_days(self) -> int | None:
+        try:
+            return (date.today() - date.fromisoformat(self.date.strip())).days
+        except ValueError:
+            return None
+
+
+def parse_feedback_text(text: str) -> list[FeedbackRow]:
+    """解析全文档 `| FB-<n> |` 表行（不依赖所在 section）。
+
+    真实台账曾把 FB-063..080 追加在 `## 历史叙事` 之后（section 外），按段解析
+    会得到 0 行；这里只按首列 ID 过滤，布局移动/追加均兼容。
+    """
+    rows = plan_doc.parse_tables(_strip_comments(text.splitlines()))
+    out: list[FeedbackRow] = []
+    for cells in rows:
+        if len(cells) < 8 or not FEEDBACK_ID_RE.match(cells[0]):
+            continue
+        out.append(FeedbackRow(
+            id=cells[0], cells=tuple(cells), date=cells[6], status=cells[7],
+            target=cells[8] if len(cells) > 8 else ""))
+    return out
+
+
+def stale_feedback(rows: Iterable[FeedbackRow], days: int = 7
+                   ) -> list[FeedbackRow]:
+    """长期未转项：状态仍「待复盘」、去向为空、日期早于 days 天。"""
+    stale: list[FeedbackRow] = []
+    for row in rows:
+        if "待复盘" not in row.status:
+            continue
+        if row.target.strip() not in ("", "-", "—", "–"):
+            continue
+        age = row.age_days
+        if age is not None and age >= days:
+            stale.append(row)
+    return stale
 
 
 def sha256_text(text: str) -> str:

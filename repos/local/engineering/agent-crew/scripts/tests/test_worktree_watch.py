@@ -123,6 +123,160 @@ class EnvDiffTest(WorktreeWatchBase):
         self.assertEqual(0, proc.returncode)
         self.assertIn("无需比对", proc.stdout)
 
+    def test_unknown_project_type_explained(self):
+        wt = self.base / "wt"
+        git(self.repo, "worktree", "add", "-q", str(wt), "-b", "task/foo")
+        proc = run(["--env-diff"], self.repo)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("未识别项目类型", proc.stdout)
+
+    def test_python_project_suggestions(self):
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts/probe.py").write_text("print('x')\n", encoding="utf-8")
+        (self.repo / ".venv").mkdir()
+        wt = self.base / "wt"
+        git(self.repo, "worktree", "add", "-q", str(wt), "-b", "task/foo")
+        proc = run(["--env-diff", "--json"], self.repo)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(["python"], data["types"])
+        self.assertTrue(any("Python" in item for item in data["suggestions"]))
+        self.assertIn(".venv", data["rows"][0]["missing"])
+
+    def test_node_project_suggestions(self):
+        (self.repo / "package.json").write_text("{}\n", encoding="utf-8")
+        wt = self.base / "wt"
+        git(self.repo, "worktree", "add", "-q", str(wt), "-b", "task/foo")
+        data = json.loads(run(["--env-diff", "--json"], self.repo).stdout)
+        self.assertEqual(["node"], data["types"])
+        self.assertTrue(any("Node" in item for item in data["suggestions"]))
+
+
+class CheckScopeTest(WorktreeWatchBase):
+    def _linked(self) -> Path:
+        wt = self.base / "wt"
+        git(self.repo, "worktree", "add", "-q", str(wt), "-b", "task/foo")
+        return wt
+
+    def _planning_file(self, path: Path) -> None:
+        (path / ".planning").mkdir(parents=True, exist_ok=True)
+        (path / ".planning/orchestration.json").write_text(
+            "{}\n", encoding="utf-8")
+
+    def test_linked_worktree_planning_change_fails(self):
+        wt = self._linked()
+        self._planning_file(wt)
+        proc = run(["--check-scope", "--json"], wt)
+        self.assertEqual(1, proc.returncode, proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["is_linked"])
+        self.assertIn(".planning/orchestration.json", data["violations"])
+        self.assertFalse(data["ok"])
+
+    def test_linked_worktree_clean_passes(self):
+        wt = self._linked()
+        proc = run(["--check-scope"], wt)
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        self.assertIn("PASS", proc.stdout)
+
+    def test_main_worktree_planning_changes_ignored(self):
+        self._planning_file(self.repo)
+        proc = run(["--check-scope", "--json"], self.repo)
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertFalse(data["is_linked"])
+        self.assertEqual([], data["violations"])
+
+    def test_committed_planning_change_detected(self):
+        """P1-1：已提交的 `.planning` 越界也要检出（工作区干净）。"""
+        wt = self._linked()
+        self._planning_file(wt)
+        git(wt, "add", "-A")
+        git(wt, "commit", "-qm", "越界写 plan")
+        proc = run(["--check-scope", "--json"], wt)
+        self.assertEqual(1, proc.returncode, proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertEqual([".planning/orchestration.json"], data["committed"])
+        self.assertEqual([".planning/orchestration.json"], data["violations"])
+        self.assertEqual("main:HEAD", data["base_source"])
+
+    def test_committed_code_change_passes(self):
+        wt = self._linked()
+        (wt / "code.py").write_text("x = 1\n", encoding="utf-8")
+        git(wt, "add", "code.py")
+        git(wt, "commit", "-qm", "feature")
+        proc = run(["--check-scope", "--json"], wt)
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertEqual([], data["committed"])
+        self.assertEqual([], data["violations"])
+
+    def _sidecar(self, wt: Path, **fields) -> Path:
+        side = self.repo / ".git/crew/worktrees.json"
+        side.parent.mkdir(parents=True, exist_ok=True)
+        entry = {"path": str(wt.resolve()), "branch": "task/foo", **fields}
+        side.write_text(json.dumps({"worktrees": [entry]}), encoding="utf-8")
+        return side
+
+    def test_sidecar_base_branch_preferred_over_commit(self):
+        """P1-A：base 分支名优先于 base_commit。"""
+        wt = self._linked()
+        base_sha = git(self.repo, "rev-parse", "master").stdout.strip()
+        self._sidecar(wt, base="master", base_commit=base_sha)
+        proc = run(["--check-scope", "--json"], wt)
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertEqual("master", data["base"])
+        self.assertEqual("sidecar:base", data["base_source"])
+
+    def test_aligned_clean_tree_passes_after_main_advances(self):
+        """P1-A：主仓前进 `.planning` 后 worktree 对齐，不应算本树越界。"""
+        wt = self._linked()
+        stale_sha = git(self.repo, "rev-parse", "master").stdout.strip()
+        (self.repo / ".planning").mkdir()
+        (self.repo / ".planning/x.json").write_text("{}\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "主仓写 plan")
+        git(wt, "reset", "-q", "--hard", "master")  # rebase/merge 后对齐
+        self._sidecar(wt, base="master", base_commit=stale_sha)
+        proc = run(["--check-scope", "--json"], wt)
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertEqual([], data["violations"])
+        self.assertEqual("sidecar:base", data["base_source"])
+
+    def test_aligned_tree_uses_main_head_when_branch_missing(self):
+        """P1-A：只有过期 base_commit 时改用主仓 HEAD，不会误报。"""
+        wt = self._linked()
+        stale_sha = git(self.repo, "rev-parse", "master").stdout.strip()
+        (self.repo / ".planning").mkdir()
+        (self.repo / ".planning/x.json").write_text("{}\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "主仓写 plan")
+        git(wt, "reset", "-q", "--hard", "master")
+        self._sidecar(wt, base_commit=stale_sha)
+        proc = run(["--check-scope", "--json"], wt)
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertEqual([], data["violations"])
+        self.assertEqual("main:HEAD", data["base_source"])
+
+    def test_committed_rename_out_detected(self):
+        """P2-A：`git mv .planning/x` 到树外提交后仍要 rc=1。"""
+        (self.repo / ".planning").mkdir()
+        (self.repo / ".planning/orchestration.json").write_text(
+            "{}\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "主仓写 plan")
+        wt = self._linked()
+        (wt / "docs").mkdir()
+        git(wt, "mv", ".planning/orchestration.json", "docs/orchestration.json")
+        git(wt, "commit", "-qm", "把 plan 移出")
+        proc = run(["--check-scope", "--json"], wt)
+        self.assertEqual(1, proc.returncode, proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertIn(".planning/orchestration.json", data["violations"])
+
 
 def init_repo(path: Path) -> Path:
     path.mkdir()

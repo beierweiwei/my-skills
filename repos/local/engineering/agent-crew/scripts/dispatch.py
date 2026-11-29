@@ -49,6 +49,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # spec 加载时保 crew_capacity 可导入
@@ -1110,6 +1111,65 @@ def worktree_is_linked(root: Path, ww) -> bool:
     return Path(main).resolve() != Path(top.stdout.strip()).resolve()
 
 
+def worktree_toplevel(root: Path) -> Path:
+    proc = git_at(root, "rev-parse", "--show-toplevel")
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise DispatchError(f"不在 git 工作树内：{root}")
+    return Path(proc.stdout.strip()).resolve()
+
+
+def worktree_remote(root: Path) -> str:
+    """当前仓的 identity remote：优先 origin，否则唯一 remote；无 remote 返回空串。"""
+    names = git_at(root, "remote").stdout.split()
+    if not names:
+        return ""
+    name = "origin" if "origin" in names else names[0]
+    proc = git_at(root, "remote", "get-url", name)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _worktree_config(root: Path) -> dict:
+    """配置 `worktree` 节；缺失/非对象返回空 dict，读取失败按派单错误。"""
+    config_path = root / ".planning/orchestration.json"
+    if not config_path.is_file():
+        return {}
+    try:
+        config = load_json(config_path)
+    except (OSError, ValueError) as exc:
+        raise DispatchError(f"配置读取失败：{config_path}：{exc}") from exc
+    section = config.get("worktree") if isinstance(config, dict) else None
+    return section if isinstance(section, dict) else {}
+
+
+def _worktree_identity(args: argparse.Namespace, root: Path) -> dict:
+    """建树前仓库身份硬校验（T93）：期望值优先 CLI，其次配置，不符即拒。"""
+    config = _worktree_config(root)
+    top = worktree_toplevel(root)
+    expected_toplevel = str(
+        args.expect_toplevel or config.get("expectedToplevel") or "").strip()
+    if expected_toplevel:
+        expected_path = Path(expected_toplevel).expanduser().resolve()
+        if expected_path != top:
+            raise DispatchError(
+                f"拒绝建树：仓库根不符：实际 {top}，期望 {expected_path}")
+    remote = worktree_remote(root)
+    expected_remote = str(
+        args.expect_remote or config.get("expectedRemote") or "").strip()
+    if expected_remote and remote != expected_remote:
+        raise DispatchError(
+            f"拒绝建树：remote 不符：实际 {remote or '（无）'}，期望 {expected_remote}")
+    return {"toplevel": str(top), "remote": remote}
+
+
+def _worktree_base_commit(root: Path, base: str) -> str:
+    """记录基线完整 commit sha；取不到即拒（WT2）。"""
+    proc = git_at(root, "rev-parse", "--verify", f"{base}^{{commit}}")
+    sha = proc.stdout.strip()
+    if proc.returncode != 0 or not sha:
+        raise DispatchError(f"拒绝建树：base commit 解析失败：{base}")
+    return sha
+
+
 def mounted_worktree_branches(root: Path, ww) -> dict[str, str]:
     mounted: dict[str, str] = {}
     for item in ww.parse_worktrees(root):
@@ -1163,22 +1223,17 @@ def default_worktree_path(root: Path, branch: str) -> Path:
     return herdr_worktrees_directory() / repo_name / branch_path_slug(branch)
 
 
-def resolve_worktree_base(root: Path, explicit: str | None) -> tuple[str, str]:
+def resolve_worktree_base(root: Path, explicit: str | None,
+                         config: dict | None = None) -> tuple[str, str]:
     """base 三级解析：--base > 配置 worktree.baseBranch > symbolic-ref。"""
     if explicit and explicit.strip():
         base, source = explicit.strip(), "flag"
     else:
         base, source = "", ""
-        config_path = root / ".planning/orchestration.json"
-        if config_path.is_file():
-            try:
-                config = load_json(config_path)
-            except (OSError, ValueError) as exc:
-                raise DispatchError(f"配置读取失败：{config_path}：{exc}") from exc
-            section = config.get("worktree") if isinstance(config, dict) else None
-            configured = section.get("baseBranch") if isinstance(section, dict) else None
-            if isinstance(configured, str) and configured.strip():
-                base, source = configured.strip(), "config"
+        section = _worktree_config(root) if config is None else config
+        configured = section.get("baseBranch") if isinstance(section, dict) else None
+        if isinstance(configured, str) and configured.strip():
+            base, source = configured.strip(), "config"
         if not base:
             proc = git_at(root, "symbolic-ref", "--short", "HEAD")
             base = proc.stdout.strip()
@@ -1893,11 +1948,225 @@ CLAUDE_PERMISSION_MODE_ALIASES = {
 }
 
 # 首注入消息（沿 helm-9 过渡验证路径；与 handover-helm9.md 实录同口径）
+# T111/FB-082：首报后必须执行已收工单——新工位派单会先入队，首报后由 guard
+# 或总舵 `prompt --flush` 重投；角色不得把「首报前不接新活」延伸成「首报后等确认」。
 CLAUDE_FIRST_INJECT_TEMPLATE = (
     "你是新任 {name}（{role} 角色，claude 交互工位）。第一动作（本轮完成）：\n"
     "完整读取 `{agent_rel}`，将其作为你的角色规范（职责边界/动作清单/回复格式）严格执行。\n"
-    "读完完成首报（角色/职责/当前待办），首报前不接新活。"
+    "读完完成首报（角色/职责/当前待办），首报前不接新活；首报后必须执行已收工单，"
+    "工单明确时不等待二次确认。"
 )
+
+# T111/FB-082：新工位首报窗口（start 后 N 秒内、尚无成功 prompt 的派单先入队，
+# 避免与「读角色 + 首报」首轮并发注入被吞；首报后由 `prompt --flush` 重投）。
+FIRST_REPORT_QUEUE_SECONDS = 900
+# 排队派单最长自动重投年龄：超过即按旧工单处理（降级人工，不再自动投递）。
+# 比首报窗口宽（1h），避免慢首报（读角色 + 上下文）被误判过期而重新停滞。
+PROMPT_QUEUE_MAX_AGE_SECONDS = 3600
+
+
+def prompt_queue_path(root: Path, agent: str) -> Path:
+    return crew_dir(root) / "prompt-queue" / f"{agent}.json"
+
+
+def prompt_queue_lock_path(root: Path, agent: str) -> Path:
+    """enqueue / flush / restore 共用同一把 flock（按 agent 串行）。"""
+    return prompt_queue_path(root, agent).with_suffix(".lock")
+
+
+def parse_iso_ts(value: object) -> float | None:
+    try:
+        ts = datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+    return ts.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _prompt_is_first_report_pending(root: Path, agent: str, info: dict) -> bool:
+    """目标是否处于「新工位首报未完成」窗口。
+
+    判定只看 agent-log（dispatch 生命周期真源）：同 agent 最近一条 start 在窗口内，
+    且其后没有 result=ok 的 prompt；helm/firstmate 长驻角色不排队。时钟/日志异常
+    一律返回 False（回退既有直投行为，不阻塞派单）。
+    """
+    role = str((info or {}).get("role") or "").strip().lower()
+    if role in ("helm", "firstmate"):
+        return False
+    path = crew_dir(root) / "agent-log.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    started = None
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("agent") != agent:
+            continue
+        if row.get("action") == "prompt" and row.get("result") == "ok":
+            return False
+        if row.get("action") == "start":
+            started = row
+            break
+    if started is None:
+        return False
+    ts = parse_iso_ts(started.get("ts"))
+    if ts is None:
+        return False
+    age = time.time() - ts
+    return 0 <= age <= FIRST_REPORT_QUEUE_SECONDS
+
+
+def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
+                   task: str | None) -> Path:
+    """把首报窗口内的派单原子追加到 `<crew-dir>/prompt-queue/<agent>.json`。
+
+    P1-1：与 flush/restore 共用同一 flock，读改写串行；损坏 JSON 显式报错且
+    不覆盖，结构空/非法则视为空队列重置（无可保留消息）。"""
+    path = prompt_queue_path(root, agent)
+    lock_path = prompt_queue_lock_path(root, agent)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with crew_util.file_lock(lock_path):
+        data = None
+        if path.is_file():
+            try:
+                data = load_json(path)
+            except (OSError, ValueError) as exc:
+                raise DispatchError(
+                    f"排队消息损坏，拒绝覆盖（{path}）：{exc}", 1) from exc
+        if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+            data = {"agent": agent, "messages": []}
+        if any(isinstance(item, dict) and item.get("message") == message
+               for item in data["messages"]):
+            return path
+        data["messages"].append({
+            "message": message,
+            "receipt_required": bool(receipt_required),
+            "task": task,
+            "sender": sender_agent_name(),
+            "ts": utc_now(),
+        })
+        write_json_atomic(path, data)
+    return path
+
+
+def load_prompt_queue(path: Path) -> list[dict]:
+    """读取排队消息。
+
+    - JSON 损坏 → DispatchError（显式报错，保留文件供人工处理，不静默清空）；
+    - 结构非法/空队列 → unlink 并返回空（避免 guard 每 10 分钟空转）。
+    """
+    if not path.is_file():
+        return []
+    try:
+        data = load_json(path)
+    except (OSError, ValueError) as exc:
+        raise DispatchError(f"排队消息损坏（{path}）：{exc}", 1) from exc
+    messages = data.get("messages") if isinstance(data, dict) else None
+    if not isinstance(messages, list):
+        path.unlink(missing_ok=True)
+        return []
+    valid = [item for item in messages
+             if isinstance(item, dict) and item.get("message")]
+    if not valid:
+        path.unlink(missing_ok=True)
+    return valid
+
+
+def prompt_queue_is_stale(messages: list[dict], path: Path) -> bool:
+    """任一条排队消息超过自动重投窗口即视为旧工单（P2-4）。
+
+    T111 round-3 Decisions：fresh/stale 混合队列不拆分，任一条超龄即整体
+    转人工（保守，避免旧工单被自动重复投递）；行为正确，保持不拆。
+    """
+    now = time.time()
+    for item in messages:
+        ts = parse_iso_ts(item.get("ts"))
+        if ts is None:
+            try:
+                ts = path.stat().st_mtime
+            except OSError:
+                ts = now
+        if now - ts > PROMPT_QUEUE_MAX_AGE_SECONDS:
+            return True
+    return False
+
+
+def prompt_queue_inflight_paths(root: Path, agent: str) -> list[Path]:
+    base = prompt_queue_path(root, agent)
+    try:
+        return sorted(base.parent.glob(base.name + ".inflight-*"))
+    except OSError:
+        return []
+
+
+def recover_prompt_inflight(root: Path, agent: str) -> int:
+    """中断残留 .inflight 并回主队列（必须在 per-agent flock 内调用）。
+
+    - 主队列缺失 → 以 inflight 重建；存在 → 合并去重（at-least-once）；
+    - inflight 损坏/格式非法 → DispatchError rc=2（保留文件转人工告警）；
+    - 空 inflight → 清理。返回恢复的原始条数（供告警，可能含重复投递）。
+    """
+    base = prompt_queue_path(root, agent)
+    inflights = prompt_queue_inflight_paths(root, agent)
+    if not inflights:
+        return 0
+    recovered: list[dict] = []
+    for path in inflights:
+        try:
+            data = load_json(path)
+        except (OSError, ValueError) as exc:
+            raise DispatchError(
+                f"中断残留 inflight 损坏，转人工（{path}）：{exc}", 2) from exc
+        messages = data.get("messages") if isinstance(data, dict) else None
+        if not isinstance(messages, list):
+            raise DispatchError(
+                f"中断残留 inflight 格式非法，转人工（{path}）", 2)
+        recovered.extend(
+            item for item in messages
+            if isinstance(item, dict) and item.get("message"))
+    current = load_prompt_queue(base) if base.is_file() else []
+    merged = list(current)
+    for item in recovered:
+        if not any(row.get("message") == item.get("message") for row in merged):
+            merged.append(item)
+    if merged:
+        write_json_atomic(base, {"agent": agent, "messages": merged})
+    else:
+        base.unlink(missing_ok=True)
+    for path in inflights:
+        path.unlink(missing_ok=True)
+    return len(recovered)
+
+
+def _restore_prompt_queue(path: Path, inflight: Path,
+                          remaining: list[dict]) -> None:
+    """flush 失败时把未投消息并回队列（锁内，不覆盖 flush 期间新入队消息）。"""
+    if not remaining:
+        inflight.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with crew_util.file_lock(path.with_suffix(".lock")):
+        data = {"agent": path.stem, "messages": []}
+        if path.is_file():
+            try:
+                current = load_json(path)
+            except (OSError, ValueError) as exc:
+                print(f"排队消息恢复失败（保留 {inflight}）：{exc}", file=sys.stderr)
+                return
+            if (isinstance(current, dict)
+                    and isinstance(current.get("messages"), list)):
+                data = current
+        existing = data["messages"]
+        for item in remaining:
+            if not any(isinstance(row, dict)
+                       and row.get("message") == item.get("message")
+                       for row in existing):
+                existing.append(item)
+        write_json_atomic(path, data)
+    inflight.unlink(missing_ok=True)
 
 
 def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
@@ -2322,6 +2591,30 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
     info = registry.get(args.agent)
     if not isinstance(info, dict):
         raise DispatchError(f"{args.agent} 不是 dispatch 托管的 agent；不能用 prompt 直发")
+    if getattr(args, "flush", False):
+        return _prompt_flush(args, root, info)
+    if _prompt_is_first_report_pending(root, args.agent, info):
+        message, receipt_required = _message_with_receipt(args)
+        enqueue_prompt(root, args.agent, message, receipt_required, args.task)
+        append_log(root, {
+            "ts": utc_now(),
+            "action": "prompt",
+            "agent": args.agent,
+            "role": info.get("role"),
+            "runtime": info.get("runtime"),
+            "delivery": "queued",
+            "focus": "deferred-first-report",
+            "sender": sender_agent_name(),
+            "task": args.task,
+            "ctx": None,
+            "receipt_required": receipt_required,
+            "result": "queued",
+        })
+        if getattr(args, "json", False):
+            print_json({"agent": args.agent, "queued": 1})
+        else:
+            print(f"已排队（首报后重投）：{args.agent}")
+        return 0
     ctx_note = _prompt_check_ctx(args, info, root)
     message, receipt_required = _message_with_receipt(args)
     focused_empty = _prompt_check_focus(
@@ -2330,6 +2623,85 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
     _prompt_deliver(args, info, ctx_note, receipt_required, root, message,
                     focused_empty=focused_empty)
     return 0
+
+
+def _prompt_flush(args: argparse.Namespace, root: Path, info: dict) -> int:
+    """首报后重投：把 `prompt-queue/<agent>.json` 的消息逐条注入并清队列。
+
+    P1-1：flock 只保护「恢复残留 + 读 + 认领（rename 为 .inflight）」临界区；
+    herdr 长调用不持锁。flush 期间新入队写回原 `<agent>.json`，不会被本次
+    unlink 删除。ctx/聚焦/审批安全门与普通 prompt 同口径；任一条失败把未投
+    消息并回队列，下次重试不重复。P2-4：排队消息过期（> 窗口）拒绝自动投递，
+    降级人工 rc=2。
+
+    T111 round-3：认领后每投一条原子重写 inflight 为剩余未投（journal）；进程
+    在 claim/投递中被 kill（guard run_dispatch 120s、herdr 无超时）时，下一次
+    flush 入口按 inflight 恢复并重投（at-least-once）；损坏 inflight 转人工。
+    """
+    path = prompt_queue_path(root, args.agent)
+    lock_path = prompt_queue_lock_path(root, args.agent)
+    if not path.is_file() and not prompt_queue_inflight_paths(root, args.agent):
+        _print_flush_result(args, 0)
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lock = crew_util.file_lock(lock_path)
+    except OSError as exc:
+        raise DispatchError(f"排队消息加锁失败（{lock_path}）：{exc}", 3) from exc
+    with lock:
+        restored = recover_prompt_inflight(root, args.agent)
+        if restored:
+            print(
+                f"检测到中断残留 inflight，已恢复 {restored} 条"
+                f"（at-least-once，可能重复投递）：{args.agent}",
+                file=sys.stderr)
+        queued = load_prompt_queue(path)
+        if not queued:
+            _print_flush_result(args, 0)
+            return 0
+        if prompt_queue_is_stale(queued, path):
+            raise DispatchError(
+                f"排队消息已过期（> {PROMPT_QUEUE_MAX_AGE_SECONDS}s，"
+                f"降级人工确认后重投）：{path}", 2)
+        inflight = path.with_name(
+            f"{path.name}.inflight-{os.getpid()}-{time.time_ns()}")
+        os.replace(path, inflight)
+    delivered = 0
+    try:
+        ctx_note = _prompt_check_ctx(args, info, root)
+        focused_empty = _prompt_check_focus(args, info, ctx_note, True, root)
+        _prompt_check_approvals(args, info, ctx_note, True, root)
+        for index, item in enumerate(queued):
+            _prompt_deliver(args, info, ctx_note, True, root,
+                            str(item["message"]),
+                            focused_empty=focused_empty,
+                            task=item.get("task"), queued_flush=True)
+            delivered = index + 1
+            remaining = queued[delivered:]
+            if remaining:
+                # journal：每投一条后原子收缩 inflight；中断后按剩余恢复。
+                write_json_atomic(
+                    inflight, {"agent": args.agent, "messages": remaining})
+            else:
+                inflight.unlink(missing_ok=True)
+    except (DispatchError, OSError) as exc:
+        _restore_prompt_queue(path, inflight, queued[delivered:])
+        if isinstance(exc, OSError):
+            raise DispatchError(
+                f"排队 journal 写入失败，已并回队列：{exc}", 1) from exc
+        raise
+    inflight.unlink(missing_ok=True)
+    _print_flush_result(args, delivered)
+    return 0
+
+
+def _print_flush_result(args: argparse.Namespace, delivered: int) -> None:
+    if getattr(args, "json", False):
+        print_json({"agent": args.agent, "flushed": delivered})
+    elif delivered:
+        print(f"已重投排队消息 {delivered} 条：{args.agent}")
+    else:
+        print(f"无排队消息：{args.agent}")
 
 
 def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path) -> str:
@@ -2467,11 +2839,12 @@ def _prompt_check_approvals(args: argparse.Namespace, info: dict, ctx_note: str,
 
 def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
                     receipt_required: bool, root: Path, message: str,
-                    *, focused_empty: bool = False) -> None:
+                    *, focused_empty: bool = False, task: str | None = None,
+                    queued_flush: bool = False) -> None:
     if focused_empty:
         message = crew_prompt_box.prefixed(message)
     run_herdr(["herdr", "agent", "prompt", args.agent, message])
-    append_log(root, {
+    row = {
         "ts": utc_now(),
         "action": "prompt",
         "agent": args.agent,
@@ -2480,11 +2853,14 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
         "delivery": "herdr",
         "focus": "focused-empty" if focused_empty else "unfocused",
         "sender": sender_agent_name(),
-        "task": getattr(args, "task", None),
+        "task": task if task is not None else getattr(args, "task", None),
         "ctx": ctx_note,
         "receipt_required": receipt_required,
         "result": "ok",
-    })
+    }
+    if queued_flush:
+        row["queuedFlush"] = True
+    append_log(root, row)
     print(f"已发送提示：{args.agent}" if not args.json else json.dumps(
         {"agent": args.agent, "result": "ok", "delivery": "herdr"}, ensure_ascii=False))
 
@@ -2872,12 +3248,15 @@ def cmd_worktree(args: argparse.Namespace, root: Path) -> int:
     if args.worktree_command != "create":
         raise DispatchError(f"未知 worktree 子命令：{args.worktree_command}")
     ww = _worktree_watch()
+    identity = _worktree_identity(args, root)
     target, base, base_source = _worktree_validate(args, root, ww)
+    base_commit = _worktree_base_commit(root, base)
     path, workspace_id, pane_id = _worktree_create(args, root, target, base)
     entry, sidecar, warnings = _worktree_register(
-        root, args, path, workspace_id, pane_id, base, base_source)
-    _worktree_report(args, path, base, base_source, workspace_id, pane_id,
-                     entry, sidecar, warnings)
+        root, args, path, workspace_id, pane_id, base, base_source,
+        base_commit, identity)
+    _worktree_report(args, path, base, base_source, base_commit, identity,
+                     workspace_id, pane_id, entry, sidecar, warnings)
     return 0
 
 
@@ -2893,7 +3272,18 @@ def _worktree_validate(args: argparse.Namespace, root: Path, ww):
               else default_worktree_path(root, args.branch))
     if target.exists():
         raise DispatchError(f"拒绝建树：目标路径已存在：{target}")
-    base, base_source = resolve_worktree_base(root, args.base)
+    config = _worktree_config(root)
+    base, base_source = resolve_worktree_base(root, args.base, config)
+    expected_base = str(
+        getattr(args, "expect_base", None) or config.get("expectedBase") or "").strip()
+    if expected_base:
+        base_commit = _worktree_base_commit(root, base)
+        expected_commit = _worktree_base_commit(root, expected_base)
+        if base_commit != expected_commit:
+            raise DispatchError(
+                f"拒绝建树：base {base}（{base_commit[:12]}）与预期主分支 "
+                f"{expected_base}（{expected_commit[:12]}）不一致"
+                f"（来源 {base_source}；显式 --base 也须与预期主分支同 commit）")
     return target, base, base_source
 
 
@@ -2932,12 +3322,15 @@ def _worktree_create(args: argparse.Namespace, root: Path, target: Path,
 
 def _worktree_register(root: Path, args: argparse.Namespace, path: str,
                        workspace_id: str, pane_id: str, base: str,
-                       base_source: str):
+                       base_source: str, base_commit: str, identity: dict):
     entry = {
         "path": path,
         "branch": args.branch,
         "stream": args.stream,
         "base": base,
+        "base_commit": base_commit,
+        "remote": identity["remote"],
+        "toplevel": identity["toplevel"],
         "owner": (args.owner or sender_agent_name()),
         "workspace": workspace_id,
         "pane": pane_id,
@@ -2948,8 +3341,9 @@ def _worktree_register(root: Path, args: argparse.Namespace, path: str,
         append_log(root, {
             "ts": utc_now(), "action": "worktree", "op": "create",
             "stream": args.stream, "branch": args.branch, "base": base,
-            "baseSource": base_source, "path": path,
-            "workspace": workspace_id, "pane": pane_id,
+            "baseSource": base_source, "baseCommit": base_commit,
+            "remote": identity["remote"], "toplevel": identity["toplevel"],
+            "path": path, "workspace": workspace_id, "pane": pane_id,
             "owner": entry["owner"], "result": "ok" if sidecar else "partial",
         })
     except OSError as exc:
@@ -2958,13 +3352,16 @@ def _worktree_register(root: Path, args: argparse.Namespace, path: str,
 
 
 def _worktree_report(args: argparse.Namespace, path: str, base: str,
-                     base_source: str, workspace_id: str, pane_id: str,
-                     entry: dict, sidecar, warnings: list[str]) -> None:
+                     base_source: str, base_commit: str, identity: dict,
+                     workspace_id: str, pane_id: str, entry: dict, sidecar,
+                     warnings: list[str]) -> None:
     for warning in warnings:
         print(f"dispatch: warning: {warning}", file=sys.stderr)
     report = {
         "ok": True, "path": path, "branch": args.branch, "base": base,
-        "baseSource": base_source, "stream": args.stream, "owner": entry["owner"],
+        "baseSource": base_source, "baseCommit": base_commit,
+        "remote": identity["remote"], "toplevel": identity["toplevel"],
+        "stream": args.stream, "owner": entry["owner"],
         "workspace": workspace_id, "pane": pane_id,
         "sidecar": sidecar, "warnings": warnings,
     }
@@ -2972,7 +3369,7 @@ def _worktree_report(args: argparse.Namespace, path: str, base: str,
         print_json(report)
     else:
         print(f"worktree 已创建：{path}（分支 {args.branch}，base {base}"
-              f"（{base_source}），workspace {workspace_id or '-'}，"
+              f"（{base_source}）@{base_commit[:12]}，workspace {workspace_id or '-'}，"
               f"pane {pane_id or '-'}）")
 
 
@@ -3420,6 +3817,10 @@ def _add_prompt_parser(sub) -> None:
         help="ctx 解析不出时显式放行（默认 fail-closed 拒派，T69①）")
     prompt_p.add_argument("--no-require-receipt", action="store_true",
                           help="不自动追加回执要求行（与 notify 同名参数）")
+    prompt_p.add_argument(
+        "--flush", action="store_true",
+        help="首报后重投：注入 prompt-queue 中该 agent 的排队消息并清队列（"
+             "T111/FB-082；无排队消息为 no-op）")
     prompt_p.add_argument("--json", action="store_true")
     prompt_p.set_defaults(func=cmd_prompt)
 
@@ -3543,6 +3944,15 @@ def _add_worktree_parser(sub) -> None:
     wt_create.add_argument("--path", help="目标 checkout 路径（缺省按 herdr 规则 <worktrees.directory>/<repo>/<branch-slug>）")
     wt_create.add_argument("--label", help="Herdr workspace 标签（透传 herdr）")
     wt_create.add_argument("--owner", help="登记 owner（缺省取当前 agent 名）")
+    wt_create.add_argument(
+        "--expect-toplevel",
+        help="期望主仓根（与配置 worktree.expectedToplevel 同义；不符即拒）")
+    wt_create.add_argument(
+        "--expect-remote",
+        help="期望 remote URL（与配置 worktree.expectedRemote 同义；不符即拒）")
+    wt_create.add_argument(
+        "--expect-base",
+        help="期望主分支（与配置 worktree.expectedBase 同义；解析后的 base 不符即拒）")
     wt_create.add_argument("--json", action="store_true")
     wt_create.set_defaults(func=cmd_worktree)
 

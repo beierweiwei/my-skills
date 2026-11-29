@@ -52,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 import herdr_cli  # noqa: E402  # herdr 解析唯一实现
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
+from crew_identity import RegistryHelm, pick_registry_helm  # noqa: E402,F401  # 选主唯一实现
 
 
 def _load_pane_audit():
@@ -167,39 +168,8 @@ class CurrentHelm:
     reason: str = ""  # 仅 unknown 时给出原因
 
 
-@dataclass(frozen=True)
-class RegistryHelm:
-    name: str
-    info: dict
-
-
 def _is_failed_handoff(handoff: dict[str, str]) -> bool:
     return handoff.get("phase") == "done" and handoff.get("result") == "failed"
-
-
-def pick_registry_helm(registry: dict) -> tuple[RegistryHelm | None, str]:
-    """role=helm 的最新 startedAt；多条并列/缺 startedAt 时返回 (None, 原因)。"""
-    entries = [
-        (name, info) for name, info in registry.items()
-        if str(info.get("role") or "") == "helm"
-    ]
-    if not entries:
-        return None, "registry 无 role=helm 记录"
-    if len(entries) == 1:
-        name, info = entries[0]
-        return RegistryHelm(name, info), ""
-    timestamps = [
-        (str(info.get("startedAt") or "").strip(), name, info)
-        for name, info in entries
-    ]
-    if any(not ts for ts, _name, _info in timestamps):
-        return None, "registry 多个 helm 且 startedAt 缺失，无法排序"
-    latest = max(ts for ts, _name, _info in timestamps)
-    latest_entries = [(name, info) for ts, name, info in timestamps if ts == latest]
-    if len(latest_entries) > 1:
-        return None, f"registry 多个 helm 最新 startedAt 并列（{latest}），无法判定"
-    name, info = latest_entries[0]
-    return RegistryHelm(name, info), ""
 
 
 def _helm_index(

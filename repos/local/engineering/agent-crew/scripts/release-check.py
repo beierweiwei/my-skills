@@ -59,6 +59,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import crew_util  # noqa: E402  # pid/utc/锁解析唯一实现
 
 import crew_paths  # noqa: E402
+import crew_identity  # noqa: E402  # P2：registry 最新 helm 选主唯一实现
 import upgrade as upgrade_lib  # noqa: E402
 
 CONFIG_REL = Path(".planning/orchestration.json")
@@ -242,16 +243,10 @@ def resolve_active_helm(ctx: Context) -> tuple[str | None, str]:
     返回 (舵名, 口径说明)；都不可用返回 (None, 说明)。
     """
     registry = load_dispatch_registry(ctx.crew)
-    entries: list[tuple[str, str]] = []
-    for name, info in registry.items():
-        if not isinstance(info, dict) or info.get("role") != "helm":
-            continue
-        started_at = str(info.get("startedAt") or "").strip()
-        if started_at:
-            entries.append((started_at, str(name)))
-    if entries:
-        started_at, name = max(entries)
-        return name, f"dispatch registry 最新 helm（startedAt={started_at}）"
+    picked, _reason = crew_identity.pick_registry_helm(registry)
+    if picked is not None:
+        started_at = str(picked.info.get("startedAt") or "").strip()
+        return picked.name, f"dispatch registry 最新 helm（startedAt={started_at}）"
     helm = (ctx.config or {}).get("helm")
     name = str(helm.get("agentName") or "").strip() if isinstance(helm, dict) else ""
     if name:

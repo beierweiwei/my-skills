@@ -263,7 +263,7 @@ def _boot_receipt_lines(root) -> list[str]:
 
 
 def _boot_runtime_lines(root, cfg) -> list[str]:
-    """④ guard.wake 状态与正文首行 + guard phase/pid；⑤ 超阈 agent。"""
+    """④ guard.wake/guard.ctxalert 状态与正文首行 + guard phase/pid；⑤ 超阈 agent。"""
     runtime = _boot_runtime(root, cfg)
     lines: list[str] = []
     if runtime.get("available"):
@@ -277,6 +277,16 @@ def _boot_runtime_lines(root, cfg) -> list[str]:
             suffix = f"；正文首行：{body}" if body else ""
             lines.append(
                 f"- guard.wake：{state}（{_clip(value, BOOT_WAKE_VALUE_MAX)}）{suffix}")
+        # T114 round-2：ctx 告警独立文件；无告警时不加行，保持旧格式兼容。
+        alert = runtime.get("ctxalert") or {}
+        alert_value = str(alert.get("value") or "")
+        if alert and not alert_value.startswith("缺失"):
+            state = "待处理" if alert.get("ok") else "过期/需关注"
+            body = _boot_first_line(alert.get("detail") or "")
+            suffix = f"；正文首行：{body}" if body else ""
+            lines.append(
+                f"- guard.ctxalert：{state}"
+                f"（{_clip(alert_value, BOOT_WAKE_VALUE_MAX)}）{suffix}")
     else:
         lines.append("- guard.wake：不可用（预检检查器加载失败）")
     lines.append(f"- guard：{_guard_handoff_line(root)}")

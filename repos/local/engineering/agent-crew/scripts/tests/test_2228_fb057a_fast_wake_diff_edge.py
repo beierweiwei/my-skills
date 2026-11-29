@@ -51,7 +51,7 @@ class FastWakeDiffEdgeTest(GuardHarness):
         result = guard.run_once()
         self.assertTrue(result["woke"], "部分完成也必须触发快速叫醒")
         self.assertEqual(1, len(self.prompt_calls))
-        self.assertEqual("guard 叫醒：worker 完成待核收（1 条）",
+        self.assertEqual("guard 叫醒：worker 完成待核收（1 条，无回执：worker-a）",
                          self.prompt_calls[0][1])
 
     def test_fast_wake_without_pending(self):
@@ -65,7 +65,7 @@ class FastWakeDiffEdgeTest(GuardHarness):
         result = guard.run_once()
         self.assertTrue(result["woke"], "无待办完成边沿必须叫醒核收")
         message = self.prompt_calls[0][1]
-        self.assertEqual("guard 叫醒：worker 完成待核收（1 条）", message)
+        self.assertEqual("guard 叫醒：worker 完成待核收（1 条，无回执：worker-a）", message)
 
     def test_multi_completion_wakes_once_with_full_list(self):
         """同刻多完成：一次叫醒带全名单。"""
@@ -83,7 +83,7 @@ class FastWakeDiffEdgeTest(GuardHarness):
         ]
         self.assertTrue(guard.run_once()["woke"])
         self.assertEqual(1, len(self.prompt_calls))
-        self.assertEqual("guard 叫醒：worker 完成待核收（2 条）",
+        self.assertEqual("guard 叫醒：worker 完成待核收（2 条，无回执：worker-a、worker-b）",
                          self.prompt_calls[0][1])
 
     def test_probe_agent_completion_does_not_wake(self):

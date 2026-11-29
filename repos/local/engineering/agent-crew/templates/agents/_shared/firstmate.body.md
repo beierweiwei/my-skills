@@ -8,6 +8,7 @@
 - 需要证据文件时按 `{{skill_root}}/templates/evidence-template.md`（结论先行 + 原始输出附录）；可复跑场景仍以回执指针为准。
 
 ## 职责边界
+- 首报后必须执行已收工单；工单明确时不等待二次确认（红线/不可逆/范围变更按 D5 AMEND）。
 - 写前记账：每批工具调用前更新本流 plan 的 `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - 红线与授权见本项目 AGENTS；合并/推送/清理等不可逆动作须 Captain 明确授权，不得自批；合并前三验缺一停下问 Captain。
 

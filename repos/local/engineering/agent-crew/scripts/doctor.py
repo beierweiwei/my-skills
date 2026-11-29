@@ -34,6 +34,7 @@ import crew_capacity  # noqa: E402  # 工单 08 建议 2：运行时容量检查
 import receipt_gate  # noqa: E402  # 证据文件结论头唯一实现（W3 起与闸门同口径）
 import herdr_cli  # noqa: E402  # T92：ctx 可观测检查（herdr 调用唯一实现）
 import helm_agent_name  # noqa: E402  # T92：总舵 agent 名派生唯一实现
+import crew_identity  # noqa: E402  # T102/P2：registry 最新 helm 选主唯一实现
 
 try:  # T33 覆盖集与 upgrade 同口径（init 顶层无副作用）；init 缺失时按不可判定跳过
     import init as init_lib  # noqa: E402
@@ -2117,6 +2118,44 @@ class Doctor:
             return Result("runtime.names", "warn", "；".join(warns))
         return Result("runtime.names", "pass", f"Herdr {len(agents)} 个 agent 命名合法")
 
+    def check_runtime_helm_name(self) -> Result:
+        """T102：配置 helm.agentName 与活 helm（registry 最新 role=helm）一致。
+
+        配置名指向旧舵会让回执/通知按不存在目标路由（FB-079）；换舵/start-helm
+        已自动写配置，本检查兜底发现手工/跨窗口残留。registry 无 helm 记录时
+        无可比对，skip；不一致只 warn（可 `helm_agent_name.py --set` 修复）。
+        """
+        config = self.config()
+        if config is None:
+            return Result("runtime.helm_name", "fail", self._config_error)
+        try:
+            configured = helm_agent_name.resolve_agent_name(self.root, config)
+        except Exception as exc:  # noqa: BLE001
+            return Result("runtime.helm_name", "warn", f"总舵 agent 名无法派生：{exc}")
+        try:
+            registry = dispatch_lib.load_registry(self.root)
+        except Exception as exc:  # noqa: BLE001 - registry 不可读按 env 跳过
+            return Result("runtime.helm_name", "env",
+                          f"registry 不可读：{type(exc).__name__}: {exc}")
+        picked, reason = crew_identity.pick_registry_helm(registry)
+        if picked is None:
+            if reason == "registry 无 role=helm 记录":
+                return Result("runtime.helm_name", "skip",
+                              "registry 无 helm 记录（未启动或已清理），无可比对")
+            return Result("runtime.helm_name", "warn",
+                          f"活 helm 无法唯一判定：{reason}",
+                          next="herdr agent list + registry 核实后清理重复/补 startedAt")
+        active = picked.name
+        if active == configured:
+            return Result("runtime.helm_name", "pass",
+                          f"配置名与活 helm 一致：{configured}")
+        return Result(
+            "runtime.helm_name", "warn",
+            f"配置 helm.agentName={configured} ≠ 活 helm {active}",
+            evidence={"configured": configured, "active": active},
+            next=(f"运行 bash scripts/start-helm.sh 或完成交接；手动同步："
+                  f"python3 scripts/helm_agent_name.py --set {active} ."))
+
     def check_runtime_legacy_registry(self) -> Result:
         """R7（T57）：dispatch-agents.json 旧过渡记录（actualRuntime 双轨）一次性
         warn 提示清理——close 后自然淘汰，或人工把 runtime 改为实际 runtime。
@@ -2222,7 +2261,8 @@ class Doctor:
                       next=next_step)
 
     def check_ctx_helm(self) -> Result:
-        """T92：helm pane ctx 可观测（重绘瞬态重试 3 次 + visible 回退，读不到 warn）。"""
+        """T92/T114：helm pane ctx 可观测（多源长窗口重试，读不到 warn；展示
+        guard.handoff phase 与最近 ctx）。"""
         config = self.config()
         if config is None:
             return Result("ctx.helm", "fail", self._config_error)
@@ -2243,31 +2283,39 @@ class Doctor:
         if not pane:
             return Result("ctx.helm", "warn", f"总舵 agent 缺 pane_id：{name}",
                           next="herdr agent list 核实后重跑")
-        ctx_k, reason = None, ""
-        for attempt in range(3):
-            try:
-                ctx_k = crew_util.parse_ctx_k(herdr_cli.pane_read(pane, 80))
-            except herdr_cli.HerdrError as exc:
-                reason = str(exc)
-            else:
-                if ctx_k is not None:
-                    break
-                reason = "快照缺 ctx 状态行"
-            if attempt < 2:
-                time.sleep(0.5)
-        if ctx_k is None:
-            try:
-                ctx_k = crew_util.parse_ctx_k(herdr_cli.pane_read_visible(pane, 40))
-            except herdr_cli.HerdrError as exc:
-                reason += f"；visible 回退失败：{exc}"
+        ctx_k, reason, _last_text = crew_util.read_ctx_k(
+            pane, self._ctx_source_read, sleep=time.sleep)
         if ctx_k is None:
             return Result("ctx.helm", "warn",
                           f"总舵 ctx 不可观测（{pane}）：{reason or '状态行不可解析'}",
                           evidence={"pane": pane},
                           next="面板重绘瞬间可能缺状态行；重跑 doctor；持续不可读查"
                                "总舵 pane 状态行与 herdr 版本")
-        return Result("ctx.helm", "pass",
-                      f"总舵 ctx 可观测：{ctx_k / 10:.0f}%（{pane}）")
+        detail = f"总舵 ctx 可观测：{ctx_k / 10:.0f}%（{pane}）"
+        phase = self._guard_handoff().get("phase", "")
+        if phase:
+            detail += (f"；guard.handoff phase={phase}"
+                       f"（最近 ctx {ctx_k / 10:.0f}%）")
+        return Result("ctx.helm", "pass", detail)
+
+    @staticmethod
+    def _ctx_source_read(source: str, pane: str) -> str:
+        if source == "visible":
+            return herdr_cli.pane_read_visible(pane, 40)
+        if source == "detection":
+            return herdr_cli.pane_read_detection(pane, 80)
+        return herdr_cli.pane_read(pane, 80)
+
+    def _guard_handoff(self) -> dict[str, str]:
+        """T114：guard.handoff 现状（phase/最近 ctx 供检查展示；缺/坏返回空）。"""
+        crew = self.crew()
+        if crew is None:
+            return {}
+        try:
+            text = (crew / "guard.handoff").read_text(encoding="utf-8")
+        except OSError:
+            return {}
+        return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
     def _resolve_helm_agent(self, agents: list[dict], name: str) -> dict | None:
         """精确名 → dispatch registry 最近 role=helm → 配置名 + '-N' 漂移名。"""
@@ -2844,7 +2892,7 @@ CHECKS = [
     "role.runtime-direct",
     "role.orphan",
     "runtime.dir", "runtime.state", "runtime.names", "runtime.lock", "runtime.guard",
-    "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
+    "runtime.helm_name", "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
     "ctx.helm", "claim.coverage",
     "registry.runtime", "verify.version", "evidence.budget", "evidence.format",
     "receipt.gate",
@@ -2896,6 +2944,7 @@ METHODS = {
     "runtime.names": "check_runtime_names",
     "runtime.lock": "check_runtime_lock",
     "runtime.guard": "check_runtime_guard",
+    "runtime.helm_name": "check_runtime_helm_name",
     "ctx.helm": "check_ctx_helm",
     "runtime.capacity": "check_runtime_capacity",
     "runtime.worktree": "check_runtime_worktree",

@@ -101,6 +101,13 @@ def pane_read_visible(pane: str, lines: int = 40,
                 "--lines", str(lines)], timeout=timeout)
 
 
+def pane_read_detection(pane: str, lines: int = 80,
+                        *, timeout: float = HERDR_TIMEOUT) -> str:
+    """T114：检测管线快照读取（ctx 多源回退第三档，走 herdr 检测源）。"""
+    return run(["pane", "read", pane, "--source", "detection",
+                "--lines", str(lines)], timeout=timeout)
+
+
 def agent_explain(target: str, *, timeout: float = HERDR_TIMEOUT) -> dict:
     """`herdr agent explain <target> --json` → dict（结构化检测状态）。"""
     data = _payload(run(["agent", "explain", target, "--json"], timeout=timeout))

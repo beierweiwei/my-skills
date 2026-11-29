@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""轮次预检：一次输出七项开工检查；缺失或命令失败一律标注「不可用/未知」，
+"""轮次预检：一次输出默认九项开工检查；缺失或命令失败一律标注「不可用/未知」，
 不崩、不误报（检查器语义）。
 
-七项（`--ticket` 追加第八项）：
+九项（`--ticket` 追加第十项「并行依赖分析」；①b ctxalert 与⑥容量为附项）：
   ① guard.wake 新鲜度：有无 / 首行 generated_at / 是否超过 TTL（默认 7200s）
+  ①b guard.ctxalert（T114）：ctx 告警/交接预警独立留痕，与 wake 并列展示
   ② 未读回执：inbox 文件；T42 已读游标（inbox-read-cursor.json）就绪时按其扣减，
      未就绪或损坏时按全部回执计数并标注
   ③ herdr agent 状态 + ctx：本仓（含 `git worktree list` 的 linked worktree）cwd 的
@@ -15,9 +16,12 @@
      session JSONL，统计 tool_result 累计字节（>64KB warn）、首报前 Bash 命令数
      （>4 warn）、首报前是否派单（dispatch.py prompt/start）。首报锚点＝会话中第一条
      纯文本 assistant 回复；未首报时按当前全部命令计。定位失败标不可用。
-  ⑧ 并行依赖分析（S3，仅 `--ticket`）：工单固定节 `## 并行依赖分析` 的六字段、
+  ⑧ 并行依赖分析（S3，仅 `--ticket`，追加为第 10 个检查项）：工单固定节
+     `## 并行依赖分析` 的六字段、
      判定枚举与并行上限 ≤4；parallel 可写「无」（无共享文件），仅冲突点缺失/空/
      未填占位符拒绝。单切片工单可省略该节（不适用跳过）；多切片（切片条目 ≥2）或声明并行缺失 → rc=1。
+  ⑨ helm 名一致性（T102，warn 附项）：配置 `helm.agentName` 与 dispatch registry
+     最新 role=helm 是否一致；registry 无 helm 记录时跳过。
 
 每项输出「值 / 来源 / 是否可用」；`--json` 输出同一结构。
 退出码：0 检查完成（默认检查器语义）；`--strict` 时任一检查不可用或不健康 → 1
@@ -45,13 +49,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
 import crew_config  # noqa: E402  # helm.ctxWarn 默认值唯一来源
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
+import crew_identity  # noqa: E402  # T102/P2：registry 最新 helm 选主唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / flock 探测唯一实现
+import helm_agent_name  # noqa: E402  # T102：总舵 agent 名派生唯一实现
 from crew_util import parse_ctx_k  # noqa: E402
 
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 PLAN_STATUS = Path(__file__).resolve().parent / "plan-status.py"
 
 WAKE_FILE = "guard.wake"
+CTXALERT_FILE = "guard.ctxalert"  # T114 round-2：ctx 告警/预警独立留痕
 LOCK_FILE = "guard.lock"
 INBOX_DIR = "inbox"
 CURSOR_FILE = "inbox-read-cursor.json"
@@ -66,11 +73,13 @@ WAKE_GENERATED_RE = re.compile(r"^generated_at:\s*(\S+)\s*$")
 
 TITLES = {
     "wake": "guard.wake 新鲜度",
+    "ctxalert": "guard.ctxalert 告警",
     "inbox": "未读回执",
     "agents": "agent 状态 + ctx",
     "board": "看板新鲜度",
     "guard": "guard pid",
     "session": "会话读量 + 首报",
+    "helmname": "helm 名一致性（附项）",
     "parallel": "并行依赖分析",
 }
 
@@ -169,6 +178,46 @@ def check_wake(crew: Path | None, ttl: int = DEFAULT_WAKE_TTL_SECONDS,
         "wake", available=True, ok=not expired,
         value=(f"{'过期' if expired else '新鲜'}（generated_at={stamp}，"
                f"age={age}s，TTL={ttl}s）"),
+        source=source, detail=body[:500])
+
+
+def check_ctxalert(crew: Path | None, ttl: int = DEFAULT_WAKE_TTL_SECONDS,
+                   crew_error: str = "") -> dict:
+    """T114：guard.ctxalert（ctx 不可观测告警/交接预警）单行状态。
+
+    缺失视为无告警；新鲜文件按待处理展示；过期降为需关注。正文去
+    `generated_at`/`pane` 头行后放进 detail，供 -v 与 digest 首行展示。
+    """
+    if crew is None:
+        return _crew_missing("ctxalert", crew_error)
+    path = crew / CTXALERT_FILE
+    source = str(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _check("ctxalert", available=True, ok=True,
+                      value="缺失（无 ctx 告警）", source=source)
+    except OSError as exc:
+        return _unavailable("ctxalert", f"读取失败：{exc}", source)
+    lines = text.splitlines()
+    generated = parse_wake_generated_at(text)
+    pane = next((line.split(":", 1)[1].strip()
+                 for line in lines if line.startswith("pane:")), "")
+    body = "\n".join(line for line in lines
+                     if not line.startswith(("generated_at:", "pane:"))).strip()
+    if generated is None:
+        first = lines[0] if lines else ""
+        return _check("ctxalert", available=True, ok=False,
+                      value="首行无法解析（按过期处理）", source=source,
+                      detail=f"首行：{first[:200]}")
+    age = max(0, int(time.time() - generated.timestamp()))
+    expired = age > ttl
+    stamp = generated.isoformat().replace("+00:00", "Z")
+    pane_note = f"；pane={pane}" if pane else ""
+    return _check(
+        "ctxalert", available=True, ok=not expired,
+        value=(f"{'过期' if expired else '新鲜'}（generated_at={stamp}，"
+               f"age={age}s，TTL={ttl}s{pane_note}）"),
         source=source, detail=body[:500])
 
 
@@ -283,7 +332,7 @@ def _git_worktree_roots(root: Path) -> list[Path]:
 def check_capacity(root: Path, herdr_bin: str = "herdr") -> dict:
     """容量检查（2.2.31 工单 07B）：与 dispatch capacity/guard 同口径计数；
     ok ≤warn / warn >warn / hard ≥hard（满编，dispatch 拒新增口径）；仅展示，
-    不改变五项结构与退出码语义。工单 08 B-3：读 config 传 helm_name（总舵排除）
+    不改变既有检查项结构与退出码语义。工单 08 B-3：读 config 传 helm_name（总舵排除）
     并剥 herdr result 包装——四处同数字。"""
     import crew_capacity
     helm_name = ""
@@ -311,7 +360,7 @@ def check_capacity(root: Path, herdr_bin: str = "herdr") -> dict:
                  else "warn" if total < cfg["hard"] else "hard")
         return {"capacity": f"{total} 工位（warn={cfg['warn']} hard={cfg['hard']}）",
                 "level": level, "names": cap["names"]}
-    except Exception as exc:  # noqa: BLE001 - 容量检查失败不影响其余五项
+    except Exception as exc:  # noqa: BLE001 - 容量检查失败不影响其余检查项
         return {"capacity": f"不可用：{type(exc).__name__}: {exc}", "level": "unknown",
                 "names": []}
 
@@ -568,6 +617,52 @@ def check_session_budget(path: Path) -> dict:
                   source=source, detail=detail)
 
 
+def check_helm_name(root: Path, crew: Path | None, crew_error: str = "") -> dict:
+    """⑨ helm 名一致性：配置 `helm.agentName` 与 registry 最新 role=helm（T102）。
+
+    活 helm 以 dispatch registry 最新 `startedAt` 为准；registry 无 helm 记录
+    （未启动/已清理）时跳过。不一致只 warn（附项，不改变退出码语义）。
+    """
+    if crew is None:
+        return _crew_missing("helmname", crew_error)
+    path = crew / "dispatch-agents.json"
+    source = f"{path} + .planning/orchestration.json"
+    try:
+        registry = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        return _check("helmname", available=True, ok=True,
+                      value="registry 无 helm 记录（未启动或已清理），跳过",
+                      source=str(path))
+    except ValueError as exc:
+        return _unavailable("helmname", f"registry 解析失败：{exc}", str(path))
+    if not isinstance(registry, dict):
+        return _unavailable("helmname", "registry 不是 JSON 对象", str(path))
+    picked, reason = crew_identity.pick_registry_helm(registry)
+    if picked is None:
+        if reason == "registry 无 role=helm 记录":
+            return _check("helmname", available=True, ok=True,
+                          value="registry 无 helm 记录（未启动或已清理），跳过",
+                          source=str(path))
+        return _check("helmname", available=True, ok=False,
+                      value=f"活 helm 无法唯一判定：{reason}", source=str(path),
+                      detail="herdr agent list + registry 核实后清理重复/补 startedAt")
+    active = picked.name
+    try:
+        configured = helm_agent_name.resolve_agent_name(
+            root, crew_config.load_config(root))
+    except Exception as exc:  # noqa: BLE001 - 配置异常按不可用展示，不崩
+        return _unavailable("helmname", f"配置解析失败：{exc}", source)
+    if configured == active:
+        return _check("helmname", available=True, ok=True,
+                      value=f"配置名与活 helm 一致：{configured}", source=source)
+    return _check(
+        "helmname", available=True, ok=False,
+        value=f"配置 helm.agentName={configured} ≠ 活 helm {active}",
+        source=source,
+        detail=(f"运行 bash scripts/start-helm.sh 或完成交接；手动同步："
+                f"python3 scripts/helm_agent_name.py --set {active} ."))
+
+
 def _herdr_agents(herdr_bin: str = "herdr") -> list[dict] | None:
     try:
         proc = subprocess.run(
@@ -772,12 +867,13 @@ def collect_checks(root: Path, wake_ttl: int,
         crew, crew_error = None, str(exc)
     checks = [
         check_wake(crew, wake_ttl, crew_error),
+        check_ctxalert(crew, wake_ttl, crew_error),
         check_inbox(crew, crew_error, full=full),
         check_agents(root),
         check_board(root),
         check_guard(crew, crew_error),
     ]
-    # 2.2.31 工单 07B：容量附项（同口径计数；展示不阻断——healthy 仍按既有五项）
+    # 2.2.31 工单 07B：容量附项（同口径计数；展示不阻断——healthy 仍按既有检查项）
     capacity = check_capacity(root)
     capacity_check = {
         "id": "capacity",
@@ -791,6 +887,8 @@ def collect_checks(root: Path, wake_ttl: int,
     items = [*checks, capacity_check, session_check]
     if ticket is not None:  # S3：⑧ 并行依赖分析（仅 --ticket 模式）
         items.append(check_parallel_analysis(ticket))
+    # T102：⑨ helm 名一致性（warn 附项；无 --ticket 时渲染为 ⑧）
+    items.append(check_helm_name(root, crew, crew_error))
     return items, crew, crew_error
 
 
@@ -848,7 +946,7 @@ def render_text(root: Path, crew: Path | None, crew_error: str,
         lines[0] += f" crew={_short(str(crew))}"
     else:
         lines[0] += f" crew=不可用（{crew_error or '未知原因'}）"
-    # A1：按实际项数渲染（第 6 项容量也要显示），不再 zip 固定五项。
+    # A1：按实际项数渲染（容量/ctxalert 等附项也要显示），不再 zip 固定项数。
     # 每项一行（关键值 + 来源），不展开 detail 长段；明细走 --json。
     for index, item in enumerate(checks, 1):
         mark = marks[index - 1] if index <= len(marks) else f"{index}."
@@ -870,6 +968,11 @@ def render_text(root: Path, crew: Path | None, crew_error: str,
             body = _detail_first_line(item.get("detail", ""))
             if body and body not in value:
                 lines.append(f"   叫醒正文：{body}")
+        elif (check_id == "ctxalert" and item["available"]
+              and not value.startswith("缺失")):
+            body = _detail_first_line(item.get("detail", ""))
+            if body:
+                lines.append(f"   告警正文：{body}")
         elif check_id == "agents" and item["available"]:
             over = over_threshold_agents(item.get("detail", ""), _ctx_warn(root))
             lines.append("   超阈 agent：" + "；".join(over) if over
@@ -880,11 +983,12 @@ def render_text(root: Path, crew: Path | None, crew_error: str,
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crew-preflight.py",
-        description="轮次预检：一次输出 wake/未读回执/agent+ctx/看板新鲜度/guard pid 五项。",
+        description="轮次预检：一次输出 guard.wake/guard.ctxalert/未读回执/agent+ctx/"
+                    "看板新鲜度/guard pid/容量/会话读量/helm 名一致性九项。",
     )
     parser.add_argument(
         "--root", help="目标仓根（默认脚本所在仓，即 scripts/ 的上一级）")
-    parser.add_argument("--json", action="store_true", help="输出 JSON（同五项结构）")
+    parser.add_argument("--json", action="store_true", help="输出 JSON（同检查项结构）")
     parser.add_argument(
         "--strict", action="store_true",
         help="任一检查不可用或不健康时退出码 1（默认检查器语义恒为 0）")
@@ -906,9 +1010,10 @@ def main(argv: list[str] | None = None) -> int:
     ticket = Path(args.ticket).expanduser().resolve() if args.ticket else None
     checks, crew, crew_error = collect_checks(
         root, args.wake_ttl, full=args.full, ticket=ticket)
-    # 附项（capacity/session）只展示，不改变退出码语义（07B / T96 warn 不阻断）
+    # 附项（capacity/session/helmname）只展示，不改变退出码语义
+    # （07B / T96 / T102 warn 不阻断）
     healthy = all(item["available"] and item["ok"] for item in checks
-                 if item.get("id") not in ("capacity", "session"))
+                 if item.get("id") not in ("capacity", "session", "helmname"))
     if args.json:
         print(json.dumps({
             "generated_at": utc_now(),

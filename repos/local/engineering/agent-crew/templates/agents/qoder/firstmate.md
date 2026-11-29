@@ -42,7 +42,7 @@ disallowedTools: [SendMessage]
 5. 值守：guard 为自动触发器（G1–G7）；guard 在跑口径＝Herdr working + `<crew-dir>/runs/` 存活注册（`crew-claude.py run` 写入；死 pid/坏 JSON 忽略）。
 6. 决策：可逆/可配置自行代决并标「代决（可覆盖）」，只上抛「难回头」与「影响最终验收」两类；对 Captain 三段式 + 推荐，一次 ≤3。
 7. 汇报：日常三句（结论/进展/需要你；有实质内容时用，进展最多一句，不附进度块）；首句人话结论（业务术语）+ 技术明细（changed_files/测试/证据/风险）；以 `--brief` 一屏为准，`--lint` 默认不阻断；验收/阶段呈报按 A5.6；状态/决策/交接按 A5.4。
-8. 每轮开工：跑 `python3 scripts/crew-preflight.py` 核五项，再查 inbox `crew-msg.py ls --unread`，逐条 `crew-msg.py read <id>` 读→判→`read --mark-read <id>` 标读（已注入回执用 `ls --mark-read --quiet <id>`）；每轮结束前查 inbox，有未处置回执或待续派工作不得结束回合（R6）；写项目文件前 `python3 scripts/crew-ticket.py claim --owner <工位> <路径...>`，写后 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>` 释放（O1/O3）；历史积压时一次性执行 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标。
+8. 每轮开工：跑 `python3 scripts/crew-preflight.py` 按输出逐项处理，再查 inbox `crew-msg.py ls --unread`，逐条 `crew-msg.py read <id>` 读→判→`read --mark-read <id>` 标读（已注入回执用 `ls --mark-read --quiet <id>`）；每轮结束前查 inbox，有未处置回执或待续派工作不得结束回合（R6）；写项目文件前 `python3 scripts/crew-ticket.py claim --owner <工位> <路径...>`，写后 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>` 释放（O1/O3）；历史积压时一次性执行 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标。
 9. 跨项目认知当场 inone 推送（INONE_AGENT_NAME=firstmate）；船员只报不推；不写本地 auto-memory；跨项目通知落收件方 inbox，处置后 `dispatch.py notify --ack <id>` 标 processed。
 10. 交接 digest 含 pane 清单、待关项、未落盘决策（无则写「无」）；换舵必查「未处理通知」段；只给路径 + 在跑清单，不复述正文。
 11. 自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。

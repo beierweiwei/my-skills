@@ -14,6 +14,13 @@ eval "$(python3 "$ROOT/scripts/helm_agent_name.py" "$ROOT")"
 
 die() { echo "错误：$*" >&2; exit 1; }
 
+# T102：把本次实际启动名写回配置 helm.agentName（换舵/首启后路由真源一致）。
+# 失败只告警不阻断启动；名字未变化时零写入。
+sync_agent_name() {
+  python3 "$ROOT/scripts/helm_agent_name.py" --set "$AGENT_NAME" "$ROOT" >/dev/null \
+    || echo "警告：helm.agentName 写入失败，配置未更新（检查 .planning/orchestration.json）" >&2
+}
+
 # 值守 guard 存活探测：输出 pid 并 rc=0；未运行/pid 不活 rc=1。
 guard_pid() {
   python3 - "$ROOT" <<'PY'
@@ -68,6 +75,7 @@ except Exception:
 sys.exit(0 if any(a.get("name") == name for a in agents) else 1)
 ' "$AGENT_NAME"; then
   echo "总舵已在运行（agent $AGENT_NAME）。切过去：herdr agent focus $AGENT_NAME"
+  sync_agent_name
   ensure_guard
   exit 0
 fi
@@ -102,6 +110,8 @@ HANDOFF_EOF
 "${DISPATCH[@]}" prompt --agent "$AGENT_NAME" --message-file "$HANDOFF_MSG" >/dev/null \
   || die "接手指令发送失败（dispatch.py prompt）。到 tab「$TAB_LABEL」手动输入。"
 rm -f "$HANDOFF_MSG"
+
+sync_agent_name
 
 echo "总舵已启动：tab「$TAB_LABEL」，agent $AGENT_NAME，pane $PANE_ID"
 echo "切过去：herdr agent focus $AGENT_NAME"

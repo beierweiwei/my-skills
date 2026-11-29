@@ -7,6 +7,9 @@
 - 需要证据文件时按 `{{skill_root}}/templates/evidence-template.md`（结论先行 + 原始输出附录）；可复跑场景仍以回执指针为准。
 
 ## 职责边界
+- 首报后必须执行已收工单；工单明确时不等待二次确认（红线/不可逆/范围变更按 D5 AMEND）。
+- **完成叫醒无回执**：guard 报「worker 完成待核收」且 inbox 无对应回执（消息点名「无回执」）时，先 `herdr pane read <worker> --lines 80` 核实停在哪，再 `dispatch.py prompt` 催执行/催回执；该工位有排队任务时用 `dispatch.py prompt --agent <worker> --flush` 重投。不得只看 inbox 就判 stale。
+- 先定性再动手：核心决策派审、编排决策代决落盘、实施细节转派；可逆代决、不可逆上抛，第 3 轮升级（判据见 `{{skill_root}}/references/orchestration-core.md` 决策分流）。
 - 可写文件仅 `{{portfolio_dir}}/**`；流 plan 写权：plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner，总舵不写；FirstMate 仅 ≥2 活跃流或 Captain 要求并行值守时创建。
 - 红线与授权见本项目 AGENTS；不可逆动作（合并/推送/清理等）须 Captain 授权，不得自批。
 

@@ -66,7 +66,10 @@ Backlog ⏸ 两态（AMEND）：含外部条件语义
 （待 Captain/待 C/留 Captain/待拍板/待评审/待授权/待窗口）→ 暂停桶「⏸ 待外部」
 不计待办；其余 ⏸（下批/batch/评估中等排队语义）→ 暂停桶「⏸ 排队」（文本带阻塞列
 全文），计入待办数据但不触发即时叫醒。
-自动交接：每轮读总舵 pane 的 `ctx Nk/1M`（`herdr pane read <pane> --lines 80`），
+自动交接：每轮读总舵 pane 的 `ctx Nk/1M`（多源长窗口：recent×3 → visible →
+detection → recent，总延迟 ≥4s，失败落 <crew-dir>/guard.ctxfail-<pane>.txt 快照；
+不可观测按「连续 3 轮 / 近 10 轮 ≥3 次 / 最后已知 ctx ≥ 阈值」告警，30 分钟去重、
+持久化 guard.state.json 跨重启保留，恢复后复位，告警/预警写 guard.ctxalert 留痕），
 兼容小数与百分比（`ctx 75.4k/1M`、`ctx 62.3%`）；pane 先按 agent 名解析，
 名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json（按名或最近 role=helm 条目反查，
 反查关系不可解释时 fail-safe），解析不到则 fail-safe 不动作。按 config
@@ -125,6 +128,7 @@ import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 import backlog_doc  # noqa: E402  # Backlog 状态词表/表解析唯一实现（v0.7 §7.1）
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
+import helm_agent_name  # noqa: E402  # T102：换舵写 helm.agentName（唯一实现）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
 import guard_core  # noqa: E402  # 检测规则唯一实现
 from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
@@ -134,6 +138,8 @@ STATUS_RE = re.compile(r"\*\*Status:\*\*\s+(pending|in[ _]progress|complete)")
 TODO_RE = re.compile(r"^\s*-\s*\[\s\]\s*(.+)$")
 PAUSE_MARKS = ("⏸", "待 Captain", "留 Captain")
 WRITE_INTERVAL_SECONDS = 300
+# T83：feedback 长期未转 T 提醒阈值（天）；每进程每 FB 只记一次 warn。
+FEEDBACK_STALE_DAYS = 7
 # 存活 claude 运行注册的进程身份/年龄核验（互检建议-2）：pid 复用按死处理
 CLAUDE_PROCESS_MARKER = "crew-claude"
 CLAUDE_RUN_MAX_AGE_SECONDS = 24 * 3600
@@ -237,13 +243,34 @@ CALL_ID_NORMAL_RE = re.compile(r"call_\d")
 # 另一机制 helm.ctxWarn/helm.ctxHandoff，只作用 helm）。
 WORKER_CTX_COMPACT = 0.40
 WORKER_CTX_REBUILD = 0.60
-# T92：ctx 读取瞬态修复——默认源读失败/缺状态行时 ~1.5s 内再试 2 次，
-# 仍失败回退 `--source visible`；连续 N 轮不可观测 → 一句话告警（不注入总舵）。
-CTX_RETRY_ATTEMPTS = 3
-CTX_RETRY_SLEEP_SECONDS = 0.5
-CTX_FAIL_ALERT_ROUNDS = 5
+# T114（FB-084）：ctx 读取失败告警——多源长窗口读取在 crew_util.read_ctx_k；
+# 失败计数持久化 guard.state.json（跨重启保留），触发条件满足任一即告警：
+# 连续 3 轮 / 最近 10 轮失败 ≥3 次 / 任一失败且最后已知 ctx ≥ 阈值（临近交接线
+# 一次都不放过）。同 pane 30 分钟去重，恢复可读后计数复位。
+CTX_FAIL_ALERT_ROUNDS = 3
+CTX_FAIL_WINDOW = 10
+CTX_FAIL_WINDOW_COUNT = 3
+CTX_FAIL_ALERT_DEDUPE_SECONDS = 1800
+# T114 round-2：告警/预警落独立 `guard.ctxalert`（不占用 guard.wake 单槽，
+# 避免顶掉未消费的新鲜叫醒）；plan-status digest 与 crew-preflight 合并展示。
+CTX_ALERT_FILE = "guard.ctxalert"
+# 失败快照只留状态行邻域（最多 2 行、每行 160 字符），并打码凭据样长串。
+CTX_SNAPSHOT_MAX_LINES = 2
+CTX_SNAPSHOT_LINE_MAX = 160
+CTX_SNAPSHOT_REDACT_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{20,}"
+    r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
+    r"|[A-Za-z0-9_-]{32,})")
+# T114：40% 预警后每 +5%（50k）或 30 分钟重提醒一次，文案带当前值与距交接线差值。
+CTX_WARN_REMIND_STEP_K = 50.0
+CTX_WARN_REMIND_SECONDS = 1800
 WAKE_FILE_NAME = "guard.wake"
 DEFAULT_WAKE_TTL_SECONDS = 7200
+# T111/FB-082：新工位排队派单的重投节奏（首报完成即 idle；失败后按该间隔重试）。
+PROMPT_QUEUE_FLUSH_RETRY_SECONDS = 600
+# T111/P2-4：排队派单自动重投的最长年龄；超龄降级人工，不重复投旧工单。
+# 比首报窗口宽（1h），避免慢首报被误判过期。
+PROMPT_QUEUE_MAX_AGE_SECONDS = 3600
 WAKE_GENERATED_RE = re.compile(r"^generated_at:\s*(\S+)\s*$")
 # 同一 task 回执达到该数量时写一条非阻断「返工提醒」（不叫醒、不改 plan、不删回执）
 REWORK_RECEIPT_THRESHOLD = 3
@@ -278,6 +305,13 @@ def _promise_stamp(value: str) -> float | None:
     try:
         return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
     except ValueError:
+        return None
+
+
+def _float_or_none(value: object) -> float | None:
+    try:
+        return float(str(value))
+    except (TypeError, ValueError):
         return None
 
 
@@ -352,6 +386,16 @@ class Todo:
 
 
 utc_now = crew_util.utc_now
+
+
+def parse_iso_ts(value: object) -> float | None:
+    """解析 `YYYY-MM-DDTHH:MM:SSZ` 为 epoch 秒；缺失/非法返回 None。"""
+    try:
+        ts = datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+    return ts.replace(tzinfo=timezone.utc).timestamp()
+
 
 def parse_wake_generated_at(text: str) -> datetime | None:
     """解析 guard.wake 首行生成时间：新格式 `generated_at: <ISO>` 或旧格式裸 ISO。
@@ -1043,8 +1087,9 @@ class Guard:
     prompt: Callable[[str, str], bool] = herdr_prompt
     notify: Callable[[str, str], bool] = herdr_notify
     pane_read: Callable[[str, int], str] = herdr_pane_read
-    # T92：面板重绘瞬间快照可能缺状态行；重试 + visible 回退（可注入免真睡）。
+    # T92/T114：面板重绘瞬间快照可能缺状态行；多源长窗口回退（可注入免真睡）。
     pane_read_visible: Callable[[str, int], str] = herdr_cli.pane_read_visible
+    pane_read_detection: Callable[[str, int], str] = herdr_cli.pane_read_detection
     pause: Callable[[float], None] = time.sleep
     dispatch: Callable[[Path, list[str]], tuple[int, str, str]] = run_dispatch
     run_status: Callable[[Path, str], tuple[int, str]] = run_plan_status
@@ -1102,9 +1147,15 @@ class Guard:
     # worker 回执已全部标读时不重复叫（进程内记忆；重启后无 prev_working 边沿）。
     woken_completion: dict[str, dict] = field(default_factory=dict, init=False)
     prev_completion_seq: dict[str, int] = field(default_factory=dict, init=False)
-    # T92：ctx 连续不可观测轮数 / 已告警 pane（成功即复位）。
-    ctx_fail_rounds: dict[str, int] = field(default_factory=dict, init=False)
-    ctx_fail_alerted: set[str] = field(default_factory=set, init=False)
+    # T111/FB-082：排队派单重投上次尝试时间（防失败后每轮刷日志/刷子进程）。
+    prompt_flush_last: dict[str, float] = field(default_factory=dict, init=False)
+    # T111/P2-4：转人工的队列签名（mtime:size）；队列变化前不再自动重投。
+    prompt_flush_manual: dict[str, str] = field(default_factory=dict, init=False)
+    # T114：ctx 读取失败历史（持久化 guard.state.json ctxRead，跨重启保留）；
+    # ctx_last_known 为进程内最近一次成功读取，失败时并入持久记录用于临近判定。
+    ctx_read_state: dict[str, dict] = field(default_factory=dict, init=False)
+    ctx_read_restored: bool = field(default=False, init=False)
+    ctx_last_known: dict[str, float] = field(default_factory=dict, init=False)
     handoff_wait_rounds: int = field(default=0, init=False)
     handoff_close_rounds: int = field(default=0, init=False)
     reaper_rounds: int = field(default=0, init=False)
@@ -1115,6 +1166,8 @@ class Guard:
     capacity_escalated_signature: str = field(default="", init=False)
     rework_logged: set[str] = field(default_factory=set, init=False)
     rework_skipped: set[str] = field(default_factory=set, init=False)
+    # T83：已提醒过的长期未转 FB（进程内去重，防每轮刷屏）。
+    feedback_stale_logged: set[str] = field(default_factory=set, init=False)
     promise_logged: set[str] = field(default_factory=set, init=False)
     project_roots: set[Path] | None = None
     roots_cache: set[Path] | None = field(default=None, init=False)
@@ -1133,6 +1186,28 @@ class Guard:
 
     def _read_handoff(self) -> dict[str, str]:
         return read_handoff_state(self.crew_dir)
+
+    def _check_feedback_aging(self) -> None:
+        """T83：`待复盘` 且无去向超阈值仍挂着的 FB 记 warn（每进程每 ID 一次）。
+
+        只写 guard.log，不叫醒/不通知；立项动作由总舵用 crew-bug.py 完成。
+        """
+        try:
+            config = load_config(self.root)
+            path = (self.root
+                    / str(config.get("portfolioDir") or ".planning/portfolio")
+                    / "feedback.md")
+            text = path.read_text(encoding="utf-8")
+            stale = backlog_doc.stale_feedback(
+                backlog_doc.parse_feedback_text(text), FEEDBACK_STALE_DAYS)
+        except Exception:  # noqa: BLE001 - 提醒失败不影响值守
+            return
+        for row in stale:
+            if row.id in self.feedback_stale_logged:
+                continue
+            self.feedback_stale_logged.add(row.id)
+            self.log(f"反馈老化：{row.id} 待复盘 {row.age_days} 天未转 T"
+                     f"（用 python3 scripts/crew-bug.py add 立项）")
 
     def _ctx_observe(self, agents: list[dict], now: float) -> None:
         """2.2.32/T79/D：继任 helm 接手窗口 ctx 观测（只观测不叫醒）。
@@ -1514,6 +1589,58 @@ class Guard:
         read_ids = self._read_cursor_ids()
         return [data for data in self._inbox_receipts()
                 if str(data.get("receipt_id") or "") not in read_ids]
+
+    def _worker_task_starts(self, names: set[str]) -> dict[str, float]:
+        """各 worker 当前任务起点（agent-log 最近一次 start / 成功派单 ts）。"""
+        wanted = {name for name in names if name}
+        found: dict[str, float] = {}
+        if not wanted:
+            return found
+        try:
+            lines = (self.crew_dir / "agent-log.jsonl").read_text(
+                encoding="utf-8").splitlines()
+        except OSError:
+            return found
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("agent") or "")
+            if name not in wanted or name in found:
+                continue
+            if not (row.get("action") == "start"
+                    or (row.get("action") == "prompt"
+                        and row.get("result") in ("ok", "queued"))):
+                continue
+            ts = parse_iso_ts(row.get("ts"))
+            if ts is not None:
+                found[name] = ts
+            if len(found) == len(wanted):
+                break
+        return found
+
+    def _worker_has_current_receipt(self, name: str,
+                                    since: float | None) -> bool:
+        """该 worker 对本轮任务是否有回执（T111/P1-2）。
+
+        判定：任一未读回执，或 ts ≥ 本轮任务起点（start/成功派单）的回执。
+        历史已读回执不算，避免复用工位的旧回执掩盖本次无回执。
+        """
+        read_ids = self._read_cursor_ids()
+        for data in self._inbox_receipts():
+            if str(data.get("from") or "") != name:
+                continue
+            receipt_id = str(data.get("receipt_id") or "")
+            if receipt_id and receipt_id not in read_ids:
+                return True
+            if since is not None:
+                ts = parse_iso_ts(data.get("ts"))
+                if ts is not None and ts >= since:
+                    return True
+        return False
 
     def _worker_receipts_all_read(self, name: str) -> bool:
         """该 worker 名下回执全部已标读（无回执时返回 False，不据此抑制叫醒）。"""
@@ -1924,51 +2051,182 @@ class Guard:
         return None
 
     def _read_ctx_retry(self, pane: str) -> tuple[float | None, str]:
-        """T92：默认源重试 2 次（各 0.5s）→ visible 回退；失败返回 (None, 原因)。"""
-        last = "快照缺 ctx 状态行"
-        for attempt in range(CTX_RETRY_ATTEMPTS):
-            try:
-                text = self.pane_read(pane, 80)
-            except Exception as exc:  # noqa: BLE001 - 单次失败按瞬态重试
-                last = f"pane read 失败：{type(exc).__name__}: {exc}"
-            else:
-                ctx_k = parse_ctx_k(text)
-                if ctx_k is not None:
-                    return ctx_k, ""
-                last = "快照缺 ctx 状态行"
-            if attempt < CTX_RETRY_ATTEMPTS - 1:
-                self.pause(CTX_RETRY_SLEEP_SECONDS)
-        try:
-            ctx_k = parse_ctx_k(self.pane_read_visible(pane, 40))
-        except Exception as exc:  # noqa: BLE001
-            return None, f"{last}；visible 回退失败：{type(exc).__name__}: {exc}"
-        if ctx_k is None:
-            return None, f"{last}；visible 回退仍不可解析"
-        return ctx_k, ""
+        """T114：多源长窗口读取（recent×3 → visible → detection → recent）。
 
-    def _track_ctx_read(self, pane: str, reason: str) -> None:
-        """记录一次 ctx 读取失败；连续 ≥CTX_FAIL_ALERT_ROUNDS 轮告警一次（不注入）。"""
-        rounds = self.ctx_fail_rounds.get(pane, 0) + 1
-        self.ctx_fail_rounds[pane] = rounds
-        if rounds < CTX_FAIL_ALERT_ROUNDS or pane in self.ctx_fail_alerted:
+        正常路径首读即返回、无额外延迟；失败时把最近一次原始输出（截断、剥
+        ANSI）落 `guard.ctxfail-<pane>.txt` 供取证。"""
+        ctx_k, reason, last_text = crew_util.read_ctx_k(
+            pane, self._ctx_source_read, sleep=self.pause)
+        if ctx_k is None:
+            self._save_ctx_failure_snapshot(pane, reason, last_text)
+        return ctx_k, reason
+
+    def _ctx_source_read(self, source: str, pane: str) -> str:
+        if source == "visible":
+            return self.pane_read_visible(pane, 40)
+        if source == "detection":
+            return self.pane_read_detection(pane, 80)
+        return self.pane_read(pane, 80)
+
+    def _save_ctx_failure_snapshot(self, pane: str, reason: str,
+                                   text: str) -> None:
+        """失败快照：只留状态行邻域（≤2 行×160 字符），剥 ANSI 并打码长串。
+
+        落 crew-dir（0600，不落仓库）；避免把 pane 原始长文本/凭据样串写入磁盘。
+        """
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", pane) or "pane"
+        clean = ANSI_RE.sub("", text or "")
+        lines = [line.rstrip() for line in clean.splitlines() if line.strip()]
+        picked = [line for line in lines if "ctx" in line.lower()
+                  ][-CTX_SNAPSHOT_MAX_LINES:]
+        if not picked:
+            picked = lines[-CTX_SNAPSHOT_MAX_LINES:]
+        body = "\n".join(
+            CTX_SNAPSHOT_REDACT_RE.sub("<redacted>", line)[:CTX_SNAPSHOT_LINE_MAX]
+            for line in picked)
+        payload = (f"ts: {utc_now()}\npane: {pane}\nreason: {reason}\n"
+                   "source: 状态行邻域（已脱敏/截断）\n----\n" + body + "\n")
+        try:
+            atomic_write_text(self.crew_dir / f"guard.ctxfail-{safe}.txt",
+                              payload, mode=0o600)
+        except OSError as exc:
+            self.log(f"ctx 失败快照写入失败：{type(exc).__name__}: {exc}")
+
+    def _ensure_ctx_read_restored(self) -> None:
+        if self.ctx_read_restored:
             return
-        self.ctx_fail_alerted.add(pane)
-        line = (f"guard ctx 告警：{pane} 连续 {rounds} 轮不可观测（{reason}）")
-        self._notify_logged("guard ctx 告警", line, "ctx 不可观测")
-        self.log(line + "（已通知，不注入总舵）")
+        self.ctx_read_restored = True
+        state = self._read_idle_state()
+        saved = state.get("ctxRead") if isinstance(state, dict) else None
+        if isinstance(saved, dict):
+            self.ctx_read_state = {
+                str(key): dict(value) for key, value in saved.items()
+                if isinstance(value, dict)}
+
+    def _persist_ctx_read(self) -> None:
+        """ctxRead 并入 guard.state.json（合并读改写，与 unconsumedWake 同款）。"""
+        state = self._read_idle_state()
+        if state is None:
+            state = {"version": IDLE_CHANGE_STATE_VERSION,
+                     "buckets": {}, "pendingNotify": None}
+        state["ctxRead"] = self.ctx_read_state
+        try:
+            atomic_write_text(self.crew_dir / IDLE_CHANGE_STATE_FILE,
+                              json.dumps(state, ensure_ascii=False, indent=1))
+        except OSError as exc:
+            self.log(f"guard.state.json 写入失败（ctxRead）："
+                     f"{type(exc).__name__}: {exc}")
+
+    def _record_ctx_success(self, pane: str, ctx_k: float,
+                            *, threshold: float | None = None) -> None:
+        """成功读取：记录最后已知 ctx；失败过的 pane 计数复位（告警去重窗保留）。
+
+        T114 round-2：无失败历史时，若已到阈值线也建一条 consecutive=0 条目并
+        持久化——否则重启后首轮失败会丢失「最后已知 ctx」，临近阈值告警失效。
+        恢复可读时清理该 pane 的 guard.ctxalert 文件。
+        """
+        self._ensure_ctx_read_restored()
+        self.ctx_last_known[pane] = ctx_k
+        self._clear_ctx_alert_file(pane)
+        entry = self.ctx_read_state.get(pane)
+        if entry is None:
+            if threshold is None or ctx_k / 1000.0 < threshold:
+                return
+            self.ctx_read_state[pane] = {
+                "consecutive": 0, "history": [], "lastKnownCtx": float(ctx_k)}
+            self._persist_ctx_read()
+            return
+        history = [int(item) for item in entry.get("history") or []]
+        entry.update(consecutive=0,
+                     history=(history + [0])[-CTX_FAIL_WINDOW:],
+                     lastKnownCtx=float(ctx_k))
+        self._persist_ctx_read()
+
+    def _track_ctx_read(self, pane: str, reason: str,
+                        *, threshold: float | None = None) -> None:
+        """记录一次失败；触发条件任一成立且 30 分钟去重窗已过 → 告警（不注入）。"""
+        self._ensure_ctx_read_restored()
+        now = self.clock()
+        prev = self.ctx_read_state.get(pane) or {}
+        history = [int(item) for item in prev.get("history") or []]
+        history = (history + [1])[-CTX_FAIL_WINDOW:]
+        known = self.ctx_last_known.get(pane)
+        if known is None and prev.get("lastKnownCtx") is not None:
+            known = float(prev["lastKnownCtx"])
+        entry = {
+            "consecutive": int(prev.get("consecutive") or 0) + 1,
+            "history": history,
+            "lastFailAt": now,
+            "lastKnownCtx": known,
+        }
+        if "lastAlertAt" in prev:
+            entry["lastAlertAt"] = float(prev["lastAlertAt"])
+        self.ctx_read_state[pane] = entry
+        triggers: list[str] = []
+        if entry["consecutive"] >= CTX_FAIL_ALERT_ROUNDS:
+            triggers.append(f"连续 {entry['consecutive']} 轮")
+        if sum(history) >= CTX_FAIL_WINDOW_COUNT:
+            triggers.append(f"最近 {CTX_FAIL_WINDOW} 轮 {sum(history)} 次")
+        if (threshold is not None and known is not None
+                and known / 1000.0 >= threshold):
+            triggers.append(f"最后已知 ctx {known:g}k/1M ≥ {threshold:.0%}")
+        if triggers and ("lastAlertAt" not in entry
+                         or now - entry["lastAlertAt"]
+                         >= CTX_FAIL_ALERT_DEDUPE_SECONDS):
+            entry["lastAlertAt"] = now
+            self._ctx_alert(pane, triggers, reason)
+        self._persist_ctx_read()
+
+    def _write_ctx_alert_file(self, pane: str, line: str) -> None:
+        """ctx 告警/预警独立留痕（不占用 guard.wake 单槽）。"""
+        try:
+            atomic_write_text(
+                self.crew_dir / CTX_ALERT_FILE,
+                f"generated_at: {utc_now()}\npane: {pane}\n{line}\n")
+        except OSError as exc:
+            self.log(f"guard.ctxalert 写入失败：{type(exc).__name__}: {exc}")
+
+    def _clear_ctx_alert_file(self, pane: str) -> None:
+        """该 pane 恢复可读时清理告警文件（其它 pane 的告警不动）。"""
+        path = self.crew_dir / CTX_ALERT_FILE
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        if len(lines) < 2 or lines[1].strip() != f"pane: {pane}":
+            return
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            self.log(f"guard.ctxalert 清理失败：{type(exc).__name__}: {exc}")
+            return
+        self.log(f"guard.ctxalert 已清理（{pane} 恢复可读）")
+
+    def _ctx_alert(self, pane: str, triggers: list[str], reason: str) -> None:
+        """ctx 告警：通知记投递结果 + guard.ctxalert 持久留痕 + guard.log（不注入）。"""
+        line = f"guard ctx 告警：{pane} 不可观测（{'；'.join(triggers)}；{reason}）"
+        sent = self._notify_logged("guard ctx 告警", line, "ctx 不可观测")
+        self._write_ctx_alert_file(pane, line)
+        self.log(f"{line}（通知={'成功' if sent else '失败'}，guard.ctxalert 留痕，"
+                 "不注入总舵）")
 
     def _ctx_for_helm(self, agents: list[dict]) -> tuple[float, str, str] | None:
         resolved = self._resolve_helm_pane(agents)
         if resolved is None:
             return None
         pane, helm_name = resolved
+        try:
+            threshold: float | None = load_config(self.root)["helm"]["ctxWarn"]
+        except Exception:  # noqa: BLE001 - 配置不可读时不启用临近判定
+            threshold = None
         ctx_k, reason = self._read_ctx_retry(pane)
         if ctx_k is None:
-            self._track_ctx_read(pane, reason)
+            self._track_ctx_read(pane, reason, threshold=threshold)
             self.log(f"ctx 不可观测（{pane}）：{reason}；本轮不动作")
             return None
-        self.ctx_fail_rounds.pop(pane, None)
-        self.ctx_fail_alerted.discard(pane)
+        self._record_ctx_success(pane, ctx_k, threshold=threshold)
         return ctx_k, pane, helm_name
 
     def _helm_runtime(self) -> str:
@@ -2215,6 +2473,17 @@ class Guard:
             return self._handoff_fail("dispatch prompt", error or output, base)
         return None
 
+    def _sync_helm_agent_name(self, successor: str) -> str:
+        """T102：把配置 helm.agentName 同步为继任名；返回需附在通知里的失败说明。"""
+        try:
+            changed = helm_agent_name.write_agent_name(self.root, successor)
+        except Exception as exc:  # noqa: BLE001 - 配置写失败不阻断交接
+            self.log(f"helm.agentName 更新失败：{type(exc).__name__}: {exc}")
+            return f"；helm.agentName 未更新（{type(exc).__name__}: {exc}）"
+        if changed:
+            self.log(f"helm.agentName 已更新为 {successor}")
+        return ""
+
     def _handoff_finish(self, ctx: dict, new_pane: str, new_tab: str) -> dict:
         base = ctx["base"]
         # 新一轮交接：清掉上一轮 handoff 的校验/回收标记，避免误抑制本轮残留回收。
@@ -2222,10 +2491,11 @@ class Guard:
             **base, phase="started", result="ok", successorWasWorking="0",
             tabCheck="", reclaim="",
         )
+        name_note = self._sync_helm_agent_name(ctx["successor"])
         self._notify_handoff(
             "guard 交接",
             f"交接已启动：继任总舵 {ctx['successor']}（pane {new_pane}，tab {new_tab}），"
-            f"旧舵 {self.helm} 待首报后关闭；请 Captain 知悉。",
+            f"旧舵 {self.helm} 待首报后关闭；请 Captain 知悉{name_note}。",
         )
         self.log(f"交接已启动：{self.helm} → {ctx['successor']}（pane {new_pane}，tab {new_tab}）")
         return {"action": "started", "reason": ctx["reason"], "new": ctx["successor"],
@@ -2404,6 +2674,8 @@ class Guard:
         self.handoff_attempted = False
         self.handoff_wait_rounds = 0
         self.handoff_close_rounds = 0
+        # T102：交接完成再兜底同步一次（guard 重启跨过 started 写配置窗口时补写）。
+        close_note += self._sync_helm_agent_name(successor)
         self._notify_handoff(
             "guard 交接",
             f"交接完成：{base['old']} → {successor}；{close_note}；请 Captain 知悉。",
@@ -2684,19 +2956,37 @@ class Guard:
         if ratio >= cfg["ctxHandoff"]:
             return self._start_handoff(agents, ctx_k, pane)
         if ratio >= cfg["ctxWarn"]:
-            if phase == "warn":
+            # T114：warn 不再一次性——每 +5%（50k）或 30 分钟重提醒一次；60%
+            # 交接判断在此分支之前，phase=warn 不阻断交接。
+            now_epoch = self.clock()
+            last_warn_ctx = _float_or_none(fields.get("warnCtx"))
+            last_warn_at = _float_or_none(fields.get("warnAtEpoch"))
+            remind = (phase not in ("warn", "done") or last_warn_ctx is None
+                      or last_warn_at is None
+                      or ctx_k - last_warn_ctx >= CTX_WARN_REMIND_STEP_K
+                      or now_epoch - last_warn_at >= CTX_WARN_REMIND_SECONDS)
+            if not remind:
                 return {"action": "none"}
             reason = f"ctx {ctx_k:g}k/1M ≥ {cfg['ctxWarn']:.0%} 预警阈值"
-            helm_agent = self._find_agent(agents, self.helm)
-            old_tab = str(helm_agent.get("tab_id") or "") if helm_agent else ""
-            self._write_handoff(
-                phase="warn", old=self.helm, oldPane=pane, oldTab=old_tab,
-                time=utc_now(), reason=reason, tabCheck="", reclaim="",
-            )
-            self._notify_handoff(
-                "guard 交接预警",
-                f"总舵 {self.helm} ctx 已达 {ctx_k:g}k/1M（{ratio:.0%}），该准备交接。",
-            )
+            if phase == "done":
+                # T114 round-2：交接完成后只更新 warn 独立字段，绝不把
+                # phase=done/result/doneAt 改回 warn（否则继任 30 分钟观察窗提前终止）。
+                self._write_handoff(warnCtx=f"{ctx_k:g}",
+                                    warnAtEpoch=f"{now_epoch:.0f}")
+            else:
+                helm_agent = self._find_agent(agents, self.helm)
+                old_tab = str(helm_agent.get("tab_id") or "") if helm_agent else ""
+                self._write_handoff(
+                    phase="warn", old=self.helm, oldPane=pane, oldTab=old_tab,
+                    time=utc_now(), reason=reason, tabCheck="", reclaim="",
+                    warnCtx=f"{ctx_k:g}", warnAtEpoch=f"{now_epoch:.0f}",
+                )
+            gap_k = max(0.0, cfg["ctxHandoff"] * 1000.0 - ctx_k)
+            body = (f"总舵 {self.helm} ctx 已达 {ctx_k:g}k/1M（{ratio:.0%}），"
+                    f"距 {cfg['ctxHandoff']:.0%} 交接线还差 {gap_k:g}k"
+                    f"（{max(0.0, cfg['ctxHandoff'] - ratio):.0%}），该准备交接。")
+            self._notify_logged("guard 交接预警", body, "交接预警")
+            self._write_ctx_alert_file(pane, f"guard 交接预警：{body}")
             self.log(f"交接预警：{self.helm} ctx {ctx_k:g}k/1M")
             return {"action": "warn", "reason": reason}
         return {"action": "none"}
@@ -2846,8 +3136,10 @@ class Guard:
         失效——这里统一以 registry 最新 role 记录为准，漂移名同样命中
         role=helm 排除，不止比配置名。探针 agent 不扫（无编排意义）。
         pane 缺失或 ctx 解析不出：不误报，但**必须可见**（4c②）——按 agent
-        去重记一行日志，恢复可读后复位。返回 [{name, ratio}]，
-        ratio ∈ (0.40, 1]。
+        去重记一行日志；T114/P2-3（代决保留）：读取失败沿用统一告警语义
+        （连续 3 轮 / 近 10 轮 ≥3 次 / 最后已知 ctx ≥ WORKER_CTX_COMPACT），
+        30 分钟去重、guard.ctxalert 留痕、恢复后复位——与 helm 同一套规则，
+        不视为误报。返回 [{name, ratio}]，ratio ∈ (0.40, 1]。
         """
         try:
             registry = self._dispatch_registry()
@@ -2871,10 +3163,11 @@ class Guard:
             ctx_k, reason = self._read_ctx_retry(pane)
             if ctx_k is None:
                 unresolved.append(f"{name}（pane {pane}）")
-                self._track_ctx_read(pane, reason)
+                self._track_ctx_read(pane, reason,
+                                     threshold=WORKER_CTX_COMPACT)
                 continue
-            self.ctx_fail_rounds.pop(pane, None)
-            self.ctx_fail_alerted.discard(pane)
+            self._record_ctx_success(pane, ctx_k,
+                                     threshold=WORKER_CTX_COMPACT)
             self.ctx_unresolved_logged.discard(name)
             ratio = ctx_k / 1000.0
             if ratio > WORKER_CTX_COMPACT:
@@ -3393,6 +3686,8 @@ class Guard:
             "pendingNotify": pending_notify,
             # 2.2.32/T76/B2：未消费唤醒状态恒随写（两写入路径互不丢；S1 向后兼容）
             "unconsumedWake": self.unconsumed_woken,
+            # T114：ctx 失败计数恒随写（同款两写入路径互不丢）
+            "ctxRead": self.ctx_read_state,
         }
         try:
             atomic_write_text(self.crew_dir / IDLE_CHANGE_STATE_FILE,
@@ -3787,6 +4082,7 @@ class Guard:
 
     def _collect_round(self, agents: list[dict], guard_cfg: dict, now: float) -> dict:
         """采集本轮 agent/待办/审批/未消费唤醒等事实到 ctx（不改叫醒判定）。"""
+        self._ensure_ctx_read_restored()
         workers = [agent for agent in agents
                    if not self._excluded(agent) and self._in_project(agent)]
         running = [agent for agent in workers
@@ -3901,6 +4197,124 @@ class Guard:
                     "idle_wake_cfg": idle_wake_cfg, "idle_quiet": idle_quiet,
                     "pending_notify": pending_notify, "buckets": buckets})
 
+    def _queued_prompt_agents(self) -> set[str]:
+        """主队列与中断残留 inflight 的 agent 名（T111 round-3）。"""
+        try:
+            paths = list((self.crew_dir / "prompt-queue").iterdir())
+        except OSError:
+            return set()
+        names: set[str] = set()
+        for path in paths:
+            name = path.name
+            if name.endswith(".json"):
+                names.add(path.stem)
+            elif ".json.inflight-" in name:
+                names.add(name.split(".json.inflight-", 1)[0])
+        return names
+
+    def _prompt_queue_files(self, name: str) -> list[Path]:
+        base = self.crew_dir / "prompt-queue" / f"{name}.json"
+        try:
+            inflights = sorted(base.parent.glob(base.name + ".inflight-*"))
+        except OSError:
+            inflights = []
+        return ([base] if base.is_file() else []) + inflights
+
+    def _prompt_queue_state(self, path: Path, now: float) -> str:
+        """队列状态：fresh / stale / empty / corrupt（P2-2/P2-4 前置校验）。"""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return "corrupt"
+        messages = data.get("messages") if isinstance(data, dict) else None
+        if not isinstance(messages, list):
+            return "empty"
+        valid = [item for item in messages
+                 if isinstance(item, dict) and item.get("message")]
+        if not valid:
+            return "empty"
+        try:
+            fallback = path.stat().st_mtime
+        except OSError:
+            fallback = now
+        for item in valid:
+            ts = parse_iso_ts(item.get("ts"))
+            if ts is None:
+                ts = fallback
+            if now - ts <= PROMPT_QUEUE_MAX_AGE_SECONDS:
+                return "fresh"
+        return "stale"
+
+    def _flush_prompt_queues(self, agents: list[dict], finished: set[str],
+                             now: float) -> None:
+        """T111/FB-082：首报后重投排队派单。
+
+        dispatch 对「start 窗口内、尚无成功 prompt」的新工位派单先入队；worker
+        首报完成变 idle 后由 guard 调 `dispatch.py prompt --agent <n> --flush`
+        走既有 ctx/聚焦/审批安全门重投。失败按 10 分钟重试，不每轮刷日志；
+        过期/空/非法队列不自动投递（P2-2/P2-4：空清掉，过期转人工）。
+        """
+        queued = self._queued_prompt_agents()
+        if not queued:
+            return
+        idle = {
+            str(agent.get("name") or "") for agent in agents
+            if str(agent.get("agent_status") or "") in ("idle", "done")
+        }
+        finished_names = {str(key) for key in finished
+                          if not str(key).startswith("claude:")}
+        for name in sorted((queued & idle) | (queued & finished_names)):
+            if not name or name == self.helm:
+                continue
+            files = self._prompt_queue_files(name)
+            if not files:
+                continue
+            try:
+                signature = "|".join(
+                    f"{path.name}:{path.stat().st_mtime_ns}:{path.stat().st_size}"
+                    for path in files)
+            except OSError:
+                continue
+            if self.prompt_flush_manual.get(name) == signature:
+                continue
+            # 有 inflight 残留：交给 dispatch 先恢复再投（at-least-once）；
+            # 无则按主队列新鲜度决定是否自动重投。
+            has_inflight = any(".inflight-" in path.name for path in files)
+            if has_inflight:
+                self.log(f"检测到中断残留 inflight，按 at-least-once 恢复"
+                         f"（可能重复投递）：{name}")
+            else:
+                state = self._prompt_queue_state(files[0], now)
+                if state == "empty":
+                    files[0].unlink(missing_ok=True)
+                    self.log(f"排队队列为空/非法，已清理：{name}")
+                    continue
+                if state == "stale":
+                    self.prompt_flush_manual[name] = signature
+                    self.log(f"排队派单已过期，转人工（{name}）：{files[0]}")
+                    continue
+            last = self.prompt_flush_last.get(name)
+            if last is not None and now - last < PROMPT_QUEUE_FLUSH_RETRY_SECONDS:
+                continue
+            self.prompt_flush_last[name] = now
+            try:
+                code, output, error = self.dispatch(
+                    self.root, ["prompt", "--agent", name, "--flush"])
+            except Exception as exc:  # noqa: BLE001 - 单次失败不中断值守
+                self.log(f"排队任务重投异常（{name}）：{type(exc).__name__}: {exc}")
+                continue
+            if code == 0:
+                self.prompt_flush_manual.pop(name, None)
+                self.log(f"排队任务已重投：{name}")
+                continue
+            detail = (error or output).strip().splitlines()
+            reason = detail[0] if detail else f"退出码 {code}"
+            if code == 2:
+                self.prompt_flush_manual[name] = signature
+                self.log(f"排队任务重投转人工（{name}，退出码 2）：{reason}")
+            else:
+                self.log(f"排队任务重投失败（{name}，退出码 {code}）：{reason}")
+
     def _build_reason(self, ctx: dict, now: float) -> tuple[str, list[dict]]:
         """reason 与 worker ctx 告警（ctx 告警在 reason 定型后追加）。"""
         reason_parts: list[str] = []
@@ -3922,9 +4336,23 @@ class Guard:
             reason_parts.append(f"worker 等待审批（awaiting_approval）：{detail}")
         if not reason_parts:
             if ctx["fast_wake"]:
-                # T86 追加：只报计数，工位名单与细节去 inbox 查
-                reason_parts.append(
-                    f"worker 完成待核收（{len(ctx['finished'])} 条）")
+                # T86：有回执时只报计数，细节去 inbox 查；T111/FB-082：无回执
+                # 时点名工位，总舵据此读 pane 催办（不能只看 inbox 判 stale）。
+                finished = ctx.get("finished") or set()
+                names = sorted(str(key) for key in finished
+                               if not str(key).startswith("claude:"))
+                starts = self._worker_task_starts(set(names))
+                no_receipt = [
+                    name for name in names
+                    if not self._worker_has_current_receipt(
+                        name, starts.get(name))]
+                if no_receipt:
+                    reason_parts.append(
+                        f"worker 完成待核收（{len(finished)} 条，"
+                        f"无回执：{'、'.join(no_receipt)}）")
+                else:
+                    reason_parts.append(
+                        f"worker 完成待核收（{len(finished)} 条）")
             elif ctx["pending_idle"] and self.consecutive >= 2:
                 reason_parts.append(
                     f"有待办 {len(ctx['pending'])} 条且无在跑 worker"
@@ -4121,10 +4549,12 @@ class Guard:
         guard_cfg, rework, promises, agents, error = self._round_prelude(now)
         if error is not None:
             return error
+        self._check_feedback_aging()
         ctx = self._collect_round(agents, guard_cfg, now)
         ctx["agents"] = agents
         ctx["guard_cfg"] = guard_cfg
         self._update_signals(ctx, guard_cfg, now)
+        self._flush_prompt_queues(agents, ctx["finished"], now)
         reason, ctx_alerts = self._build_reason(ctx, now)
         result = self._build_result(ctx, reason, rework, promises, now)
         if self._handoff_gate(result, ctx, agents, guard_cfg):
@@ -4159,7 +4589,11 @@ GUARD_EPILOG = """\
 
 叫醒口径：有待办 + 无在跑 worker 连续 2 轮；完成差集边沿（FB-057①）——任一
 worker 从 working 消失（探针排除）即叫醒核收（不要求全部转 idle/有待办；受
-guard.wakeCooldownMinutes 全局冷却，默认 10 分钟，被吞边沿记 guard.log）；
+guard.wakeCooldownMinutes 全局冷却，默认 10 分钟，被吞边沿记 guard.log）；无回执
+的完成在叫醒正文点名工位（总舵据此读 pane 催办），有回执只报计数；新工位排队
+派单（<crew-dir>/prompt-queue）在 worker idle 后自动 `dispatch.py prompt --flush`
+重投（失败 10 分钟重试）；中断残留 `.inflight-*` 在下次 flush 恢复并重投
+（at-least-once，损坏转人工）；
 blocked 与 awaiting_approval 单独叫醒；pending 真 idle 按
 guard.pendingHeartbeatMinutes 心跳；
 空闲兜底（2.2.26 T63，2.2.31 改版）：idleWakeRounds=0（默认）为状态变化驱动——
@@ -4211,11 +4645,13 @@ notify（缺省）＝写 guard.wake + Herdr 通知、不注入；silent＝写 gu
 退化为 guard.wake + 通知）；interrupt＝旧行为注入。blocked/等待审批恒注入，
 不受档位影响；配置缺失/非法 fail-safe 到 notify 并记 guard.log。
 
-自动交接：每轮 `herdr pane read <pane> --lines 80` 解析总舵 `ctx`，兼容
+自动交接：每轮多源读取总舵 pane（recent×3 → visible → detection → recent，
+总延迟 ≥4s；不可观测告警写 guard.ctxalert 并持久化计数）解析 `ctx`，兼容
 `ctx (412k/1M)`、`ctx 75.4k/1M`（小数）、`ctx 62.3%`（百分比折算），多行取最后；
 pane 先按 agent 名解析，名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json
 （按名或最近 role=helm 条目反查；关系不可解释或解析不到时 fail-safe 不动作）。
-ctxWarn（默认 40%）写 <crew-dir>/guard.handoff phase=warn 并通知；
+ctxWarn（默认 40%）写 <crew-dir>/guard.handoff phase=warn 并通知，此后每 +5%（50k）
+或 30 分钟重提醒一次（文案带当前值与距交接线差值），同步 guard.wake 留痕；
 ctxHandoff（默认 60%）一次性 `dispatch.py tab create` 新 tab（配置 helm.tabLabel
 默认「总舵」）→ `start --name <继任>` → `prompt` → 首报后 close 旧 pane，确认旧 tab
 无剩余 pane 后 close 旧 tab；guard.handoff 记录 oldTab/newTab（旧文件缺字段时只关旧 pane）；

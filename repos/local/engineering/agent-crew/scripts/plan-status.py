@@ -2902,14 +2902,15 @@ def _boot_runtime(root: Path, cfg: dict) -> dict:
         except CrewPathsError:
             crew = None
         wake = preflight.check_wake(crew)
+        ctxalert = preflight.check_ctxalert(crew)
         agents = preflight.check_agents(root)
         warn = float((cfg.get("helm") or {}).get("ctxWarn", crew_config.CTX_WARN))
         over = preflight.over_threshold_agents(
             agents.get("detail") or "", warn)
     except Exception as exc:  # noqa: BLE001 - BOOT 段降级，不拖垮 digest
         return {"available": False, "error": f"{type(exc).__name__}: {exc}"}
-    return {"available": True, "wake": wake, "agents": agents,
-            "over": over, "ctxWarn": warn}
+    return {"available": True, "wake": wake, "ctxalert": ctxalert,
+            "agents": agents, "over": over, "ctxWarn": warn}
 
 
 def digest(root, cfg, plans, boot: bool = False):

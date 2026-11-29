@@ -277,5 +277,104 @@ class FailureTest(WorktreeCreateBase):
         self.assertEqual(1, len(self.create_calls()))
 
 
+class RepositoryIdentityTest(WorktreeCreateBase):
+    """T93：expected 仓库根/remote 硬校验 + base commit 记录。"""
+
+    def setUp(self):
+        super().setUp()
+        git(self.repo, "remote", "add", "origin", "git@example.com:right.git")
+        self.base_sha = git(self.repo, "rev-parse", "master^{commit}").stdout.strip()
+
+    def test_expected_remote_mismatch_rejected(self):
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat",
+            "--expect-remote", "git@example.com:wrong.git")
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("remote", proc.stderr)
+        self.assertEqual([], self.create_calls())
+        self.assertFalse(self.sidecar_path().exists())
+
+    def test_expected_remote_from_config_rejected(self):
+        self.write_config({
+            "worktree": {"expectedRemote": "git@example.com:wrong.git"}})
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat")
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("remote", proc.stderr)
+        self.assertEqual([], self.create_calls())
+
+    def test_expected_remote_match_records_remote_and_base_commit(self):
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat",
+            "--expect-remote", "git@example.com:right.git", "--json")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual("git@example.com:right.git", report["remote"])
+        self.assertEqual(self.base_sha, report["baseCommit"])
+        self.assertEqual(str(self.repo.resolve()), report["toplevel"])
+        entry = self.sidecar_entries()[0]
+        self.assertEqual(self.base_sha, entry["base_commit"])
+        self.assertEqual("git@example.com:right.git", entry["remote"])
+
+    def test_expected_toplevel_mismatch_rejected(self):
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat",
+            "--expect-toplevel", str(self.base / "other-repo"))
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("仓库根", proc.stderr)
+        self.assertEqual([], self.create_calls())
+
+    def test_base_mismatch_with_expected_main_branch_rejected(self):
+        # P2-1 起按 commit 比较：main 必须指向不同 commit 才算不符。
+        git(self.repo, "checkout", "-q", "-b", "main")
+        git(self.repo, "commit", "--allow-empty", "-qm", "main ahead")
+        git(self.repo, "checkout", "-q", "master")
+        self.write_config({"worktree": {"expectedBase": "main"}})
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat",
+            "--base", "master")
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("预期主分支", proc.stderr)
+        self.assertEqual([], self.create_calls())
+
+    def test_expect_base_flag_match_passes(self):
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat",
+            "--expect-base", "master")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+
+    def test_expect_base_same_commit_sha_passes(self):
+        """P2-1：--base 给同 commit 的 sha 与 --expect-base 分支名应通过。"""
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat",
+            "--base", self.base_sha, "--expect-base", "master")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+
+    def test_expect_base_unresolvable_rejected(self):
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat",
+            "--expect-base", "no-such-branch")
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("no-such-branch", proc.stderr)
+        self.assertEqual([], self.create_calls())
+
+    def test_expected_toplevel_from_config_rejected(self):
+        """P2-3：worktree.expectedToplevel 配置来源生效。"""
+        self.write_config({
+            "worktree": {"expectedToplevel": str(self.base / "other-repo")}})
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat")
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("仓库根", proc.stderr)
+        self.assertEqual([], self.create_calls())
+
+    def test_expected_toplevel_match_passes(self):
+        """P2-3：--expect-toplevel 正例。"""
+        proc = self.run_dispatch(
+            "worktree", "create", "--stream", "s1", "--branch", "feat",
+            "--expect-toplevel", str(self.repo))
+        self.assertEqual(0, proc.returncode, proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

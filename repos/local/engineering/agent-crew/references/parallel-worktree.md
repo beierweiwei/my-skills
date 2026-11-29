@@ -61,16 +61,16 @@ python3 scripts/dispatch.py --root <主仓根> worktree create \
 
 | 校验 | 命令 | 通过判据 | 失败处置 |
 |---|---|---|---|
-| 仓库身份 | `git -C <根> rev-parse --show-toplevel`、`--git-common-dir`、`git remote -v` | 与派单记录的 expected 主仓/common-dir/remote 一致 | 停止，回执 `blocked`，列「实际 vs 预期」 |
+| 仓库身份 | `git -C <根> rev-parse --show-toplevel`、`--git-common-dir`、`git remote -v` | 与派单记录的 expected 主仓/common-dir/remote 一致（dispatch 以 `--expect-toplevel`/`--expect-remote` 或配置 `worktree.expectedToplevel`/`expectedRemote` 核验） | 停止，回执 `blocked`，列「实际 vs 预期」 |
 | 主仓根 | 同上 + `worktree-watch.py --whereami --json` | `is_linked=false`，toplevel＝主仓 | 停止；不得在 linked worktree 内再建树（WT1） |
-| 基线解析 | `dispatch.py worktree create` 的 `baseSource` 输出 | 解析顺序 `--base` > 配置 `worktree.baseBranch` > `symbolic-ref`；结果与预期主分支一致 | detached/多远程歧义/不符 → 停止；显式 `--base` |
-| 基线 commit | `git rev-parse <base>^{commit}` | 记录完整 sha，写入回执/派单证据 | 取不到 → 停止 |
+| 基线解析 | `dispatch.py worktree create` 的 `baseSource` 输出 | 解析顺序 `--base` > 配置 `worktree.baseBranch` > `symbolic-ref`；配置 `worktree.expectedBase`/`--expect-base` 存在时结果必须与之一致 | detached/多远程歧义/不符 → 停止；显式 `--base` |
+| 基线 commit | `git rev-parse <base>^{commit}` | dispatch 输出 `baseCommit`（完整 sha）并写入 sidecar/回执/agent-log | 取不到 → 停止 |
 | 分支未挂载 | `git worktree list` / dispatch 校验 | 同分支未挂第二棵树 | 停止；换分支或先清理（Captain 授权） |
 | 目标路径 | dispatch 校验 | 路径不存在 | 停止，不覆盖 |
 
-证据写法：命令 + 关键输出 + `baseSource` + base commit；失败恢复只允许「换正确 base 重建」。
+证据写法：命令 + 关键输出 + `baseSource` + `baseCommit` + remote；失败恢复只允许「换正确 base 重建」。
 
-> 现状缺口：`dispatch.py worktree create` 已做「主仓根/分支未挂载/目标不存在/base 解析」，但未校验 expected 仓库身份/remote、未记录 base commit、未校验 base 是否等于预期主分支。这些归 T93（工具增强，独立验收）；T93 落地前由派单方人工跑上表并把输出写进派单证据，本片不改 worktree 工具脚本。
+> T93 已落地：`dispatch.py worktree create` 校验 expected 仓库根/remote、记录 `baseCommit`，并按 `worktree.expectedBase`/`--expect-base` 校验解析出的 base（两边 `rev-parse` 后按 commit sha 比较，分支名与同 commit 的 sha 等价）；任一项不符 rc=1 不建树。派单方仍须把实际输出写进派单证据。
 
 ## 就绪与环境（WT3）
 
@@ -83,7 +83,7 @@ python3 scripts/dispatch.py --root <主仓根> worktree create \
 | 数据 | `data/raw/`、夹具 | 按数据红线只读必要列/行；软链只读；不全量复制 |
 | 本地配置 | `config.local.*`、IDE 配置 | 软链；IDE 目录可选 |
 
-- `worktree-watch.py --env-diff` 只报告白名单顶层存在性（`.env/.env.*/.venv/node_modules/vendor/config.local.*`），不复制、不判定失败；缺失项与建议命令写回执。
+- `worktree-watch.py --env-diff` 只报告白名单顶层存在性（`.env/.env.*/.venv/node_modules/vendor/config.local.*`），不复制、不判定失败；T93 起按项目类型（python/node/go/java，未识别时明确说明）给软链/环境建议；缺失项与建议写回执。
 - 凭据：`.env` 含密钥时按 X2 只放 `.scratch/`（0600）或平台 env；软链目标也不得进 git。
 
 ## 开发中的落点防错
@@ -97,8 +97,8 @@ python3 scripts/dispatch.py --root <主仓根> worktree create \
 | 检测 | 现状 | 处置 |
 |---|---|---|
 | 当前树归属 | `worktree-watch.py --whereami --expect-path/--expect-branch`（可用） | 开工/合并前必跑，输出写证据 |
-| worktree 改了 `.planning` | 无 | T93 评估：`--check-scope` 或 claim 拒绝 linked worktree 下的 `.planning/**` |
-| 回执闸门 plan 引用指向哪棵树 | `resolve_gate_root()` 从 cwd 向上找 `.planning`，linked worktree 内可能读到过期副本 | T93 修正为主仓 `.planning`；缺失时 fail-open 并记 `gate:root=worktree` |
+| worktree 改了 `.planning` | `worktree-watch.py --check-scope`（T93：**base diff + 工作区**联合检测，已提交或未提交的 `.planning/` 变更均 rc=1；base 优先级 sidecar `base` 分支 → 主仓 HEAD → sidecar `base_commit` 兜底，`git diff <base>...HEAD` 三点以 merge-base 为准，主仓侧 plan 提交不算本树越界；`--no-renames` 使 rename-out 也检出） | 开工/收口前跑；有输出即停，plan 回主仓写 |
+| 回执闸门 plan 引用指向哪棵树 | `resolve_gate_root()` 优先 `git worktree list` 首项（主仓）`.planning`；主仓缺失才 fail-open 回退；`gate.gateRoot` 记实际根 | 回执 `gate.gateRoot` 应为主仓路径 |
 | 越界写文件 | `crew-ticket precommit` 有 numstat 提示（不阻断） | 工单写明只写路径；收口核验 diff 范围 |
 
 ## 收尾四步
@@ -160,7 +160,7 @@ git -C <主仓> branch --list
 
 - `cleanup` 没有 apply 模式：只做 dry-run 报告（worktrees/branches/ignored/backups + 备份提示），实删须 Captain 授权并手工执行；未通过 WT4 的分支不得清理。
 - 未合并但决定放弃的分支走 `--abandon <branch>`（只核销状态，不删）；已 squash 的走 `--squash <commit>`；二者都只是核销标记，不等于删除。
-- 清理后释放占用、关闭工位、更新 plan（F3/F4/WT5）；sidecar 条目当前无自动删除命令（列入 T93 评估），以 `git worktree list` 与实际路径为收口证据。
+- 清理后释放占用、关闭工位、更新 plan（F3/F4/WT5）；sidecar 条目当前无自动删除命令（列入 T110，未排期），以 `git worktree list` 与实际路径为收口证据。
 - 写回内容：合并 commit、测试结果、`--cleanup --dry-run` 输出、手工删除命令与 `worktree list` 结果、plan 指针。
 
 ## 失败恢复

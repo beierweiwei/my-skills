@@ -93,6 +93,7 @@
 ## R5 反馈分诊
 
 - 发现先分四路，不混用：①阻断级走回执 `blocked` + 即时推送；②repo 犯错记该流 plan `## Errors Encountered`（回执 findings 带出）；③跨项目认知由总舵/大副当场 inone 推送，船员只报不推、不写 auto-memory；④仅编排/流程/提示词问题进 feedback 信箱并预填「预判去向」。
+- **当轮转 T（T83）**：④流程问题登记后用 `python3 scripts/crew-bug.py add --title … --evidence … --priority P1` 一次写 feedback 表与 portfolio Backlog（校验 ID/字段、原子写），不手改两张表；超过 7 天仍「待复盘」且无去向的由 guard 记 warn。
 - 格式、复盘与去向纪律按 `plan-discipline.md` §5.3；待复盘未清零且无去向视为复盘未完成。
 
 ## R6 blocked 回执处置闭环
