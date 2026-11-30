@@ -55,6 +55,14 @@ done
 
 contains() { local needle="$1"; shift; local x; for x in "$@"; do [[ "$x" == "$needle" ]] && return 0; done; return 1; }
 
+# T120：副本内不保留 Python/测试缓存；只清理本次复制出的技能目录，不跟随符号链接。
+clean_copy_caches() {
+  local dir="$1"
+  [[ -n "$dir" && "$dir" != "/" && -d "$dir" && ! -L "$dir" ]] || return 0
+  find "$dir" -type d \( -name __pycache__ -o -name .pytest_cache \) -prune -exec rm -rf -- {} +
+  find "$dir" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+}
+
 # 解析安装目标目录：--dest 显式指定优先；否则按 Agent 检测（显式 --agent 只看指定项）
 DESTS=()
 resolve_dests() {
@@ -164,6 +172,7 @@ for dest in "${DESTS[@]}"; do
     [[ -e "$target" || -L "$target" ]] && rm -rf -- "$target"
     # -L：源是 skills/ 下的符号链接，必须解引用后复制实体，安装结果不能依赖本仓库
     if cp -RL -- "${PATHS[$i]}" "$target"; then
+      clean_copy_caches "$target"
       printf '  + %s/%s\n' "${LAYERS[$i]}" "${NAMES[$i]}"
       installed=$((installed + 1))
       # 自举按技能名去重：装多份只跑一次（配置的是全局环境）

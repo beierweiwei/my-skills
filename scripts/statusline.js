@@ -175,6 +175,27 @@ function contextUsage(d) {
  * guard/doctor 先读该文件、过期或缺失再回退 pane 抓屏。写入失败静默，
  * 绝不影响状态栏渲染。只写数字/路径，不写提示词或会话正文。
  */
+// T128：ctx 快照保留窗与读取侧 TTL 同口径（crew_util.CTX_FILE_TTL_SECONDS=600s）；
+// 超窗文件读取侧本就不会采用，写入时顺手清理，避免会话长期运行累积。
+const CTX_FILE_RETENTION_MS = 10 * 60 * 1000;
+
+function pruneCtxSnapshots(folder, keepName) {
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(folder)) {
+      if (name === keepName) continue;
+      const target = path.join(folder, name);
+      try {
+        const st = fs.statSync(target);
+        if (!st.isFile()) continue;
+        if (now - st.mtimeMs <= CTX_FILE_RETENTION_MS) continue;
+        // 只清快照与遗留临时文件，不碰目录内其它内容。
+        if (name.endsWith('.json') || name.endsWith('.tmp')) fs.unlinkSync(target);
+      } catch {}
+    }
+  } catch {}
+}
+
 function writeCtxSnapshot(dir, d, used, size, pct) {
   try {
     const session = String(
@@ -206,6 +227,7 @@ function writeCtxSnapshot(dir, d, used, size, pct) {
     };
     fs.writeFileSync(tmp, JSON.stringify(payload) + '\n', { mode: 0o600 });
     fs.renameSync(tmp, target);
+    pruneCtxSnapshots(folder, path.basename(target));
   } catch {
     // 状态栏与文件快照互不影响
   }

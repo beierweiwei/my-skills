@@ -45,6 +45,18 @@ if ($Agent) { $Agent = @($Agent | ForEach-Object { $_ -split ',' } | Where-Objec
 $DefaultLayers = @("engineering", "productivity")
 $NeverLayers   = @("deprecated")
 
+# T120：副本内不保留 Python/测试缓存；只清理本次复制出的技能目录。
+function Remove-SkillCache([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return }
+  if ((Get-Item -LiteralPath $Path -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return }
+  Get-ChildItem -LiteralPath $Path -Recurse -Force -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -in @("__pycache__", ".pytest_cache") } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+  Get-ChildItem -LiteralPath $Path -Recurse -Force -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Extension -in @(".pyc", ".pyo") } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+}
+
 # 各 Agent 的技能目录约定（<基础目录>/skills）；检测规则与 link-agents.ps1 一致：
 # 基础目录存在视为已安装。agents 是跨 Agent 共享目录（ZCode 也扫描这里）。
 $AgentDirs = [ordered]@{
@@ -167,6 +179,7 @@ foreach ($dest in $Dests) {
         }
       }
       Copy-Item -Recurse -Force $s.Path $target
+      Remove-SkillCache $target
       Write-Host "  + $($s.Layer)/$($s.Name)" -ForegroundColor Green
       $installed++
       # 自举按技能名去重：装多份只跑一次（配置的是全局环境）
