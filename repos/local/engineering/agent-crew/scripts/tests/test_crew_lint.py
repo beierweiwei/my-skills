@@ -153,7 +153,9 @@ class CrewLintTest(unittest.TestCase):
             "## 回复格式\n"
             "- 分流：进度/汇报/日报/到哪一步/整体进度等进度问询 → 按 `reporting.md` "
             "对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句；"
+            "Captain 问是否完成 → 三块结论句（reporting.md），A5.6 仅主动呈报用；"
             "完成或可验收 → A5/A5.6。A5.6 仅用于验收/阶段呈报，不得用于进度答问。\n"
+            "- 时间口径：时间取 `date` 实际值（FB-070），禁估算、禁时区混用。\n"
         )
         for role in ("helm", "firstmate"):
             self.write(f"templates/agents/_shared/{role}.body.md", split)
@@ -174,7 +176,9 @@ class CrewLintTest(unittest.TestCase):
             "# 角色\n\n## 回复格式\n"
             "- 分流：进度/汇报/日报/到哪一步/整体进度等进度问询 → 按 `reporting.md` "
             "对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句；"
-            "完成或可验收 → A5/A5.6。A5.6 仅用于验收/阶段呈报，不得用于进度答问。\n",
+            "Captain 问是否完成 → 三块结论句（reporting.md），A5.6 仅主动呈报用；"
+            "完成或可验收 → A5/A5.6。A5.6 仅用于验收/阶段呈报，不得用于进度答问。\n"
+            "- 时间口径：时间取 `date` 实际值（FB-070），禁估算、禁时区混用。\n",
         )
         self.write(
             "templates/_templates/ticket.md",
@@ -223,7 +227,7 @@ class CrewLintTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(repo.returncode, 0, repo.stderr)
-        self.assertEqual(repo.stdout.strip(), "2.2.43")
+        self.assertEqual(repo.stdout.strip(), "2.2.44")
 
     # ---- 行数预算 --------------------------------------------------------
 
@@ -423,6 +427,37 @@ class CrewLintTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("reporting-split", proc.stdout)
         self.assertIn("汇报分流缺失：A5.6 反向边界", proc.stdout)
+
+    def test_reporting_split_missing_completion_ask_boundary(self):
+        """T125：Captain 问「是否完成」必须走三块结论句，不得混同 A5.6 主动呈报。"""
+        self.make_skill()
+        self.write(
+            "templates/agents/_shared/helm.body.md",
+            "## 回复格式\n"
+            "- 分流：进度/汇报/日报/到哪一步/整体进度等进度问询 → 按 `reporting.md` "
+            "对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句；"
+            "完成或可验收 → A5/A5.6。A5.6 仅用于验收/阶段呈报，不得用于进度答问。\n",
+        )
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("reporting-split", proc.stdout)
+        self.assertIn("汇报分流缺失：完成询问边界", proc.stdout)
+
+    def test_reporting_split_missing_date_rule(self):
+        """T91：进度/日报时间必须取 `date` 实际值，模板删句即 lint fail。"""
+        self.make_skill()
+        self.write(
+            "templates/agents/_shared/helm.body.md",
+            "## 回复格式\n"
+            "- 分流：进度/汇报/日报/到哪一步/整体进度等进度问询 → 按 `reporting.md` "
+            "对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句；"
+            "Captain 问是否完成 → 三块结论句（reporting.md），A5.6 仅主动呈报用；"
+            "完成或可验收 → A5/A5.6。A5.6 仅用于验收/阶段呈报，不得用于进度答问。\n",
+        )
+        proc = self.lint()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("reporting-split", proc.stdout)
+        self.assertIn("汇报分流缺失：时间取 date 口径", proc.stdout)
 
     def test_reporting_split_present_clean(self):
         self.make_skill()

@@ -160,6 +160,7 @@ import crew_workers  # noqa: E402  # T130：在跑工位三源判定唯一实现
 import helm_agent_name  # noqa: E402  # T102：换舵写 helm.agentName（唯一实现）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
 import guard_core  # noqa: E402  # 检测规则唯一实现
+from plan_digest import BOOT_BUDGET_ITEMS  # noqa: E402  # T107：读取预算唯一措辞
 from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
@@ -2958,9 +2959,7 @@ class Guard:
             f"（活跃流 Next Step / {portfolio}/feedback.md 待复盘 / 未读回执）。\n"
             "禁整读 看板/progress/task_plan/feedback/findings/历史流 plan/共识；"
             "单文件 >20KB 禁 Read；看板仅按关键词 grep。\n"
-            "读取预算（硬）：交接必读 ≤32KB（含 `--digest --boot` 输出与必读文件）；"
-            "首报前 ≤2 命令且不派新活；开工后单条命令输出 ≤8KB；"
-            "状态查询每轮 ≤2 次（herdr agent list / crew-msg ls / plan-status 同族不重复查）。\n"
+            f"读取预算（硬）：{BOOT_BUDGET_ITEMS}。\n"
             "完成接手首报（当前进度/在跑 agent/待办/下一步，须带 handoff_read_bytes=<n>），"
             "首报后 guard 会确认并关闭旧舵 pane 与旧 tab。"
         )

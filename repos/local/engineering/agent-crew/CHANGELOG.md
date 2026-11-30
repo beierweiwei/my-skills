@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.2.44 — 2026-11-30
+
+P2 残余两批合并（`ff865e5`）：预检/预算/文档/卫生批（T103/T106/T107/T112/T120）与值守/派单残留批（T124/T125/T126/T127/T128/T110/T116/T90/T91）。
+
+- **T103 预检占位符**（`0d59919`）：preflight 冲突点中的 `TBD/TODO/待填/xxx` 等未填占位符判为非法并报「未填写完整」；补正反例与 CLI 拒绝路径。
+- **T106 单切片判定**（`af828ce`）：切片需求改按结构计数（切片条目数/固定节），切片值只按分号拆列表、不按 `/` 拆路径；`- 切片A：改 scripts/a.py` 不再误判「多切片缺依赖节」。
+- **T107 预算措辞**（`2916c70`）：`BOOT_BUDGET_ITEMS` 为唯一条目源，guard/start-helm/接续剧本逐字同口径；预算行不再混入读取范围条目，补「累计 >64KB 停手收口」。
+- **T112 dispatch 文档**（`85d358b` + `4bdb5b3`）：claude 通道改为交互工位 `dispatch start --runtime claude` 与 headless `crew-claude.py run` 两条通路；wrapper 测试按 headless 入口段校验，不误伤合法模型透传。
+- **T120 副本缓存清理**（`5790edd`）：`crew_util.clean_cache_dirs` 只在副本目录内删除缓存、不跟随符号链接；init 写后、upgrade 复制后与 install-skills 安装后调用。
+- **T124 crew-lint 拆分**（`9851f6e`）：`crew-lint.py` 1438→199 行，按职责拆为 `crew_lint_core/docs/roles` 三模块（各 <1000 行），行为与测试不变；注明 lint 仅做关键词防漂移、不校验语义。
+- **T125 完成询问边界**（`486209b`）：8 面补「Captain 问是否完成 → 三块结论句」，与主动呈报 A5.6 分流；reporting-split 关键词表固定，删句即 fail。
+- **T126 门禁名派生**（`eaab278`）：`resolve_helm_tab` 在 `helm.agentName` 为空时复用 `helm_agent_name.resolve_agent_name` 派生兜底，手工 dispatch start 不再空转。
+- **T127 总舵 tab 兼容**（`ceec191`）：`is_helm_tab` 去包裹括号与 `crew` 前缀后整段比较，兼容 `【总舵】`/`crew总舵` 且不误判 `非总舵/总舵手`；start 拒绝文案去「[拒绝] 拒绝：」双前缀。
+- **T128 ctx 快照 TTL**（`f495ab4`）：statusline 每次写快照后清理超过 600s 保留窗的 `*.json` 与遗留 `*.tmp`，窗内其它会话快照保留。
+- **T110 sidecar 清理**（`00ca3cd`）：`prune_sidecar_entries` 只保留仍在 `git worktree list` 且路径存在的条目；cleanup 报告前与 dispatch worktree create 登记前清理，dry-run 不触碰真实 worktree/分支。
+- **T116 inflight 租约**（`091c426` + `d74c3dd`）：inflight 文件名内 pid 存活且 300s 租约内视为正在投递、后到 flush 跳过；pid 消失或租约过期才恢复；复用 `crew_util.pid_alive`，超大 pid 不抛。
+- **T90/T91 文档口径**（`e43eb17` + `70c4d23`）：F14 索引标签与 review.md 证据门槛分级同步；汇报时间统一取 `date` 实际值（FB-070）并加断言。
+- **合并修复 `ff865e5`**：`crew-lint.py` 门面恢复导出 `BUDGETS`（T124 拆分后 test_2212/2213 经门面取表 AttributeError）；T111 租约测试改真实死 pid 模拟并补「存活 owner 不恢复」用例。
+
 ## 2.2.43 — 2026-11-30
 
 派单/回执/占用残余批次（四切片合并 `36a0735`，第 2 轮复核 PASS）：T139 派单去重与首报门边缘（含 `release:<ver>` 回执引用）、T122 占用回收安全与释放留痕、T137 已跟踪角色副本同步告警、T141 队列重投不推进任务起点。

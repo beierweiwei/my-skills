@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -311,6 +312,28 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
 
     # ---------- round-3：inflight 孤儿恢复（guard 120s kill / herdr 无超时） ----------
 
+    def mark_owner_dead(self, inflight: Path) -> Path:
+        """把 journal 的 owner pid 换成不存在的 pid，模拟进程被杀。
+
+        保留原 created_ns（仍在 300s 租约内），只让「pid 已死」分支触发恢复；
+        不再依赖同进程 SystemExit 被当成死亡（T116 定案）。
+        """
+        base, _, tag = inflight.name.rpartition(".inflight-")
+        _, _, created_ns = tag.partition("-")
+        dead = inflight.with_name(f"{base}.inflight-999999999-{created_ns}")
+        inflight.rename(dead)
+        return dead
+
+    def test_live_owner_inflight_not_recovered(self):
+        """owner pid 存活且在租约内：后到 flush 不得当孤儿重复投（T116 定案）。"""
+        inflight = self.write_inflight(
+            [("B", 0)], tag=f"{os.getpid()}-{time.time_ns()}")
+        stack, run = self.patches()
+        with stack:
+            self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
+        run.assert_not_called()
+        self.assertTrue(inflight.exists(), "在途 inflight 必须保留")
+
     def test_flush_recovers_inflight_orphan(self):
         """claim 后进程被杀：主队列消失、只剩 inflight，下次 flush 必须恢复重投。"""
         inflight = self.write_inflight([("A", 0)])
@@ -376,6 +399,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         self.assertEqual(1, len(inflights), "投递后必须留下剩余 journal")
         payload = json.loads(inflights[0].read_text(encoding="utf-8"))
         self.assertEqual(["B"], [item["message"] for item in payload["messages"]])
+        self.mark_owner_dead(inflights[0])
 
         stack2, run2 = self.patches()
         recovered: list[str] = []

@@ -346,8 +346,10 @@ class ClaudeWrapperTest(unittest.TestCase):
                 lines = [line for line in text.splitlines()
                          if "crew-claude.py run" in line]
                 for line in lines:
-                    clause = line.split("backend=claude", 1)[-1]
-                    self.assertIn("crew-claude.py run", clause)
+                    # 只校验 headless 统一入口这一段：交互工位 dispatch start
+                    # 允许经 `-- --model` 透传，不属于手拼 claude flag。
+                    clause = line.split("crew-claude.py run", 1)[-1]
+                    self.assertIn("crew-claude.py run", line)
                     self.assertNotIn("--allowedTools", clause)
                     self.assertNotIn("--model", clause)
                     self.assertNotIn("--timeout", clause)

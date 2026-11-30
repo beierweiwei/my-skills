@@ -458,11 +458,11 @@ class ModelSelectionTest(unittest.TestCase):
             "项目层 `.planning/playbooks/` 由项目自管",
             "安装命令的 runtime 目标",
             "claude 通道",
-            "backend=claude",
-            "firstmate 派 Runner",
+            "两条通路",
+            "`python3 scripts/dispatch.py start --role <role> --runtime claude`",
+            "--kind claude",
             "crew-claude.py run",
-            "不走 `dispatch start`",
-            "`dispatch start --runtime` 只支持 qoder/opencode",
+            "禁止绕过统一入口",
         ):
             self.assertIn(keyword, text, f"dispatch 缺少：{keyword}")
         self.assertNotIn("`agents.playbooks.<playbook>.<role>`", text)

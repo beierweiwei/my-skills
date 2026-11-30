@@ -25,9 +25,11 @@ _OWN_NAMES = {"_HELPERS", "bind", "_ensure", "_OWN_NAMES", "__name__",
               "BOOT_CAPTAIN_LINE_MAX", "BOOT_WAKE_VALUE_MAX", "BOOT_ITEM_MAX",
               "BOOT_TRIM_MARK"}
 
-BOOT_BUDGET_LINE = (
-    "- 本会话读取预算：交接 ≤32KB；开工后单条命令输出 ≤8KB；"
-    "状态查询每轮 ≤2 次；累计 >64KB 停手收口；首报前 ≤2 命令且不派新活")
+# T107：读取预算唯一措辞。BOOT 行、交接提示词、start-helm 与接续剧本共用同一组条目。
+BOOT_BUDGET_ITEMS = (
+    "交接 ≤32KB；开工后单条命令输出 ≤8KB；状态查询每轮 ≤2 次；"
+    "累计 >64KB 停手收口；首报前 ≤2 命令且不派新活")
+BOOT_BUDGET_LINE = f"- 本会话读取预算：{BOOT_BUDGET_ITEMS}"
 
 BOOT_STREAM_NAME_MAX = 40
 BOOT_STREAM_NEXT_MAX = 160

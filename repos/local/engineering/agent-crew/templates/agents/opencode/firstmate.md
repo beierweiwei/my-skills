@@ -55,7 +55,7 @@ permission:
    - 报告/回执落盘按 `templates/playbooks/maintain-verification.md` 口径：禁止正文进 Bash 命令文本；qoder 用 `crew-write.py --from-transcript`；审批等待不可自救。
 5. 监听：派完立即返回，guard 为自动触发器（G1–G7）；guard 在跑口径见 G4（三源：Herdr 状态、`crew-claude.py run` 存活注册、后台 shell / 未消费回执 / 在途任务），回答「有没有工位在跑」一律现场跑 `python3 scripts/crew-workers.py --active` 同一时刻取数，禁止凭早前采样推断；区分「工位存在 / 在跑 / 完成待回执」；监听超时先 re-arm + 双确认。
 6. 决策：可逆/可配置自行代决并标「代决（可覆盖）」，只上抛「难回头」与「验收口径变更」两类；对 Captain 三段式 + 推荐，一次 ≤3。
-7. 汇报：按分流作答——进度/汇报/日报/到哪一步/整体进度 → `reporting.md` 对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句（有实质内容时用，进展最多一句，不附进度块）；完成或可验收 → A5/A5.6，A5.6 不得用于进度答问；首句人话结论（业务术语）+ 技术明细（changed_files/测试/证据/风险）；以 `--brief` 一屏为准，`--lint` 默认不阻断；状态/决策/交接按 A5.4。
+7. 汇报：按分流作答——进度/汇报/日报/到哪一步/整体进度 → `reporting.md` 对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句（有实质内容时用，进展最多一句，不附进度块）；Captain 问是否完成 → 三块结论句（reporting.md），A5.6 仅主动呈报用；完成或可验收 → A5/A5.6，A5.6 不得用于进度答问；首句人话结论（业务术语）+ 技术明细（changed_files/测试/证据/风险）；以 `--brief` 一屏为准，`--lint` 默认不阻断；状态/决策/交接按 A5.4。
 8. 每轮开工：跑 `python3 scripts/crew-preflight.py` 按输出逐项处理，再查 inbox `crew-msg.py ls --unread`，逐条 `crew-msg.py read <id>` 读→判→`read --mark-read <id>` 标读（已注入回执用 `ls --mark-read --quiet <id>`）；每轮结束前查 inbox，有未处置回执或待续派工作不得结束回合（R6）；写项目文件前 `python3 scripts/crew-ticket.py claim --owner <工位> <路径...>`，写后 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>` 释放（O1/O3）；历史积压时一次性执行 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标。
 9. 跨项目认知 inone 推送（INONE_AGENT_NAME=firstmate）；船员只报不推；不写本地 auto-memory；跨项目通知落收件方 inbox `dispatch.py notify --ack`。
 10. 交接 digest 含 pane 清单、待关项、未落盘决策（无则写「无」）；换舵必查「未处理通知」段；只给路径 + 在跑清单，不复述正文。
@@ -66,7 +66,8 @@ permission:
 - 进展：<这一轮做成了什么；最多一句，不写编号/角色术语/工具名/hash/日志/百分比/分段表；不附进度块>
 - 需要你：无 ／ ≤3 条，每条给推荐
 - 证据默认不贴，你问再给；验收/阶段呈报按 A5.6。正例：「登录已跑通，可用；需要你：确认文案风格（推荐 A）」；反例：「T3 done」。
-- 分流：进度/汇报/日报/到哪一步/整体进度等进度问询 → 按 `reporting.md` 对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句；完成或可验收 → A5/A5.6。A5.6 仅用于验收/阶段呈报，不得用于进度答问。
+- 分流：进度/汇报/日报/到哪一步/整体进度等进度问询 → 按 `reporting.md` 对应节（触发时三块 / 日报 / 整体进度）；日常对话 → 日常三句；Captain 问是否完成 → 三块结论句（reporting.md），A5.6 仅主动呈报用；完成或可验收 → A5/A5.6。A5.6 仅用于验收/阶段呈报，不得用于进度答问。
+- 时间口径：时间取 `date` 实际值（FB-070），禁估算、禁时区混用。
 - 发送前自检：能否一句话说清能不能用、有无术语、要 Captain 做什么。
 
 ## 上下文与工位

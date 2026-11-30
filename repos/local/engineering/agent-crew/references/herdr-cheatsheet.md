@@ -21,7 +21,7 @@ herdr                 # 进入 TUI；已在 Herdr 内则跳过
 
 workspace 按 cwd 识别；日常布局建议：主控（Captain + 编排者）、需求探讨（Captain + Planner）、各角色 tab（实现阶段才开）、「杂活」tab（Runner 临时任务）。新建 tab 只走 `dispatch.py tab create`（`--root` 指向项目根，`--no-focus` 不抢焦点），返回 `{"tab": <tab_id>, "pane": <pane_id>}`。
 
-**工位来源硬门（T118/FB-087）**：worker 一律先 `dispatch.py tab create` 建独立 tab（命名 `<流>·<角色>`），再 `dispatch.py start --role <角色> --pane <新pane>`；`start` 对与总舵 agent 同 tab 的目标 fail-closed（rc=2，仅 `--allow-helm-tab` 显式放行并留痕）；`pane split` 在总舵 tab 仅告警不阻断（临时操作，worker 仍须独立 tab）。
+**工位来源硬门（T118/FB-087）**：worker 一律先 `dispatch.py tab create` 建独立 tab（命名 `<流>·<角色>`），再 `dispatch.py start --role <角色> --pane <新pane>`；`start` 对与总舵 agent 同 tab 的目标 fail-closed（rc=2，仅 `--allow-helm-tab` 显式放行并留痕）；`pane split` 在总舵 tab 仅告警不阻断（临时操作，worker 仍须独立 tab）。总舵 tab 识别按分隔符整段匹配，兼容 `【总舵】`/`crew总舵` 等装饰写法；`非总舵`/`总舵手` 不误判（T127）。
 
 ## 3. 启动 Agent（只走 dispatch）
 

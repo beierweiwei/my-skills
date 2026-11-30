@@ -108,6 +108,23 @@ def load_helm_labels(root: str | Path = ".",
 
 
 HELM_TAB_SEPARATORS = ("·", "-", "_", " ", "（", "(", "）", ")", "：", ":")
+# T127：整段精确匹配后的常见装饰写法兼容（仍不做子串包含判断）。
+HELM_TAB_BRACKETS = "【】[]{}「」『』《》"
+HELM_TAB_PREFIXES = ("crew",)
+
+
+def _normalize_helm_segment(part: str) -> str:
+    """去掉包裹括号与 `crew` 前缀；「非总舵」「总舵手」保持原样，不误判。"""
+    text = part.strip()
+    while (len(text) >= 2 and text[0] in HELM_TAB_BRACKETS
+           and text[-1] in HELM_TAB_BRACKETS):
+        text = text[1:-1].strip()
+    folded = text.casefold()
+    for prefix in HELM_TAB_PREFIXES:
+        if folded.startswith(prefix):
+            text = text[len(prefix):].lstrip("-_· ")
+            break
+    return text
 
 
 def _label_segments(label: str) -> list[str]:
@@ -121,14 +138,16 @@ def is_helm_tab(tab: dict, helm_labels: tuple[str, ...] = (HELM_TAB_LABEL,)) -> 
     """tab 是否总舵 tab：按分隔符切成整段后与总舵标签精确相等。
 
     不用子串匹配，避免「非总舵」「总舵手」误判；「总舵·继任3」「Captain·总舵」
-    「实验·总舵」等带分隔符的标签按整段命中。
+    「实验·总舵」等带分隔符的标签按整段命中。T127：兼容 `【总舵】`、`crew总舵`
+    等装饰写法（去包裹括号/crew 前缀后再整段比较）。
     """
     label = str(tab.get("label") or "").strip()
     if not label:
         return False
-    segments = _label_segments(label)
-    return any(str(name or "").strip() in segments
-               for name in helm_labels if str(name or "").strip())
+    segments = {_normalize_helm_segment(part) for part in _label_segments(label)}
+    names = {_normalize_helm_segment(str(name or "").strip())
+             for name in helm_labels if str(name or "").strip()}
+    return any(name in segments for name in names)
 
 
 def helm_agents_from(config: dict, registry: dict | None = None) -> set[str]:

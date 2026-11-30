@@ -65,6 +65,7 @@ except Exception:  # noqa: BLE001
     pending_approvals = None
 from crew_paths import CrewPathsError, crew_dir, peer_inbox  # noqa: E402
 import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
+import helm_agent_name  # noqa: E402  # T126：总舵 agent 名派生唯一实现
 from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 ROLE_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -1304,6 +1305,7 @@ def register_worktree(root: Path, entry: dict) -> tuple[str | None, list[str]]:
         if refused:
             return None, [refused]
         data.setdefault("repo_key", key)
+        ww.prune_sidecar_entries(root, data)  # T110：登记前清理悬空条目
         entries = [item for item in ww.sidecar_entries(data)
                    if item.get("path") != entry["path"]]
         entries.append(entry)
@@ -1777,13 +1779,17 @@ def pane_tab_id(pane_id: str) -> str:
     return str((entry or {}).get("tab_id") or "")
 
 
-def resolve_helm_tab(config: dict) -> dict:
-    """按 `helm.agentName` 找 herdr 实际 pane → 所在 tab。
+def resolve_helm_tab(config: dict, root: Path | None = None) -> dict:
+    """按总舵 agent 名找 herdr 实际 pane → 所在 tab。
 
+    T126：名解析与巡检同口径——`helm.agentName` 为空时用
+    `helm_agent_name.resolve_agent_name` 派生兜底（手工 dispatch start 不再空转）。
     返回 `{agent,pane,tab,label,workspace,reason}`；解析不到时 reason 非空，
     调用方按 fail-open 处理并记日志（不误伤普通工位）。
     """
     name = str((config.get("helm") or {}).get("agentName") or "").strip()
+    if not name and root is not None:
+        name = helm_agent_name.resolve_agent_name(root, config).strip()
     base = {"agent": name, "pane": "", "tab": "", "label": "",
             "workspace": "", "reason": ""}
     if not name:
@@ -1875,7 +1881,7 @@ def _start_helm_tab_gate(args: argparse.Namespace, root: Path,
     pane = str(getattr(args, "pane", "") or "").strip()
     if not pane:
         return None
-    info = resolve_helm_tab(config)
+    info = resolve_helm_tab(config, root)
     if info["reason"]:
         _log_helm_tab(root, "start", info, pane=pane, result="unresolved")
         args._helm_tab_guard = "unknown"  # fail-open：解析不到不误伤但留痕
@@ -1897,7 +1903,7 @@ def _start_helm_tab_gate(args: argparse.Namespace, root: Path,
         return None
     _log_helm_tab(root, "start", info, pane=pane, result="blocked")
     message = (
-        f"拒绝：目标 pane {pane} 与总舵 {info['agent']}（pane {info['pane']}）"
+        f"目标 pane {pane} 与总舵 {info['agent']}（pane {info['pane']}）"
         f"同在 tab「{info['label'] or info['tab']}」。\n"
         + _helm_tab_hint(root, args.role, info))
     if args.json:
@@ -1922,7 +1928,7 @@ def _warn_pane_split_helm_tab(root: Path, pane: str) -> None:
         config = load_config(root)
     except DispatchError:
         return  # 非项目目录：保持 split 原行为
-    info = resolve_helm_tab(config)
+    info = resolve_helm_tab(config, root)
     if info["reason"]:
         _log_helm_tab(root, "split", info, pane=pane, result="unresolved",
                       source=pane)
@@ -2449,10 +2455,37 @@ def prompt_queue_inflight_paths(root: Path, agent: str) -> list[Path]:
         return []
 
 
+# T116：inflight 认领租约。owner pid 存活且租约内视为「正在投递」，后到 flush
+# 不得把它当孤儿恢复（否则同批重复投递）；pid 消失或租约过期才按中断恢复。
+PROMPT_INFLIGHT_LEASE_SECONDS = 300
+
+
+def _inflight_claimed(path: Path, now: float | None = None) -> bool:
+    """inflight 是否仍由存活 owner 持有（文件名约定 `.inflight-<pid>-<time_ns>`）。"""
+    _, sep, tag = str(path.name).rpartition(".inflight-")
+    if not sep:
+        return False
+    pid_text, _, ns_text = tag.partition("-")
+    try:
+        pid = int(pid_text)
+        created_ns = int(ns_text)
+    except ValueError:
+        return False
+    if pid <= 0 or created_ns <= 0:
+        return False
+    current = time.time() if now is None else now
+    age = current - created_ns / 1_000_000_000
+    if age < 0 or age > PROMPT_INFLIGHT_LEASE_SECONDS:
+        return False
+    # pid 存活判定唯一实现（坏/超大 pid 由 pid_alive 吞掉，不抛 OverflowError）。
+    return crew_util.pid_alive(pid)
+
+
 def recover_prompt_inflight(root: Path, agent: str) -> int:
     """中断残留 .inflight 并回主队列（必须在 per-agent flock 内调用）。
 
     - 主队列缺失 → 以 inflight 重建；存在 → 合并去重（at-least-once）；
+    - T116：owner pid 存活且租约内的在途 inflight 跳过（后到 flush 不重复投）；
     - inflight 损坏/格式非法 → DispatchError rc=2（保留文件转人工告警）；
     - 空 inflight → 清理。返回恢复的原始条数（供告警，可能含重复投递）。
     """
@@ -2460,8 +2493,12 @@ def recover_prompt_inflight(root: Path, agent: str) -> int:
     inflights = prompt_queue_inflight_paths(root, agent)
     if not inflights:
         return 0
+    # T116：只恢复 owner 已消失或租约过期的 inflight；在途认领保持原样。
+    orphans = [path for path in inflights if not _inflight_claimed(path)]
+    if not orphans:
+        return 0
     recovered: list[dict] = []
-    for path in inflights:
+    for path in orphans:
         try:
             data = load_json(path)
         except (OSError, ValueError) as exc:
@@ -2483,7 +2520,7 @@ def recover_prompt_inflight(root: Path, agent: str) -> int:
         write_json_atomic(base, {"agent": agent, "messages": merged})
     else:
         base.unlink(missing_ok=True)
-    for path in inflights:
+    for path in orphans:
         path.unlink(missing_ok=True)
     return len(recovered)
 

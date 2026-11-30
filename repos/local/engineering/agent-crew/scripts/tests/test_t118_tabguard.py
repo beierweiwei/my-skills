@@ -147,6 +147,17 @@ class HelmTabHelperTest(unittest.TestCase):
         info, _out, _err = self.call(dispatch_mod.resolve_helm_tab, {"helm": {}})
         self.assertIn("agentName", info["reason"])
 
+    def test_resolve_helm_tab_derives_name_when_config_empty(self):
+        """T126：未配 helm.agentName 时按 projectName 派生，门禁不空转。"""
+        self.agents = [{"name": "helm-p2-dispatch", "pane_id": "wX:pHELM",
+                        "tab_id": "wX:tHELM", "workspace_id": "wX"}]
+        config = {"projectName": "P2 Dispatch", "helm": {}}
+        info, _out, _err = self.call(
+            dispatch_mod.resolve_helm_tab, config, self.root)
+        self.assertEqual("helm-p2-dispatch", info["agent"])
+        self.assertEqual("wX:tHELM", info["tab"])
+        self.assertEqual("", info["reason"])
+
     def test_resolve_helm_tab_agent_not_found(self):
         self.agents = []
         info, _out, _err = self.call(dispatch_mod.resolve_helm_tab, self.config)
@@ -176,6 +187,8 @@ class HelmTabHelperTest(unittest.TestCase):
             dispatch_mod._start_helm_tab_gate, args, self.root, self.config)
         self.assertEqual(2, code)
         self.assertIn("同在 tab", err)
+        self.assertNotIn("[拒绝] 拒绝", err)  # T127：单前缀
+        self.assertIn("[拒绝] 目标 pane", err)
         self.assertIn("tab create", err)
         self.assertIn("--workspace wX", err)
         rows = self.log_rows()
@@ -275,6 +288,16 @@ class SharedHelmTabSemanticsTest(unittest.TestCase):
         self.assertTrue(crew_config.is_helm_tab({"label": "总舵-旧"}, labels))
         self.assertFalse(crew_config.is_helm_tab({"label": "非总舵"}, labels))
         self.assertFalse(crew_config.is_helm_tab({"label": "总舵手"}, labels))
+
+    def test_label_compat_brackets_and_crew_prefix(self):
+        """T127：兼容现有 `【总舵】`/`crew总舵` 写法，仍不误判「非总舵」。"""
+        labels = ("总舵",)
+        for label in ("【总舵】", "crew总舵", "【crew总舵】", "crew-总舵"):
+            self.assertTrue(
+                crew_config.is_helm_tab({"label": label}, labels), label)
+        for label in ("crew非总舵", "非crew总舵", "总舵手"):
+            self.assertFalse(
+                crew_config.is_helm_tab({"label": label}, labels), label)
 
     def test_custom_label_prefix(self):
         self.write_config("主控台")

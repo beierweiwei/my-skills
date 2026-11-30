@@ -57,7 +57,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.43"
+SKILL_VERSION_FALLBACK = "2.2.44"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -1886,6 +1886,8 @@ def _apply_write_actions(root: Path, actions: list, force: bool,
             report.add(Item(rel, "跳过", note))
         else:
             report.add(Item(rel, "冲突", note))
+    # T120：安装后清理项目 scripts 副本内的 Python/测试缓存（只动副本目录）。
+    crew_util.clean_cache_dirs(root / "scripts")
     return backup_id
 
 

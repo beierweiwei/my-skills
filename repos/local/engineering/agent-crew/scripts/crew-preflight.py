@@ -90,6 +90,8 @@ PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)
 PARALLEL_FIELDS = ("切片与输入输出", "依赖", "判定", "并行上限", "冲突点", "依据")
 PARALLEL_VERDICTS = ("parallel", "serial", "interface-first")
 PARALLEL_HINT_RE = re.compile(r"多切片|多个切片|多工位|并行工单|并行切片|并行执行|片并行")
+# T103：未填占位符不是合法冲突点（「无」合法，见 validate_parallel_section）。
+CONFLICT_PLACEHOLDER_RE = re.compile(r"^(?:tbd|todo|待填|x+)$", re.IGNORECASE)
 
 SESSION_BUDGET_BYTES = 64 * 1024      # 累计 tool_result 读量 warn 线
 FIRST_REPORT_MAX_COMMANDS = 4         # 首报前 Bash 命令数 warn 线
@@ -922,14 +924,16 @@ def ticket_needs_parallel_analysis(text: str) -> bool:
     if section is not None and len(
             re.findall(r"^[ \t]*(?:[-*+]|\d+[.)])\s+", section, re.MULTILINE)) >= 2:
         return True
+    # T106：按结构计数切片条目；单条目不触发。切片值只按分号拆列表
+    # （`切片：A；B`），不按 `/` 拆——路径 `scripts/a.py` 不是两个切片。
     if len(re.findall(
-            r"^[ \t]*(?:[-*+]\s*)?切片[0-9A-Za-z一二三四五六七八九十]+[ \t]*[:：]",
+            r"^[ \t]*(?:[-*+]|\d+[.)])\s+切片[^:：\n]*[:：]",
             text, re.MULTILINE)) >= 2:
         return True
     for match in re.finditer(
             r"^[ \t]*(?:[-*+]\s*)?切片[^:：\n]*[:：][ \t]*(.+)$",
             text, re.MULTILINE):
-        parts = [part for part in re.split(r"[；;、,，/]", match.group(1))
+        parts = [part for part in re.split(r"[；;]", match.group(1))
                  if part.strip()]
         if len(parts) >= 2:
             return True
@@ -975,8 +979,9 @@ def validate_parallel_section(text: str) -> tuple[list[str], dict]:
     conflict_raw = values.get("冲突点", "")
     conflict = _clean_verdict(conflict_raw)
     values["冲突点"] = conflict
-    # parallel 且无共享文件时写「无」合法；只拒绝缺失/空/未填占位符。
+    # parallel 且无共享文件时写「无」合法；T103：TBD/TODO/待填/xxx 仍是未填占位符。
     if conflict_raw and (conflict in ("具体文件/安装根",)
+                         or CONFLICT_PLACEHOLDER_RE.fullmatch(conflict)
                          or any(ch in conflict_raw for ch in "<>｜|")):
         errors.append(f"冲突点格式非法（未填写完整）：{conflict_raw}")
     return errors, values

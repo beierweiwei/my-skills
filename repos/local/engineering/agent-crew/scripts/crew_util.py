@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import stat
 import tempfile
 import time
@@ -352,6 +353,51 @@ def atomic_write_text(path: Path, text: str, *, mode: int | None = None,
 def atomic_write_json(path: Path, data, *, mode: int | None = None) -> None:
     atomic_write_text(
         path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=mode)
+
+
+# --- 副本缓存清理（T120） ---
+CACHE_DIR_NAMES = ("__pycache__", ".pytest_cache")
+CACHE_FILE_SUFFIXES = (".pyc", ".pyo")
+
+
+def clean_cache_dirs(base: Path) -> list[str]:
+    """删除副本目录内的 Python/测试缓存，返回已删相对路径。
+
+    只在 base 目录内动作，不跟随符号链接；base 不是目录或本身是符号链接时
+    不处理（安全删除）。先收目录再删文件，缓存目录内的 `.pyc` 随目录一并删除。
+    """
+    base = Path(base)
+    try:
+        if base.is_symlink() or not base.is_dir():
+            return []
+        targets: list[Path] = []
+        for path in base.rglob("*"):
+            if path.is_symlink():
+                continue
+            try:
+                if path.is_dir() and path.name in CACHE_DIR_NAMES:
+                    targets.append(path)
+                elif path.is_file() and path.suffix in CACHE_FILE_SUFFIXES:
+                    targets.append(path)
+            except OSError:
+                continue
+    except OSError:
+        return []
+    removed: list[str] = []
+    for path in sorted(targets, key=lambda item: len(item.parts)):
+        try:
+            if not path.exists():
+                continue
+            rel = path.relative_to(base).as_posix()
+            if path.is_dir():
+                shutil.rmtree(path)
+                removed.append(rel + "/")
+            else:
+                path.unlink()
+                removed.append(rel)
+        except OSError:
+            continue
+    return removed
 
 
 # --- flock（持有/释放 + 非阻塞探测） ---

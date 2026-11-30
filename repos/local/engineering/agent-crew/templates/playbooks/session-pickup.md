@@ -18,7 +18,7 @@
 ### Phase 2: 重建运行态
 - owner: firstmate
 - [ ] 继任开工先跑 `python3 scripts/plan-status.py --digest --boot`（≤8KB 一屏，`## 0. BOOT` 含读取预算行）；缺项按编号/关键词一次 grep
-- [ ] 读取预算（硬，与 BOOT 预算行一致）：交接必读 ≤32KB；单文件 >20KB 禁 Read；首报前 ≤2 命令且不派新活；开工后单条命令输出 ≤8KB；状态查询每轮 ≤2 次（herdr agent list / crew-msg ls / plan-status 同族不重复查）
+- [ ] 读取预算（硬，与 BOOT 预算行一致）：交接 ≤32KB；开工后单条命令输出 ≤8KB；状态查询每轮 ≤2 次；累计 >64KB 停手收口；首报前 ≤2 命令且不派新活
 - [ ] 以 plan 与回执为真源重建：当前 Phase/Status、Next Step、在跑工单、占用与分支
 - [ ] **必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid 才算值守在线；warn/fail 按输出 next 启动 `python3 scripts/crew-guard.py` 后再继续
 - [ ] 只读必要文件，长材料交子代理归纳，不把前任全文搬进上下文（F11）

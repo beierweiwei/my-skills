@@ -41,6 +41,7 @@
 - [ ] **证据要求**：`release-evidence.md`「用户目录」段记录最终命令、update 失败信号（如有）、回退/离线判定、rc、安装后版本对照
 - [ ] 校验用户目录 SKILL.md `version` 与技能源一致（全部已装技能逐项对照）；命令输出并入 `release-evidence.md`「用户目录」段
 - [ ] **S2 diff 口径**：安装/比对用 `diff -rq -x __pycache__ -x .pytest_cache`（或等价排除），`__pycache__`/`.pytest_cache` 噪声不算差异；先记缓存基线再比对
+- [ ] **副本缓存清理校验（T120）**：安装脚本复制后与 `upgrade.py` 应用后都会清理副本内 `__pycache__`/`.pytest_cache`/`*.pyc`；发布自检对安装根与项目 `scripts/` 跑 `find <目录> -type d \( -name __pycache__ -o -name .pytest_cache \)` 应为空（输出并入「用户目录」段）
 - **Status:** pending
 
 ### Phase 5: 项目升级与体检

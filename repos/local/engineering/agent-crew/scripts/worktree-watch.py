@@ -192,6 +192,37 @@ def string_list(data: dict, key: str) -> list[str]:
     return [item for item in raw if isinstance(item, str)] if isinstance(raw, list) else []
 
 
+def prune_sidecar_entries(root: Path, data: dict) -> list[str]:
+    """删除指向已不存在/已非本仓 worktree 的登记条目（T110）。
+
+    调用方：dispatch worktree create 登记前、`--cleanup` 报告前。只清理
+    sidecar 元数据，不触碰任何 worktree/分支（cleanup 仍为 dry-run）。
+    """
+    mounted = {
+        Path(str(wt.get("worktree") or "")).resolve()
+        for wt in parse_worktrees(root) if wt.get("worktree")
+    }
+    kept: list[dict] = []
+    removed: list[str] = []
+    for entry in sidecar_entries(data):
+        raw = str(entry.get("path") or "").strip()
+        target: Path | None = None
+        if raw:
+            candidate = Path(raw).expanduser()
+            if not candidate.is_absolute():
+                candidate = root / candidate
+            try:
+                target = candidate.resolve()
+            except (OSError, RuntimeError):
+                target = None
+        if target is not None and target.exists() and target in mounted:
+            kept.append(entry)
+        else:
+            removed.append(raw or "<empty>")
+    data["worktrees"] = kept
+    return removed
+
+
 def cross_repo_error(data: dict, key: str | None) -> str | None:
     """sidecar 声明的 repo_key 或登记的 worktree 路径与当前仓不符时返回拒绝原因。"""
     declared = data.get("repo_key")
@@ -956,6 +987,11 @@ def cleanup(args: argparse.Namespace) -> int:
     if refused:
         print(refused, file=sys.stderr)
         return 1
+    pruned = prune_sidecar_entries(root, side)
+    if pruned:
+        save_sidecar(sidecar_path(root), side)
+        warnings.append(
+            f"已清理悬空 sidecar 条目 {len(pruned)} 条（T110）：{', '.join(pruned[:5])}")
     base = args.base
     if not branch_exists(root, base):
         print(f"error: 基线分支不存在：{base}", file=sys.stderr)

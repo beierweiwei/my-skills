@@ -110,6 +110,42 @@ class ValidateSectionTest(unittest.TestCase):
         errors, _values = pf.validate_parallel_section(text)
         self.assertTrue(any("冲突点" in item for item in errors), errors)
 
+    def test_unfilled_placeholder_conflict_rejected(self):
+        """T103：TBD/TODO/待填/xxx 不是合法冲突点。"""
+        for placeholder in ("TBD", "todo", "待填", "xxx", "XXX"):
+            with self.subTest(placeholder=placeholder):
+                text = BASE + VALID.format(
+                    verdict="parallel", limit="2/4", conflict=placeholder)
+                errors, _values = pf.validate_parallel_section(text)
+                self.assertTrue(any("冲突点" in item for item in errors), errors)
+
+    def test_real_conflict_values_accepted(self):
+        """T103 正例：写「无」或具体文件仍合法。"""
+        for conflict in ("无", "scripts/a.py"):
+            with self.subTest(conflict=conflict):
+                text = BASE + VALID.format(
+                    verdict="serial", limit="1/4", conflict=conflict)
+                errors, _values = pf.validate_parallel_section(text)
+                self.assertEqual([], errors)
+
+    def test_single_slice_with_path_not_mistaken_for_multi(self):
+        """T106：单切片条目带路径（含 /）不得被当成多切片。"""
+        cases = {
+            "切片节单条": SINGLE + "## 切片\n- 切片A：改 scripts/a.py\n",
+            "正文单条": SINGLE + "- 切片A：改 scripts/a.py\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                errors, values = pf.validate_parallel_section(text)
+                self.assertEqual([], errors)
+                self.assertIs(False, values.get("applicable"))
+
+    def test_two_slice_items_with_paths_still_require_section(self):
+        """T106 反例：两条切片条目（各带路径）仍判多切片。"""
+        text = SINGLE + "## 切片\n- 切片A：改 scripts/a.py\n- 切片B：改 scripts/b.py\n"
+        errors, _values = pf.validate_parallel_section(text)
+        self.assertTrue(any("缺少固定节" in item for item in errors), errors)
+
     def test_single_slice_without_section_skipped(self):
         errors, values = pf.validate_parallel_section(SINGLE)
         self.assertEqual([], errors)
@@ -154,6 +190,8 @@ class CliExitCodeTest(unittest.TestCase):
             "冲突点字段缺失": BASE + missing_conflict,
             "空冲突点+下一行 bullet": BASE + EMPTY_CONFLICT,
             "多切片无关键词": SHAPE_MULTI,
+            "占位符冲突点": BASE + VALID.format(
+                verdict="parallel", limit="2/4", conflict="TBD"),
         }
         for name, text in cases.items():
             with self.subTest(case=name):
@@ -183,7 +221,7 @@ class CliExitCodeTest(unittest.TestCase):
                 self.assertTrue(parallel["ok"], parallel)
 
     def test_single_slice_cli_zero(self):
-        proc = self.run_ticket(SINGLE)
+        proc = self.run_ticket(SINGLE + "## 切片\n- 切片A：改 scripts/a.py\n")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         data = json.loads(proc.stdout)
         parallel = next(item for item in data["checks"]

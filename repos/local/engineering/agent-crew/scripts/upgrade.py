@@ -326,6 +326,8 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
         extra={"skillVersionBefore": manifest.get("skillVersion"),
                "addedFiles": added_files})
     after = _upgrade_copy_files(root, names, contents)
+    # T120：upgrade 后清理项目 scripts 副本内的 Python/测试缓存（只动副本目录）。
+    crew_util.clean_cache_dirs(root / "scripts")
     mismatches = _upgrade_alignment(root, source_dir, source_names, manifest)
     if mismatches:
         print(

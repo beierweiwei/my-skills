@@ -105,6 +105,35 @@ class UpgradeTest(unittest.TestCase):
              "--git-common-dir"], capture_output=True, text=True).stdout.strip()
         return Path(common) / "crew"
 
+    def test_upgrade_cleans_script_caches(self):
+        """T120：upgrade 后清理项目 scripts 副本缓存，保留普通文件。"""
+        scripts = self.root / "scripts"
+        (scripts / "__pycache__").mkdir()
+        (scripts / "__pycache__" / "x.pyc").write_text("x", encoding="utf-8")
+        (scripts / ".pytest_cache" / "v").mkdir(parents=True)
+        keep = scripts / "keep.txt"
+        keep.write_text("k", encoding="utf-8")
+        applied = self.upgrade("--apply", "--confirm")
+        self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
+        self.assertFalse((scripts / "__pycache__").exists())
+        self.assertFalse((scripts / ".pytest_cache").exists())
+        self.assertTrue(keep.is_file())
+
+    def test_init_cleans_script_caches(self):
+        """T120：init 安装后清理项目 scripts 副本缓存。"""
+        scripts = self.root / "scripts"
+        (scripts / "__pycache__").mkdir()
+        (scripts / "__pycache__" / "x.pyc").write_text("x", encoding="utf-8")
+        keep = scripts / "keep.txt"
+        keep.write_text("k", encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(self.v1 / "scripts/init.py"),
+             "--root", str(self.root), "--yes"],
+            capture_output=True, text=True)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertFalse((scripts / "__pycache__").exists())
+        self.assertTrue(keep.is_file())
+
     def test_apply_prints_guard_hint_when_absent(self):
         applied = self.apply_version_only()
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
