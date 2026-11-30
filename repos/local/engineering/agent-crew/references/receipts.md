@@ -34,6 +34,7 @@
 | 任务引用 | `task_refs`（`backlog:<ID>` / `plan:<path>#<Phase>[#<item>]` / `cross:<项目>:<ID>`） |
 | 完成度 | `completion`（`complete\|partial\|none`）、`remaining[]`（partial 必填） |
 | 类型 | `kind`（`work\|investigation\|ops\|design\|review\|scout\|audit`，默认 work） |
+| 评审对象 | `review_commit`（kind=review 必填，缺省回退 `commit`；闸门跨仓校验只记录） |
 | 派生 | `decisions_needed[]`、`phase`、`to`、`handoff_read_bytes` |
 | 闸门结果 | `gate`（写入时附加，只观测，不改变 rc） |
 

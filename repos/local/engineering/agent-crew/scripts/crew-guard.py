@@ -16,7 +16,10 @@
 并记日志。
 guard.wake 首行 `generated_at: <ISO8601 Z>`（兼容旧格式裸 ISO 首行）；超过 2h
 （7200s）或首行无法解析的遗留 wake 在每轮开始时删除并记 guard.log（fail-safe），
-新鲜文件保留不动；wake 读写异常不中断值守。
+新鲜文件保留不动；T47 起过期不再只删——同时发 herdr 通知并按既有跨项目通知
+契约（`kind=notification` / `notification_id`，收件人 helm，可 `notify --ack`
+闭环）落 inbox，正文带真实 wake 正文首行与生成时间，同内容幂等去重；wake 读写
+异常不中断值守。
 
 待办口径（decisions §1）：
 - 活跃流 plan 中 Phase Status ≠ complete 的未勾选 `[ ]`（排除含 ⏸ / 待 Captain / 留 Captain）；
@@ -39,8 +42,13 @@ cwd 隔离：统计 cwd 在本仓或 `git worktree list --porcelain` 列出的 l
 不可解析时沿用旧口径包含（无法确认归属时不改变既有行为）。
 快速叫醒（FB-057①）：完成差集边沿——任一 worker 从 working 消失（herdr 或
 claude runs 口径，探针排除）即叫醒核收，不要求全部转 idle、不要求有待办；
-受全局冷却 `guard.wakeCooldownMinutes`（默认 10 分钟），被冷却吞掉的边沿记
-guard.log；不受 pending 心跳间隔压制；消息带完成名单与核收指引。
+受全局冷却 `guard.wakeCooldownMinutes`（默认 10 分钟）；T47 起被冷却吞掉的
+边沿不再丢弃——持久化到 `<crew-dir>/guard.wake_queue.json` 待发队列，冷却
+期满补发一次（跨重启/跨夜保留，按 worker+completion_seq 去重）；blocked/
+等待审批并存时同样先入队，随后续 blocked 重复叫醒或冷却期满补发带出；工位
+重新开工则视为过期移除；不受 pending 心跳间隔压制；消息带完成名单与核收指引。
+interrupt 档补发注入失败时按 `guard.pendingHeartbeatMinutes` 心跳重试，3 次仍
+失败按通知契约落 helm inbox 兜底并停止重试，不单次失败后静默。
 blocked 年龄与重复叫醒：按 agent 身份（name，缺省 pane_id）记录首次 blocked 时间；
 首次叫醒沿用全局冷却（`guard.wakeCooldownMinutes`，默认 10，夹取 1–240）；仍 blocked
 且距该 agent 上次 blocked 叫醒 ≥ config `guard.blockedRepeatMinutes`（默认 15，夹取
@@ -282,6 +290,13 @@ CTX_WARN_REMIND_STEP_K = 50.0
 CTX_WARN_REMIND_SECONDS = 1800
 WAKE_FILE_NAME = "guard.wake"
 DEFAULT_WAKE_TTL_SECONDS = 7200
+# T47：被全局冷却吞掉的完成边沿入待发队列（持久化 crew 目录），冷却期满补发
+# 一次；interrupt 档注入失败按心跳重试，WAKE_EDGE_RETRY_MAX 次仍失败落 inbox
+# 兜底并停止重试。队列与过期升级状态独立落盘，避免与 guard.state.json 的
+# 空闲指纹/未消费唤醒写路径互相覆盖。
+WAKE_QUEUE_FILE = "guard.wake_queue.json"
+WAKE_QUEUE_VERSION = 1
+WAKE_EDGE_RETRY_MAX = 3
 # T111/FB-082：新工位排队派单的重投节奏（首报完成即 idle；失败后按该间隔重试）。
 PROMPT_QUEUE_FLUSH_RETRY_SECONDS = 600
 # T111/P2-4：排队派单自动重投的最长年龄；超龄降级人工，不重复投旧工单。
@@ -1177,6 +1192,10 @@ class Guard:
     agent_idle_since: dict[str, float] = field(default_factory=dict, init=False)
     unconsumed_woken: dict[str, dict] = field(default_factory=dict, init=False)
     unconsumed_restored: bool = field(default=False, init=False)
+    # T47：完成边沿待发队列 {worker|seq: {worker, seq, queuedAt, nextAt, attempts}}
+    # 持久化 guard.wake_queue.json；outbox 通知按 notification_id 文件幂等去重。
+    pending_edges: dict[str, dict] = field(default_factory=dict, init=False)
+    pending_edges_restored: bool = field(default=False, init=False)
     # T86：完成边沿去重——{worker: {seq, at}}；同一 completion_seq 已叫过且该
     # worker 回执已全部标读时不重复叫（进程内记忆；重启后无 prev_working 边沿）。
     woken_completion: dict[str, dict] = field(default_factory=dict, init=False)
@@ -1913,7 +1932,9 @@ class Guard:
         注入失败按重试计，UNCONSUMED_RETRY_MAX 次后升级通知并停叫；
         按条目 key 只成功叫一次；候选上限 UNCONSUMED_QUEUE_MAX。
         P1/B2：额外接受 `all_agents`（含总舵），用于 `to==helm` 未读回执叫醒。"""
-        unread = self._unread_inbox_receipts()
+        # P2-3：kind=notification 走 notify --ack 未处理口径，不参与回执未消费扫描。
+        unread = [receipt for receipt in self._unread_inbox_receipts()
+                  if str(receipt.get("kind") or "receipt") != "notification"]
         candidates, matched_keys = self._collect_unconsumed_candidates(agents, unread)
         matched_keys |= self._wake_helm_unconsumed(
             all_agents if all_agents is not None else agents, unread, now)
@@ -3838,8 +3859,236 @@ class Guard:
             f"generated_at: {utc_now()}\n{message}\n",
         )
 
+    # —— T47：叫醒可靠性（待发队列 / 过期升级 / inbox 兜底）——
+
+    def _wake_queue_path(self) -> Path:
+        return self.crew_dir / WAKE_QUEUE_FILE
+
+    def _restore_pending_edges(self) -> None:
+        """跨重启恢复待发边沿；文件缺失=空队列，损坏只记日志不阻断值守。"""
+        path = self._wake_queue_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            self.log(f"guard.wake_queue.json 读取失败（按空队列继续）："
+                     f"{type(exc).__name__}: {exc}")
+            return
+        edges = data.get("edges") if isinstance(data, dict) else None
+        if not isinstance(edges, dict):
+            return
+        for key, edge in edges.items():
+            if not isinstance(edge, dict):
+                continue
+            worker = str(edge.get("worker") or "").strip()
+            if not worker:
+                continue
+            try:
+                self.pending_edges[str(key)] = {
+                    "worker": worker,
+                    "seq": edge.get("seq"),
+                    "queuedAt": float(edge.get("queuedAt") or 0.0),
+                    "nextAt": float(edge.get("nextAt") or 0.0),
+                    "attempts": int(edge.get("attempts") or 0),
+                }
+            except (TypeError, ValueError):
+                continue
+
+    def _persist_pending_edges(self) -> None:
+        payload = {"version": WAKE_QUEUE_VERSION, "edges": self.pending_edges}
+        try:
+            atomic_write_json(self._wake_queue_path(), payload)
+        except OSError as exc:
+            self.log(f"guard.wake_queue.json 写入失败：{type(exc).__name__}: {exc}")
+
+    @staticmethod
+    def _edge_key(worker: str, seq: object) -> str:
+        return f"{worker}|{seq}"
+
+    def _prune_superseded_edges(self, working_keys: set[str]) -> None:
+        """工位已开始新任务：旧的完成边沿不再补发（过时提醒即噪声）。"""
+        stale = [key for key, edge in self.pending_edges.items()
+                 if str(edge.get("worker") or "") in working_keys]
+        if not stale:
+            return
+        names: list[str] = []
+        for key in stale:
+            edge = self.pending_edges.pop(key)
+            worker = str(edge.get("worker") or "?")
+            if worker not in names:
+                names.append(worker)
+        self._persist_pending_edges()
+        self.log(f"待发完成边沿被新任务覆盖，移除（{'、'.join(names)}）")
+
+    def _queue_pending_edges(self, finished_seqs: dict, now: float,
+                             cooldown_seconds: int) -> None:
+        """完成边沿入队（持久化），冷却期满后补发一次；无冷却历史则立即到期。"""
+        if self.last_wake_at is None:
+            next_at = now
+        else:
+            next_at = max(now, self.last_wake_at + cooldown_seconds)
+        added: list[str] = []
+        for worker, seq in (finished_seqs or {}).items():
+            key = self._edge_key(str(worker), seq)
+            if key in self.pending_edges:
+                continue
+            self.pending_edges[key] = {
+                "worker": str(worker), "seq": seq, "queuedAt": now,
+                "nextAt": next_at, "attempts": 0}
+            added.append(str(worker))
+        if not added:
+            return
+        self._persist_pending_edges()
+        self.log(f"快速叫醒冷却中，完成边沿入待发队列（{len(added)} 条："
+                 f"{'、'.join(added)}），冷却期满后补发")
+
+    def _queue_edges_pre_wake(self, ctx: dict, fast_wake: bool,
+                              finished: set[str], finished_seqs: dict,
+                              now: float, guard_cfg: dict) -> None:
+        """T47 round-2/P1-1：blocked/等待审批并存时也先入队，任何分支都不丢。
+
+        冷却中入队待补发；无冷却但有其它叫醒通道时同轮随叫醒正文带出。
+        """
+        cooldown = guard_cfg["wakeCooldownMinutes"] * 60
+        cooldown_active = (self.last_wake_at is not None
+                           and now - self.last_wake_at < cooldown)
+        if not fast_wake or not (cooldown_active or ctx["blocked"]
+                                 or ctx["stuck"] or ctx["approval_due"]):
+            return
+        self._queue_pending_edges(
+            {key: finished_seqs.get(key) for key in finished}, now, cooldown)
+
+    def _due_pending_edges(self, now: float,
+                           cooldown_seconds: int) -> list[tuple[str, dict]]:
+        """本轮到期的待发边沿；新叫醒又进入全局冷却时整队顺延（不丢）。"""
+        if not self.pending_edges:
+            return []
+        if (self.last_wake_at is not None
+                and now - self.last_wake_at < cooldown_seconds):
+            return []
+        return [(key, edge) for key, edge in self.pending_edges.items()
+                if float(edge.get("nextAt") or 0.0) <= now]
+
+    @staticmethod
+    def _edge_names(edges: list[tuple[str, dict]]) -> str:
+        names: list[str] = []
+        for _key, edge in edges:
+            worker = str(edge.get("worker") or "?")
+            if worker not in names:
+                names.append(worker)
+        return "、".join(names)
+
+    def _finish_pending_edges(self, edges: list[tuple[str, dict]], outcome: str,
+                              now: float, guard_cfg: dict) -> None:
+        """补发成功则出队；interrupt 档注入失败按心跳重试，耗尽落 inbox 兜底。"""
+        if not edges:
+            return
+        delivered = outcome == "prompt" or (
+            self.wake_mode != "interrupt" and outcome != "error")
+        if delivered:
+            for key, _edge in edges:
+                self.pending_edges.pop(key, None)
+            self._persist_pending_edges()
+            self.log(f"待发完成边沿已补发（{len(edges)} 条："
+                     f"{self._edge_names(edges)}），outcome={outcome}")
+            return
+        heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
+        retry: list[tuple[str, dict]] = []
+        exhausted: list[tuple[str, dict]] = []
+        for key, edge in edges:
+            edge["attempts"] = int(edge.get("attempts") or 0) + 1
+            if edge["attempts"] >= WAKE_EDGE_RETRY_MAX:
+                exhausted.append((key, edge))
+            else:
+                edge["nextAt"] = now + heartbeat
+                retry.append((key, edge))
+        for key, _edge in exhausted:
+            self.pending_edges.pop(key, None)
+        self._persist_pending_edges()
+        if retry:
+            self.log(f"待发完成边沿注入失败（outcome={outcome}），"
+                     f"{len(retry)} 条按心跳重试（{int(heartbeat // 60)} 分钟后）")
+        if exhausted:
+            names = self._edge_names(exhausted)
+            detail = "、".join(f"{edge.get('worker')}#{edge.get('seq')}"
+                               for _key, edge in exhausted)
+            message = (f"guard 叫醒兜底：完成边沿 {len(exhausted)} 条连续 "
+                       f"{WAKE_EDGE_RETRY_MAX} 次注入失败，已落 inbox：{detail}")
+            status, ident = self._write_notification(message)
+            if status == "written":
+                self._notify_logged("guard 叫醒兜底", message, "叫醒兜底")
+            self.log(f"待发完成边沿重试 {WAKE_EDGE_RETRY_MAX} 次未成功（{names}），"
+                     f"已落 inbox 兜底（{ident}，{status}）并停止重试")
+
+    def _project_identity(self) -> str:
+        try:
+            data = json.loads((self.root / ".planning" / "orchestration.json")
+                              .read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return self.root.name
+        project_id = (str(data.get("projectId") or "").strip()
+                      if isinstance(data, dict) else "")
+        return project_id or self.root.name
+
+    @staticmethod
+    def _notification_ident(source: str, target: str, message: str,
+                            receipt_required: bool = False) -> str:
+        """与 dispatch.notification_id_for 同口径：同来源/目标/正文幂等。"""
+        material = "\x1f".join(
+            [source, target, message, "1" if receipt_required else "0"])
+        return "notify-" + hashlib.sha256(
+            material.encode("utf-8")).hexdigest()[:16]
+
+    def _write_notification(self, message: str) -> tuple[str, str]:
+        """按 dispatch notify 契约落 pending 通知（kind=notification/notification_id）。
+
+        同来源/目标/正文幂等：文件已存在即 dedup；收件方 `notify --ack <id>`
+        可标记 processed，形成可闭环的未处理口径。
+        """
+        project = self._project_identity()
+        source = f"{project}:guard"
+        ident = self._notification_ident(source, self.helm, message)
+        path = self.crew_dir / "inbox" / f"{ident}.json"
+        if path.exists():
+            return "dedup", ident
+        payload = {
+            "kind": "notification",
+            "notification_id": ident,
+            "from": source,
+            "from_project": project,
+            "from_agent": "guard",
+            "from_root": str(self.root),
+            "target": self.helm,
+            "target_project": str(self.root),
+            "target_inbox": str(self.crew_dir / "inbox"),
+            "ts": utc_now(),
+            "message": message,
+            "receipt_required": False,
+            "status": "pending",
+        }
+        try:
+            atomic_write_json(path, payload)
+        except OSError as exc:
+            self.log(f"guard 通知写入失败：{type(exc).__name__}: {exc}")
+            return "failed", ident
+        return "written", ident
+
+    def _escalate_stale_wake(self, stamp: str, wake_line: str) -> None:
+        """过期 wake 不再只删：herdr 通知 + 通知契约落 helm inbox，按 id 去重。"""
+        message = f"guard.wake 已过期未消费（生成于 {stamp}）：{wake_line[:300]}"
+        status, ident = self._write_notification(message)
+        if status == "dedup":
+            self.log(f"guard.wake 过期升级通知已存在（{ident}），跳过重复轰炸")
+            return
+        if status == "failed":
+            self.log(f"guard.wake 过期升级：通知写入失败（{ident}）")
+            return
+        self._notify_logged("guard.wake 过期升级", message, "guard.wake 过期升级")
+        self.log(f"guard.wake 过期升级：已通知 helm 并写 inbox 通知（{ident}）")
+
     def _consume_stale_wake(self, now: float) -> None:
-        """每轮开始先消费遗留 guard.wake：过期或不可解析则删除并记日志，新鲜保留。"""
+        """每轮开始先消费遗留 guard.wake：过期/不可解析删除并升级通知，新鲜保留。"""
         path = self.crew_dir / WAKE_FILE_NAME
         try:
             text = path.read_text(encoding="utf-8")
@@ -3854,6 +4103,10 @@ class Guard:
         if not wake_expired(generated, now):
             return
         stamp = generated.isoformat().replace("+00:00", "Z") if generated else "无法解析"
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        # P2-2：通知带真实 wake 正文首行，而非恒为 generated_at 元数据行。
+        wake_line = next(
+            (line for line in lines if not WAKE_GENERATED_RE.match(line)), "")
         try:
             path.unlink()
         except FileNotFoundError:
@@ -3863,6 +4116,7 @@ class Guard:
             return
         self.log(f"guard.wake 已过期/已忽略（generated_at={stamp}，"
                  f"阈值 {DEFAULT_WAKE_TTL_SECONDS}s）：已删除")
+        self._escalate_stale_wake(stamp, wake_line or (lines[0] if lines else ""))
 
     # —— 2.2.31 工单 07B：周期容量检查（Captain 直令 7/10）——
     CAPACITY_HARD_ESCALATE_MINUTES = 60
@@ -4430,6 +4684,9 @@ class Guard:
         if not self.unconsumed_restored:
             self.unconsumed_restored = True
             self._restore_unconsumed()
+        if not self.pending_edges_restored:
+            self.pending_edges_restored = True
+            self._restore_pending_edges()
         try:
             self._scan_unconsumed_wake(workers, now, all_agents=agents)
         except Exception as exc:  # noqa: BLE001
@@ -4530,10 +4787,16 @@ class Guard:
             self._write_idle_state(buckets, pending_notify)
         else:
             self._write_idle_state(buckets, None)
+        self._prune_superseded_edges(working_keys)
+        self._queue_edges_pre_wake(ctx, fast_wake, finished, finished_seqs,
+                                   now, guard_cfg)
+        due_edges = self._due_pending_edges(
+            now, guard_cfg["wakeCooldownMinutes"] * 60)
         ctx.update({"working_keys": working_keys, "finished": finished,
                     "finished_seqs": {key: finished_seqs.get(key)
                                       for key in finished},
                     "fast_wake": fast_wake, "pending_idle": pending_idle,
+                    "due_edges": due_edges,
                     "active_extra": active_extra,
                     "idle_wake_cfg": idle_wake_cfg, "idle_quiet": idle_quiet,
                     "pending_notify": pending_notify, "buckets": buckets})
@@ -4727,6 +4990,11 @@ class Guard:
                 reason_parts.append(
                     f"有待办 {len(ctx['pending'])} 条且无在跑 worker"
                     f"（连续 {self.consecutive} 轮）")
+        due_edges = ctx.get("due_edges") or []
+        if due_edges:
+            reason_parts.append(
+                f"补发完成待核收（{len(due_edges)} 条）："
+                f"{self._edge_names(due_edges)}")
         ctx_alerts = self._scan_worker_ctx(ctx["workers"], now)
         if ctx_alerts:
             parts = [f"{item['name']} {item['ratio']:.0%}"
@@ -4867,25 +5135,27 @@ class Guard:
                 self.log(f"冷却中，跳过叫醒：{reason}")
                 return result
         else:
-            if not (ctx["pending_idle"] or ctx["fast_wake"] or ctx_alerts):
+            due_edges = ctx.get("due_edges") or []
+            if not (ctx["pending_idle"] or ctx["fast_wake"]
+                    or due_edges or ctx_alerts):
                 return result
             if self.last_wake_at is not None and now - self.last_wake_at < cooldown:
-                if ctx["fast_wake"]:
-                    self.log(f"快速叫醒冷却中，完成边沿被吞（不补叫）：{reason}")
-                else:
+                if not ctx["fast_wake"]:
                     self.log(f"冷却中，跳过叫醒：{reason}")
                 return result
             heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
-            if (not (ctx["fast_wake"] or ctx_alerts)
+            if (not (ctx["fast_wake"] or due_edges or ctx_alerts)
                     and self.last_pending_wake_at is not None
                     and now - self.last_pending_wake_at < heartbeat):
                 self.log(f"pending 心跳未到间隔，跳过叫醒：{reason}")
                 return result
         message = self._wake_message(ctx, reason, ctx_alerts, now)
         woke_ok = True
+        outcome = "error"
         try:
-            self._wake(message, agents, now,
-                       urgent=bool(blocked or stuck or ctx["approval_due"]))
+            outcome = self._wake(
+                message, agents, now,
+                urgent=bool(blocked or stuck or ctx["approval_due"]))
         except Exception as exc:  # noqa: BLE001
             self.log(f"叫醒失败：{type(exc).__name__}: {exc}")
             woke_ok = False
@@ -4893,6 +5163,9 @@ class Guard:
             for key, seq in (ctx.get("finished_seqs") or {}).items():
                 if isinstance(seq, int):
                     self.woken_completion[key] = {"seq": seq, "at": now}
+        # T47：待发边沿补发成功出队；注入失败按心跳重试，耗尽落 inbox 兜底。
+        self._finish_pending_edges(
+            ctx.get("due_edges") or [], outcome, now, guard_cfg)
         self.last_wake_at = now
         for agent in blocked_due:
             key = self._blocked_key(agent)
@@ -4965,7 +5238,9 @@ GUARD_EPILOG = """\
 叫醒口径：有待办 + 无在跑 worker 连续 2 轮（在跑三源见 crew-workers.py：working
 + 后台 shell 在跑 + 未消费回执/在途任务；非 working 在途同样不算空闲）；完成差集边沿（FB-057①）——任一
 worker 从 working 消失（探针排除）即叫醒核收（不要求全部转 idle/有待办；受
-guard.wakeCooldownMinutes 全局冷却，默认 10 分钟，被吞边沿记 guard.log）；无回执
+guard.wakeCooldownMinutes 全局冷却，默认 10 分钟；被吞边沿持久化待发队列
+（guard.wake_queue.json），冷却期满补发一次（blocked/审批并存同样先入队），
+interrupt 档注入失败按心跳重试、3 次后按通知契约落 helm inbox 兜底）；无回执
 的完成在叫醒正文点名工位（总舵据此读 pane 催办），有回执只报计数；新工位排队
 派单（<crew-dir>/prompt-queue）在 worker idle 后自动 `dispatch.py prompt --flush`
 重投（失败 10 分钟重试）；中断残留 `.inflight-*` 在下次 flush 恢复并重投
@@ -4997,7 +5272,9 @@ dispatch-agents.json 托管（按 pane/名字命中，role=helm 除外）的工�
 
 guard.wake 过期：首行 `generated_at: <ISO8601 Z>`（兼容旧格式裸 ISO 首行）；
 超过 7200s 或首行无法解析的遗留 wake 在每轮开始时删除并记 guard.log（fail-safe），
-新鲜文件保留不动；wake 读写异常不中断值守。
+新鲜文件保留不动；过期同时发 herdr 通知 + 按通知契约（kind=notification /
+notification_id，可 notify --ack 闭环）落 helm inbox（带真实正文首行与生成
+时间，同内容幂等去重）；wake 读写异常不中断值守。
 
 blocked 年龄与重复叫醒：按 agent 身份（name，缺省 pane_id）记录首次 blocked 时间；
 首次叫醒沿用 guard.wakeCooldownMinutes（默认 10，夹取 1–240）全局冷却；仍 blocked

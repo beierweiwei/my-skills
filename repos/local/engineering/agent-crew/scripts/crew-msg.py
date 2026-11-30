@@ -229,6 +229,7 @@ def build_receipt(
     completion: str | None = None,
     remaining: list[str] | None = None,
     kind: str | None = None,
+    review_commit: str = "",
 ) -> dict:
     if runtime not in SENDER_RUNTIMES:
         raise CrewMsgError(f"未知 runtime: {runtime!r}（可选: {', '.join(SENDER_RUNTIMES)}）")
@@ -275,6 +276,9 @@ def build_receipt(
         receipt["phase"] = phase.strip()
     if missing_items:
         receipt["missing"] = missing_items
+    # T135：评审对象固定 commit（kind=review 可选；缺失由闸门记录）。
+    if isinstance(review_commit, str) and review_commit.strip():
+        receipt["review_commit"] = review_commit.strip()
     _attach_gate_fields(receipt, task_refs, completion, remaining, kind)
     return receipt
 
@@ -1467,6 +1471,7 @@ def _cmd_write(args, crew_dir: Path) -> int:
         completion=args.completion,
         remaining=args.remaining,
         kind=args.kind,
+        review_commit=getattr(args, "review_commit", ""),
     )
     try:
         result = write_receipt(
@@ -1738,6 +1743,9 @@ def _add_write_parser(subparsers, common) -> None:
         "--kind", choices=("work", "investigation", "ops", "design", "review",
                            "scout", "audit"), default=None,
         help="回执类型（默认 work；闸门字段；W3 只记录）")
+    write.add_argument(
+        "--review-commit", default="",
+        help="可选：评审对象固定 commit（kind=review 用；缺失由闸门只记录）")
     write.add_argument("--to", help="推送目标 peer；不填只落文件")
     write.add_argument(
         "--target-runtime",

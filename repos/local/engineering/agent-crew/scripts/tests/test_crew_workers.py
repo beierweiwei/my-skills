@@ -10,8 +10,11 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -45,8 +48,11 @@ def process_info(*processes: dict) -> dict:
             "foreground_process_group_id": 1, "pane_id": "wR:p1"}
 
 
-def proc(name: str, *argv: str) -> dict:
-    return {"name": name, "argv": list(argv), "cmdline": " ".join(argv)}
+def proc(name: str, *argv: str, pid: int | None = None) -> dict:
+    entry = {"name": name, "argv": list(argv), "cmdline": " ".join(argv)}
+    if pid is not None:
+        entry["pid"] = pid
+    return entry
 
 
 class EvaluateTest(unittest.TestCase):
@@ -184,6 +190,199 @@ class EvaluateTest(unittest.TestCase):
         result = self.evaluate([external])
         self.assertTrue(result["workers"][0]["active"])
         self.assertEqual(result["workers"][0]["reasons"], ["working"])
+
+
+class ClaudeRunsTest(unittest.TestCase):
+    """T133：headless `crew-claude.py run` 存活注册并入单一口径。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.crew = Path(self._tmp.name) / "crew"
+        self.runs = self.crew / "runs"
+        self.runs.mkdir(parents=True)
+        (self.crew / "dispatch-agents.json").write_text("{}", encoding="utf-8")
+
+    def spawn_live_run(self, marker: str = "crew-claude.py") -> subprocess.Popen:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", marker],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self._stop, proc)
+        return proc
+
+    @staticmethod
+    def _stop(proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+    def write_run(self, name: str, payload) -> None:
+        path = self.runs / name
+        if isinstance(payload, str):
+            path.write_text(payload, encoding="utf-8")
+        else:
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_live_run_counts_in_single_scope(self):
+        proc = self.spawn_live_run()
+        self.write_run(f"claude-{proc.pid}.json", {
+            "pid": proc.pid, "role": "adversary",
+            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "out_dir": "/tmp/out",
+        })
+        result = cw.collect(crew_dir=self.crew, list_agents=lambda: [],
+                            process_info=lambda _pane: process_info())
+        self.assertEqual([proc.pid], [run["pid"] for run in result["claudeRuns"]])
+        self.assertEqual("adversary", result["claudeRuns"][0]["role"])
+        self.assertEqual(1, result["active_count"])
+        self.assertEqual([], result["workers"])
+        self.assertFalse(result["runs_unknown"])
+
+    def test_dead_pid_and_bad_json_ignored(self):
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        self.write_run(f"claude-{dead.pid}.json", {"pid": dead.pid,
+                                                  "role": "reviewer"})
+        self.write_run("claude-bad.json", "{not-json")
+        self.write_run("claude-no-pid.json", {"role": "reviewer"})
+        info = cw.read_claude_runs(self.crew)
+        self.assertEqual([], info["runs"])
+        self.assertFalse(info["unknown"])
+
+    def test_pid_reuse_without_marker_ignored(self):
+        """CPU 的 pid 被复用给非 crew-claude 进程时不算在跑。"""
+        self.write_run(f"claude-{os.getpid()}.json",
+                       {"pid": os.getpid(), "role": "adversary"})
+        info = cw.read_claude_runs(self.crew)
+        self.assertEqual([], info["runs"])
+
+    def test_duplicate_registrations_deduped_and_merged_with_stations(self):
+        proc = self.spawn_live_run()
+        for suffix in ("a", "b"):
+            self.write_run(f"claude-{proc.pid}-{suffix}.json", {
+                "pid": proc.pid, "role": "adversary",
+                "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            })
+        (self.crew / "dispatch-agents.json").write_text(json.dumps({
+            "worker-1": {"role": "builder", "pane": "wR:p1"},
+        }), encoding="utf-8")
+        result = cw.collect(
+            crew_dir=self.crew,
+            list_agents=lambda: [agent("worker-1", "working")],
+            process_info=lambda _pane: process_info())
+        self.assertEqual(1, len(result["claudeRuns"]))
+        self.assertEqual(1, len(result["workers"]))
+        self.assertEqual(2, result["active_count"], "工位与 headless 运行合并计数不重复")
+
+    def test_runs_dir_unreadable_marks_unknown_not_idle(self):
+        runs = self.crew / "runs"
+        runs.rmdir()
+        runs.write_text("not a dir", encoding="utf-8")
+        info = cw.read_claude_runs(self.crew)
+        self.assertEqual([], info["runs"])
+        self.assertTrue(info["unknown"])
+        result = cw.collect(crew_dir=self.crew, list_agents=lambda: [],
+                            process_info=lambda _pane: process_info())
+        self.assertTrue(result["runs_unknown"])
+        text = cw.format_text(result, active_only=True)
+        self.assertIn("runs 注册不可读", text)
+
+    @unittest.skipIf(os.geteuid() == 0, "root 下 chmod 000 不生效")
+    def test_runs_dir_permission_denied_marks_unknown_not_idle(self):
+        """P1-1 真负向：真实目录 chmod 000 时不得被 Path.glob 吞成「无运行」。"""
+        self.addCleanup(os.chmod, self.runs, 0o755)
+        os.chmod(self.runs, 0o000)
+        info = cw.read_claude_runs(self.crew)
+        self.assertEqual([], info["runs"])
+        self.assertTrue(info["unknown"])
+        out = io.StringIO()
+        with mock.patch.object(cw.herdr_cli, "agents", return_value=[]), \
+             redirect_stdout(out):
+            code = ccw.main(["--crew-dir", str(self.crew), "--json"])
+        self.assertEqual(ccw.EXIT_UNKNOWN, code)
+        parsed = json.loads(out.getvalue())
+        self.assertTrue(parsed["runs_unknown"])
+        self.assertEqual(0, parsed["active_count"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root 下 chmod 000 不生效")
+    def test_crew_dir_permission_denied_marks_unknown_not_idle(self):
+        """P1-1 真负向：父目录不可读时同样不得判空闲。"""
+        self.addCleanup(os.chmod, self.crew, 0o755)
+        os.chmod(self.crew, 0o000)
+        info = cw.read_claude_runs(self.crew)
+        self.assertEqual([], info["runs"])
+        self.assertTrue(info["unknown"])
+
+    def test_station_foreground_run_counted_once(self):
+        """P2-1：同一 pane 前台跑的 headless run 与工位按 pid 去重，只计 1。"""
+        run_proc = self.spawn_live_run()
+        self.write_run(f"claude-{run_proc.pid}.json", {
+            "pid": run_proc.pid, "role": "adversary",
+            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        (self.crew / "dispatch-agents.json").write_text(json.dumps({
+            "worker-1": {"role": "builder", "pane": "wR:p1"},
+        }), encoding="utf-8")
+        info = process_info(
+            proc("bash", "bash", "-lc", "python3 crew-claude.py run x"),
+            proc("python3", "python3", "crew-claude.py", "run", "x",
+                 pid=run_proc.pid))
+        result = cw.collect(
+            crew_dir=self.crew,
+            list_agents=lambda: [agent("worker-1", "done")],
+            process_info=lambda _pane: info)
+        self.assertEqual(1, result["active_count"])
+        self.assertTrue(result["claudeRuns"][0]["merged_into_station"])
+        text = cw.format_text(result)
+        self.assertIn("headless 0", text)
+        self.assertIn("已并入工位", text)
+
+    def test_station_foreground_run_without_pid_sources_added(self):
+        """P2-1 写死口径：取不到 pid 时各源相加、不去重。"""
+        run_proc = self.spawn_live_run()
+        self.write_run(f"claude-{run_proc.pid}.json", {
+            "pid": run_proc.pid, "role": "adversary",
+            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        (self.crew / "dispatch-agents.json").write_text(json.dumps({
+            "worker-1": {"role": "builder", "pane": "wR:p1"},
+        }), encoding="utf-8")
+        info = process_info(
+            proc("bash", "bash", "-lc", "python3 crew-claude.py run x"))
+        result = cw.collect(
+            crew_dir=self.crew,
+            list_agents=lambda: [agent("worker-1", "done")],
+            process_info=lambda _pane: info)
+        self.assertEqual(2, result["active_count"])
+        self.assertFalse(result["claudeRuns"][0]["merged_into_station"])
+
+    def test_cli_json_exposes_claude_runs(self):
+        run_proc = self.spawn_live_run()
+        self.write_run(f"claude-{run_proc.pid}.json", {
+            "pid": run_proc.pid, "role": "adversary",
+            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        out = io.StringIO()
+        with mock.patch.object(cw.herdr_cli, "agents", return_value=[]), \
+             mock.patch.object(cw.herdr_cli, "pane_process_info",
+                               return_value=process_info()), \
+             redirect_stdout(out):
+            code = ccw.main(["--crew-dir", str(self.crew), "--json"])
+        self.assertEqual(ccw.EXIT_OK, code)
+        parsed = json.loads(out.getvalue())
+        self.assertEqual([run_proc.pid],
+                         [run["pid"] for run in parsed["claudeRuns"]])
+        self.assertEqual(1, parsed["active_count"])
+
+    def test_cli_runs_unknown_returns_3(self):
+        fake = {"checked_at": "?", "agents_ok": True, "workers": [],
+                "active_count": 0, "unknown_count": 0, "stale_count": 0,
+                "claudeRuns": [], "runs_unknown": True}
+        out = io.StringIO()
+        with mock.patch.object(ccw.crew_workers, "collect", return_value=fake), \
+             redirect_stdout(out):
+            code = ccw.main([])
+        self.assertEqual(ccw.EXIT_UNKNOWN, code)
 
 
 class CollectTest(unittest.TestCase):

@@ -4,7 +4,7 @@
 
 ## 适用与退出条件
 
-- 适用：技能版本发布/升级——版本号与 CHANGELOG、全量测试与静态检查、同步与 push、用户目录刷新、项目 upgrade/init/doctor、升级后重启与可交接检查、安装后验证技能检查与发布后维护循环。
+- 适用：技能版本发布/升级——版本号与 CHANGELOG、合并点证据核对（不重复跑）、同步与 push、用户目录刷新、项目 upgrade/init/doctor、升级后重启与可交接检查、安装后验证技能检查与发布后维护循环。发布阶段只做定版/分发/副本/升级/值守重启/安装后冒烟，不跑测试套件。
 - 退出：五处版本一致且检查全绿；同步与 push 完成（默认口径：commit 后默认 push 技能源发布分支与 my-skills master，远端 HEAD 核对一致；local-only 仓例外只本地 commit）；用户目录与项目安装均为新版本；升级后 guard 重启验证通过、guard 存在核验（`python3 scripts/doctor.py --only runtime.guard` pass 且 detail 带 pid）通过、长驻角色处置与可交接性实测留证；收口回执发出；发布后维护循环结论（clean/changed/blocked）已落盘并写入发布回执；报告落盘：口径见 `templates/playbooks/maintain-verification.md`「运行记录」（禁止正文进 Bash 命令文本；`crew-write.py --from-transcript`；claude/opencode 通道与分段兜底见该节；审批等待不可自救，检测归 guard 卡死检测）。
 
 ## Phases
@@ -15,10 +15,10 @@
 - [ ] 用版本断言测试与 grep 复核五处一致，不一致不进入下一步
 - **Status:** pending
 
-### Phase 2: 全量测试与静态检查
+### Phase 2: 合并点证据核对（不跑测试套件）
 - owner: builder
-- [ ] `PYTHONDONTWRITEBYTECODE=1 uv run --with pytest pytest scripts/tests -q`：0 fail，通过数不低于上一版本基线
-- [ ] `python3 scripts/crew-lint.py`、`python3 scripts/crew-lint.py --purity`、`python3 scripts/plan-status.py --selftest`、`python3 scripts/plan-status.py --playbooks templates/playbooks` 全绿
+- [ ] 核对合并点证据：全量测试与静态检查在合并点只跑一次，证据含命令、日志路径、sha256 与通过计数；发布阶段不重复跑测试套件
+- [ ] **仅定稿点后代码有变才重跑**：在合并点之外重跑一次全量并注明改动与原因；无代码变化不跑
 - [ ] **guard+parser 同版本**：`scripts/crew-guard.py` 与 `scripts/backlog_doc.py` 必须同批安装且都登记 manifest；`python3 scripts/doctor.py --only receipt.gate` 通过（缺一、只登其一或模板未含新回执字段即阻断）；禁止旧 guard 配新表（设计 v0.7 §9/§12.10）
 - [ ] **S4 grep 口径**：验收/清零 grep 一律 `grep -rnw '<词>'` 并限定生产目录（本仓 `references/`、`templates/`、`scripts/`，排除 `scripts/tests/` 的反向断言与常量），不裸 grep 全仓
 - **Status:** pending
@@ -84,4 +84,4 @@
 
 ## 跳过规则
 
-- 可跳过：无发布动作的纯文档版本可跳过 push 以外的同步步骤（原因写清）；不可跳过：版本一致校验、全量测试与静态检查、验证技能检查（安装后）、升级后重启与可交接检查、机器件与 `release-evidence.md` 落盘、发布后维护循环（完整执行 `maintain-verification.md` Phase 1–6；不替代该剧本的不可跳过项）。
+- 可跳过：无发布动作的纯文档版本可跳过 push 以外的同步步骤（原因写清）；不可跳过：版本一致校验、合并点证据核对（全量测试与静态检查只在合并点跑一次，发布不重复）、验证技能检查（安装后）、升级后重启与可交接检查、机器件与 `release-evidence.md` 落盘、发布后维护循环（完整执行 `maintain-verification.md` Phase 1–6；不替代该剧本的不可跳过项）。

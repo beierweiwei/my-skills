@@ -33,7 +33,7 @@ RELEASE = PLAYBOOKS / "release.md"
 
 ORIGINAL_RELEASE_PHASES = (
     "版本五处一致",
-    "全量测试与静态检查",
+    "合并点证据核对（不跑测试套件）",
     "同步与 push",
     "用户目录刷新",
     "项目升级与体检",
@@ -54,7 +54,12 @@ PHASE6_EVIDENCE_LINE = (
 # 原有 7 Phase 的关键步骤行快照：防只保留标题、步骤被整体改写。
 ORIGINAL_STEP_SNAPSHOTS = {
     "版本五处一致": ("更新版本五处", "用版本断言测试与 grep 复核五处一致"),
-    "全量测试与静态检查": ("uv run --with pytest pytest scripts/tests -q", "crew-lint.py --purity"),
+    "合并点证据核对（不跑测试套件）": (
+        "日志路径",
+        "sha256",
+        "发布阶段不重复跑测试套件",
+        "仅定稿点后代码有变才重跑",
+    ),
     "同步与 push": ("git push --dry-run", "origin/master"),
     "用户目录刷新": ("update-all.sh --skill agent-crew", "用户目录 SKILL.md"),
     "项目升级与体检": (
@@ -358,6 +363,18 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
         phase2 = self.phases["Phase 2"]
         for phrase in ("grep -rnw", "生产目录", "反向断言"):
             self.assertIn(phrase, phase2)
+
+    def test_phase2_is_merge_evidence_not_rerun(self):
+        phase2 = self.phases["Phase 2"]
+        for phrase in (
+            "合并点",
+            "日志路径",
+            "sha256",
+            "不重复跑测试套件",
+            "仅定稿点后代码有变才重跑",
+        ):
+            self.assertIn(phrase, phase2)
+        self.assertNotIn("uv run --with pytest", phase2)
 
     def test_install_diff_excludes_caches(self):
         phase4 = self.phases["Phase 4"]

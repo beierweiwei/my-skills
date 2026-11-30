@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,12 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "crew-lint.py"
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+# T133：写权 lint 专属单测直接调用检查函数（只跑该规则，不触发无关检查）。
+_spec = importlib.util.spec_from_file_location("crew_lint_unit", SCRIPT)
+lint = importlib.util.module_from_spec(_spec)
+sys.modules["crew_lint_unit"] = lint
+_spec.loader.exec_module(lint)
 
 BUDGET_CASES = (
     ("templates/AGENTS-编排节.md", 151, 150),
@@ -216,7 +223,7 @@ class CrewLintTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(repo.returncode, 0, repo.stderr)
-        self.assertEqual(repo.stdout.strip(), "2.2.39")
+        self.assertEqual(repo.stdout.strip(), "2.2.40")
 
     # ---- 行数预算 --------------------------------------------------------
 
@@ -433,6 +440,32 @@ class CrewLintTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("triage-rule", proc.stdout)
         self.assertIn("下次注意", proc.stdout)
+
+    def test_firstmate_crew_bug_without_helm_escalation_rejected(self):
+        """写权 lint 专属负向：副舵出现 crew-bug.py 却未写「交总舵」→ triage-rule。"""
+        self.write(
+            "references/orchestration-core.md",
+            "## 反馈分诊\n\n反馈分诊；下次注意；举一反三；同源合并；自身判断错误。\n"
+            "在跑口径见 `crew-workers.py --active`。\n")
+        self.write("references/receipts.md",
+                   "# 回执\n\n下次注意 举一反三 同源合并 自身判断错误\n")
+        rel = "templates/agents/qoder/firstmate.md"
+        body = ("# 副舵\n\n- 下次注意。\n- 举一反三。\n"
+                "- 在跑口径见 `crew-workers.py --active`。\n"
+                "- 流程问题 crew-bug.py 立项。\n")
+        self.write(rel, body)
+        message = "副舵流程问题须「交总舵 crew-bug.py 立项」，不得直写 portfolio"
+
+        def triage_messages() -> str:
+            issues: list[tuple[str, int, str, str]] = []
+            lint.check_triage_rule_weave(self.root, issues)
+            return "\n".join(msg for _rel, _line, kind, msg in issues
+                             if kind == "triage-rule")
+
+        self.assertIn(message, triage_messages())
+        # 绿态：补「交总舵」后写权告警消失（其余 triage 规则仍满足）。
+        self.write(rel, body.replace("crew-bug.py 立项", "交总舵 crew-bug.py 立项"))
+        self.assertNotIn(message, triage_messages())
 
     # ---- 共享正文运行时词（R3） -----------------------------------------
 

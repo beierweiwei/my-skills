@@ -73,7 +73,7 @@ def write_config(root: Path, capacity: dict | None) -> None:
     data["skillRoot"] = "%s" % _SCRIPTS.parent
     cfg_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     data = {"projectId": "repo", "helm": {"agentName": "helm-main"},
-            "skillRoot": "/home/wjj/projects/crew-orchestrator/skill-src/repos/local/engineering/agent-crew"}
+            "skillRoot": str(_SCRIPTS.parent)}
     if capacity is not None:
         data["capacity"] = capacity
     (planning / "orchestration.json").write_text(

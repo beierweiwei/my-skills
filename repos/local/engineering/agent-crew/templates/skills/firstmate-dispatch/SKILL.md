@@ -26,6 +26,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 - 一个 ticket 一个切片、一个会话、一个写者。
 - 工单写到 `.scratch/{{topic}}/issues/<NN>-<slug>.md`（topic 为本次任务主题的 slug），至少包含：
   - 目标（一句话）
+  - 派单自检：五类（核心决策/核心流程/数据安全/架构口径/验收口径）命中→对抗审查，不命中→常规交付 + 定向检查；写命中/不命中与依据
   - 输入路径（`{{doc_req}}` / 工单）
   - 可改文件（精确路径）
   - 验收点与测试命令

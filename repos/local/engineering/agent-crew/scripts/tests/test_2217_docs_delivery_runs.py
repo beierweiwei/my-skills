@@ -10,7 +10,8 @@ test_2216_docs_integration.py::test_old_piecemeal_checks_removed 覆盖（Phase 
 2. crew-rules G4 在跑口径 = Herdr working + `<crew-dir>/runs/` 存活注册 + 后台 shell/未消费回执/在途任务（T130）；
 3. herdr-cheatsheet T37 段与 guard 段同步（guard 段只指向 G4/`crew-workers.py --active`，不复制口径）；
 4. orchestration-guide registry 段与守卫段同步；
-5. qoder/opencode 的 helm/firstmate/runner 通信行、helm/firstmate 值守行同步；
+5. qoder/opencode/claude 的 helm/firstmate/runner 通信行、helm/firstmate 值守行同步
+   （T133：claude helm/firstmate 两面补旧短语反向断言，只改测试不改模板）；
 6. `crew-msg.py --help` / `crew-guard.py --help` 含新语义关键词（脚本侧由代码工单改）。
 """
 
@@ -39,8 +40,10 @@ Q_RUNNER = "templates/agents/qoder/runner.md"
 O_HELM = "templates/agents/opencode/helm.md"
 O_FIRSTMATE = "templates/agents/opencode/firstmate.md"
 O_RUNNER = "templates/agents/opencode/runner.md"
-HELM = (Q_HELM, O_HELM)
-FIRSTMATE = (Q_FIRSTMATE, O_FIRSTMATE)
+C_HELM = "templates/agents/claude/helm.md"
+C_FIRSTMATE = "templates/agents/claude/firstmate.md"
+HELM = (Q_HELM, O_HELM, C_HELM)
+FIRSTMATE = (Q_FIRSTMATE, O_FIRSTMATE, C_FIRSTMATE)
 RUNNER = (Q_RUNNER, O_RUNNER)
 ALL_ROLES = (*HELM, *FIRSTMATE, *RUNNER)
 
@@ -50,6 +53,8 @@ GUARD_LINE_MARKERS = {
     O_HELM: "值守：后台",
     Q_FIRSTMATE: "值守：guard 为自动触发器",
     O_FIRSTMATE: "监听：派完立即返回",
+    C_HELM: "值守：响应 guard 叫醒",
+    C_FIRSTMATE: "值守：guard 为自动触发器",
 }
 
 
@@ -187,7 +192,7 @@ class GuideSyncTest(unittest.TestCase):
 
 
 class RoleTemplateSyncTest(unittest.TestCase):
-    """6 角色模板：通信行补投递语义；helm/firstmate 值守行补 runs 注册。"""
+    """8 角色面（qoder/opencode/claude）：通信行补投递语义；helm/firstmate 值守行补 runs 注册。"""
 
     def test_communication_line_documents_delivery(self):
         for rel in ALL_ROLES:

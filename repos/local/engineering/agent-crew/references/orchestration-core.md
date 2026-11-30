@@ -33,6 +33,13 @@
 
 **工具边界**：Herdr 管运行时、互调与 worktree，不管拆解/正文/验收；编码 Agent CLI 管单会话执行与权限，不管跨 tab 调度与验收拍板；工作流技能管单工位流程纪律；`dispatch.py` 是唯一派单与生命周期入口；init/upgrade/doctor 管安装、升级与只读体检；仓库文档是需求/进度/决策真源。验收口径由项目/需求文档定义，编排工具不替代；业务目标与验收项仍须写进需求文档（含『落地要点』）。
 
+## 阶段唯一重点（T134）
+
+- **合并点**：目标分支全量测试与静态检查只在这一步跑一次，作为该版本权威证据；证据留命令、日志路径与 sha256，后续阶段不得重复执行。
+- **发布**：只做定版（版本五处/CHANGELOG）、分发与副本同步、用户目录刷新、项目升级、值守重启、安装后冒烟；不跑测试套件。定稿点后代码有变才重跑全量并注明原因与证据。
+- **验收**：只做安装件真实运行行为（版本、运行态、注入、告警、拒绝路径等）；不跑静态测试。验收证据按 A1 以真实链路为准。
+- **审查分流**：派单前先判任务是否命中五类关键决策（核心决策/核心流程/数据安全与数据边界/架构口径/验收口径与范围变更）；命中才进对抗审查，否则走常规交付 + 定向检查（细则见 `review.md`）。
+
 ## 角色与边界
 
 | 角色 | 输入 | 产出 | 边界 |
@@ -76,7 +83,7 @@
 - **G1 单实例轮询**：guard 单实例运行、固定周期轮询；多实例时后启动者退出。
 - **G2 唤醒条件**：仅当「有待办且无在跑 worker」连续两轮成立才叫醒；**快速叫醒**：任一 worker 从 working 消失即叫醒核收，不要求全部 idle、不要求有待办；受全局冷却约束，被冷却吞掉的边沿记 guard.log，消息带完成名单与核收指引；pending 且真 idle 持续时按心跳周期叫醒。**空闲兜底**：`guard.idleWakeRounds=0`（默认）为状态变化驱动——仅兜底盲区两桶（Backlog 暂停 ⏸/⛔ 与排队到期）逐轮集合 diff，有变化叫醒一次只含增量，无变化零叫醒；`>0` 为安静期连续 N 轮报平安 + Backlog 清单。**最低可见性**：看板 mtime、guard.log 心跳行、doctor `runtime.guard` pid 三件套独立证明在线；外置 cron 只查进程存活的建议保留。等待审批走 G4。参数与夹取范围见 `crew-guard.py --help` 与配置。
 - **G3 待办口径**：活跃流 plan 中未勾选且未标 ⏸/待 Captain 的 Phase 待办，加 portfolio Backlog 中可派的 T 行；已完成 Phase 的残留待办只记日志不叫醒。**Backlog ⏸ 两态**：含外部条件语义（待 Captain/待评审/待授权/待窗口）排除不计；其余纯排队语义计「⏸ 排队」，不触发即时叫醒，由空闲兜底承载；⛔ blocked 只进兜底清单不触发。
-- **G4 在跑口径**：在跑 = Herdr `agent_status=working` + `<crew-dir>/runs/` 存活注册 + `dispatch-agents.json` 托管工位（按 pane/名字命中，不只按 cwd；dispatch 可把切片工位启在外部仓 worktree）+ 非 working 在途（done/idle 但 pane 后台 shell 仍在跑 / 有未消费回执 / prompt-queue 有在途任务）。唯一实现 `scripts/crew_workers.py`，单一口径命令 `python3 scripts/crew-workers.py --active`（`--json` 取全量）。**回答「有没有工位在跑」必须现场跑该命令、同一时刻取数，禁止凭早前采样推断；区分「工位存在（missing=残留注册）/ 在跑或在途（active）/ 完成待回执（receipt_pending）」**。读不到状态标 `unknown`，按未确认处理、不默认 idle（fail-safe）；死 pid、坏 JSON、缺 pid 的注册忽略并记日志。blocked 单独作为「卡住」叫醒理由，带年龄与重复叫醒，达到宽限提示关闭或升级，不自动杀 agent；idle/done 且无在途才算空闲。**awaiting_approval**：qoder run 日志 `[permission-ask] prompt/settle` 按 callId 配对，未闭合 ask 超阈视为卡住（此时 herdr 可能仍 working）；重复叫醒按 agent+callId 去重，超最长时限停止重复并记日志。**安全矩阵**：目标有未闭合 ask 时 guard / crew-msg / dispatch 一律只通知不注入；绝不向等待审批的 pane 注入文本/按键，不自动 close。阈值见配置。**聚焦+输入区空例外（所有注入目标）**：配置 `guard.focusedEmptyInject=true` 时，任何目标的注入在 pane 聚焦场景不再一律跳过——须先过审批硬门，再由 `crew_prompt_box` 以 herdr `agent explain` 主判据 + visible body 交叉校验 + 双采样（≥1.5s，状态序号不变）判定输入区为空；非空、`unknown`、异常均回退 inbox+通知；注入带 `[guard 叫醒]` 前缀。残余竞态与 IME 风险 Captain 已接受；claude 审批检测缺口未补齐，安全依赖 herdr manifest `2026.10.11.1`（版本变化按 unknown 处理）。开关关闭、失焦路径不变；开关非法值按关闭（fail-closed）处理，guard 与各注入入口一致。
+- **G4 在跑口径**：在跑 = Herdr `agent_status=working` + `<crew-dir>/runs/` 存活注册 + `dispatch-agents.json` 托管工位（按 pane/名字命中，不只按 cwd；dispatch 可把切片工位启在外部仓 worktree）+ 非 working 在途（done/idle 但 pane 后台 shell 仍在跑 / 有未消费回执 / prompt-queue 有在途任务）。唯一实现 `scripts/crew_workers.py`，单一口径命令 `python3 scripts/crew-workers.py --active`（`--json` 取全量）。**计数去重口径**：活跃工位 pane 前台进程 pid 与 `runs/` 注册 pid 相同视为同一物理 run，只计一次（优先算工位，明细标「已并入工位」）；拿不到 pid（working 工位不取进程信息 / 取数失败）时各源相加、不去重。**回答「有没有工位在跑」必须现场跑该命令、同一时刻取数，禁止凭早前采样推断；区分「工位存在（missing=残留注册）/ 在跑或在途（active）/ 完成待回执（receipt_pending）」**。读不到状态标 `unknown`，按未确认处理、不默认 idle（fail-safe）；死 pid、坏 JSON、缺 pid 的注册忽略并记日志。blocked 单独作为「卡住」叫醒理由，带年龄与重复叫醒，达到宽限提示关闭或升级，不自动杀 agent；idle/done 且无在途才算空闲。**awaiting_approval**：qoder run 日志 `[permission-ask] prompt/settle` 按 callId 配对，未闭合 ask 超阈视为卡住（此时 herdr 可能仍 working）；重复叫醒按 agent+callId 去重，超最长时限停止重复并记日志。**安全矩阵**：目标有未闭合 ask 时 guard / crew-msg / dispatch 一律只通知不注入；绝不向等待审批的 pane 注入文本/按键，不自动 close。阈值见配置。**聚焦+输入区空例外（所有注入目标）**：配置 `guard.focusedEmptyInject=true` 时，任何目标的注入在 pane 聚焦场景不再一律跳过——须先过审批硬门，再由 `crew_prompt_box` 以 herdr `agent explain` 主判据 + visible body 交叉校验 + 双采样（≥1.5s，状态序号不变）判定输入区为空；非空、`unknown`、异常均回退 inbox+通知；注入带 `[guard 叫醒]` 前缀。残余竞态与 IME 风险 Captain 已接受；claude 审批检测缺口未补齐，安全依赖 herdr manifest `2026.10.11.1`（版本变化按 unknown 处理）。开关关闭、失焦路径不变；开关非法值按关闭（fail-closed）处理，guard 与各注入入口一致。
 - **G5 零输出与边界**：正常零输出；可提示「回执 done 但 plan 未更新」，不代写 plan；外置定时只检查 guard 存活；人工抽查工具不承担自动叫醒。
 - **G6 口头决策落盘**：Captain 口头/会话决策由收到指令的 owner **当轮**写入对应 plan 的 `## Decisions Made` 或 portfolio `progress.md`（含生效口径与时间），并在回复回显「已落盘：<文件>/<条目>」；未落盘不得当作已决执行；交接 digest 必须列「未落盘决策」（无则写「无」）。
 - **G7 guard 自动交接口径**：交接前以 `oldPane` 反查 `oldTab`（pane list 权威、agent list 兜底）；缺失/不一致按反查为准并告警，反查不到 fail-soft，不按未验证 `oldTab` 关 tab。`phase=done` 后对残留旧 helm 做一次有界回收：仅 idle/done、非现役、非聚焦、非白名单才关；working/blocked/unknown 不关只记日志。guard 周期调用 `crew-reaper.py --apply --json`，失败只记日志不阻断。

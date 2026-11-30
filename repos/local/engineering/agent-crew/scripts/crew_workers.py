@@ -5,21 +5,26 @@
 guard 只认 Herdr `agent_status=working` + `runs/` 注册，且用 cwd 过滤掉了
 dispatch 启在外部 worktree 的工位；总舵又凭早前一次采样断言「误报」。两边各说各话。
 
-本模块是唯一判据：枚举 `<crew-dir>/dispatch-agents.json` 的托管工位（排除
-role=helm），同一时刻核对三源——
+本模块是唯一判据（G4 三源同刻）：枚举 `<crew-dir>/dispatch-agents.json` 的托管工位
+（排除 role=helm），同一时刻核对——
 1. Herdr `agent_status`：working 即 active；找不到/解析失败标 unknown，不默认 idle；
-2. pane 前台进程：done/idle 但 shell 仍在跑脚本 → active；取不到标 unknown；
-3. inbox 未消费回执 + prompt-queue 在途任务：有 → active（完成待回执/任务未投完）。
+2. `<crew-dir>/runs/` 存活注册（headless `crew-claude.py run`）：存活 pid 即 active，
+   存活须过 cmdline 校验（pid 复用剔除）；死 pid/坏 JSON 忽略，runs 目录不可读标 unknown；
+   与 dispatch 工位合并计数：活跃工位 pane 前台进程 pid 与 runs 注册 pid 相同时
+   只计一次（优先算工位），拿不到 pid 时各源相加、不去重；
+3. pane 前台进程：done/idle 但 shell 仍在跑脚本 → active；取不到标 unknown；
+   inbox 未消费回执 + prompt-queue 在途任务：有 → active（完成待回执/任务未投完）。
 
 输出每个工位 `{name,pane,role,agent_status,background_shells,background_unknown,
-receipt_pending,in_flight,active,reasons}`，供 CLI（crew-workers.py）与 guard 共用。
-纯函数 `evaluate` 不读盘，`collect` 负责取数；进程信息读取失败一律降 unknown，
-不把「看不到」当「空闲」。
+receipt_pending,in_flight,active,reasons}` 与 headless 运行明细 `claudeRuns`，
+供 CLI（crew-workers.py）与 guard 共用。纯函数 `evaluate` 不读盘，`collect` 负责取数；
+进程/注册读取失败一律降 unknown，不把「看不到」当「空闲」。
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -46,6 +51,12 @@ SHELL_PROCESS_NAMES = frozenset(
 HELPER_MARKERS = ("mcp-server", "z_ai", "modelcontextprotocol")
 KNOWN_STATUSES = frozenset(
     {"working", "idle", "done", "blocked", "starting", "unknown", "missing"})
+
+# headless 运行注册（`crew-claude.py run` 写入 `<crew-dir>/runs/*.json`）：
+# 与 guard `_claude_runs` 同一口径——cmdline 含 marker 才算本人，超龄且无法核验剔除。
+CLAUDE_PROCESS_MARKER = "crew-claude"
+CLAUDE_RUN_MAX_AGE_SECONDS = 24 * 3600
+PID_MAX_VALID = 2 ** 31 - 1
 
 
 def _basename(value: object) -> str:
@@ -110,6 +121,26 @@ def foreground_shells(process_info: object) -> list[str] | None:
     return sorted(set(shells))
 
 
+def foreground_pids(process_info: object) -> set[int]:
+    """pane 前台进程 pid 集合（与 runs 注册按 pid 去重；取不到 pid 返回空集）。"""
+    if not isinstance(process_info, dict):
+        return set()
+    processes = process_info.get("foreground_processes")
+    if not isinstance(processes, list):
+        return set()
+    pids: set[int] = set()
+    for entry in processes:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            pid = int(entry.get("pid"))
+        except (TypeError, ValueError):
+            continue
+        if pid > 0:
+            pids.add(pid)
+    return pids
+
+
 def read_queue_counts(crew_dir: Path, *, now: float | None = None,
                       max_age_seconds: float = IN_FLIGHT_MAX_AGE_SECONDS
                       ) -> dict[str, int]:
@@ -154,6 +185,94 @@ def read_queue_counts(crew_dir: Path, *, now: float | None = None,
         if fresh:
             counts[base] = counts.get(base, 0) + fresh
     return counts
+
+
+def _proc_cmdline(pid: int) -> str:
+    """读 /proc/<pid>/cmdline（NUL 转空格）；不可读时抛 OSError。"""
+    return (
+        Path(f"/proc/{pid}/cmdline")
+        .read_bytes()
+        .replace(b"\0", b" ")
+        .decode("utf-8", "replace")
+        .strip()
+    )
+
+
+def _run_age_seconds(started_at: object, now: float) -> float | None:
+    """运行注册 started_at（UTC ISO Z）→ 已运行秒数；缺失/不可解析返回 None。"""
+    text = str(started_at or "").strip()
+    if not text:
+        return None
+    try:
+        started = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return (datetime.fromtimestamp(now, timezone.utc) - started).total_seconds()
+
+
+def read_claude_runs(crew_dir: Path, *, now: float | None = None) -> dict:
+    """`<crew-dir>/runs/*.json` 的存活注册（headless `crew-claude.py run`）。
+
+    返回 `{"runs": [...], "unknown": bool}`：
+    - 存活判定与 guard `_claude_runs` 同口径：pid 存活（PermissionError 视为活）、
+      cmdline 含 `crew-claude`；cmdline 不可读时以 started_at 判龄（>24h 剔除），
+      started_at 也缺失/不可解析按存活计入（fail-safe，宁可误等不误叫醒）；
+    - 死 pid / 坏 JSON / 缺 pid / 超范围 pid 忽略（只读命令不删除注册文件）；
+    - 同一 pid 多份注册按 pid 去重；
+    - runs 目录不可读 → `unknown=True`，不默认「没有运行」。
+    """
+    stamp = time.time() if now is None else now
+    runs_dir = Path(crew_dir) / "runs"
+    # 用 os.scandir 而不是 Path.glob：Python 3.14 的 Path.glob 会静默吞掉
+    # PermissionError 返回空列表，把「目录不可读」误判成「没有运行」。
+    # FileNotFoundError（缺目录）不算 unknown；其余 OSError（权限拒绝/非目录）
+    # 一律 unknown，不默认空闲。root 下 chmod 000 不生效，测试按 euid=0 skip。
+    try:
+        with os.scandir(runs_dir) as entries:
+            paths = sorted(
+                runs_dir / entry.name for entry in entries
+                if entry.name.endswith(".json") and entry.is_file())
+    except FileNotFoundError:
+        paths = []
+    except OSError:
+        return {"runs": [], "unknown": True}
+    seen: set[int] = set()
+    runs: list[dict] = []
+    for path in paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        pid = data.get("pid")
+        if isinstance(pid, bool) or not isinstance(pid, int):
+            continue
+        if pid <= 0 or pid > PID_MAX_VALID or pid in seen:
+            continue
+        if not crew_util.pid_alive(pid):
+            continue
+        try:
+            cmdline: str | None = _proc_cmdline(pid)
+        except OSError:
+            cmdline = None
+        if cmdline is not None and CLAUDE_PROCESS_MARKER not in cmdline:
+            continue
+        if cmdline is None:
+            age = _run_age_seconds(data.get("started_at"), stamp)
+            if age is not None and age > CLAUDE_RUN_MAX_AGE_SECONDS:
+                continue
+        seen.add(pid)
+        runs.append({
+            "pid": pid,
+            "role": str(data.get("role") or ""),
+            "started_at": str(data.get("started_at") or ""),
+            "out_dir": str(data.get("out_dir") or ""),
+        })
+    runs.sort(key=lambda run: run["pid"])
+    return {"runs": runs, "unknown": False}
 
 
 def load_registry(crew_dir: Path) -> dict:
@@ -234,19 +353,26 @@ def _resolve_status(name: str, info: dict, by_pane: dict, by_name: dict,
 
 
 def _background_state(status: str, pane: str, process_info
-                      ) -> tuple[list[str] | None, bool]:
-    """(后台 shell 列表, 是否 unknown)：只对 idle/done 取进程信息。"""
+                      ) -> tuple[list[str] | None, bool, set[int]]:
+    """(后台 shell 列表, 是否 unknown, 前台进程 pid)：只对 idle/done 取进程信息。
+
+    pid 用于把「同 pane 前台跑的 headless run」与 runs 注册去重；working 工位
+    不取进程信息，拿不到 pid 时各源相加（口径见 G4 / `--active` 文案）。
+    """
     if status == "working":
-        return [], False
+        return [], False, set()
     if status not in ("idle", "done"):
-        return None, False
+        return None, False, set()
     if not pane or process_info is None:
-        return None, True
+        return None, True, set()
     try:
-        shells = foreground_shells(process_info(pane))
+        info = process_info(pane)
     except Exception:  # noqa: BLE001 - 取数失败降 unknown
-        shells = None
-    return shells, shells is None
+        return None, True, set()
+    shells = foreground_shells(info)
+    if shells is None:
+        return None, True, set()
+    return shells, False, foreground_pids(info)
 
 
 def _pending_receipts(receipts: list[dict], read_ids: set[str],
@@ -277,6 +403,27 @@ def _active_reasons(status: str, background_shells: list[str] | None,
     return reasons
 
 
+def _merge_runs_with_stations(
+    claude_runs: list[dict] | None, active_pane_pids: set[int]
+) -> tuple[list[dict], list[dict]]:
+    """headless 运行按 pid 去重，并标记与活跃工位同一物理 run 的项。"""
+    runs_by_pid: dict[int, dict] = {}
+    for run in claude_runs or []:
+        if not isinstance(run, dict):
+            continue
+        pid = run.get("pid")
+        if isinstance(pid, bool) or not isinstance(pid, int):
+            continue
+        runs_by_pid.setdefault(pid, run)
+    runs: list[dict] = []
+    for pid in sorted(runs_by_pid):
+        run = dict(runs_by_pid[pid])
+        run["merged_into_station"] = pid in active_pane_pids
+        runs.append(run)
+    counted_runs = [run for run in runs if not run["merged_into_station"]]
+    return runs, counted_runs
+
+
 def evaluate(
     registry: dict,
     agents: list[dict],
@@ -286,13 +433,24 @@ def evaluate(
     process_info=None,
     *,
     agents_ok: bool = True,
+    claude_runs: list[dict] | None = None,
+    runs_unknown: bool = False,
     now: float | None = None,
 ) -> dict:
-    """纯判定：dispatch 托管工位逐项给 active/reasons；不读盘、不写盘。"""
+    """纯判定：dispatch 托管工位逐项给 active/reasons；headless 运行并入总数。
+
+    `claude_runs` 是 `read_claude_runs` 的存活明细；活跃工位 pane 前台进程的 pid
+    与 runs 注册 pid 相同则视为同一物理 run，只计一次（优先算工位），
+    `merged_into_station=True` 标记被并入项；pid 不可得（working 工位或取数失败）
+    时各源相加、不去重。`runs_unknown` 表示注册不可读——不把「看不到」当空闲。
+    guard 只消费 `workers`/active 布尔、未传 `claude_runs`，去重只影响
+    `active_count` 与 `claudeRuns` 展示，不改变唤醒语义。不读盘、不写盘。
+    """
     queue_counts = queue_counts or {}
     read_ids = set(read_ids or ())
     by_pane, by_name = _index_agents(agents or [])
     workers: list[dict] = []
+    active_pane_pids: set[int] = set()
     for name, info in sorted((registry or {}).items()):
         if not isinstance(info, dict):
             continue
@@ -300,7 +458,7 @@ def evaluate(
         if role == "helm":
             continue
         status, pane = _resolve_status(name, info, by_pane, by_name, agents_ok)
-        background_shells, background_unknown = _background_state(
+        background_shells, background_unknown, pane_pids = _background_state(
             status, pane, process_info)
         receipt_pending = _pending_receipts(receipts, read_ids, str(name))
         in_flight = int(queue_counts.get(str(name), 0) or 0)
@@ -318,6 +476,10 @@ def evaluate(
             "active": bool(reasons),
             "reasons": reasons,
         })
+        if reasons:
+            active_pane_pids |= pane_pids
+
+    runs, counted_runs = _merge_runs_with_stations(claude_runs, active_pane_pids)
 
     active = [worker for worker in workers if worker["active"]]
     unknown = [
@@ -328,7 +490,9 @@ def evaluate(
         "checked_at": _now_iso(now),
         "agents_ok": agents_ok,
         "workers": workers,
-        "active_count": len(active),
+        "claudeRuns": runs,
+        "runs_unknown": bool(runs_unknown),
+        "active_count": len(active) + len(counted_runs),
         "unknown_count": len(unknown),
         "stale_count": sum(
             1 for worker in workers if worker["agent_status"] == "missing"),
@@ -353,6 +517,7 @@ def collect(
             agents, agents_ok = [], False
     else:
         agents = list_agents()
+    runs_info = read_claude_runs(crew)
     return evaluate(
         registry=load_registry(crew),
         agents=agents,
@@ -361,15 +526,21 @@ def collect(
         queue_counts=read_queue_counts(crew),
         process_info=process_info or herdr_cli.pane_process_info,
         agents_ok=agents_ok,
+        claude_runs=runs_info["runs"],
+        runs_unknown=runs_info["unknown"],
     )
 
 
 def format_text(result: dict, *, active_only: bool = False) -> str:
     workers = result.get("workers") or []
+    runs = result.get("claudeRuns") or []
+    counted_runs = [run for run in runs if not run.get("merged_into_station")]
     shown = [worker for worker in workers if worker["active"]] if active_only else workers
+    station_active = sum(1 for worker in workers if worker["active"])
     lines = [
-        f"在跑 {result.get('active_count', 0)} / 未知 "
-        f"{result.get('unknown_count', 0)} / 共 {len(workers)}"
+        f"在跑 {result.get('active_count', 0)}"
+        f"（工位 {station_active} + headless {len(counted_runs)}） / 未知 "
+        f"{result.get('unknown_count', 0)} / 工位共 {len(workers)}"
         f"（{result.get('checked_at', '?')}）"
     ]
     for worker in shown:
@@ -385,6 +556,15 @@ def format_text(result: dict, *, active_only: bool = False) -> str:
             f"status={worker['agent_status']} reasons={reasons} "
             f"background={bg_text} pending_receipts={len(worker['receipt_pending'])} "
             f"in_flight={worker['in_flight']}")
+    for run in runs:
+        merged = "（前台同 pane，已并入工位不重复计）" \
+            if run.get("merged_into_station") else ""
+        lines.append(
+            f"  [run] role={run.get('role') or '?'} pid={run.get('pid')} "
+            f"started={run.get('started_at') or '?'} out={run.get('out_dir') or '?'}"
+            f"{merged}")
+    if result.get("runs_unknown"):
+        lines.append("  ! runs 注册不可读：headless 运行状态未知（不判空闲）")
     if not result.get("agents_ok", True):
         lines.append("  ! herdr agent list 不可用：全部工位按 unknown 处理（不判空闲）")
     return "\n".join(lines)

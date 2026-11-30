@@ -47,6 +47,13 @@ IDEMPOTENT_STATUSES = frozenset((backlog_doc.DONE, backlog_doc.ACCEPTED,
 CONTRADICT_STATUSES = frozenset((backlog_doc.ARCHIVED_DUPLICATE,
                                  backlog_doc.HANDED))
 REF_RE = re.compile(r"^(backlog|plan|cross):(.+)$")
+# 工单 T135：从派单/回执正文提取绝对路径，作为跨仓 commit 解析的
+# 「已登记 worktree」种子。真实派单文案是 `## 工作区` 下反引号包裹的
+# worktree 绝对路径，不能绑定 `worktree：` 标签。
+BACKTICK_PATH_RE = re.compile(r"`(/[^`\n]+)`")
+PLAIN_PATH_RE = re.compile(
+    r"(?:^|[\s：:（(，,])(/[A-Za-z0-9._~/-]{2,})(?=[\s`，,;；、）)]|$)",
+    re.MULTILINE)
 TODO_RE = re.compile(r"^\s*-\s*\[\s\]\s*(.+)$")
 TASK_ID_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z]\d+)(?![A-Za-z0-9])")
 TASK_TRAILER_RE = re.compile(r"^Task:\s*(\S+)", re.MULTILINE)
@@ -109,6 +116,192 @@ def main_worktree_root(start: Path) -> Path | None:
     return None
 
 
+def _run_git(args: list[str], timeout: float = 10.0) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            ["git", *args], capture_output=True, text=True, check=False,
+            timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+    return proc.returncode, proc.stdout
+
+
+def _git_common_root(path: Path) -> Path | None:
+    """路径所属 git 仓的主 worktree 根（git-common-dir 的父）；非 git → None。"""
+    rc, out = _run_git(["-C", str(path), "rev-parse", "--git-common-dir"])
+    if rc != 0 or not out.strip():
+        return None
+    common = Path(out.strip())
+    if not common.is_absolute():
+        common = (Path(path).expanduser() / common).resolve()
+    root = common.parent.resolve()
+    return root if root.is_dir() else None
+
+
+def _worktree_paths(seed: Path) -> list[Path]:
+    """`git worktree list --porcelain` 中的全部 worktree 路径。"""
+    rc, out = _run_git(["-C", str(seed), "worktree", "list", "--porcelain"])
+    if rc != 0:
+        return []
+    paths: list[Path] = []
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            raw = line[len("worktree "):].strip()
+            if raw:
+                paths.append(Path(raw).resolve())
+    return paths
+
+
+def _extract_abs_paths(text: str) -> list[Path]:
+    """从正文提取绝对路径（反引号优先 + 裸路径兜底），去重保序。"""
+    paths: list[Path] = []
+    seen: set[str] = set()
+    for regex in (BACKTICK_PATH_RE, PLAIN_PATH_RE):
+        for match in regex.finditer(str(text or "")):
+            raw = match.group(1).strip()
+            if not raw.startswith("/") or raw in seen:
+                continue
+            seen.add(raw)
+            paths.append(Path(raw))
+    return paths
+
+
+AGENT_LOG_START_LIMIT = 50
+
+
+def _agent_log_cwds(crew_dir: Path, agent: str = "",
+                    limit: int = AGENT_LOG_START_LIMIT) -> list[Path]:
+    """按 agent 过滤最近 N 条 start 行的工位 cwd，路径去重。
+
+    性能/隔离（T135 round-3）：只解析目标 agent 的 start 行（先字符串预筛），
+    倒序取最近 `limit` 条；避免全量 start 行把无关项目仓纳入候选（跨项目同号
+    commit 误认 + 每次评估约 1.2s）。
+    """
+    path = Path(crew_dir) / "agent-log.jsonl"
+    found: list[Path] = []
+    seen: set[str] = set()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return found
+    agent_mark = f'"agent": "{agent}"' if agent else ""
+    starts = 0
+    for line in reversed(lines):
+        if '"action": "start"' not in line:
+            continue
+        if agent_mark and agent_mark not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("action") != "start":
+            continue
+        if agent and row.get("agent") != agent:
+            continue
+        starts += 1
+        if starts > limit:
+            break
+        for key in ("cwd", "cwdExpected"):
+            raw = str(row.get(key) or "").strip()
+            if raw.startswith("/") and raw not in seen:
+                seen.add(raw)
+                found.append(Path(raw))
+    return found
+
+
+def _registered_worktree_seeds(crew_dir: Path | None, config: dict,
+                               extra_paths: list[Path] | None = None,
+                               agent: str = "") -> list[Path]:
+    """「已登记 worktree」种子：回执正文路径、skillRoot、工位 cwd、队列正文路径。
+
+    这些路径可能位于另一个独立仓（技能开发仓）；逐个作为 seed 再用
+    `git worktree list` 展开，才能覆盖审计里 12/20 次跨仓误判。真实派单文案
+    是 `## 工作区` + 裸路径，故按绝对路径提取而非 `worktree：` 标签；队列投递
+    后被清理时，仍从 agent-log start 行的工位 cwd 取种子。
+    """
+    seeds: list[Path] = list(extra_paths or [])
+    skill_root = str(config.get("skillRoot") or "").strip()
+    if skill_root:
+        seeds.append(Path(skill_root).expanduser())
+    if crew_dir is None:
+        return seeds
+    base = Path(crew_dir)
+    seeds.extend(_agent_log_cwds(base, agent))
+    panes = base / "dispatch-panes.json"
+    try:
+        data = json.loads(panes.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        for entry in data.values():
+            if isinstance(entry, dict) and entry.get("cwd"):
+                seeds.append(Path(str(entry["cwd"])).expanduser())
+    queue_dir = base / "prompt-queue"
+    try:
+        files = sorted(queue_dir.glob("*.json"))
+    except OSError:
+        files = []
+    for path in files:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        messages = payload.get("messages") if isinstance(payload, dict) else None
+        for item in messages or []:
+            text = str(item.get("message") or "") if isinstance(item, dict) else ""
+            seeds.extend(_extract_abs_paths(text))
+    return seeds
+
+
+def _receipt_abs_paths(receipt: dict) -> list[Path]:
+    """回执正文（证据/改动文件/发现/摘要）里的绝对路径。"""
+    parts: list[str] = []
+    for key in ("evidence", "changed_files", "findings", "summary"):
+        value = receipt.get(key)
+        if isinstance(value, list):
+            parts.extend(str(item) for item in value)
+        elif isinstance(value, str):
+            parts.append(value)
+    return _extract_abs_paths("\n".join(parts))
+
+
+def _commit_repos(root: Path, crew_dir: Path | None = None,
+                  config: dict | None = None,
+                  extra_paths: list[Path] | None = None,
+                  agent: str = "") -> list[Path]:
+    """可解析 commit 的候选仓（T135 跨仓解析）。
+
+    当前仓 + 已登记 worktree（`git worktree list` 逐仓）去重；每个 seed 先回
+    到其所属仓主 worktree（git-common-dir 的父），再展开该仓全部 worktree
+    （linked worktree 共享对象库，逐仓 cat-file 覆盖该仓所有提交）。非 git
+    路径忽略；无候选时回退 root。
+    """
+    config = config or {}
+    seeds = [root,
+             *_registered_worktree_seeds(crew_dir, config, extra_paths, agent)]
+    repos: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(path: Path) -> None:
+        resolved = Path(path).expanduser().resolve()
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        repos.append(resolved)
+
+    for seed in seeds:
+        repo = _git_common_root(seed)
+        if repo is None:
+            continue
+        add(repo)
+        for worktree in _worktree_paths(seed):
+            add(worktree)
+    if not repos:
+        add(root)
+    return repos
+
+
 def resolve_gate_root(start: Path | None = None) -> Path | None:
     """项目根：优先主 worktree（linked worktree 内不读过期 `.planning` 副本）。
 
@@ -152,6 +345,8 @@ def load_gate_config(root: Path | None) -> dict:
         "warnUntil": gate.get("warnUntil") or "",
         "portfolioDir": str(data.get("portfolioDir") or ".planning/portfolio"),
         "projectId": str(data.get("projectId") or ""),
+        # T135：技能安装/开发根，作为跨仓 commit 解析的额外 seed。
+        "skillRoot": str(data.get("skillRoot") or ""),
     }
     backlog = data.get("backlog") if isinstance(data.get("backlog"), dict) else {}
     config["agentPrefix"] = str(backlog.get("agentPrefix") or "T")
@@ -199,10 +394,29 @@ def _realpath_under(root: Path, raw: str) -> Path | None:
     return resolved
 
 
-def _check_commit(root: Path, sha: str, task: str) -> tuple[bool, str]:
+def _realpath_in_roots(root: Path, repos: list[Path] | None, raw: str
+                       ) -> tuple[Path | None, Path | None]:
+    """按候选根逐个解析证据路径（P2-1：worktree 分支报告在跨根场景可解析）。
+
+    返回 (命中文件, 命中根)；都不命中时返回 (None, None)。绝对路径只需落在
+    任一候选根内；相对路径按候选根展开。
+    """
+    bases: list[Path] = [Path(root).resolve()]
+    for repo in repos or []:
+        resolved = Path(repo).resolve()
+        if resolved not in bases:
+            bases.append(resolved)
+    for base in bases:
+        target = _realpath_under(base, raw)
+        if target is not None and target.is_file():
+            return target, base
+    return None, None
+
+
+def _check_commit_in(repo: Path, sha: str, task: str) -> tuple[bool, str]:
     try:
         exists = subprocess.run(
-            ["git", "-C", str(root), "cat-file", "-e", f"{sha}^{{commit}}"],
+            ["git", "-C", str(repo), "cat-file", "-e", f"{sha}^{{commit}}"],
             capture_output=True, text=True, check=False, timeout=10)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"git 不可用：{exc}"
@@ -210,7 +424,7 @@ def _check_commit(root: Path, sha: str, task: str) -> tuple[bool, str]:
         return False, f"commit 不存在：{sha}"
     try:
         log = subprocess.run(
-            ["git", "-C", str(root), "log", "-1", "--format=%B", sha],
+            ["git", "-C", str(repo), "log", "-1", "--format=%B", sha],
             capture_output=True, text=True, check=False, timeout=10)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"git log 不可用：{exc}"
@@ -224,9 +438,29 @@ def _check_commit(root: Path, sha: str, task: str) -> tuple[bool, str]:
     return False, f"commit 说明未含任务 ID/Task trailer：{sha[:12]}"
 
 
+def _check_commit(root: Path, sha: str, task: str,
+                  repos: list[Path] | None = None
+                  ) -> tuple[bool, str, Path | None]:
+    """逐候选仓解析 commit；返回 (ok, 原因, 命中仓)。
+
+    T135：除当前仓外，对已登记 worktree（含技能开发仓）逐仓 `cat-file -e`；
+    命中即记来源仓，不得把 worktree 内提交误判为不存在。
+    """
+    candidates = list(repos) if repos else _commit_repos(root)
+    first_reason = ""
+    for repo in candidates:
+        ok, why = _check_commit_in(repo, sha, task)
+        if ok:
+            return True, "", repo
+        if not first_reason:
+            first_reason = why
+    return False, first_reason or f"commit 不存在：{sha}", None
+
+
 def _check_evidence(root: Path, crew_dir: Path | None,
                     raw_evidence: list[str], task: str,
-                    checks: list[str], reasons: list[str]
+                    checks: list[str], reasons: list[str],
+                    repos: list[Path] | None = None
                     ) -> tuple[bool, list[str]]:
     """返回 (证据是否齐全可验, 仅记录的格式告警)；不可验原因进 reasons。"""
     warnings: list[str] = []
@@ -237,8 +471,13 @@ def _check_evidence(root: Path, crew_dir: Path | None,
         text = str(raw).strip()
         kind, _, payload = text.partition(":")
         if kind == "commit":
-            ok, why = _check_commit(root, payload.strip(), task)
-            checks.append(f"evidence:commit:{payload.strip()[:12]}={'ok' if ok else 'bad'}")
+            ok, why, source = _check_commit(root, payload.strip(), task, repos)
+            mark = "ok"
+            if ok and source is not None and root is not None \
+                    and source != Path(root).resolve():
+                mark = f"ok@{source.name}"
+            checks.append(
+                f"evidence:commit:{payload.strip()[:12]}={mark if ok else 'bad'}")
             if ok:
                 verified += 1
             else:
@@ -253,8 +492,8 @@ def _check_evidence(root: Path, crew_dir: Path | None,
             else:
                 reasons.append(f"证据回执不在 inbox：{rid}")
         elif kind in ("report", "changelog"):
-            target = _realpath_under(root, payload.strip())
-            ok = bool(target and target.is_file())
+            target, base = _realpath_in_roots(root, repos, payload.strip())
+            ok = target is not None
             checks.append(f"evidence:{kind}:{'ok' if ok else 'bad'}")
             if not ok:
                 reasons.append(f"证据路径不存在或越界：{payload.strip()}")
@@ -267,10 +506,10 @@ def _check_evidence(root: Path, crew_dir: Path | None,
                     checks.append(EVIDENCE_FORMAT_MARK)
                     warnings.append(
                         f"证据文件缺结论头（{'/'.join(missing)}）："
-                        f"{target.relative_to(root).as_posix()}（仅记录）")
+                        f"{target.relative_to(base).as_posix()}（仅记录）")
         else:
-            target = _realpath_under(root, text)
-            if target and target.is_file():
+            target, _base = _realpath_in_roots(root, repos, text)
+            if target is not None:
                 checks.append("evidence:path:ok")
                 verified += 1
             else:
@@ -466,11 +705,65 @@ def _eval_blocked(root: Path, config: dict, completion, refs: list[dict],
     outcome.checks.append("blocked:no-write")
 
 
+def _commit_mark(root: Path | None, ok: bool, source: Path | None) -> str:
+    """命中标记：ok / ok@<来源仓名> / bad。"""
+    if ok and source is not None and root is not None \
+            and source != Path(root).resolve():
+        return f"ok@{source.name}"
+    return "ok" if ok else "bad"
+
+
+def _check_receipt_commit(root: Path, receipt: dict, task: str,
+                          repos: list[Path] | None,
+                          outcome: GateOutcome) -> None:
+    """主 `commit` 字段也按跨仓解析；只记录，不改 rc（T135）。"""
+    sha = str(receipt.get("commit") or "").strip()
+    if not sha:
+        return
+    ok, why, source = _check_commit(root, sha, task, repos)
+    outcome.checks.append(f"commit:{sha[:12]}={_commit_mark(root, ok, source)}")
+    if not ok:
+        outcome.reasons.append(f"主 commit 不可验（仅记录）：{why}")
+
+
+def _check_review(root: Path, receipt: dict, task: str,
+                  repos: list[Path] | None, outcome: GateOutcome) -> None:
+    """kind=review：评审对象固定 commit + 报告落盘存在（T135；warn 只记录）。"""
+    sha = str(receipt.get("review_commit") or receipt.get("commit") or "").strip()
+    if not sha:
+        outcome.checks.append("review:no-commit")
+        outcome.reasons.append("review 回执缺 review_commit/commit（仅记录）")
+    else:
+        ok, why, source = _check_commit(root, sha, task, repos)
+        outcome.checks.append(
+            f"review-commit:{sha[:12]}={_commit_mark(root, ok, source)}")
+        if not ok:
+            outcome.reasons.append(f"评审对象 commit 不可验（仅记录）：{why}")
+    reports = [str(raw).strip() for raw in (receipt.get("evidence") or [])
+               if str(raw).strip().startswith("report:")]
+    if not reports:
+        outcome.checks.append("review:no-report")
+        outcome.reasons.append("review 回执缺 report: 证据（仅记录）")
+        return
+    for raw in reports:
+        payload = raw.partition(":")[2].strip()
+        target, _base = _realpath_in_roots(root, repos, payload)
+        ok = target is not None
+        outcome.checks.append(f"review:report={'ok' if ok else 'bad'}")
+        if not ok:
+            outcome.reasons.append(f"评审报告不存在或越界（仅记录）：{payload}")
+
+
 def _eval_done(root: Path, config: dict, receipt: dict, outcome: GateOutcome,
                kind: str, completion, remaining: list, refs: list[dict],
-               crew_dir: Path | None, unchecked: list[str]) -> None:
+               crew_dir: Path | None, unchecked: list[str],
+               repos: list[Path] | None = None) -> None:
     reject: list[str] = []
     would: list[dict] = []
+    task = str(receipt.get("task") or "")
+    if kind == "review":
+        _check_review(root, receipt, task, repos, outcome)
+    _check_receipt_commit(root, receipt, task, repos, outcome)
     if completion == "none":
         reject.append("done 不允许 completion=none")
     if completion == "partial":
@@ -500,7 +793,7 @@ def _eval_done(root: Path, config: dict, receipt: dict, outcome: GateOutcome,
     if completion == "complete" and would:
         evidence_ok, warnings = _check_evidence(
             root, crew_dir, receipt.get("evidence") or [],
-            str(receipt.get("task") or ""), outcome.checks, reject)
+            task, outcome.checks, reject, repos)
         outcome.reasons.extend(warnings)
         if not evidence_ok:
             reject.append("完成证据缺失或不可验")
@@ -552,8 +845,10 @@ def evaluate_receipt(receipt: dict, *, root: Path | None, config: dict,
         outcome.reasons.extend(unchecked)
         outcome.result = "pass"
         return outcome
+    repos = _commit_repos(root, crew_dir, config, _receipt_abs_paths(receipt),
+                          agent=str(receipt.get("from") or ""))
     _eval_done(root, config, receipt, outcome, kind, completion, remaining,
-               refs, crew_dir, unchecked)
+               refs, crew_dir, unchecked, repos)
     return outcome
 
 

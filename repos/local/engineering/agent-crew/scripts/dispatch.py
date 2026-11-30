@@ -2147,6 +2147,89 @@ FIRST_REPORT_QUEUE_SECONDS = 900
 # 排队派单最长自动重投年龄：超过即按旧工单处理（降级人工，不再自动投递）。
 # 比首报窗口宽（1h），避免慢首报（读角色 + 上下文）被误判过期而重新停滞。
 PROMPT_QUEUE_MAX_AGE_SECONDS = 3600
+# T135：队列 flush 去重窗口——同 task + 同 message 摘要在窗口内已投过则跳过，
+# 修复「队列重投 + 人工重投」叠发（审计 6/22 重复投递）。
+PROMPT_DEDUPE_WINDOW_SECONDS = 600
+
+
+def message_digest(message: str) -> str:
+    """派单正文摘要（前缀前计算，flush 与日志同口径）。"""
+    return hashlib.sha256(str(message).encode("utf-8")).hexdigest()[:16]
+
+
+def recent_prompt_digests(root: Path, agent: str,
+                          now: float | None = None) -> set[str]:
+    """窗口内该 agent 已到达工位的工单正文摘要集合（digest-only）。
+
+    T135 round-3：去重键改为正文摘要（不再要求 task 一致），并纳入
+    `result=queued` 的「已延迟投递」记录；enqueue 自身的排队记录
+    （source=enqueue）不算已投，避免首报窗口内的工单被 flush 误跳过而丢单。
+    """
+    path = crew_dir(root) / "agent-log.jsonl"
+    cutoff = (now if now is not None else time.time()) - PROMPT_DEDUPE_WINDOW_SECONDS
+    found: set[str] = set()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return found
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("agent") != agent:
+            continue
+        if row.get("action") != "prompt":
+            continue
+        if row.get("result") not in ("ok", "queued"):
+            continue
+        if row.get("source") == "enqueue":
+            continue
+        ts = parse_iso_ts(row.get("ts"))
+        if ts is None:
+            continue
+        if ts < cutoff:
+            break
+        digest = row.get("message_digest")
+        if digest:
+            found.add(str(digest))
+    return found
+
+
+def _log_prompt_dedupe_skip(root: Path, agent: str, task: str | None,
+                            digest: str, info: dict) -> None:
+    append_log(root, {
+        "ts": utc_now(),
+        "action": "prompt",
+        "agent": agent,
+        "role": info.get("role"),
+        "runtime": info.get("runtime"),
+        "delivery": "none",
+        "focus": "dedupe-skip",
+        "sender": sender_agent_name(),
+        "task": task,
+        "message_digest": digest,
+        "result": "dedupe-skip",
+        "reason": f"窗口内已投递相同 task+正文（≤{PROMPT_DEDUPE_WINDOW_SECONDS}s）",
+    })
+
+
+def _flush_deliver_one(args: argparse.Namespace, info: dict, ctx_note: str,
+                       root: Path, item: dict, focused_empty: bool,
+                       seen: set[str]) -> bool:
+    """flush 单条：窗口内已有同正文到达记录则跳过；返回是否实际投递（T135）。"""
+    message = str(item["message"])
+    task = item.get("task")
+    digest = message_digest(message)
+    if digest in seen:
+        _log_prompt_dedupe_skip(root, args.agent, task, digest, info)
+        print(f"跳过重复派单（窗口内已投）：{args.agent} task={task}",
+              file=sys.stderr)
+        return False
+    _prompt_deliver(args, info, ctx_note, True, root, message,
+                    focused_empty=focused_empty, task=task, queued_flush=True)
+    seen.add(digest)
+    return True
 
 
 def prompt_queue_path(root: Path, agent: str) -> Path:
@@ -2353,6 +2436,43 @@ def _restore_prompt_queue(path: Path, inflight: Path,
     inflight.unlink(missing_ok=True)
 
 
+def _inject_queued_on_start(root: Path, name: str, role_id: str) -> None:
+    """T135 round-3：首注入时一并投递该工位已排队的工单（首报窗口延迟投递）。
+
+    记 (task, 正文摘要) 的 `ok` 行，供 `prompt --flush` 对账跳过，避免首注入
+    与队列 flush 叠发；单条失败不阻断启动，队列仅在全量投递后清理。
+    """
+    path = prompt_queue_path(root, name)
+    if not path.is_file():
+        return
+    try:
+        queued = load_prompt_queue(path)
+    except DispatchError:
+        return
+    if not queued:
+        return
+    delivered = 0
+    for item in queued:
+        message = str(item.get("message") or "")
+        if not message:
+            continue
+        try:
+            run_herdr(["herdr", "agent", "prompt", name, message],
+                      timeout=HERDR_LOCKED_TIMEOUT)
+        except DispatchError:
+            continue
+        delivered += 1
+        append_log(root, {
+            "ts": utc_now(), "action": "prompt", "agent": name,
+            "role": role_id, "runtime": "claude",
+            "delivery": "composed-agent", "focus": "first-inject-queued",
+            "sender": sender_agent_name(), "task": item.get("task"),
+            "message_digest": message_digest(message), "result": "ok",
+        })
+    if delivered == len(queued):
+        path.unlink(missing_ok=True)
+
+
 def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
                    run_dir: Path, permission_mode: str | None,
                    model: str | None = None) -> dict:
@@ -2394,6 +2514,21 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
         raise DispatchError(
             f"{name} 已启动但角色装配未注入（herdr prompt 失败）；人工补注入："
             f"herdr agent prompt {name} '读 {agent_rel.as_posix()} 并按其履职'")
+    # T135/P2-3：首注入也记 digest，供队列 flush 跨渠道对账（不只认 _prompt_deliver）。
+    append_log(outcome.root, {
+        "ts": utc_now(),
+        "action": "prompt",
+        "agent": name,
+        "role": outcome.role_id,
+        "runtime": "claude",
+        "delivery": "composed-agent",
+        "focus": "first-inject",
+        "sender": sender_agent_name(),
+        "task": None,
+        "message_digest": message_digest(first_message),
+        "result": "ok",
+    })
+    _inject_queued_on_start(outcome.root, name, outcome.role_id)
     return {
         "delivery": "composed-agent",
         "composePath": str(run_dir),
@@ -2804,6 +2939,8 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
             "task": args.task,
             "ctx": None,
             "receipt_required": receipt_required,
+            "message_digest": message_digest(message),
+            "source": "enqueue",
             "result": "queued",
         })
         if getattr(args, "json", False):
@@ -2863,17 +3000,19 @@ def _prompt_flush(args: argparse.Namespace, root: Path, info: dict) -> int:
             f"{path.name}.inflight-{os.getpid()}-{time.time_ns()}")
         os.replace(path, inflight)
     delivered = 0
+    handled = 0
     try:
         ctx_note = _prompt_check_ctx(args, info, root)
         focused_empty = _prompt_check_focus(args, info, ctx_note, True, root)
         _prompt_check_approvals(args, info, ctx_note, True, root)
+        # T135：窗口内已投过的同 task+正文跳过，防队列重投与人工重投叠发。
+        seen = recent_prompt_digests(root, args.agent)
         for index, item in enumerate(queued):
-            _prompt_deliver(args, info, ctx_note, True, root,
-                            str(item["message"]),
-                            focused_empty=focused_empty,
-                            task=item.get("task"), queued_flush=True)
-            delivered = index + 1
-            remaining = queued[delivered:]
+            if _flush_deliver_one(args, info, ctx_note, root, item,
+                                  focused_empty, seen):
+                delivered += 1
+            handled = index + 1
+            remaining = queued[handled:]
             if remaining:
                 # journal：每投一条后原子收缩 inflight；中断后按剩余恢复。
                 write_json_atomic(
@@ -2881,7 +3020,7 @@ def _prompt_flush(args: argparse.Namespace, root: Path, info: dict) -> int:
             else:
                 inflight.unlink(missing_ok=True)
     except (DispatchError, OSError) as exc:
-        _restore_prompt_queue(path, inflight, queued[delivered:])
+        _restore_prompt_queue(path, inflight, queued[handled:])
         if isinstance(exc, OSError):
             raise DispatchError(
                 f"排队 journal 写入失败，已并回队列：{exc}", 1) from exc
@@ -3055,6 +3194,7 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
                     receipt_required: bool, root: Path, message: str,
                     *, focused_empty: bool = False, task: str | None = None,
                     queued_flush: bool = False) -> None:
+    digest = message_digest(message)  # 前缀前计算，与队列 flush 去重同口径
     if focused_empty:
         message = crew_prompt_box.prefixed(message)
     run_herdr(["herdr", "agent", "prompt", args.agent, message])
@@ -3070,6 +3210,7 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
         "task": task if task is not None else getattr(args, "task", None),
         "ctx": ctx_note,
         "receipt_required": receipt_required,
+        "message_digest": digest,
         "result": "ok",
     }
     if queued_flush:

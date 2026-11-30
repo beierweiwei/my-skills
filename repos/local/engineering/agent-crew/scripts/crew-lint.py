@@ -42,6 +42,12 @@
                → warn）与 role.landing-pointer（角色/工单出现落点细节 → warn）。
  13. reporting-split  helm/firstmate 模板按 include 展开后的正文必须承接汇报分流
                （日常三句 / 进度三块 / A5.6 反向边界），缺失即 fail。
+ 14. phase-focus 阶段口径文件（发布/验收剧本、工单、review/acceptance/
+               orchestration-core、helm/firstmate 角色面）同一分句内出现
+               全量/测试套件/静态检查或 pytest|unittest 命令即报；仅同分句否定
+               或合并点/定稿点/代码有变例外（T134）。
+ 15. review-scope  review.md 必须有派单前五类自检与负例回归清单；负例（T113/T132/T118）
+               不得出现在对抗审查范围内（T136）。
 
 输出：每个违规一行 `<文件>:<行号>: <规则>: <说明>`；全绿只输出一行摘要。
 退出码：0 全绿；1 有违规；3 根目录/规则正文缺失或 SKILL.md 无法解析。
@@ -223,6 +229,47 @@ REPORTING_SPLIT_REQUIRED = (
     ("reporting.md", "reporting.md 指针"),
     ("A5.6", "A5.6 完成口径"),
     ("不得用于进度", "A5.6 反向边界"),
+)
+# 阶段唯一重点（T134）：阶段口径相关文件不得出现跑全量/测试套件/静态检查/
+# pytest|unittest 命令；例外只认同一分句的否定或合并点/定稿点/代码有变。
+REVIEW_FILE = "references/review.md"
+ADVERSARIAL_PLAYBOOK = "templates/playbooks/adversarial-review.md"
+ORCHESTRATION_CORE_FILE = "references/orchestration-core.md"
+PHASE_FOCUS_FILES = (
+    "templates/playbooks/release.md",
+    "templates/playbooks/real-action-verification.md",
+    TICKET_FILE,
+    REVIEW_FILE,
+    ACCEPTANCE_FILE,
+    ORCHESTRATION_CORE_FILE,
+    *REPORTING_SPLIT_FILES,
+)
+PHASE_FOCUS_TOKENS = (
+    "跑全量", "复跑全量", "执行全量", "重跑全量", "全量测试", "全量回归",
+    "测试套件", "静态套件", "静态测试", "静态检查",
+)
+# pytest/unittest 用词边界，避免 `.pytest_cache` 等缓存噪声误报。
+PHASE_FOCUS_FORBIDDEN_RE = (
+    (re.compile(r"(?<![\w.])pytest\b"), "pytest"),
+    (re.compile(r"(?<![\w.])unittest\b"), "unittest"),
+)
+PHASE_FOCUS_EXCEPTIONS = (
+    "不得", "不再", "禁止", "无需", "不跑", "不执行", "不重复", "勿",
+    "合并点", "定稿点", "代码有变",
+)
+PHASE_FOCUS_CLAUSE_RE = re.compile(r"[，,；;。!?！？]")
+# 对抗审查执行自检（T136）：review.md 必须给五类自检与不再犯的负例回归。
+REVIEW_SELF_CHECK = (
+    ("派单前自检", "派单前自检"),
+    ("五类", "五类"),
+    ("常规交付", "常规交付"),
+    ("定向检查", "定向检查"),
+    ("不得把实现细节", "实现细节禁入"),
+)
+REVIEW_NEGATIVES = (
+    ("T113", "汇报文案"),
+    ("T132", "聚焦注入"),
+    ("T118", "页签判定"),
 )
 
 
@@ -517,6 +564,58 @@ def check_receipt_fields(root: Path, code_fields: set[str],
 
 
 ROLE_POINTER_STRICT = {"planner", "builder", "runner", "scout", "reviewer"}
+
+
+SCRIPT_REF_RE = re.compile(r"scripts/([A-Za-z0-9_.-]+\.py)")
+# 明确不随项目安装、仅供技能源自检的脚本（模板可引用）。
+UNMANAGED_SCRIPTS = frozenset({"crew-lint.py"})
+
+
+def _init_script_manifest(root: Path) -> set[str] | None:
+    path = root / "scripts/init.py"
+    if not path.is_file():
+        return None
+    try:
+        tree = ast.parse(read_text(path))
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        if "SCRIPT_MANIFEST" not in names:
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except (ValueError, SyntaxError):
+            return None
+        if isinstance(value, list) and all(isinstance(x, str) for x in value):
+            return set(value)
+    return None
+
+
+def check_script_manifest_refs(root: Path,
+                               issues: list[tuple[str, int, str, str]]) -> None:
+    """T135：模板引用的受管脚本必须已在 SCRIPT_MANIFEST（防再犯漏装）。"""
+    manifest = _init_script_manifest(root)
+    if manifest is None:
+        return
+    seen: dict[str, str] = {}
+    templates = root / "templates"
+    if not templates.is_dir():
+        return
+    for path in sorted(templates.rglob("*.md")):
+        rel = path.relative_to(root).as_posix()
+        for match in SCRIPT_REF_RE.finditer(read_text(path)):
+            seen.setdefault(match.group(1), rel)
+    for name, rel in sorted(seen.items()):
+        if name in UNMANAGED_SCRIPTS or name in manifest:
+            continue
+        if not (root / "scripts" / name).is_file():
+            continue
+        issues.append((
+            rel, 1, "script-manifest",
+            f"模板引用受管脚本 scripts/{name} 未登记 SCRIPT_MANIFEST（安装后缺失）"))
 
 
 def check_role_pointers(root: Path,
@@ -860,6 +959,139 @@ def check_triage_rule_weave(root: Path,
                 "副舵流程问题须「交总舵 crew-bug.py 立项」，不得直写 portfolio"))
 
 
+def _clause_at(text: str, start: int, end: int) -> str:
+    """返回 start 所在分句：按逗号/分号/句号切分，顿号与冒号不拆。"""
+    left = 0
+    for match in PHASE_FOCUS_CLAUSE_RE.finditer(text, 0, start):
+        left = match.end()
+    tail = PHASE_FOCUS_CLAUSE_RE.search(text, end)
+    right = tail.start() if tail else len(text)
+    return text[left:right]
+
+
+def _phase_focus_hits(line: str) -> list[str]:
+    """同分句内出现全量/套件/静态检查或 pytest|unittest 即命中；
+    例外只认同分句否定或合并点/定稿点/代码有变。"""
+    hits: list[str] = []
+    for token in PHASE_FOCUS_TOKENS:
+        start = line.find(token)
+        while start >= 0:
+            clause = _clause_at(line, start, start + len(token))
+            if not any(exc in clause for exc in PHASE_FOCUS_EXCEPTIONS):
+                hits.append(token)
+                break
+            start = line.find(token, start + 1)
+    for pattern, label in PHASE_FOCUS_FORBIDDEN_RE:
+        for match in pattern.finditer(line):
+            clause = _clause_at(line, match.start(), match.end())
+            if not any(exc in clause for exc in PHASE_FOCUS_EXCEPTIONS):
+                hits.append(label)
+                break
+    return hits
+
+
+def check_phase_focus(root: Path,
+                      issues: list[tuple[str, int, str, str]]) -> None:
+    """T134：阶段口径文件不得重复跑全量/测试套件/静态检查（同分句例外）。"""
+    for rel in PHASE_FOCUS_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        for lineno, line in enumerate(read_text(path).splitlines(), 1):
+            hits = _phase_focus_hits(line)
+            if hits:
+                issues.append((
+                    rel, lineno, "phase-focus",
+                    "阶段口径文件同分句重复全量测试字样：" + "、".join(hits)
+                    + "（全量只在合并点跑一次）",
+                ))
+
+
+def _section_by_prefix(text: str, prefix: str) -> tuple[str, int] | None:
+    """返回（节正文，节标题文件真实行号）。"""
+    match = re.search(rf"^##\s+{re.escape(prefix)}.*$", text, re.MULTILINE)
+    if not match:
+        return None
+    start = match.end()
+    if start < len(text) and text[start] == "\n":
+        start += 1
+    rest = text[start:]
+    nxt = re.search(r"^##\s+", rest, re.MULTILINE)
+    body = rest[:nxt.start()] if nxt else rest
+    heading_line = text.count("\n", 0, match.start()) + 1
+    return body, heading_line
+
+
+def _first_line_with(body: str, heading_line: int, needle: str) -> int | None:
+    for offset, line in enumerate(body.splitlines(), 1):
+        if needle in line:
+            return heading_line + offset
+    return None
+
+
+def check_review_scope(root: Path,
+                       issues: list[tuple[str, int, str, str]]) -> None:
+    """T136：派单前五类自检必在 review.md；负例不得进入对抗审查范围。"""
+    path = root / REVIEW_FILE
+    if not path.is_file():
+        return
+    text = read_text(path)
+    scope_info = _section_by_prefix(text, "适用范围")
+    excluded_info = _section_by_prefix(text, "不进审查")
+    if scope_info is None:
+        issues.append((REVIEW_FILE, 1, "review-scope", "缺少「适用范围」节"))
+    else:
+        scope, scope_line = scope_info
+        for keyword, label in REVIEW_SELF_CHECK:
+            if keyword not in scope:
+                issues.append((
+                    REVIEW_FILE, scope_line, "review-scope",
+                    f"派单前自检缺少：{label}（{keyword}）",
+                ))
+        for task_id, _label in REVIEW_NEGATIVES:
+            hit_line = _first_line_with(scope, scope_line, task_id)
+            if hit_line is not None:
+                issues.append((
+                    REVIEW_FILE, hit_line, "review-scope",
+                    f"负例被列入对抗审查范围：{task_id}",
+                ))
+    if excluded_info is None:
+        issues.append((REVIEW_FILE, 1, "review-scope", "缺少「不进审查」节"))
+    else:
+        excluded, excluded_line = excluded_info
+        for task_id, label in REVIEW_NEGATIVES:
+            if task_id not in excluded or label not in excluded:
+                issues.append((
+                    REVIEW_FILE, excluded_line, "review-scope",
+                    f"负例未登记不进审查：{task_id} {label}",
+                ))
+    playbook = root / ADVERSARIAL_PLAYBOOK
+    if not playbook.is_file():
+        return
+    pb_text = read_text(playbook)
+    pb_info = _section_by_prefix(pb_text, "适用与退出条件")
+    if pb_info is None:
+        issues.append((
+            ADVERSARIAL_PLAYBOOK, 1, "review-scope",
+            "缺少「适用与退出条件」节",
+        ))
+        return
+    pb_scope, pb_line = pb_info
+    for offset, line in enumerate(pb_scope.splitlines(), 1):
+        for task_id, label in REVIEW_NEGATIVES:
+            start = line.find(task_id)
+            while start >= 0:
+                clause = _clause_at(line, start, start + len(task_id))
+                if not any(token in clause for token in
+                           ("负例", "不进", "不审", "不得", "禁止", "无需")):
+                    issues.append((
+                        ADVERSARIAL_PLAYBOOK, pb_line + offset, "review-scope",
+                        f"负例被列入对抗审查范围：{task_id} {label}",
+                    ))
+                    break
+                start = line.find(task_id, start + 1)
+
+
 def check_pointers(root: Path, issues: list[tuple[str, int, str, str]]) -> None:
     for rel in TEMPLATE_FILES:
         path = root / rel
@@ -1168,6 +1400,7 @@ def main(argv: list[str] | None = None) -> int:
     check_rule_id_unique(root, issues)
     check_receipt_fields(root, receipt_fields, issues)
     check_role_pointers(root, issues, warnings)
+    check_script_manifest_refs(root, issues)
     check_links(root, args.strict_links, issues, warnings)
     check_ticket_slim(root, issues, warnings)
     check_landing_pointer(root, warnings)
@@ -1176,6 +1409,8 @@ def main(argv: list[str] | None = None) -> int:
     check_reporting_split(root, issues)
     check_worker_status_weave(root, issues)
     check_triage_rule_weave(root, issues)
+    check_phase_focus(root, issues)
+    check_review_scope(root, issues)
     check_pointers(root, issues)
     check_duplicates(root, issues)
     project_root = find_project_root(root, args.project)

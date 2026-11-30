@@ -231,8 +231,10 @@ class Fb014ReleaseRestartTest(unittest.TestCase):
         text = read(RELEASE_PLAYBOOK)
         for phrase in (
             "版本五处",
-            "pytest",
-            "crew-lint",
+            "合并点",
+            "日志路径",
+            "sha256",
+            "不重复跑测试套件",
             "my-skills",
             "dry-run",
             "update-all.sh",

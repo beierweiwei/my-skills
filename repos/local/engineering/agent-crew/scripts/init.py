@@ -57,7 +57,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.39"
+SKILL_VERSION_FALLBACK = "2.2.40"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -131,6 +131,7 @@ SCRIPT_MANIFEST = [
     "crew-bug.py",  # T83/T97：一键 FB→T 立项（feedback + Backlog 原子追加）
     "crew-msg.py",
     "crew-write.py",
+    "crew-report.py",  # T135：复核报告落盘通道（reviewer 无 Write）
     "crew-claude.py",
     "pane-audit.py",
     "crew-reaper.py",
