@@ -372,6 +372,29 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         return self.run_dispatch("start", "--role", "builder", "--runtime", "claude",
                                  "--pane", "wX:p1", "--json", *extra)
 
+    def test_start_defers_queued_prompts_until_first_report(self):
+        """T139：start 不直投排队工单，留给首报后 guard `prompt --flush` 的
+        首报/聚焦/审批门；启动只注入角色装配一条。"""
+        self.write_role("claude", "builder")
+        self.write_composed("claude", "builder")
+        queue = dispatch_mod.prompt_queue_path(self.root, "proj-builder")
+        queue.parent.mkdir(parents=True, exist_ok=True)
+        queue.write_text(json.dumps({
+            "agent": "proj-builder",
+            "messages": [{"message": "排队工单正文", "receipt_required": True,
+                          "task": "T139", "ts": "2026-11-30T00:00:00Z"}],
+        }, ensure_ascii=False), encoding="utf-8")
+        proc = self.run_dispatch("start", "--role", "builder", "--runtime",
+                                 "claude", "--pane", "wX:p1", "--json")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        prompts = [c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
+        self.assertEqual(1, len(prompts),
+                         "start 只注入角色装配，不得直投排队工单")
+        self.assertIn("crew-builder.md", prompts[0][3])
+        self.assertTrue(queue.is_file(), "排队工单必须保留给首报后 flush")
+        queued = json.loads(queue.read_text(encoding="utf-8"))["messages"]
+        self.assertEqual(["排队工单正文"], [item["message"] for item in queued])
+
     def test_start_claude_delivers_via_herdr_kind_claude_with_first_inject(self):
         proc = self._start_claude()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)

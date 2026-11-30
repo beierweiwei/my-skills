@@ -1678,7 +1678,12 @@ class Guard:
                 if str(data.get("receipt_id") or "") not in read_ids]
 
     def _worker_task_starts(self, names: set[str]) -> dict[str, float]:
-        """各 worker 当前任务起点（agent-log 最近一次 start / 成功派单 ts）。"""
+        """各 worker 当前任务起点（agent-log 最近一次 start / 成功派单 ts）。
+
+        T141 残余：队列重投（`queuedFlush`）不推进任务起点——它只是把首报窗口
+        内已派单的同一工单补投，若算新起点会把已完成回执挤到起点之前而误催。
+        新工单的起点仍由入队行（result=queued）或正常派单行给出。
+        """
         wanted = {name for name in names if name}
         found: dict[str, float] = {}
         if not wanted:
@@ -1700,7 +1705,8 @@ class Guard:
                 continue
             if not (row.get("action") == "start"
                     or (row.get("action") == "prompt"
-                        and row.get("result") in ("ok", "queued"))):
+                        and row.get("result") in ("ok", "queued")
+                        and not row.get("queuedFlush"))):
                 continue
             ts = parse_iso_ts(row.get("ts"))
             if ts is not None:

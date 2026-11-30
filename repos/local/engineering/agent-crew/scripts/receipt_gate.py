@@ -46,7 +46,7 @@ IDEMPOTENT_STATUSES = frozenset((backlog_doc.DONE, backlog_doc.ACCEPTED,
                                  backlog_doc.ARCHIVED))
 CONTRADICT_STATUSES = frozenset((backlog_doc.ARCHIVED_DUPLICATE,
                                  backlog_doc.HANDED))
-REF_RE = re.compile(r"^(backlog|plan|cross):(.+)$")
+REF_RE = re.compile(r"^(backlog|plan|cross|release):(.+)$")
 # 工单 T135：从派单/回执正文提取绝对路径，作为跨仓 commit 解析的
 # 「已登记 worktree」种子。真实派单文案是 `## 工作区` 下反引号包裹的
 # worktree 绝对路径，不能绑定 `worktree：` 标签。
@@ -355,7 +355,8 @@ def load_gate_config(root: Path | None) -> dict:
 
 
 def parse_refs(raw_refs) -> list[dict]:
-    """`backlog:<ID>` / `plan:<path>#<Phase>[#<item>]` / `cross:<proj>:<ID>`。"""
+    """`backlog:<ID>` / `plan:<path>#<Phase>[#<item>]` / `cross:<proj>:<ID>`
+    / `release:<ver>`（T139：验收/发布工单引用版本）。"""
     refs: list[dict] = []
     for raw in raw_refs or []:
         text = str(raw).strip()
@@ -366,6 +367,8 @@ def parse_refs(raw_refs) -> list[dict]:
         kind, payload = match.groups()
         if kind == "backlog":
             refs.append({"kind": "backlog", "id": payload.strip()})
+        elif kind == "release":
+            refs.append({"kind": "release", "version": payload.strip()})
         elif kind == "cross":
             project, _, ident = payload.partition(":")
             refs.append({"kind": "cross", "project": project.strip(),
@@ -639,6 +642,8 @@ def _check_backlog_refs(root: Path, config: dict, refs: list[dict],
         elif ref_kind == "cross":
             outcome.checks.append(
                 f"ref:cross:{ref.get('project')}:{ref.get('id')}")
+        elif ref_kind == "release":
+            outcome.checks.append(f"ref:release:{ref.get('version')}")
         elif ref_kind == "backlog":
             item = _backlog_item(root, config, ref.get("id"), unchecked)
             if item is None:

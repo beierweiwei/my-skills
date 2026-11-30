@@ -4,7 +4,9 @@
 子命令：
   claim       占用文件/资产；同一文件同时只允许一个 owner，冲突立即失败并列出持有者；
               同 owner 重复 claim 视为心跳续期；心跳超过 TTL（默认 2h，可经
-              CREW_OCCUPANCY_TTL_SECONDS 覆盖）未续的占用可在下一次 claim 自动回收
+              CREW_OCCUPANCY_TTL_SECONDS 覆盖）未续且占用者工位已关闭的占用
+              可在下一次 claim 自动回收；工位仍登记在 dispatch 注册表时即使
+              心跳过期也不自动回收（T122：长任务防双写窗口）
   release     释放占用；同 owner 重复 release 无副作用；冲突仅按精确键判定，
               后缀命中只用于清理同 owner 旧键（异 owner 后缀键不阻断、不删除）；
               `--all` 释放该 owner 的全部占用（工位关闭/回收时清理陈旧占用）
@@ -273,11 +275,25 @@ def conflict_text(conflicts: list[tuple[str, str]]) -> str:
     return ", ".join(f"{path} (held by {holder})" for path, holder in conflicts)
 
 
+def load_open_station_owners(ctx: Context) -> set[str]:
+    """dispatch 注册表中仍登记的工位名（T122：这些占用者不算失联）。"""
+    try:
+        data = json.loads(
+            (ctx.crew / "dispatch-agents.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    return {str(name) for name in data} if isinstance(data, dict) else set()
+
+
 def _claim_other_keys(
     occupancy: dict, heartbeat: dict, path: str, owner: str, ttl: int,
-    now: datetime,
+    now: datetime, open_owners: set[str] | None = None,
 ) -> tuple[list[str], list[tuple[str, str]], list[str]]:
-    """返回 (冲突持有者, 已回收键, 新增/续期键)。冲突与回收互斥。"""
+    """返回 (冲突持有者, 已回收键, 新增/续期键)。冲突与回收互斥。
+
+    心跳过期但占用者工位仍在 dispatch 注册表中（未关闭）时按 live 处理：
+    长任务不续心跳也不会被下一 claim 抢占（T122 双写窗口）。
+    """
     matched = overlap_keys(occupancy, path)
     others = sorted({key for key in matched if occupancy[key] != owner})
     if not others:
@@ -288,8 +304,10 @@ def _claim_other_keys(
         occupancy[path] = owner
         heartbeat[path] = heartbeat_entry(owner, now)
         return [], [], [path]
+    open_owners = open_owners or set()
     live = [key for key in others
-            if heartbeat_state(heartbeat, key, occupancy[key], ttl, now) != "expired"]
+            if heartbeat_state(heartbeat, key, occupancy[key], ttl, now) != "expired"
+            or occupancy[key] in open_owners]
     if live:
         return sorted({occupancy[key] for key in live}), [], []
     reclaimed: list[tuple[str, str]] = []
@@ -312,12 +330,13 @@ def cmd_claim(ctx: Context, args) -> int:
         hb_raw, heartbeat = load_heartbeat(ctx)
         ttl = occupancy_ttl_seconds()
         now = datetime.now(timezone.utc)
+        open_owners = load_open_station_owners(ctx)
         conflicts: list[tuple[str, str]] = []
         fresh: list[str] = []
         reclaimed: list[tuple[str, str]] = []
         for path in files:
             others, recovered, touched = _claim_other_keys(
-                occupancy, heartbeat, path, owner, ttl, now)
+                occupancy, heartbeat, path, owner, ttl, now, open_owners)
             if others:
                 conflicts.append((path, ", ".join(others)))
                 continue
@@ -328,7 +347,8 @@ def cmd_claim(ctx: Context, args) -> int:
                 "occupancy conflict: " + conflict_text(conflicts)
                 + "；建议：关闭占用工位（dispatch.py close --agent <占用者>）或"
                 " crew-ticket.py release --owner <占用者> <path>；"
-                f"心跳超 {ttl // 60} 分钟未续的占用会在下次 claim 自动回收")
+                f"心跳超 {ttl // 60} 分钟未续且工位已关闭的占用会在下次 claim 自动回收"
+                "（工位仍在 dispatch 注册表中时不回收）")
         if fresh or reclaimed:
             write_json_atomic(ctx.occupancy, raw)
         write_json_atomic(ctx.heartbeat, hb_raw)

@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -122,6 +124,28 @@ class WorktreeRoleSyncTest(DispatchClaudeHarness):
         after = self.synced_path().stat()
         self.assertEqual(before.st_mtime_ns, after.st_mtime_ns,
                          "内容一致时不得重写角色文件")
+
+    def test_tracked_role_file_skips_exclude_with_warning(self):
+        """T137 残余：已跟踪文件不受 info/exclude 影响，跳过写入并告警。"""
+        target = self.synced_path()
+        target.parent.mkdir(parents=True)
+        target.write_text("tracked by station\n", encoding="utf-8")
+        git = ["git", "-C", str(self.external), "-c", "user.email=t@t",
+               "-c", "user.name=t"]
+        subprocess.run([*git, "add", ".claude/agents/crew-builder.md"], check=True)
+        subprocess.run([*git, "commit", "-qm", "track role file"], check=True)
+        outcome = dispatch_mod.build_compose(self.root, "builder", "claude")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            info = dispatch_mod.sync_composed_agent(
+                outcome, "claude", self.external)
+        self.assertEqual("synced", info["status"])
+        self.assertIn("已被工位仓跟踪", err.getvalue(),
+                      "已跟踪文件必须显式告警，不得静默写 exclude")
+        exclude = self.external / ".git/info/exclude"
+        text = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+        self.assertNotIn(".claude/agents/crew-*.md", text,
+                         "已跟踪文件不得再写 exclude（写了也不生效）")
 
     def test_write_failure_refuses_start(self):
         blocker = self.external / ".claude"

@@ -1525,12 +1525,37 @@ def closed_owners(snapshot: dict, registry: dict,
     return sorted(names)
 
 
+def _append_agent_log(crew_dir: Path | None, row: dict) -> None:
+    """T122：直接关闭路径的占用释放留痕；写失败只告警，不阻断巡检。"""
+    if crew_dir is None:
+        return
+    try:
+        path = Path(crew_dir) / "agent-log.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print(f"[警告] agent-log 写入失败：{exc}", file=sys.stderr, flush=True)
+
+
 def release_after_apply(crew_dir: Path | None, snapshot: dict, registry: dict,
                         closed_panes: list[str], closed_tabs: list[str]) -> None:
-    """T122：直接关闭的 pane/tab 也按 owner 释放占用（dispatch 路径幂等重放）。"""
+    """T122：直接关闭的 pane/tab 也按 owner 释放占用（dispatch 路径幂等重放）。
+
+    T122 残余：直接关闭路径补 `released` agent-log（与 dispatch close 的
+    `released` 字段同口径），便于事后核对占用是谁、何时释放。
+    """
     released = release_station_owners(
         crew_dir, closed_owners(snapshot, registry, closed_panes, closed_tabs))
     for owner, keys in released.items():
+        _append_agent_log(crew_dir, {
+            "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "action": "released",
+            "agent": owner,
+            "caller": "pane-audit",
+            "released": {owner: keys},
+            "result": "ok",
+        })
         print(f"已释放占用：{owner} 的 {len(keys)} 个文件", flush=True)
 
 

@@ -195,7 +195,7 @@ class GateReviewRecordTest(unittest.TestCase):
             "# 评审\n任务: x\n改了什么: y\n验证: z\n风险: 无\n", encoding="utf-8")
         self.crew = self.root / ".crew"
         (self.crew / "inbox").mkdir(parents=True)
-        self.config = {"mode": "warn", "templateVersion": "2.2.42",
+        self.config = {"mode": "warn", "templateVersion": "2.2.43",
                        "warnStartedAt": "2026-11-29", "warnUntil": "2099-12-31",
                        "portfolioDir": ".planning/portfolio", "projectId": "fx",
                        "agentPrefix": "T", "captainPrefix": "C", "skillRoot": ""}
@@ -229,6 +229,16 @@ class GateReviewRecordTest(unittest.TestCase):
             evidence=["report:docs/review.md"], commit="deadbeef"))
         self.assertTrue(any(check.startswith("commit:") for check in out.checks))
         self.assertTrue(any("主 commit 不可验" in reason for reason in out.reasons))
+
+    def test_release_ref_accepted(self):
+        """T139：验收/发布工单的 `release:<ver>` 引用不得判为格式非法。"""
+        refs = receipt_gate.parse_refs(["release:2.2.43"])
+        self.assertEqual([{"kind": "release", "version": "2.2.43"}], refs)
+        out = self._evaluate(self._receipt(
+            completion="complete", task_refs=refs))
+        self.assertNotEqual("reject", out.result, out.reasons)
+        self.assertIn("ref:release:2.2.43", out.checks)
+        self.assertFalse(any("ref 格式非法" in reason for reason in out.reasons))
 
     def test_review_without_commit_or_report_recorded(self):
         out = self._evaluate(self._receipt(
@@ -448,11 +458,29 @@ class FlushDedupeTest(unittest.TestCase):
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
         run.assert_called_once()
 
+    def test_flush_delivers_same_digest_different_task(self):
+        """T139：同正文不同非空 task（如多条「继续」）不得互相吞掉。"""
+        run = self.patches()
+        self.write_queue("继续", task="T139")
+        self.write_log("继续", task="T135", seconds_ago=60)
+        self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
+        run.assert_called_once()
+        self.assertFalse(any(row.get("result") == "dedupe-skip"
+                             for row in self.log_rows()))
+
     def test_flush_skips_same_digest_without_task(self):
         """B 场景：工单正文摘要相同但 task 为空，仍应跳过（herdr 未调用）。"""
         run = self.patches()
         self.write_queue("同样的工单正文", task="T135")
         self.write_log("同样的工单正文", task="", seconds_ago=60)
+        self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
+        run.assert_not_called()
+
+    def test_flush_skips_same_digest_when_queue_task_empty(self):
+        """T139：任一方 task 为空即视为同单（队列 task 为空、日志有 task）。"""
+        run = self.patches()
+        self.write_queue("同样的工单正文", task="")
+        self.write_log("同样的工单正文", task="T135", seconds_ago=60)
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
         run.assert_not_called()
 
@@ -504,6 +532,59 @@ class FlushDedupeTest(unittest.TestCase):
         run.assert_called_once()
         row = [r for r in self.log_rows() if r.get("action") == "prompt"][-1]
         self.assertEqual(d.message_digest("新工单正文"), row.get("message_digest"))
+
+    # ---------- T139 round-2：入队/恢复/并回统一 digest+task ----------
+
+    def queue_messages(self) -> list[dict]:
+        path = self.crew / "prompt-queue" / "w-1.json"
+        return json.loads(path.read_text(encoding="utf-8"))["messages"]
+
+    def test_enqueue_keeps_same_message_different_task_and_flushes_both(self):
+        d.enqueue_prompt(self.root, "w-1", "继续", True, "T1")
+        d.enqueue_prompt(self.root, "w-1", "继续", True, "T2")
+        self.assertEqual(["T1", "T2"],
+                         [item["task"] for item in self.queue_messages()])
+        run = self.patches()
+        self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
+        self.assertEqual(2, run.call_count, "同文不同 task 两条都要投递")
+
+    def test_enqueue_dedupes_same_message_same_task(self):
+        d.enqueue_prompt(self.root, "w-1", "继续", True, "T1")
+        d.enqueue_prompt(self.root, "w-1", "继续", True, "T1")
+        self.assertEqual(1, len(self.queue_messages()))
+
+    def test_enqueue_dedupes_same_message_when_task_empty(self):
+        d.enqueue_prompt(self.root, "w-1", "继续", True, "T1")
+        d.enqueue_prompt(self.root, "w-1", "继续", True, None)
+        self.assertEqual(1, len(self.queue_messages()))
+
+    def test_recover_keeps_same_message_different_task(self):
+        path = self.crew / "prompt-queue" / "w-1.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"agent": "w-1", "messages": [
+            {"message": "继续", "task": "T2", "ts": iso()}]},
+            ensure_ascii=False), encoding="utf-8")
+        inflight = path.with_name(path.name + ".inflight-test")
+        inflight.write_text(json.dumps({"agent": "w-1", "messages": [
+            {"message": "继续", "task": "T1", "ts": iso()}]},
+            ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(1, d.recover_prompt_inflight(self.root, "w-1"))
+        self.assertEqual(["T1", "T2"],
+                         sorted(item["task"] for item in self.queue_messages()))
+
+    def test_restore_keeps_same_message_different_task(self):
+        path = self.crew / "prompt-queue" / "w-1.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"agent": "w-1", "messages": [
+            {"message": "继续", "task": "T2", "ts": iso()}]},
+            ensure_ascii=False), encoding="utf-8")
+        inflight = path.with_name(path.name + ".inflight-test")
+        inflight.write_text("{}", encoding="utf-8")
+        d._restore_prompt_queue(
+            path, inflight, [{"message": "继续", "task": "T1", "ts": iso()}])
+        self.assertEqual(["T1", "T2"],
+                         sorted(item["task"] for item in self.queue_messages()))
+        self.assertFalse(inflight.exists())
 
 
 class InstallManifestTest(unittest.TestCase):

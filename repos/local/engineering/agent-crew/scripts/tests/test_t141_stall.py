@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from t141_t104_helpers import SKILL_ROOT, SCRIPTS, GuardBase
+from t141_t104_helpers import SKILL_ROOT, SCRIPTS, GuardBase, iso
 
 
 class StallWatchTest(GuardBase):
@@ -72,6 +72,48 @@ class StallWatchTest(GuardBase):
         self.assertEqual(len(self.audit_rows("stall-detect")), 1)
         self.assertEqual(len(self.audit_rows("stall-inject")), 2)
         self.assertEqual(len(self.audit_rows("stall-escalate")), 1)
+
+    def write_prompt(self, name: str, ts: float, *,
+                     queued_flush: bool = False) -> None:
+        row = {"ts": iso(ts), "action": "prompt", "agent": name,
+               "role": "builder", "runtime": "claude", "task": "T141",
+               "result": "ok"}
+        if queued_flush:
+            row["queuedFlush"] = True
+        with open(self.crew / "agent-log.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def test_queued_redelivery_does_not_advance_task_start(self):
+        """T141 残余：01:07 已完成回执 + 01:09 队列重投，不得把起点推到 01:09。"""
+        self.write_start(self.NAME, self.start)
+        self.write_receipt(self.NAME, self.start + 120,
+                           changed_files=["scripts/x.py"])
+        self.write_prompt(self.NAME, self.start + 150, queued_flush=True)
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        self.assertEqual(self.start,
+                         guard._worker_task_starts({self.NAME})[self.NAME],
+                         "队列重投行不构成新任务起点")
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "重投不得让已完成工单被误判停滞")
+
+    def test_normal_prompt_still_advances_task_start(self):
+        """对照：普通派单行仍推进起点（只豁免 queuedFlush）。"""
+        self.write_start(self.NAME, self.start)
+        self.write_receipt(self.NAME, self.start + 120,
+                           changed_files=["scripts/x.py"])
+        self.write_prompt(self.NAME, self.start + 150)
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        self.assertEqual(self.start + 150,
+                         guard._worker_task_starts({self.NAME})[self.NAME])
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertGreaterEqual(len(self.prompts), 1,
+                                "新派单后无回执应继续催办")
 
     def test_receipt_suppresses_stall_reinject(self):
         self.write_start(self.NAME, self.start)

@@ -99,6 +99,27 @@ class ClaimTtlTest(OccupancyCliBase):
         self.assertIn("建议", rejected.stderr)
         self.assertEqual({"a.py": "owner-a"}, self.occupancy())
 
+    def test_expired_claim_with_open_station_not_reclaimed(self):
+        """T122 残余：心跳过期但工位仍在 dispatch 注册表 → 长任务不被抢占。"""
+        self.cli("claim", "--owner", "owner-a", "a.py")
+        (self.crew() / "dispatch-agents.json").write_text(
+            json.dumps({"owner-a": {"role": "builder"}}), encoding="utf-8")
+        self.age_heartbeat("a.py", hours=3)
+        rejected = self.cli("claim", "--owner", "owner-b", "a.py", check=False)
+        self.assertEqual(2, rejected.returncode)
+        self.assertIn("held by owner-a", rejected.stderr)
+        self.assertEqual({"a.py": "owner-a"}, self.occupancy())
+
+    def test_expired_claim_reclaimed_after_station_closed(self):
+        """T122 残余：占用者已从注册表移除（工位关闭）→ 过期占用可回收。"""
+        self.cli("claim", "--owner", "owner-a", "a.py")
+        (self.crew() / "dispatch-agents.json").write_text(
+            json.dumps({"other": {"role": "builder"}}), encoding="utf-8")
+        self.age_heartbeat("a.py", hours=3)
+        proc = self.cli("claim", "--owner", "owner-b", "a.py")
+        self.assertIn("reclaimed 1 expired claim", proc.stdout)
+        self.assertEqual({"a.py": "owner-b"}, self.occupancy())
+
     def test_legacy_claim_without_heartbeat_not_reclaimed(self):
         self.cli("claim", "--owner", "owner-a", "a.py")
         (self.crew() / "occupancy-heartbeat.json").unlink()
@@ -221,6 +242,15 @@ class PaneAuditReleaseTest(unittest.TestCase):
         self.assertEqual(["t1"], closed)
         data = json.loads((crew / "occupancy.json").read_text(encoding="utf-8"))
         self.assertEqual({}, data.get("files", data))
+        log_rows = [json.loads(line) for line in
+                    (crew / "agent-log.jsonl").read_text(
+                        encoding="utf-8").splitlines() if line.strip()]
+        released = [row for row in log_rows if row.get("action") == "released"]
+        self.assertEqual(1, len(released), log_rows)
+        self.assertEqual("flow-a-builder", released[0]["agent"])
+        self.assertEqual("pane-audit", released[0]["caller"])
+        self.assertEqual({"flow-a-builder": ["a.py"]},
+                         released[0]["released"])
 
 
 if __name__ == "__main__":

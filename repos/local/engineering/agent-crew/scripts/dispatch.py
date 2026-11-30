@@ -2204,16 +2204,17 @@ def message_digest(message: str) -> str:
 
 
 def recent_prompt_digests(root: Path, agent: str,
-                          now: float | None = None) -> set[str]:
-    """窗口内该 agent 已到达工位的工单正文摘要集合（digest-only）。
+                          now: float | None = None) -> dict[str, set[str]]:
+    """窗口内该 agent 已到达工位的工单摘要 → 已投 task 集合。
 
-    T135 round-3：去重键改为正文摘要（不再要求 task 一致），并纳入
-    `result=queued` 的「已延迟投递」记录；enqueue 自身的排队记录
-    （source=enqueue）不算已投，避免首报窗口内的工单被 flush 误跳过而丢单。
+    T139：去重键 = 正文摘要相同且（任一方 task 为空或 task 相同）。纯 digest
+    会让不同 task 的同文派单（如多条「继续」）互相吞掉；纳入 `result=queued`
+    的「已延迟投递」记录；enqueue 自身的排队记录（source=enqueue）不算已投，
+    避免首报窗口内的工单被 flush 误跳过而丢单。
     """
     path = crew_dir(root) / "agent-log.jsonl"
     cutoff = (now if now is not None else time.time()) - PROMPT_DEDUPE_WINDOW_SECONDS
-    found: set[str] = set()
+    found: dict[str, set[str]] = {}
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -2238,8 +2239,42 @@ def recent_prompt_digests(root: Path, agent: str,
             break
         digest = row.get("message_digest")
         if digest:
-            found.add(str(digest))
+            found.setdefault(str(digest), set()).add(
+                str(row.get("task") or "").strip())
     return found
+
+
+def _digest_task_match(sent_tasks: set[str] | None, task: str | None) -> bool:
+    """T139：同摘要是否与本次 task 视为重复（任一方 task 空或 task 相同）。"""
+    if sent_tasks is None:
+        return False
+    current = str(task or "").strip()
+    if not current:
+        return True
+    return any(not sent_task or sent_task == current
+               for sent_task in sent_tasks)
+
+
+def _queue_contains(rows: list, item: dict) -> bool:
+    """排队/未投集合是否已有等价条目（T139：正文摘要 + task 口径）。
+
+    enqueue / recover_prompt_inflight / _restore_prompt_queue 共用：只吞
+    「正文相同且任一方 task 空或 task 相同」的条目，同文不同 task 均保留。
+    """
+    message = str(item.get("message") or "")
+    if not message:
+        return False
+    digest = message_digest(message)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        other = str(row.get("message") or "")
+        if not other or message_digest(other) != digest:
+            continue
+        if _digest_task_match({str(row.get("task") or "").strip()},
+                              item.get("task")):
+            return True
+    return False
 
 
 def _log_prompt_dedupe_skip(root: Path, agent: str, task: str | None,
@@ -2262,19 +2297,19 @@ def _log_prompt_dedupe_skip(root: Path, agent: str, task: str | None,
 
 def _flush_deliver_one(args: argparse.Namespace, info: dict, ctx_note: str,
                        root: Path, item: dict, focused_empty: bool,
-                       seen: set[str]) -> bool:
-    """flush 单条：窗口内已有同正文到达记录则跳过；返回是否实际投递（T135）。"""
+                       seen: dict[str, set[str]]) -> bool:
+    """flush 单条：窗口内已有同摘要且 task 相容的到达记录则跳过（T139）。"""
     message = str(item["message"])
     task = item.get("task")
     digest = message_digest(message)
-    if digest in seen:
+    if _digest_task_match(seen.get(digest), task):
         _log_prompt_dedupe_skip(root, args.agent, task, digest, info)
         print(f"跳过重复派单（窗口内已投）：{args.agent} task={task}",
               file=sys.stderr)
         return False
     _prompt_deliver(args, info, ctx_note, True, root, message,
                     focused_empty=focused_empty, task=task, queued_flush=True)
-    seen.add(digest)
+    seen.setdefault(digest, set()).add(str(task or "").strip())
     return True
 
 
@@ -2351,8 +2386,7 @@ def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
                     f"排队消息损坏，拒绝覆盖（{path}）：{exc}", 1) from exc
         if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
             data = {"agent": agent, "messages": []}
-        if any(isinstance(item, dict) and item.get("message") == message
-               for item in data["messages"]):
+        if _queue_contains(data["messages"], {"message": message, "task": task}):
             return path
         data["messages"].append({
             "message": message,
@@ -2443,7 +2477,7 @@ def recover_prompt_inflight(root: Path, agent: str) -> int:
     current = load_prompt_queue(base) if base.is_file() else []
     merged = list(current)
     for item in recovered:
-        if not any(row.get("message") == item.get("message") for row in merged):
+        if not _queue_contains(merged, item):
             merged.append(item)
     if merged:
         write_json_atomic(base, {"agent": agent, "messages": merged})
@@ -2474,49 +2508,10 @@ def _restore_prompt_queue(path: Path, inflight: Path,
                 data = current
         existing = data["messages"]
         for item in remaining:
-            if not any(isinstance(row, dict)
-                       and row.get("message") == item.get("message")
-                       for row in existing):
+            if not _queue_contains(existing, item):
                 existing.append(item)
         write_json_atomic(path, data)
     inflight.unlink(missing_ok=True)
-
-
-def _inject_queued_on_start(root: Path, name: str, role_id: str) -> None:
-    """T135 round-3：首注入时一并投递该工位已排队的工单（首报窗口延迟投递）。
-
-    记 (task, 正文摘要) 的 `ok` 行，供 `prompt --flush` 对账跳过，避免首注入
-    与队列 flush 叠发；单条失败不阻断启动，队列仅在全量投递后清理。
-    """
-    path = prompt_queue_path(root, name)
-    if not path.is_file():
-        return
-    try:
-        queued = load_prompt_queue(path)
-    except DispatchError:
-        return
-    if not queued:
-        return
-    delivered = 0
-    for item in queued:
-        message = str(item.get("message") or "")
-        if not message:
-            continue
-        try:
-            run_herdr(["herdr", "agent", "prompt", name, message],
-                      timeout=HERDR_LOCKED_TIMEOUT)
-        except DispatchError:
-            continue
-        delivered += 1
-        append_log(root, {
-            "ts": utc_now(), "action": "prompt", "agent": name,
-            "role": role_id, "runtime": "claude",
-            "delivery": "composed-agent", "focus": "first-inject-queued",
-            "sender": sender_agent_name(), "task": item.get("task"),
-            "message_digest": message_digest(message), "result": "ok",
-        })
-    if delivered == len(queued):
-        path.unlink(missing_ok=True)
 
 
 def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
@@ -2574,7 +2569,8 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
         "message_digest": message_digest(first_message),
         "result": "ok",
     })
-    _inject_queued_on_start(outcome.root, name, outcome.role_id)
+    # T139：排队工单一律等首报后由 guard `prompt --flush` 重投，不在启动路径
+    # 直投——启动直投会绕过首报/聚焦/审批门，且无锁读改写会吞并发 enqueue。
     return {
         "delivery": "composed-agent",
         "composePath": str(run_dir),
@@ -2877,8 +2873,21 @@ def _ensure_cwd_sync_ignored(station_cwd: Path, rel: Path) -> None:
 
     副本是 dispatch 生成物；不忽略会让 builder 的 `crew-ticket stage` 把它当
     清单外改动拒绝。只写工位仓本地 exclude，不动任何入库文件。
+
+    T137 残余：exclude 对已跟踪文件无效。写前用 `git ls-files` 检测，命中则
+    跳过并告警（该路径属工位仓版本管理，同步内容会以普通改动出现在 git
+    status；是否入库或改回项目根启动由工位/派单方决定）。
     """
     try:
+        proc = subprocess.run(
+            ["git", "-C", str(station_cwd), "ls-files", "--error-unmatch",
+             "--", rel.as_posix()], capture_output=True, text=True, check=False)
+        if proc.returncode == 0:
+            print(f"dispatch: 警告：{rel.as_posix()} 已被工位仓跟踪，"
+                  "info/exclude 对其不生效（跳过写入）；同步内容会出现在 git "
+                  "status，请人工决定是否纳入版本管理或改在项目根启动",
+                  file=sys.stderr)
+            return
         proc = subprocess.run(
             ["git", "-C", str(station_cwd), "rev-parse", "--git-path",
              "info/exclude"], capture_output=True, text=True, check=False)
