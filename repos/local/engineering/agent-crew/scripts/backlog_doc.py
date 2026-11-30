@@ -83,7 +83,9 @@ EXTERNAL_MARKS = ("待 Captain", "待 C", "留 Captain", "待拍板", "待评审
                   "待授权", "待窗口", "待外部", "待批")
 CAPTAIN_MARKS = ("待 Captain", "待 C", "留 Captain")
 # 首标记（按设计列出的全部标记；✅ 的子类由紧随文字决定）
-MARKERS = ("✅", "🗄", "↗", "🟡", "⏸", "❓", "⛔")
+# T104：🔁（返工/部分失效，紧跟「并入」时按 duplicate 归档）、❌/🔴（失败/阻塞）
+# 是既有台账形态，纳入词表避免每轮报「未识别状态」。
+MARKERS = ("✅", "🗄", "↗", "🟡", "⏸", "❓", "⛔", "🔁", "❌", "🔴")
 MARKER_ORDER = {marker: index for index, marker in enumerate(MARKERS)}
 PAREN_RE = re.compile(r"（[^）]*）|\([^)]*\)")
 FENCE_RE = re.compile(r"^\s*```")
@@ -217,7 +219,8 @@ def _classify(status_cell: str, *, requires_captain: bool
     # (位置, 词, 状态)；✅/⏸ 先占位，命中后再细化子类
     marker_status = {"✅": "✅", "🗄": ARCHIVED, "↗": HANDED,
                      "🟡": PAUSED_QUEUED, "⏸": "⏸", "❓": REVIEW,
-                     "⛔": BLOCKED}
+                     "⛔": BLOCKED, "🔁": "🔁", "❌": BLOCKED,
+                     "🔴": BLOCKED}
     candidates: list[tuple[int, str, str]] = []
     for marker, status in marker_status.items():
         pos = coarse.find(marker)
@@ -229,6 +232,7 @@ def _classify(status_cell: str, *, requires_captain: bool
         if pos >= 0:
             candidates.append((pos, word, status))
     for word, status in (("进行中", PAUSED_QUEUED),
+                         ("待排期", PAUSED_SCHEDULED),
                          ("blocked", BLOCKED), ("review", REVIEW)):
         pos = lowered.find(word.lower())
         if pos >= 0:
@@ -253,6 +257,15 @@ def _classify(status_cell: str, *, requires_captain: bool
             if after.startswith(word):
                 return status, None
         return DONE, None
+    if token == "🔁":
+        # T104：返工/部分失效按排队处理；「并入」同 ✅ 子类归 duplicate 归档。
+        after = _strip_parens(coarse[pos + 1:]).lstrip()
+        if after.startswith("并入"):
+            return ARCHIVED_DUPLICATE, None
+        for word, status in TERMINAL_WORDS:
+            if after.startswith(word):
+                return status, None
+        return PAUSED_QUEUED, None
     if token == "⏸":
         return _pause_subclass(cell, requires_captain), None
     if mapped == PAUSED_EXTERNAL:

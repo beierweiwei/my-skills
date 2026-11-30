@@ -25,6 +25,8 @@ guard.wake 首行 `generated_at: <ISO8601 Z>`（兼容旧格式裸 ISO 首行）
 - 活跃流 plan 中 Phase Status ≠ complete 的未勾选 `[ ]`（排除含 ⏸ / 待 Captain / 留 Captain）；
 - portfolio Backlog 的 T 行按 `backlog_doc` 状态词表（设计 v0.7 §7.1）分桶：
   仅 todo 进待办；paused/blocked/review/done 等不叫醒（映射见 `_parse_backlog`）；
+- T104：词表含 🔁（返工/并入）、❌/🔴（失败/阻塞）、待排期；未知形态同一状态
+  只告警一次；状态变化增量补发前与当前快照对齐，已完成/旧状态不重复带出；
 - 已完成 Phase 的残留 `[ ]` 只记日志，不叫醒。
 在跑口径（T130 起三源同刻，唯一实现在 `crew_workers.py`）：Herdr
 agent_status == working + `<crew-dir>/runs/` 存活注册 + 非 working 在途工位
@@ -51,6 +53,12 @@ T140 补强：fast_wake 边沿一律先入队（含 blocked/等待审批并存�
 待再核；待发边沿不受全局冷却门限制，重复叫醒轮（blockedRepeat < wakeCooldown）
 也能按期带出；任一叫醒通道仅在正文覆盖时出队（blocked/审批轮未到期边沿留到
 nextAt）。
+T141 停滞重投：注册表托管的 worker 处于 done、本任务无「工作回执」（首报/就位
+类不算）、`completion_seq` 连续 `STALL_MIN_SECONDS`（180s）未变时，自动重投
+「继续执行」（最多 2 次，间隔同阈值）；仍未响应则 notify 升级一次并停止。
+重投前复用未消费唤醒的聚焦/审批安全门（被延后不注入、不耗重试），审计落
+agent-log（stall-detect/skip/inject/escalate）。新输出/working/编排角色及有
+排队派单的工位不介入；状态进程内记忆，重启保守重计时。
 interrupt 档补发注入失败时按 `guard.pendingHeartbeatMinutes` 心跳重试，3 次仍
 失败按通知契约落 helm inbox 兜底并停止重试，不单次失败后静默。
 blocked 年龄与重复叫醒：按 agent 身份（name，缺省 pane_id）记录首次 blocked 时间；
@@ -247,6 +255,16 @@ UNCONSUMED_WAKE_TEMPLATE = (
     "请运行 `python3 scripts/crew-msg.py ls --unread` 消费并处置；"
     "被拒派单明细见 <crew>/agent-log.jsonl 的 result=refused 行"
     "（重投：`dispatch.py prompt --message-file <文件>`）。")
+# T141：工位接单后停滞——done 且本任务无回执、completion_seq 连续
+# STALL_MIN_SECONDS 未变（无新输出）→ 重投「继续执行」最多 STALL_RETRY_MAX 次；
+# 仍未响应则 notify 升级一次，不无限重投。有回执/输出变化/working/编排角色不介入。
+STALL_MIN_SECONDS = 180
+STALL_RETRY_MAX = 2
+STALL_REINJECT_TEMPLATE = (
+    "[guard 停滞重投] 你的工位处于 done、本任务尚无回执且输出未变化，"
+    "请直接继续执行工单：工单要素已明确则直接实施，不等待二次确认；"
+    "确有不明确一次问清后按工单默认继续。"
+    "完成后按 R2 回执（`python3 scripts/crew-msg.py write ...`）。")
 # ⏸ 排队条目到期语义（要件 5）：文本中 YYYY-MM-DD 取最小值为到期日，今天 ≥ 到期日
 # 视为状态变化触发一次性叫醒。
 DUE_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -747,7 +765,8 @@ def _parse_plan_todos(path: Path, rel: str, pending: list[Todo], residual: list[
 
 def _parse_backlog(root: Path, path: Path, rel: str, pending: list[Todo],
                    paused: list[Todo],
-                   note: Callable[[str], None] | None = None) -> None:
+                   note: Callable[[str], None] | None = None,
+                   warn: Callable[[str], None] | None = None) -> None:
     """Backlog 行解析：状态判定唯一实现改由 `backlog_doc`（设计 v0.7 §7.1）。
 
     本函数只做桶映射，不重写状态规则（禁止 guard 另写一套）：
@@ -762,9 +781,11 @@ def _parse_backlog(root: Path, path: Path, rel: str, pending: list[Todo],
     config = load_config(root)
     prefix = config["backlog"]["agentPrefix"]
     doc = backlog_doc.parse_backlog(path, prefix=prefix)
-    if note is not None:
+    # T104：warn 供调方按「同状态只报一次」去重；未提供时保持旧口径逐轮记录。
+    sink = warn if warn is not None else note
+    if sink is not None:
         for warning in doc.warnings:
-            note(f"Backlog 状态告警：{warning}")
+            sink(f"Backlog 状态告警：{warning}")
     for item in doc.items:
         bucket = item.bucket
         text = item.text
@@ -782,7 +803,8 @@ def _parse_backlog(root: Path, path: Path, rel: str, pending: list[Todo],
 
 
 def scan_todos(root: Path, *,
-               note: Callable[[str], None] | None = None
+               note: Callable[[str], None] | None = None,
+               warn: Callable[[str], None] | None = None
                ) -> tuple[list[Todo], list[Todo], list[Todo]]:
     planning = root / ".planning"
     pending: list[Todo] = []
@@ -797,7 +819,8 @@ def scan_todos(root: Path, *,
         try:
             _parse_plan_todos(path, rel, pending, residual)
             if path.resolve() == portfolio:
-                _parse_backlog(root, path, rel, pending, paused, note=note)
+                _parse_backlog(root, path, rel, pending, paused, note=note,
+                               warn=warn)
         except (OSError, UnicodeDecodeError, ValueError):
             # S1：坏 plan（非 UTF-8/不可读）跳过，不拖垮整轮值守
             continue
@@ -1210,6 +1233,11 @@ class Guard:
     prompt_flush_last: dict[str, float] = field(default_factory=dict, init=False)
     # T111/P2-4：转人工的队列签名（mtime:size）；队列变化前不再自动重投。
     prompt_flush_manual: dict[str, str] = field(default_factory=dict, init=False)
+    # T104：Backlog 告警日志去重（同一告警文本只记一次；状态变化/复发再记）。
+    backlog_warnings_logged: set[str] = field(default_factory=set, init=False)
+    # T141：停滞观察表 {name: {fingerprint, since, last_at, retries, escalated}}；
+    # 进程内记忆（重启从重启时刻保守重新计时，不误催正常回合间隙）。
+    stall_watch: dict[str, dict] = field(default_factory=dict, init=False)
     # T114：ctx 读取失败历史（持久化 guard.state.json ctxRead，跨重启保留）；
     # ctx_last_known 为进程内最近一次成功读取，失败时并入持久记录用于临近判定。
     ctx_read_state: dict[str, dict] = field(default_factory=dict, init=False)
@@ -1700,6 +1728,172 @@ class Guard:
                 if ts is not None and ts >= since:
                     return True
         return False
+
+    @staticmethod
+    def _is_work_receipt(receipt: dict) -> bool:
+        """T141（r3 P1-1）：交付证据优先，关键词不参与否决。
+
+        - 有 `changed_files`/`commit`/`evidence` 任一 → 工作回执。完成回执正文
+          可能含「交接/就位」等字样，不得据此误判为首报（r3 复核 75/732）。
+        - 无交付证据 → 非工作回执：首报/就位/接手类明确不算；无证据的畸形
+          done 回执同样保守不计（S4.3 要求完成回执带证据），避免抑制催办。
+        """
+        if receipt.get("changed_files"):
+            return True
+        if str(receipt.get("commit") or "").strip():
+            return True
+        return bool(receipt.get("evidence"))
+
+    def _worker_has_work_receipt(self, name: str,
+                                 since: float | None) -> bool:
+        """T141 P2-1：本任务起点之后是否有工作回执（首报不计）。"""
+        if since is None:
+            return False
+        for data in self._inbox_receipts():
+            if str(data.get("from") or "") != name:
+                continue
+            ts = parse_iso_ts(data.get("ts"))
+            if ts is None or ts < since:
+                continue
+            if self._is_work_receipt(data):
+                return True
+        return False
+
+    def _audit_agent_log(self, action: str, name: str, **fields) -> None:
+        """T141：停滞判定审计行落 agent-log（stall-detect/skip/inject/escalate）。"""
+        row = {"ts": utc_now(), "action": action, "agent": name,
+               "caller": "guard", **fields}
+        try:
+            path = self.crew_dir / "agent-log.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            self.log(f"agent-log 审计写入失败（{action}/{name}）：{exc}")
+
+    def _worker_output_fingerprint(self, agent: dict) -> str | None:
+        """T141：输出指纹优先 herdr completion_seq；无 seq 返回 None 不重投。
+
+        不用 pane 文本：提示框/时钟等易变内容会让指纹每轮变化，导致永不触发
+        或误触发；无 seq 时保守放弃（少催无害）。
+        """
+        seq = agent.get("completion_seq")
+        if isinstance(seq, int):
+            return f"seq:{seq}"
+        return None
+
+    def _scan_stalled_workers(self, workers: list[dict], registry: dict,
+                              now: float) -> None:
+        """T141：done 且本任务无工作回执、输出未变 ≥ 阈值 → 限次重投/升级。
+
+        判定顺序：done → 非探针、非编排角色 → 有任务起点 → 本任务无工作回执
+        （首报不计）→ completion_seq 连续未变。到点后先复用未消费唤醒的
+        聚焦/审批 defer 门：被延后只审计、不注入、不耗重试。重投间隔同为
+        STALL_MIN_SECONDS，最多 STALL_RETRY_MAX 次；仍未响应 notify 升级一次。
+        """
+        queued = self._queued_prompt_agents()
+        for agent in workers:
+            name = str(agent.get("name") or "").strip()
+            if not name:
+                continue
+            if (str(agent.get("agent_status") or "") != "done"
+                    or name in queued):
+                self.stall_watch.pop(name, None)
+                continue
+            info = registry.get(name) if isinstance(registry, dict) else None
+            role = (str(info.get("role") or "").strip().lower()
+                    if isinstance(info, dict) else "")
+            if role in ("helm", "firstmate") or is_probe_agent(agent):
+                self.stall_watch.pop(name, None)
+                continue
+            start = self._worker_task_starts({name}).get(name)
+            # P2-1：首报/就位类回执不算交付，仍要催；只有工作回执才免催。
+            if start is None or self._worker_has_work_receipt(name, start):
+                self.stall_watch.pop(name, None)
+                continue
+            fingerprint = self._worker_output_fingerprint(agent)
+            if fingerprint is None:
+                continue
+            entry = self.stall_watch.get(name)
+            if entry is None or entry.get("fingerprint") != fingerprint:
+                # 新输出或首次观察：静默重置计时（不逐轮记日志，避免回合间隙刷屏）。
+                self.stall_watch[name] = {
+                    "fingerprint": fingerprint, "since": now, "last_at": now,
+                    "retries": 0, "escalated": False,
+                    "detected": False, "skipReason": ""}
+                continue
+            self._advance_stalled_worker(agent, name, entry, fingerprint, now)
+        seen = {str(agent.get("name") or "").strip() for agent in workers}
+        for name in list(self.stall_watch):
+            if name not in seen:
+                self.stall_watch.pop(name, None)
+
+    def _advance_stalled_worker(self, agent: dict, name: str, entry: dict,
+                                fingerprint: str, now: float) -> None:
+        """T141：单个停滞工位到点处置（defer 安全门 → 限次重投 → 升级）。"""
+        if entry.get("escalated"):
+            return
+        due_at = max(float(entry.get("since") or now),
+                     float(entry.get("last_at") or 0.0)) + STALL_MIN_SECONDS
+        if now < due_at:
+            return
+        retries = int(entry.get("retries") or 0)
+        if not entry.get("detected"):
+            entry["detected"] = True
+            self._audit_agent_log(
+                "stall-detect", name, fingerprint=fingerprint, retries=retries,
+                elapsed=int(now - float(entry.get("since") or now)))
+        # P1-1：复用未消费唤醒的聚焦/审批安全门；被延后不注入、不耗重试。
+        defer_reason = self._unconsumed_defer_reason(agent, now)
+        if defer_reason:
+            if entry.get("skipReason") != defer_reason:
+                entry["skipReason"] = defer_reason
+                self.log(f"停滞重投延后（{name}：{defer_reason}，"
+                         "不注入、不耗重试）")
+                self._audit_agent_log(
+                    "stall-skip", name, reason=defer_reason,
+                    retries=retries, fingerprint=fingerprint)
+            return
+        entry["skipReason"] = ""
+        if retries < STALL_RETRY_MAX:
+            entry["retries"] = retries + 1
+            entry["last_at"] = now
+            try:
+                prompted = bool(self.prompt(name, STALL_REINJECT_TEMPLATE))
+            except Exception as exc:  # noqa: BLE001 - 注入失败按限次继续
+                prompted = False
+                self.log(f"停滞重投注入异常（{name}）："
+                         f"{type(exc).__name__}: {exc}")
+            self.log(f"停滞重投 {entry['retries']}/{STALL_RETRY_MAX}"
+                     f"（{name}，{'已注入' if prompted else '注入失败'}）："
+                     f"输出 {fingerprint} 连续 "
+                     f"{int(now - float(entry.get('since') or now))}s 未变")
+            self._audit_agent_log(
+                "stall-inject", name, retry=entry["retries"],
+                max=STALL_RETRY_MAX, prompted=prompted,
+                fingerprint=fingerprint)
+            return
+        entry["escalated"] = True
+        self.log(f"停滞重投 {STALL_RETRY_MAX} 次仍未响应（{name}），"
+                 "升级通知后停止")
+        self._audit_agent_log(
+            "stall-escalate", name, retries=STALL_RETRY_MAX,
+            fingerprint=fingerprint)
+        try:
+            self.notify(
+                "guard 停滞升级",
+                f"{name} 接单后已重投 {STALL_RETRY_MAX} 次仍无新输出/回执，"
+                "请人工查看 pane 或重派。")
+        except Exception as exc:  # noqa: BLE001 - 通知失败不阻断值守
+            self.log(f"guard 通知失败：{type(exc).__name__}: {exc}")
+
+    def _log_backlog_warnings(self, warnings: list[str]) -> None:
+        """T104：同一告警文本只记一次；消失后复发再记（状态变化重新告警）。"""
+        current = set(warnings)
+        for message in warnings:
+            if message not in self.backlog_warnings_logged:
+                self.log(message)
+        self.backlog_warnings_logged = current
 
     def _worker_receipts_all_read(self, name: str) -> bool:
         """该 worker 名下回执全部已标读（无回执时返回 False，不据此抑制叫醒）。"""
@@ -4462,6 +4656,30 @@ class Guard:
             merged[bucket] = {"added": sorted(added), "removed": sorted(removed)}
         return {"changes": merged}
 
+    @staticmethod
+    def _reconcile_notify(pending_notify: dict | None,
+                          changes: dict[str, dict[str, list[str]]],
+                          buckets: dict[str, list[str]]) -> dict | None:
+        """T104：补发前与当前快照对齐，丢弃已完成/旧状态增量。
+
+        pendingNotify 是「被冷却吞掉待补发」的旧增量；条目完成（离开快照）或
+        重新出现后，旧 added/removed 已不代表当前状态——只保留与当前快照一致
+        的增量，避免已完成项被当成「新增」重复叫醒（FB-080）。
+        """
+        merged = Guard._merge_notify(pending_notify, changes)
+        current = {key: set(value or [])
+                   for key, value in (buckets or {}).items()}
+        reconciled: dict[str, dict[str, list[str]]] = {}
+        for bucket, entry in merged["changes"].items():
+            present = current.get(bucket, set())
+            added = [item for item in entry.get("added") or []
+                     if item in present]
+            removed = [item for item in entry.get("removed") or []
+                       if item not in present]
+            if added or removed:
+                reconciled[bucket] = {"added": added, "removed": removed}
+        return {"changes": reconciled} if reconciled else None
+
     def _idle_change_message(self, notify: dict) -> str:
         lines = ["guard 状态变化：值守范围内状态发生变化，增量如下。"]
         changes = notify.get("changes") or {}
@@ -4807,6 +5025,10 @@ class Guard:
         except Exception as exc:  # noqa: BLE001
             self.log(f"未消费唤醒扫描异常：{type(exc).__name__}: {exc}")
         try:
+            self._scan_stalled_workers(workers, registry, now)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"停滞检测异常：{type(exc).__name__}: {exc}")
+        try:
             self._silent_escalate(agents, now, guard_cfg)
         except Exception as exc:  # noqa: BLE001
             self.log(f"静默升级检测异常：{type(exc).__name__}: {exc}")
@@ -4829,7 +5051,10 @@ class Guard:
         self._note_abnormal_call_ids(stuck)
         self._track_approvals(stuck, extra_active=residual_keys)
         approval_due, approval_repeat_due = self._approval_due(now, stuck, guard_cfg)
-        pending, residual, paused = scan_todos(self.root, note=self.log)
+        backlog_warnings: list[str] = []
+        pending, residual, paused = scan_todos(
+            self.root, note=self.log, warn=backlog_warnings.append)
+        self._log_backlog_warnings(backlog_warnings)
         for todo in residual:
             self.log(f"已完成 Phase 残留 [ ]（仅记日志）：{todo.label}")
         return {
@@ -4896,9 +5121,9 @@ class Guard:
             self._write_idle_state(buckets, None)
         elif idle_wake_cfg == 0:
             idle_changes = self._bucket_diff(idle_state.get("buckets") or {}, buckets)
-            pending_notify = (self._merge_notify(idle_state.get("pendingNotify"),
-                                                 idle_changes)
-                              if idle_changes else idle_state.get("pendingNotify"))
+            # T104：补发队列与当前快照对齐，已完成/旧状态增量不重复带出。
+            pending_notify = self._reconcile_notify(
+                idle_state.get("pendingNotify"), idle_changes, buckets)
             self._write_idle_state(buckets, pending_notify)
         else:
             self._write_idle_state(buckets, None)

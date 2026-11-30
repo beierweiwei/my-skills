@@ -157,7 +157,11 @@ class DecisionListConsistencyTest(unittest.TestCase):
 
         agents_block = section(read_project("AGENTS.md"),
                                "必须 Captain 决策：", "项目红线：")
-        self.assertEqual(expected, bullet_set(agents_block), "AGENTS 受管块不一致")
+        # T121：受管块在决策清单后追加「收口判定」（A3.5，非 Captain 决策项），
+        # 本断言仍只约束 captainDecisions 集合，显式排除该已知非决策条目。
+        agents_items = {item for item in bullet_set(agents_block)
+                        if not item.startswith("**收口判定**")}
+        self.assertEqual(expected, agents_items, "AGENTS 受管块不一致")
 
     def test_role_bases_point_to_managed_block_without_copy(self):
         for stack in ("qoder", "opencode", "claude"):

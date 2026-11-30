@@ -36,7 +36,8 @@ AGENTS = SKILL / "templates" / "agents"
 STACKS = ("qoder", "claude", "opencode")
 ROLES = ("helm", "firstmate", "builder", "planner", "reviewer", "runner", "scout")
 FIRST_REPORT_RULE = "首报后必须执行已收工单"
-NO_CONFIRM_RULE = "工单明确时不等待二次确认"
+# T141 强化后统一措辞（工单要素已明确则直接实施，不等待二次确认）。
+NO_CONFIRM_RULE = "不等待二次确认"
 
 
 def iso(seconds_ago: float = 0) -> str:

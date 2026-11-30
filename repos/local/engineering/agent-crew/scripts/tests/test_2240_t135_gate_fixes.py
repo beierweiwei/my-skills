@@ -195,7 +195,7 @@ class GateReviewRecordTest(unittest.TestCase):
             "# 评审\n任务: x\n改了什么: y\n验证: z\n风险: 无\n", encoding="utf-8")
         self.crew = self.root / ".crew"
         (self.crew / "inbox").mkdir(parents=True)
-        self.config = {"mode": "warn", "templateVersion": "2.2.41",
+        self.config = {"mode": "warn", "templateVersion": "2.2.42",
                        "warnStartedAt": "2026-11-29", "warnUntil": "2099-12-31",
                        "portfolioDir": ".planning/portfolio", "projectId": "fx",
                        "agentPrefix": "T", "captainPrefix": "C", "skillRoot": ""}
