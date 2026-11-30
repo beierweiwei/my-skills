@@ -2,9 +2,12 @@
 """工单占用、暂存、提交自检与收口核验（decisions §4）。
 
 子命令：
-  claim       占用文件/资产；同一文件同时只允许一个 owner，冲突立即失败并列出持有者
+  claim       占用文件/资产；同一文件同时只允许一个 owner，冲突立即失败并列出持有者；
+              同 owner 重复 claim 视为心跳续期；心跳超过 TTL（默认 2h，可经
+              CREW_OCCUPANCY_TTL_SECONDS 覆盖）未续的占用可在下一次 claim 自动回收
   release     释放占用；同 owner 重复 release 无副作用；冲突仅按精确键判定，
-              后缀命中只用于清理同 owner 旧键（异 owner 后缀键不阻断、不删除）
+              后缀命中只用于清理同 owner 旧键（异 owner 后缀键不阻断、不删除）；
+              `--all` 释放该 owner 的全部占用（工位关闭/回收时清理陈旧占用）
   stage       只暂存回执/工单声明的文件；清单外有改动即拒绝，绝不使用 git add -A
   precommit   numstat + 未提交改动 + 清单外文件 + 本地 import 闭包提示（提示不阻断）
   close       numstat + git status --short + 证据清单 + 可选 ls-remote（默认关闭）
@@ -16,6 +19,8 @@
 存储（与 crew-msg 一致，取 git common dir，worktree 共享）：
   <git-common-dir>/crew/occupancy.json   {<path>: <owner>} 或 {"files": {...}}
   占用键为仓库根相对路径（相对入参按进程 cwd 解析）；旧式子目录相对键按后缀匹配兼容读取
+  <git-common-dir>/crew/occupancy-heartbeat.json
+                                          {<path>: {owner, updatedAt}}（T122：claim 心跳）
   <git-common-dir>/crew/inbox/*.json     回执（task、status、changed_files[]、evidence[]）
 
 声明来源（stage 必须至少一个；precommit/close 可选）：
@@ -26,6 +31,7 @@
 示例：
   python3 scripts/crew-ticket.py claim --owner builder-1 scripts/a.py scripts/b.py
   python3 scripts/crew-ticket.py release --owner builder-1 scripts/a.py
+  python3 scripts/crew-ticket.py release --owner builder-1 --all
   python3 scripts/crew-ticket.py stage --task T-1
   python3 scripts/crew-ticket.py precommit --task T-1
   python3 scripts/crew-ticket.py close --task T-1 --evidence "unittest 165 OK"
@@ -42,6 +48,7 @@ import posixpath
 import subprocess
 import sys
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
@@ -52,6 +59,9 @@ import crew_util  # noqa: E402  # flock / 原子写唯一实现
 EXIT_OK, EXIT_REJECT, EXIT_FAIL = 0, 2, 3
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".planning"}
 HINT_LIMIT = 20
+# T122：占用心跳 TTL（秒）。claim 续期；超时未续的占用可由下一 claim 自动回收。
+OCCUPANCY_TTL_SECONDS = 2 * 60 * 60
+OCCUPANCY_TTL_ENV = "CREW_OCCUPANCY_TTL_SECONDS"
 
 
 class Rejected(Exception):
@@ -80,6 +90,7 @@ class Context:
         except CrewPathsError as exc:
             raise Failure(f"crew dir unavailable: {exc}") from exc
         self.occupancy = self.crew / "occupancy.json"
+        self.heartbeat = self.crew / "occupancy-heartbeat.json"
         self.inbox = self.crew / "inbox"
         self.lock = self.crew / "occupancy.lock"
 
@@ -169,8 +180,11 @@ def overlap_keys(occupancy: dict, key: str) -> list[str]:
     ]
 
 
-def load_occupancy(ctx: Context) -> tuple[dict, dict]:
-    path = ctx.occupancy
+def _json_container(data: dict) -> dict:
+    return data["files"] if isinstance(data.get("files"), dict) else data
+
+
+def load_occupancy_at(path: Path) -> tuple[dict, dict]:
     if not path.exists():
         empty: dict = {}
         return empty, empty
@@ -180,12 +194,112 @@ def load_occupancy(ctx: Context) -> tuple[dict, dict]:
         raise Failure(f"occupancy.json unreadable: {exc}") from exc
     if not isinstance(data, dict):
         raise Failure("occupancy.json is not an object")
-    container = data["files"] if isinstance(data.get("files"), dict) else data
-    return data, container
+    return data, _json_container(data)
+
+
+def load_occupancy(ctx: Context) -> tuple[dict, dict]:
+    return load_occupancy_at(ctx.occupancy)
+
+
+def load_heartbeat_at(path: Path) -> tuple[dict, dict]:
+    """心跳是辅助数据：缺失/损坏按「无心跳」处理（不阻断 claim/回收）。"""
+    if not path.exists():
+        empty: dict = {}
+        return empty, empty
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"[警告] occupancy-heartbeat.json 不可读，按无心跳处理：{exc}",
+              file=sys.stderr)
+        empty: dict = {}
+        return empty, empty
+    if not isinstance(data, dict):
+        print("[警告] occupancy-heartbeat.json 非对象，按无心跳处理",
+              file=sys.stderr)
+        empty = {}
+        return empty, empty
+    return data, _json_container(data)
+
+
+def load_heartbeat(ctx: Context) -> tuple[dict, dict]:
+    return load_heartbeat_at(ctx.heartbeat)
+
+
+def occupancy_ttl_seconds() -> int:
+    raw = os.environ.get(OCCUPANCY_TTL_ENV, "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value > 0:
+            return value
+    return OCCUPANCY_TTL_SECONDS
+
+
+def parse_timestamp(value) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc)
+
+
+def heartbeat_state(heartbeat: dict, key: str, owner: str, ttl: int,
+                    now: datetime | None = None) -> str:
+    """占用键心跳状态：fresh / expired / unknown（缺失、异 owner 或时间不可解析）。"""
+    entry = heartbeat.get(key)
+    if not isinstance(entry, dict) or entry.get("owner") != owner:
+        return "unknown"
+    stamp = parse_timestamp(entry.get("updatedAt"))
+    if stamp is None:
+        return "unknown"
+    now = now or datetime.now(timezone.utc)
+    return "expired" if (now - stamp).total_seconds() > ttl else "fresh"
+
+
+def heartbeat_entry(owner: str, now: datetime) -> dict:
+    return {"owner": owner, "updatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
 def conflict_text(conflicts: list[tuple[str, str]]) -> str:
     return ", ".join(f"{path} (held by {holder})" for path, holder in conflicts)
+
+
+def _claim_other_keys(
+    occupancy: dict, heartbeat: dict, path: str, owner: str, ttl: int,
+    now: datetime,
+) -> tuple[list[str], list[tuple[str, str]], list[str]]:
+    """返回 (冲突持有者, 已回收键, 新增/续期键)。冲突与回收互斥。"""
+    matched = overlap_keys(occupancy, path)
+    others = sorted({key for key in matched if occupancy[key] != owner})
+    if not others:
+        if matched:
+            for key in matched:  # 同 owner 重复 claim：仅续期心跳
+                heartbeat[key] = heartbeat_entry(owner, now)
+            return [], [], []
+        occupancy[path] = owner
+        heartbeat[path] = heartbeat_entry(owner, now)
+        return [], [], [path]
+    live = [key for key in others
+            if heartbeat_state(heartbeat, key, occupancy[key], ttl, now) != "expired"]
+    if live:
+        return sorted({occupancy[key] for key in live}), [], []
+    reclaimed: list[tuple[str, str]] = []
+    for key in others:
+        reclaimed.append((key, occupancy.pop(key)))
+        heartbeat.pop(key, None)
+    if path not in occupancy:
+        occupancy[path] = owner
+    heartbeat[path] = heartbeat_entry(owner, now)
+    return [], reclaimed, [path]
 
 
 def cmd_claim(ctx: Context, args) -> int:
@@ -195,25 +309,37 @@ def cmd_claim(ctx: Context, args) -> int:
     files = canonical_all(args.files, ctx.root)
     with ctx.locked():
         raw, occupancy = load_occupancy(ctx)
+        hb_raw, heartbeat = load_heartbeat(ctx)
+        ttl = occupancy_ttl_seconds()
+        now = datetime.now(timezone.utc)
         conflicts: list[tuple[str, str]] = []
         fresh: list[str] = []
+        reclaimed: list[tuple[str, str]] = []
         for path in files:
-            matched = overlap_keys(occupancy, path)
-            others = sorted(
-                {occupancy[key] for key in matched if occupancy[key] != owner}
-            )
+            others, recovered, touched = _claim_other_keys(
+                occupancy, heartbeat, path, owner, ttl, now)
             if others:
                 conflicts.append((path, ", ".join(others)))
-            elif not matched:
-                occupancy[path] = owner
-                fresh.append(path)
+                continue
+            fresh += [key for key in touched if key not in fresh]
+            reclaimed += recovered
         if conflicts:
-            raise Rejected("occupancy conflict: " + conflict_text(conflicts))
-        if not fresh:
-            print(f"claim: no-op ({len(files)} file(s) already held by {owner})")
-            return EXIT_OK
-        write_json_atomic(ctx.occupancy, raw)
-    print(f"claimed {len(fresh)} file(s) for {owner}")
+            raise Rejected(
+                "occupancy conflict: " + conflict_text(conflicts)
+                + "；建议：关闭占用工位（dispatch.py close --agent <占用者>）或"
+                " crew-ticket.py release --owner <占用者> <path>；"
+                f"心跳超 {ttl // 60} 分钟未续的占用会在下次 claim 自动回收")
+        if fresh or reclaimed:
+            write_json_atomic(ctx.occupancy, raw)
+        write_json_atomic(ctx.heartbeat, hb_raw)
+    if not fresh and not reclaimed:
+        print(f"claim: no-op ({len(files)} file(s) already held by {owner}; heartbeat refreshed)")
+        return EXIT_OK
+    parts = [f"claimed {len(fresh)} file(s) for {owner}"]
+    if reclaimed:
+        detail = ", ".join(f"{key} (was {holder})" for key, holder in reclaimed)
+        parts.append(f"reclaimed {len(reclaimed)} expired claim(s): {detail}")
+    print("; ".join(parts))
     return EXIT_OK
 
 
@@ -221,18 +347,24 @@ def cmd_release(ctx: Context, args) -> int:
     owner = args.owner.strip()
     if not owner:
         raise Rejected("--owner is required")
+    if not args.files and not args.all:
+        raise Rejected("release requires file paths or --all")
     files = canonical_all(args.files, ctx.root)
     with ctx.locked():
         raw, occupancy = load_occupancy(ctx)
+        hb_raw, heartbeat = load_heartbeat(ctx)
         conflicts: list[tuple[str, str]] = []
         removed: list[str] = []
-        for path in files:
-            holder = occupancy.get(path)
-            if holder is not None and holder != owner:
-                conflicts.append((path, holder))
-                continue
-            removed += [key for key in overlap_keys(occupancy, path)
-                        if occupancy[key] == owner and key not in removed]
+        if args.all:
+            removed = sorted(key for key, holder in occupancy.items() if holder == owner)
+        else:
+            for path in files:
+                holder = occupancy.get(path)
+                if holder is not None and holder != owner:
+                    conflicts.append((path, holder))
+                    continue
+                removed += [key for key in overlap_keys(occupancy, path)
+                            if occupancy[key] == owner and key not in removed]
         if conflicts:
             raise Rejected("cannot release others' claims: " + conflict_text(conflicts))
         if not removed:
@@ -240,9 +372,40 @@ def cmd_release(ctx: Context, args) -> int:
             return EXIT_OK
         for key in removed:
             del occupancy[key]
+            heartbeat.pop(key, None)
         write_json_atomic(ctx.occupancy, raw)
+        write_json_atomic(ctx.heartbeat, hb_raw)
     print(f"released {len(removed)} file(s) for {owner}")
     return EXIT_OK
+
+
+def release_owner(crew_dir: Path, owner: str) -> list[str]:
+    """释放 owner 的全部占用（T122：工位 close/reaper/pane-audit 自动回收）。
+
+    与 `release --all` 同一语义；供 dispatch/pane-audit 经 importlib 复用。
+    返回被释放的占用键；无占用为空列表（幂等，不创建 heartbeat 文件）。
+    """
+    owner = (owner or "").strip()
+    if not owner:
+        return []
+    crew_dir = Path(crew_dir)
+    occupancy_path = crew_dir / "occupancy.json"
+    heartbeat_path = crew_dir / "occupancy-heartbeat.json"
+    if not occupancy_path.is_file():
+        return []
+    crew_dir.mkdir(parents=True, exist_ok=True)
+    with crew_util.file_lock(crew_dir / "occupancy.lock"):
+        raw, occupancy = load_occupancy_at(occupancy_path)
+        removed = sorted(key for key, holder in occupancy.items() if holder == owner)
+        if not removed:
+            return []
+        hb_raw, heartbeat = load_heartbeat_at(heartbeat_path)
+        for key in removed:
+            del occupancy[key]
+            heartbeat.pop(key, None)
+        write_json_atomic(occupancy_path, raw)
+        write_json_atomic(heartbeat_path, hb_raw)
+    return removed
 
 
 def status_entries(ctx: Context) -> list[tuple[str, str]]:
@@ -520,7 +683,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     release = sub.add_parser("release", help="释放占用（重复 release 无副作用）")
     release.add_argument("--owner", required=True)
-    release.add_argument("files", nargs="+")
+    release.add_argument("--all", action="store_true",
+                         help="释放该 owner 的全部占用（工位关闭/回收清理陈旧键）")
+    release.add_argument("files", nargs="*")
     release.set_defaults(func=cmd_release)
 
     stage = sub.add_parser("stage", help="只暂存声明清单内的文件；有清单外改动即拒绝")

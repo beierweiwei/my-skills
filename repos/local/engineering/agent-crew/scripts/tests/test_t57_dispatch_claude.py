@@ -59,8 +59,8 @@ else:
 """
 
 
-class DispatchClaudeTest(unittest.TestCase):
-    """T57 切片 A：dispatch claude 三栈。"""
+class DispatchClaudeHarness(unittest.TestCase):
+    """T57 claude 启动夹具（无测试方法，供 T137 等用例复用）。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -199,6 +199,9 @@ class DispatchClaudeTest(unittest.TestCase):
                 self.herdr_log.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     # ---------- ① ② 显式 --runtime claude / 默认三元 ----------
+
+class DispatchClaudeTest(DispatchClaudeHarness):
+    """T57 切片 A：dispatch claude 三栈。"""
 
     def test_compose_explicit_claude_runtime_single_stack(self):
         self.write_role("claude", "builder")

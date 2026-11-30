@@ -57,7 +57,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.40"
+SKILL_VERSION_FALLBACK = "2.2.41"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -188,7 +188,6 @@ DEFAULT_CONFIG: dict = {
         "法律合规与风险确认",
         "主数据/架构口径",
         "范围与验收口径变更",
-        "验收效果最终确认",
     ],
     "redLines": [
         "原始数据不全量读取，只读必要列/行",

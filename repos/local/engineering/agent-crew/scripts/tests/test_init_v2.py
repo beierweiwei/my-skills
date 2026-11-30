@@ -55,7 +55,7 @@ class InitV2Test(unittest.TestCase):
         fx.write_manifest(manifest)
 
     def test_default_config_and_template_redlines_are_generic(self):
-        # G10/G12：默认红线与模板同步，去掉平台专属项；Captain 决策保留通用 8 项
+        # G10/G12：默认红线与模板同步，去掉平台专属项；Captain 决策保留通用 6 项（T121 去掉验收效果最终确认）
         template = json.loads(
             (init_v2.SKILL_DIR / "templates/project.config.json").read_text(encoding="utf-8"))
         self.assertEqual(init_v2.DEFAULT_CONFIG["redLines"], template["redLines"])
@@ -68,7 +68,6 @@ class InitV2Test(unittest.TestCase):
             "法律合规与风险确认",
             "主数据/架构口径",
             "范围与验收口径变更",
-            "验收效果最终确认",
         ], template["captainDecisions"])
 
         self.run_init("--yes")

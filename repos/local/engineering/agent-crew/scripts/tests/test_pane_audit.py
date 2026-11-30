@@ -438,6 +438,10 @@ class _MainTest(unittest.TestCase):
     def _run(self, data: dict, extra: list[str] | None = None,
              close_tab_ok: bool = True,
              empty_panes: set[str] | None = None) -> tuple[int, str, str, dict]:
+        # T122：占用回收读写 crew-dir；测试用空临时目录隔离，避免触碰真实占用。
+        crew = self.tmp / "crew"
+        crew.mkdir(exist_ok=True)
+        extra = list(extra or []) + ["--crew-dir", str(crew)]
         path = self.tmp / "snapshot.json"
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         recorded = {"panes": [], "tabs": []}
@@ -454,7 +458,6 @@ class _MainTest(unittest.TestCase):
             # 未声明的 pane 一律「无法判定」，保持既有用例的只报告口径
             return pane_id in empty_panes if empty_panes is not None else None
 
-        extra = list(extra or [])
         argv = ["--snapshot", str(path)] + extra
         if "--apply" in extra:
             # S-1：--apply 与 --snapshot 互斥；apply 用例改以 live snapshot 注入夹具
@@ -1024,13 +1027,15 @@ class ApplyRealProcessFixtureTest(unittest.TestCase):
                 200, 100, [proc(200, "bash", "bash", "build.sh")])
             closed: list[str] = []
             out = io.StringIO()
+            crew = Path(tmp) / "crew"
+            crew.mkdir()
             with mock.patch.object(pa, "herdr_json", lambda _args: payload), \
                     mock.patch.object(pa, "close_pane",
                                       lambda pane_id: closed.append(pane_id) or True), \
                     mock.patch.object(pa, "close_tab", lambda _tab_id: True), \
                     mock.patch.object(pa, "load_live_snapshot", lambda: data):
                 with contextlib.redirect_stdout(out):
-                    rc = pa.main(["--apply"])
+                    rc = pa.main(["--apply", "--crew-dir", str(crew)])
             self.assertEqual(0, rc)
             self.assertEqual([], closed, "跑脚本的 shell pane 不得被 --apply 关闭")
             self.assertNotIn("已关闭 pane p2", out.getvalue())
@@ -1060,13 +1065,15 @@ class ApplyReprobeTest(unittest.TestCase):
                 return True if len(calls) == 1 else False
 
             out = io.StringIO()
+            crew = tmp_path / "crew"
+            crew.mkdir()
             with mock.patch.object(pa, "probe_empty_pane", flaky_probe), \
                     mock.patch.object(pa, "close_pane",
                                       lambda pane_id: closed.append(pane_id) or True), \
                     mock.patch.object(pa, "close_tab", lambda _tab_id: True), \
                     mock.patch.object(pa, "load_live_snapshot", lambda: data):
                 with contextlib.redirect_stdout(out):
-                    rc = pa.main(["--apply"])
+                    rc = pa.main(["--apply", "--crew-dir", str(crew)])
             self.assertEqual(0, rc)
             self.assertEqual([], closed, "复检不通过不得关闭 pane")
             self.assertEqual(2, len(calls), "audit 一次 + 关闭前复检一次")
@@ -1167,6 +1174,10 @@ class T45MainApplyTest(unittest.TestCase):
 
     def _run(self, data: dict, extra: list[str] | None = None,
              empty_panes: set[str] | None = None) -> tuple[int, str, str, dict]:
+        # T122：占用回收读写 crew-dir；测试用空临时目录隔离。
+        crew = self.tmp / "crew"
+        crew.mkdir(exist_ok=True)
+        extra = list(extra or []) + ["--crew-dir", str(crew)]
         path = self.tmp / "snapshot.json"
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         recorded = {"panes": [], "tabs": []}
@@ -1182,7 +1193,6 @@ class T45MainApplyTest(unittest.TestCase):
         def fake_probe(pane_id: str) -> bool | None:
             return pane_id in empty_panes if empty_panes is not None else None
 
-        extra = list(extra or [])
         argv = ["--snapshot", str(path)] + extra
         if "--apply" in extra:
             # S-1：--apply 与 --snapshot 互斥；apply 用例改以 live snapshot 注入夹具

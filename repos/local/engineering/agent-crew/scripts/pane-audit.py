@@ -70,6 +70,7 @@ pane 时仍可能收到 SIGHUP；本工具只按前台进程组/进程信息判�
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
@@ -1475,6 +1476,64 @@ def close_tab(tab_id: str) -> bool:
     return herdr_run(["tab", "close", tab_id]).returncode == 0
 
 
+def release_station_owners(crew_dir: Path | None,
+                           owners: list[str]) -> dict[str, list[str]]:
+    """T122：pane-audit 直接关闭 pane/tab 后按 owner 释放占用（幂等、失败告警）。"""
+    names = sorted({str(owner).strip() for owner in owners if str(owner).strip()})
+    if crew_dir is None or not names:
+        return {}
+    path = Path(__file__).resolve().with_name("crew-ticket.py")
+    try:
+        spec = importlib.util.spec_from_file_location("crew_ticket_shared", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"无法加载 crew-ticket.py：{path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("crew_ticket_shared", module)
+        spec.loader.exec_module(module)
+    except Exception as exc:  # noqa: BLE001 - 回收失败不阻断巡检主流程
+        print(f"[警告] 占用回收模块不可用：{exc}", file=sys.stderr, flush=True)
+        return {}
+    released: dict[str, list[str]] = {}
+    for name in names:
+        try:
+            keys = module.release_owner(Path(crew_dir), name)
+        except Exception as exc:  # noqa: BLE001 - 单 owner 失败不中断其余
+            print(f"[警告] 释放 {name} 的占用失败：{exc}", file=sys.stderr, flush=True)
+            continue
+        if keys:
+            released[name] = keys
+    return released
+
+
+def closed_owners(snapshot: dict, registry: dict,
+                  closed_panes: list[str], closed_tabs: list[str]) -> list[str]:
+    """关闭目标内的工位名（snapshot agent + dispatch registry 双源）。"""
+    pane_ids = {str(item) for item in closed_panes}
+    tab_ids = {str(item) for item in closed_tabs}
+    for pane in snapshot.get("panes") or []:
+        if str(pane.get("tab_id") or "") in tab_ids and pane.get("pane_id"):
+            pane_ids.add(str(pane["pane_id"]))
+    names = set()
+    for agent in snapshot.get("agents") or []:
+        if (agent.get("name")
+                and str(agent.get("pane_id") or "") in pane_ids):
+            names.add(str(agent["name"]))
+    for name, entry in registry.items():
+        if (isinstance(entry, dict)
+                and str(entry.get("pane") or "") in pane_ids):
+            names.add(str(name))
+    return sorted(names)
+
+
+def release_after_apply(crew_dir: Path | None, snapshot: dict, registry: dict,
+                        closed_panes: list[str], closed_tabs: list[str]) -> None:
+    """T122：直接关闭的 pane/tab 也按 owner 释放占用（dispatch 路径幂等重放）。"""
+    released = release_station_owners(
+        crew_dir, closed_owners(snapshot, registry, closed_panes, closed_tabs))
+    for owner, keys in released.items():
+        print(f"已释放占用：{owner} 的 {len(keys)} 个文件", flush=True)
+
+
 def make_dispatch_runner(root: str | Path,
                          caller: str = "") -> Callable[[str, str], bool]:
     """总舵/旧 helm 回收统一走 `dispatch.py pane|tab close`（禁止直写 herdr 生命周期）。
@@ -1749,6 +1808,9 @@ def main(argv: list[str] | None = None) -> int:
         probe=probe_empty_pane,
         dispatch_runner=make_dispatch_runner(args.root, getattr(args, "caller", "")),
     )
+    # T122：直接关闭的 pane/tab 也按 owner 释放占用（dispatch 路径幂等重放）。
+    release_after_apply(crew_dir, snapshot, opencode_registry,
+                        closed_panes, closed_tabs)
     reported = len(findings) - len(closed_panes) - len(closed_tabs) - len(failed)
     print(
         f"\n已关闭：{len(closed_panes)} 个 pane、{len(closed_tabs)} 个 tab；"

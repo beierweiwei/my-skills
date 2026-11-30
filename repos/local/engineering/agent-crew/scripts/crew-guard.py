@@ -44,9 +44,13 @@ cwd 隔离：统计 cwd 在本仓或 `git worktree list --porcelain` 列出的 l
 claude runs 口径，探针排除）即叫醒核收，不要求全部转 idle、不要求有待办；
 受全局冷却 `guard.wakeCooldownMinutes`（默认 10 分钟）；T47 起被冷却吞掉的
 边沿不再丢弃——持久化到 `<crew-dir>/guard.wake_queue.json` 待发队列，冷却
-期满补发一次（跨重启/跨夜保留，按 worker+completion_seq 去重）；blocked/
-等待审批并存时同样先入队，随后续 blocked 重复叫醒或冷却期满补发带出；工位
-重新开工则视为过期移除；不受 pending 心跳间隔压制；消息带完成名单与核收指引。
+期满补发一次（跨重启/跨夜保留，按 worker+completion_seq 去重）；工位重新开工
+则视为过期移除；不受 pending 心跳间隔压制；消息带完成名单与核收指引。
+T140 补强：fast_wake 边沿一律先入队（含 blocked/等待审批并存与早退通道）；补发前
+按 inbox 游标与任务起点核对消费——已消费丢弃留痕，无法判定照常补发但保留队列
+待再核；待发边沿不受全局冷却门限制，重复叫醒轮（blockedRepeat < wakeCooldown）
+也能按期带出；任一叫醒通道仅在正文覆盖时出队（blocked/审批轮未到期边沿留到
+nextAt）。
 interrupt 档补发注入失败时按 `guard.pendingHeartbeatMinutes` 心跳重试，3 次仍
 失败按通知契约落 helm inbox 兜底并停止重试，不单次失败后静默。
 blocked 年龄与重复叫醒：按 agent 身份（name，缺省 pane_id）记录首次 blocked 时间；
@@ -1196,6 +1200,8 @@ class Guard:
     # 持久化 guard.wake_queue.json；outbox 通知按 notification_id 文件幂等去重。
     pending_edges: dict[str, dict] = field(default_factory=dict, init=False)
     pending_edges_restored: bool = field(default=False, init=False)
+    # T140：消费判定「无法判定」日志按边沿去重，避免 blocked 持续时每轮刷日志。
+    edge_unknown_logged: set[str] = field(default_factory=set, init=False)
     # T86：完成边沿去重——{worker: {seq, at}}；同一 completion_seq 已叫过且该
     # worker 回执已全部标读时不重复叫（进程内记忆；重启后无 prev_working 边沿）。
     woken_completion: dict[str, dict] = field(default_factory=dict, init=False)
@@ -3940,35 +3946,112 @@ class Guard:
         if not added:
             return
         self._persist_pending_edges()
-        self.log(f"快速叫醒冷却中，完成边沿入待发队列（{len(added)} 条："
-                 f"{'、'.join(added)}），冷却期满后补发")
+        if next_at > now:
+            self.log(f"快速叫醒冷却中，完成边沿入待发队列（{len(added)} 条："
+                     f"{'、'.join(added)}），冷却期满后补发")
+        else:
+            self.log(f"完成边沿入待发队列（{len(added)} 条："
+                     f"{'、'.join(added)}），本轮叫醒送达后出队")
 
     def _queue_edges_pre_wake(self, ctx: dict, fast_wake: bool,
                               finished: set[str], finished_seqs: dict,
                               now: float, guard_cfg: dict) -> None:
-        """T47 round-2/P1-1：blocked/等待审批并存时也先入队，任何分支都不丢。
+        """T140：fast_wake 一律先入队，任何后续分支（含早退）都不丢边沿。
 
-        冷却中入队待补发；无冷却但有其它叫醒通道时同轮随叫醒正文带出。
+        冷却/blocked/审批并存时按冷却补发；本轮其它叫醒通道送达后出队。
         """
-        cooldown = guard_cfg["wakeCooldownMinutes"] * 60
-        cooldown_active = (self.last_wake_at is not None
-                           and now - self.last_wake_at < cooldown)
-        if not fast_wake or not (cooldown_active or ctx["blocked"]
-                                 or ctx["stuck"] or ctx["approval_due"]):
+        if not fast_wake:
             return
         self._queue_pending_edges(
-            {key: finished_seqs.get(key) for key in finished}, now, cooldown)
+            {key: finished_seqs.get(key) for key in finished}, now,
+            guard_cfg["wakeCooldownMinutes"] * 60)
 
-    def _due_pending_edges(self, now: float,
-                           cooldown_seconds: int) -> list[tuple[str, dict]]:
-        """本轮到期的待发边沿；新叫醒又进入全局冷却时整队顺延（不丢）。"""
+    def _edge_consumed_state(self, edge: dict) -> bool | None:
+        """该边沿对应的回执是否已被消费（T140）。
+
+        True=已消费（该 worker 本任务回执全部标读），False=未消费（仍有未读，
+        或本任务尚无回执），None=无法判定（无任务起点且仅有已读历史回执）。
+        task 起点取 agent-log 最近一次 start/成功派单，排除上一任务旧回执误判；
+        无起点时留队列待可判定后再处理。
+        """
+        worker = str(edge.get("worker") or "").strip()
+        if not worker:
+            return None
+        start = self._worker_task_starts({worker}).get(worker)
+        receipts = [receipt for receipt in self._inbox_receipts()
+                    if str(receipt.get("from") or "") == worker]
+        read_ids = self._read_cursor_ids()
+        if start is None:
+            # 无任务起点：有未读回执/无回执=未消费；只剩已读历史回执=无法判定。
+            if not receipts:
+                return False
+            if any(str(receipt.get("receipt_id") or "") not in read_ids
+                   for receipt in receipts):
+                return False
+            return None
+        relevant: list[dict] = []
+        for receipt in receipts:
+            ts = parse_iso_ts(receipt.get("ts"))
+            if ts is not None and ts < start:
+                continue
+            relevant.append(receipt)
+        if not relevant:
+            return False  # 本任务无回执 → 未消费，照常提醒核收
+        return all(str(receipt.get("receipt_id") or "") in read_ids
+                   for receipt in relevant)
+
+    def _filter_consumed_edges(
+            self, edges: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+        """补发前核对消费：已消费丢弃留痕；无法判定照常补发但保留边沿。"""
+        if not edges:
+            return edges
+        deliverable: list[tuple[str, dict]] = []
+        consumed: list[tuple[str, dict]] = []
+        for key, edge in edges:
+            state = self._edge_consumed_state(edge)
+            if state is True:
+                edge.pop("consumedUnknown", None)
+                self.pending_edges.pop(key, None)
+                consumed.append((key, edge))
+                continue
+            if state is None:
+                # 无法判定：标记后仍补发（可靠性优先），送达时保留队列待再核。
+                edge["consumedUnknown"] = True
+                if key not in self.edge_unknown_logged:
+                    self.edge_unknown_logged.add(key)
+                    self.log(
+                        f"待发边沿无法判定回执是否已消费，按保守策略保留："
+                        f"{edge.get('worker')}#{edge.get('seq')}")
+            else:
+                edge.pop("consumedUnknown", None)
+            deliverable.append((key, edge))
+        if consumed:
+            self._persist_pending_edges()
+            self.log(f"待发完成边沿已消费，丢弃不补发（{len(consumed)} 条："
+                     f"{self._edge_names(consumed)}）")
+        return deliverable
+
+    def _due_pending_edges(self, now: float) -> list[tuple[str, dict]]:
+        """本轮到期的待发边沿（T140：不受全局冷却门限制，补发前核对消费）。"""
         if not self.pending_edges:
             return []
-        if (self.last_wake_at is not None
-                and now - self.last_wake_at < cooldown_seconds):
-            return []
-        return [(key, edge) for key, edge in self.pending_edges.items()
-                if float(edge.get("nextAt") or 0.0) <= now]
+        due = [(key, edge) for key, edge in self.pending_edges.items()
+               if float(edge.get("nextAt") or 0.0) <= now]
+        return self._filter_consumed_edges(due)
+
+    def _display_due_edges(self, due_edges: list[tuple[str, dict]],
+                           fast_wake: bool, finished: set[str],
+                           finished_seqs: dict, blocked: list[dict],
+                           stuck: list[dict],
+                           approval_due: list[dict]) -> list[tuple[str, dict]]:
+        """T140：本轮 fast_wake 由「完成待核收」正文宣布时不再重复播报补发条。"""
+        if not (fast_wake and not blocked and not stuck and not approval_due):
+            return due_edges
+        fresh_keys = {
+            self._edge_key(str(worker), seq)
+            for worker, seq in finished_seqs.items() if worker in finished}
+        return [(key, edge) for key, edge in due_edges
+                if key not in fresh_keys]
 
     @staticmethod
     def _edge_names(edges: list[tuple[str, dict]]) -> str:
@@ -3979,19 +4062,51 @@ class Guard:
                 names.append(worker)
         return "、".join(names)
 
+    def _wake_delivered(self, outcome: str) -> bool:
+        """叫醒是否真正送达：interrupt 档必须注入成功；notify/silent 写文件即达。"""
+        return outcome == "prompt" or (
+            self.wake_mode != "interrupt" and outcome != "error")
+
+    def _fresh_edge_keys(self, ctx: dict) -> set[str]:
+        return {self._edge_key(str(worker), seq)
+                for worker, seq in (ctx.get("finished_seqs") or {}).items()}
+
+    def _drop_pending_keys(self, keys: set[str], reason: str) -> None:
+        """本轮叫醒通道已覆盖的完成边沿出队（T140：任一通道送达后出队）。
+
+        消费无法判定的边沿保留在队列（P2-1：保守保留，待再核）。
+        """
+        removed: list[dict] = []
+        for key in keys:
+            edge = self.pending_edges.get(key)
+            if edge is None or edge.get("consumedUnknown"):
+                continue
+            self.pending_edges.pop(key, None)
+            removed.append(edge)
+        if not removed:
+            return
+        self._persist_pending_edges()
+        self.log(f"{reason}，清空待发边沿（{len(removed)} 条："
+                 f"{self._edge_names([(None, edge) for edge in removed])}）")
+
     def _finish_pending_edges(self, edges: list[tuple[str, dict]], outcome: str,
                               now: float, guard_cfg: dict) -> None:
         """补发成功则出队；interrupt 档注入失败按心跳重试，耗尽落 inbox 兜底。"""
         if not edges:
             return
-        delivered = outcome == "prompt" or (
-            self.wake_mode != "interrupt" and outcome != "error")
-        if delivered:
-            for key, _edge in edges:
+        if self._wake_delivered(outcome):
+            held = 0
+            for key, edge in edges:
+                if edge.get("consumedUnknown"):
+                    # P2-1：无法判定消费，已补发但保留边沿，按冷却节奏再核。
+                    edge["nextAt"] = now + guard_cfg["wakeCooldownMinutes"] * 60
+                    held += 1
+                    continue
                 self.pending_edges.pop(key, None)
             self._persist_pending_edges()
+            tail = f"，消费无法判定保留 {held} 条待再核" if held else ""
             self.log(f"待发完成边沿已补发（{len(edges)} 条："
-                     f"{self._edge_names(edges)}），outcome={outcome}")
+                     f"{self._edge_names(edges)}{tail}），outcome={outcome}")
             return
         heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
         retry: list[tuple[str, dict]] = []
@@ -4790,13 +4905,16 @@ class Guard:
         self._prune_superseded_edges(working_keys)
         self._queue_edges_pre_wake(ctx, fast_wake, finished, finished_seqs,
                                    now, guard_cfg)
-        due_edges = self._due_pending_edges(
-            now, guard_cfg["wakeCooldownMinutes"] * 60)
+        due_edges = self._due_pending_edges(now)
+        display_due_edges = self._display_due_edges(
+            due_edges, fast_wake, finished, finished_seqs,
+            blocked, stuck, ctx["approval_due"])
         ctx.update({"working_keys": working_keys, "finished": finished,
                     "finished_seqs": {key: finished_seqs.get(key)
                                       for key in finished},
                     "fast_wake": fast_wake, "pending_idle": pending_idle,
                     "due_edges": due_edges,
+                    "display_due_edges": display_due_edges,
                     "active_extra": active_extra,
                     "idle_wake_cfg": idle_wake_cfg, "idle_quiet": idle_quiet,
                     "pending_notify": pending_notify, "buckets": buckets})
@@ -4990,7 +5108,7 @@ class Guard:
                 reason_parts.append(
                     f"有待办 {len(ctx['pending'])} 条且无在跑 worker"
                     f"（连续 {self.consecutive} 轮）")
-        due_edges = ctx.get("due_edges") or []
+        due_edges = ctx.get("display_due_edges") or []
         if due_edges:
             reason_parts.append(
                 f"补发完成待核收（{len(due_edges)} 条）："
@@ -5052,16 +5170,19 @@ class Guard:
             return False
         result["reason"] = retro_reason
         result["retro"] = True
-        woke = False
+        outcome = "error"
         try:
-            self._wake(retro_reason, agents, now)
-            woke = True
+            outcome = self._wake(retro_reason, agents, now)
         except Exception as exc:  # noqa: BLE001
             self.log(f"复盘叫醒失败：{type(exc).__name__}: {exc}")
-        if woke:
+        if outcome != "error":
             self._mark_retro_wake()
             self.last_wake_at = now
             result["woke"] = True
+            # T140：早退通道送达后，本轮 fast_wake 边沿出队（否则永不再发）。
+            if self._wake_delivered(outcome):
+                self._drop_pending_keys(
+                    self._fresh_edge_keys(ctx), "复盘叫醒通道已送达")
         return True
 
     def _idle_fallback_gate(self, result: dict, ctx: dict, agents: list[dict],
@@ -5090,10 +5211,14 @@ class Guard:
         if freshness:
             lines.append(freshness)
         lines.append("请接手编排。")
+        outcome = "error"
         try:
-            self._wake("\n".join(lines), agents, now)
+            outcome = self._wake("\n".join(lines), agents, now)
         except Exception as exc:  # noqa: BLE001
             self.log(f"空闲兜底叫醒失败：{type(exc).__name__}: {exc}")
+        if self._wake_delivered(outcome):
+            self._drop_pending_keys(
+                self._fresh_edge_keys(ctx), "空闲兜底叫醒通道已送达")
         self.last_wake_at = now
         self.idle_quiet_rounds = 0
         result["woke"] = True
@@ -5166,6 +5291,12 @@ class Guard:
         # T47：待发边沿补发成功出队；注入失败按心跳重试，耗尽落 inbox 兜底。
         self._finish_pending_edges(
             ctx.get("due_edges") or [], outcome, now, guard_cfg)
+        # T140：任一通道送达后出队——仅当正文确实覆盖本轮 fast_wake 边沿
+        # （非 blocked/stuck/审批轮）；blocked/审批轮未到期的边沿留到 nextAt。
+        if (self._wake_delivered(outcome)
+                and not (blocked or stuck or ctx["approval_due"])):
+            self._drop_pending_keys(
+                self._fresh_edge_keys(ctx), "叫醒通道已送达")
         self.last_wake_at = now
         for agent in blocked_due:
             key = self._blocked_key(agent)
@@ -5239,7 +5370,9 @@ GUARD_EPILOG = """\
 + 后台 shell 在跑 + 未消费回执/在途任务；非 working 在途同样不算空闲）；完成差集边沿（FB-057①）——任一
 worker 从 working 消失（探针排除）即叫醒核收（不要求全部转 idle/有待办；受
 guard.wakeCooldownMinutes 全局冷却，默认 10 分钟；被吞边沿持久化待发队列
-（guard.wake_queue.json），冷却期满补发一次（blocked/审批并存同样先入队），
+（guard.wake_queue.json），冷却期满补发一次（blocked/审批并存与早退通道同样先入队；
+任一叫醒通道仅在正文覆盖时出队，blocked/审批轮未到期边沿留到 nextAt；重复叫醒轮
+不受全局冷却门限制；补发前核对回执已消费则丢弃，无法判定照常补发但保留待再核），
 interrupt 档注入失败按心跳重试、3 次后按通知契约落 helm inbox 兜底）；无回执
 的完成在叫醒正文点名工位（总舵据此读 pane 催办），有回执只报计数；新工位排队
 派单（<crew-dir>/prompt-queue）在 worker idle 后自动 `dispatch.py prompt --flush`

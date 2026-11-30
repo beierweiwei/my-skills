@@ -1094,6 +1094,51 @@ def _worktree_watch():
     return module
 
 
+# T122：占用的自动回收与 crew-ticket 共用唯一实现（release --all 同语义）。
+_CREW_TICKET: object | None = None
+
+
+def _crew_ticket():
+    global _CREW_TICKET
+    if _CREW_TICKET is not None:
+        return _CREW_TICKET
+    path = Path(__file__).resolve().with_name("crew-ticket.py")
+    spec = importlib.util.spec_from_file_location("crew_ticket_shared", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - 安装损坏才触发
+        raise DispatchError(f"无法加载 crew-ticket.py：{path}", 3)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("crew_ticket_shared", module)
+    spec.loader.exec_module(module)
+    _CREW_TICKET = module
+    return module
+
+
+def release_occupancy_owners(root: Path, owners) -> dict[str, list[str]]:
+    """按 owner 释放占用（T122）：close/reaper/pane-audit 关闭工位后调用。
+
+    单 owner 失败只告警不阻断关闭；返回 {owner: [被释放键]}（无释放为空 dict）。
+    """
+    names = sorted({str(owner).strip() for owner in owners if str(owner).strip()})
+    if not names:
+        return {}
+    try:
+        module = _crew_ticket()
+        crew_path = crew_dir(root)
+    except Exception as exc:  # noqa: BLE001 - 回收失败不得阻断关闭主流程
+        print(f"dispatch: 警告：占用回收模块不可用：{exc}", file=sys.stderr)
+        return {}
+    released: dict[str, list[str]] = {}
+    for name in names:
+        try:
+            keys = module.release_owner(crew_path, name)
+        except Exception as exc:  # noqa: BLE001 - 单 owner 失败不中断其余
+            print(f"dispatch: 警告：释放 {name} 的占用失败：{exc}", file=sys.stderr)
+            continue
+        if keys:
+            released[name] = keys
+    return released
+
+
 def git_at(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(root), *args],
                           capture_output=True, text=True, check=False)
@@ -2064,7 +2109,7 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,
     composed_path.write_text(outcome.composed_body, encoding="utf-8")
     base_path.write_text(outcome.rendered_base_body, encoding="utf-8")
     overlay_path.write_text(outcome.rendered_overlay_body, encoding="utf-8")
-    agent_rel = Path(".qoder/agents/crew") / f"{outcome.role_id}.md"
+    agent_rel = composed_agent_rel("qoder", outcome.role_id)
     agent_path = outcome.root / agent_rel
     if not agent_path.is_file() or outcome.composed_body not in agent_path.read_text(encoding="utf-8"):
         raise DispatchError(
@@ -2101,7 +2146,7 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
     run_dir.mkdir(parents=True, exist_ok=True)
     composed_path = run_dir / f"{outcome.role_id}.md"
     composed_path.write_text(outcome.composed_body, encoding="utf-8")
-    agent_rel = Path(".opencode/agent") / f"crew-{outcome.role_id}.md"
+    agent_rel = composed_agent_rel("opencode", outcome.role_id)
     agent_path = outcome.root / agent_rel
     if not agent_path.is_file() or outcome.composed_body not in agent_path.read_text(encoding="utf-8"):
         raise DispatchError(
@@ -2485,7 +2530,7 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     run_dir.mkdir(parents=True, exist_ok=True)
     composed_path = run_dir / f"{outcome.role_id}.md"
     composed_path.write_text(outcome.composed_body, encoding="utf-8")
-    agent_rel = Path(".claude/agents") / f"crew-{outcome.role_id}.md"
+    agent_rel = composed_agent_rel("claude", outcome.role_id)
     agent_path = outcome.root / agent_rel
     if not agent_path.is_file() or outcome.composed_body not in agent_path.read_text(encoding="utf-8"):
         raise DispatchError(
@@ -2789,10 +2834,136 @@ def _start_log_row(args: argparse.Namespace, outcome: ComposeOutcome,
     return row
 
 
-def _start_verify_cwd(root: Path, name: str, row: dict) -> None:
-    """S9：启动后校验工位 cwd==项目根（herdr agent list 的 cwd 字段）。
+def composed_agent_rel(runtime: str, role_id: str) -> Path:
+    """组合角色产物在运行时发现目录中的相对路径（init/deliver 同一口径）。"""
+    if runtime == "qoder":
+        return Path(".qoder/agents/crew") / f"{role_id}.md"
+    if runtime == "claude":
+        return Path(".claude/agents") / f"crew-{role_id}.md"
+    return Path(".opencode/agent") / f"crew-{role_id}.md"
 
-    不符不阻断（工位已起），stderr 告警 + log 标 cwdMismatch 供值班处置。
+
+def _same_path(left: str, right: str) -> bool:
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except OSError:
+        return os.path.abspath(left) == os.path.abspath(right)
+
+
+def _pane_cwd(pane: str) -> tuple[str, str]:
+    """目标 pane 的 cwd（herdr pane list）；不可判定返回 ("", 原因)。"""
+    try:
+        output = run_herdr(["herdr", "pane", "list"], timeout=HERDR_LOCKED_TIMEOUT)
+        panes = herdr_cli.parse_list(output, "panes")
+    except Exception as exc:  # noqa: BLE001 - 不可判定不阻断启动（启动后校验兜底）
+        return "", f"herdr pane list 不可用：{exc}"
+    entry = next((item for item in panes
+                  if str(item.get("pane_id") or "") == pane), None)
+    if entry is None:
+        return "", f"herdr pane list 未找到 {pane}"
+    cwd = str(entry.get("cwd") or entry.get("foreground_cwd") or "").strip()
+    return cwd, "" if cwd else f"pane {pane} 缺 cwd 字段"
+
+
+def _ignore_pattern(rel: Path) -> str:
+    name = "crew-*.md" if rel.name.startswith("crew-") else "*.md"
+    parent = rel.parent.as_posix()
+    return name if parent == "." else f"{parent}/{name}"
+
+
+def _ensure_cwd_sync_ignored(station_cwd: Path, rel: Path) -> None:
+    """把同步副本加入工位仓本地 `info/exclude`（幂等；非 git/失败只告警）。
+
+    副本是 dispatch 生成物；不忽略会让 builder 的 `crew-ticket stage` 把它当
+    清单外改动拒绝。只写工位仓本地 exclude，不动任何入库文件。
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(station_cwd), "rev-parse", "--git-path",
+             "info/exclude"], capture_output=True, text=True, check=False)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return
+        exclude = Path(proc.stdout.strip())
+        if not exclude.is_absolute():
+            exclude = station_cwd / exclude
+        pattern = _ignore_pattern(rel)
+        text = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+        if pattern in text.splitlines():
+            return
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        prefix = "" if not text or text.endswith("\n") else "\n"
+        with exclude.open("a", encoding="utf-8") as handle:
+            handle.write(f"{prefix}# agent-crew T137: dispatch 同步的工位角色副本\n"
+                         f"{pattern}\n")
+    except OSError as exc:
+        print(f"dispatch: 警告：工位 cwd 忽略规则写入失败（{station_cwd}）：{exc}",
+              file=sys.stderr)
+
+
+def sync_composed_agent(outcome: ComposeOutcome, runtime: str,
+                        dest_root: Path) -> dict:
+    """把项目根组合角色产物同步到工位 cwd（T137）。
+
+    工位 cwd 与项目根不同仓库/目录时，`--agent crew-<role>` 与首动作读取按
+    相对路径失效；这里复制同一份产物（含 frontmatter/描述符），内容一致即
+    幂等跳过（status=in-sync），写入失败抛 DispatchError 由 start 拒启。
+    """
+    rel = composed_agent_rel(runtime, outcome.role_id)
+    source = outcome.root / rel
+    if not source.is_file():
+        raise DispatchError(
+            f"组合基础代理缺失或过期：{rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+    try:
+        text = source.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise DispatchError(f"组合基础代理不可读（{source}）：{exc}") from exc
+    if outcome.composed_body not in text:
+        raise DispatchError(
+            f"组合基础代理缺失或过期：{rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+    dest = Path(dest_root) / rel
+    if dest.is_file():
+        try:
+            if dest.read_text(encoding="utf-8") == text:
+                _ensure_cwd_sync_ignored(Path(dest_root), rel)
+                return {"status": "in-sync", "path": str(dest),
+                        "rel": rel.as_posix()}
+        except OSError as exc:
+            raise DispatchError(f"工位角色文件不可读（{dest}）：{exc}") from exc
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        crew_util.atomic_write_text(dest, text)
+    except OSError as exc:
+        raise DispatchError(
+            f"角色文件同步到工位 cwd 失败（{dest}）：{exc}；请确认工位 cwd 可写后"
+            " close 并重新 start，或改在项目根启动") from exc
+    _ensure_cwd_sync_ignored(Path(dest_root), rel)
+    return {"status": "synced", "path": str(dest), "rel": rel.as_posix()}
+
+
+def _start_sync_role_for_station(args: argparse.Namespace,
+                                 outcome: ComposeOutcome, runtime: str) -> dict:
+    """T137：start 前按目标 pane 的 cwd 预同步角色产物。
+
+    cwd 可判定且 ≠ 项目根 → 同步（失败拒启）；cwd 与项目根一致 → not-needed；
+    cwd 不可判定 → unknown，交由启动后校验兜底重试同步。
+    """
+    cwd, reason = _pane_cwd(args.pane)
+    if not cwd:
+        return {"status": "unknown", "cwd": "", "reason": reason}
+    if _same_path(cwd, str(outcome.root)):
+        return {"status": "not-needed", "cwd": cwd}
+    info = sync_composed_agent(outcome, runtime, Path(cwd))
+    info["cwd"] = cwd
+    return info
+
+
+def _start_verify_cwd(root: Path, name: str, row: dict,
+                      sync: dict | None = None, resync=None) -> None:
+    """S9+T137：启动后校验工位 cwd==项目根。
+
+    cwd 不符且角色产物已同步 → log 记 `cwdMismatch=synced`（result 保持 ok）；
+    未同步时用 resync 兜底补同步，失败或不可补时仍记 `result=cwdMismatch`
+    并给 close 重跑/工位内 cd 的显式处置。
     """
     cwd_expected = str(root)
     cwd_actual = ""
@@ -2805,22 +2976,46 @@ def _start_verify_cwd(root: Path, name: str, row: dict) -> None:
         cwd_actual = ""
         print(f"dispatch: 警告：启动后 cwd 校验失败（herdr agent list 不可用）：{exc}",
               file=sys.stderr)
-    cwd_mismatch = bool(cwd_actual) and Path(cwd_actual).resolve() != Path(
-        cwd_expected).resolve()
+    cwd_mismatch = bool(cwd_actual) and not _same_path(cwd_actual, cwd_expected)
     row["cwd"] = cwd_actual or "unknown"
     row["cwdExpected"] = cwd_expected
-    if cwd_mismatch:
-        row["result"] = "cwdMismatch"
-        print(
-            f"dispatch: 警告：工位 {name} cwd={cwd_actual} ≠ 项目根 {cwd_expected}"
-            "（cwdMismatch）：建议 close 后在项目根重新 start；工位内 cd 到项目根"
-            "可临时纠正",
-            file=sys.stderr)
-    elif not cwd_actual:
-        row["cwd"] = "unknown"
-        print(
-            f"dispatch: 警告：无法确认工位 {name} 的 cwd（agent list 缺字段）",
-            file=sys.stderr)
+    info = sync if isinstance(sync, dict) else {}
+    if not cwd_mismatch:
+        if cwd_actual and info.get("status") in ("synced", "in-sync"):
+            row["cwdSync"] = "not-needed"
+        if not cwd_actual:
+            row["cwd"] = "unknown"
+            print(
+                f"dispatch: 警告：无法确认工位 {name} 的 cwd（agent list 缺字段）",
+                file=sys.stderr)
+        return
+    if info.get("status") in ("synced", "in-sync") and _same_path(
+            cwd_actual, str(info.get("cwd") or "")):
+        row["cwdMismatch"] = "synced"
+        print(f"dispatch: 工位 {name} cwd={cwd_actual} ≠ 项目根 {cwd_expected}；"
+              f"已同步角色产物到 {info.get('path')}（cwdMismatch=synced）")
+        return
+    if resync is not None:
+        try:
+            info = resync(cwd_actual)
+            row["cwdMismatch"] = "synced"
+            row["cwdSync"] = info.get("status", "synced")
+            print(f"dispatch: 工位 {name} cwd={cwd_actual} ≠ 项目根 {cwd_expected}；"
+                  f"已补同步角色产物到 {info.get('path')}（cwdMismatch=synced）")
+            return
+        except DispatchError as exc:
+            row["result"] = "cwdMismatch"
+            row["cwdSync"] = "failed"
+            print(f"dispatch: 警告：{exc}；角色文件未落地，--agent/首动作会失效："
+                  f"请 close {name} 后重新 start（或先 cd 到项目根）",
+                  file=sys.stderr)
+            return
+    row["result"] = "cwdMismatch"
+    print(
+        f"dispatch: 警告：工位 {name} cwd={cwd_actual} ≠ 项目根 {cwd_expected}"
+        "（cwdMismatch）：建议 close 后在项目根重新 start；工位内 cd 到项目根"
+        "可临时纠正",
+        file=sys.stderr)
 
 
 def _start_print_result(args: argparse.Namespace, name: str, runtime: str,
@@ -2867,6 +3062,9 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     code = _start_helm_tab_gate(args, root, config)  # T118：worker 不得落总舵 tab
     if code is not None:
         return code
+    # T137：外部 worktree 工位 cwd 没有项目根的 .claude/.qoder/.opencode 角色
+    # 产物，先按目标 pane cwd 同步；写失败在此拒启（工位尚未创建）。
+    sync_info = _start_sync_role_for_station(args, outcome, runtime)
     run_dir = crew_dir(root) / "compose" / run_id()
     # 2.2.32/T76/C2：模型按配置级联解析（roles.<role> > default；三栈通用），
     # registry/agent-log 记 modelSource 保审计链（手传已在上方拒绝）。
@@ -2879,7 +3077,12 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     row = _start_log_row(args, outcome, runtime, name, delivery, model,
                          model_source, permission_mode, permission_source,
                          config, capacity_row)
-    _start_verify_cwd(root, name, row)
+    row["cwdSync"] = sync_info.get("status", "unknown")
+    if sync_info.get("path"):
+        row["cwdSyncPath"] = sync_info["path"]
+    _start_verify_cwd(
+        root, name, row, sync=sync_info,
+        resync=lambda cwd: sync_composed_agent(outcome, runtime, Path(cwd)))
     append_log(root, row)
     _start_print_result(args, name, runtime, outcome, delivery, model,
                         model_source)
@@ -3495,6 +3698,8 @@ def cmd_close(args: argparse.Namespace, root: Path) -> int:
         run_herdr(["herdr", "pane", "close", str(pane)], timeout=HERDR_LOCKED_TIMEOUT)
         registry.pop(args.agent, None)
         save_registry(root, registry)
+        # T122：工位关闭即按 owner 释放占用，避免陈旧键让后续切片 O2 卡死。
+        released = release_occupancy_owners(root, [args.agent])
         append_log(root, {
             "ts": utc_now(),
             "action": "close",
@@ -3506,8 +3711,11 @@ def cmd_close(args: argparse.Namespace, root: Path) -> int:
             "sender": sender_agent_name(),
             "reason": (args.reason or "").strip() or None,
             "result": "ok",
+            "released": released,
         })
     print(f"已关闭：{args.agent}（pane {pane}）")
+    for owner, keys in released.items():
+        print(f"已释放占用：{owner} 的 {len(keys)} 个文件")
     for warning in warnings:
         print(f"[警告] {warning}", file=sys.stderr)
     return 0
@@ -4049,6 +4257,46 @@ def _tab_near_report(root: Path, args: argparse.Namespace, new_tab: str,
     })
 
 
+def _owners_for_closed_target(root: Path, *, pane: str | None = None,
+                              tab: str | None = None) -> list[str]:
+    """关闭 pane/tab 前解析其中工位名（T122 占用回收的 owner）。"""
+    try:
+        registry = load_registry(root)
+    except DispatchError:
+        registry = {}
+    try:
+        agents = herdr_agents_locked()
+    except Exception:  # noqa: BLE001 - agent list 不可用不阻断 close
+        agents = []
+    pane_ids: set[str] = set()
+    if pane:
+        pane_ids.add(str(pane))
+    if tab:
+        pane_ids |= _pane_ids_for_tab(str(tab))
+        pane_ids |= {str(item.get("pane_id")) for item in agents
+                     if str(item.get("tab_id") or "") == str(tab)
+                     and item.get("pane_id")}
+    names = set()
+    for name, info in registry.items():
+        if isinstance(info, dict) and str(info.get("pane") or "") in pane_ids:
+            names.add(str(name))
+    for item in agents:
+        if (isinstance(item, dict) and item.get("name")
+                and str(item.get("pane_id") or "") in pane_ids):
+            names.add(str(item["name"]))
+    return sorted(names)
+
+
+def _pane_ids_for_tab(tab_id: str) -> set[str]:
+    try:
+        output = run_herdr(["herdr", "pane", "list"], timeout=HERDR_LOCKED_TIMEOUT)
+        panes = herdr_cli.parse_list(output, "panes")
+    except Exception:  # noqa: BLE001 - 不可判定时退回 agent list 的 tab_id
+        return set()
+    return {str(item.get("pane_id")) for item in panes
+            if str(item.get("tab_id") or "") == tab_id and item.get("pane_id")}
+
+
 def cmd_tab(args: argparse.Namespace, root: Path) -> int:
     if args.tab_command == "create":
         # S9：--cwd 缺省补 <root>（herdr tab create 不传 cwd 时 pane 初始
@@ -4087,12 +4335,17 @@ def cmd_tab(args: argparse.Namespace, root: Path) -> int:
     # 上界 + agent-log 原子），与 cmd_close 同口径。
     caller, caller_source = resolve_caller(getattr(args, "caller", None))
     with registry_lock(root):
+        owners = _owners_for_closed_target(root, tab=args.tab)
         run_herdr(["herdr", "tab", "close", args.tab],
                   timeout=HERDR_LOCKED_TIMEOUT)
+        released = release_occupancy_owners(root, owners)
         append_log(root, {"ts": utc_now(), "action": "tab", "op": "close",
                           "tab": args.tab, "caller": caller,
-                          "callerSource": caller_source, "result": "ok"})
+                          "callerSource": caller_source, "result": "ok",
+                          "released": released})
     print(f"已关闭 tab：{args.tab}")
+    for owner, keys in released.items():
+        print(f"已释放占用：{owner} 的 {len(keys)} 个文件")
     return 0
 
 
@@ -4126,17 +4379,21 @@ def cmd_pane(args: argparse.Namespace, root: Path) -> int:
     # close/split 丢条目；herdr 调用上界，与 cmd_close 同口径）。
     caller, caller_source = resolve_caller(getattr(args, "caller", None))
     with registry_lock(root):
+        owners = _owners_for_closed_target(root, pane=args.pane)
         run_herdr(["herdr", "pane", "close", args.pane],
                   timeout=HERDR_LOCKED_TIMEOUT)
         panes = load_panes(root)
         panes.pop(args.pane, None)
         save_panes(root, panes)
+        released = release_occupancy_owners(root, owners)
         append_log(root, {
             "ts": utc_now(), "action": "pane", "op": "close",
             "pane": args.pane, "caller": caller, "callerSource": caller_source,
-            "result": "ok",
+            "result": "ok", "released": released,
         })
     print(f"已关闭 pane：{args.pane}")
+    for owner, keys in released.items():
+        print(f"已释放占用：{owner} 的 {len(keys)} 个文件")
     return 0
 
 

@@ -76,6 +76,7 @@
 - owner: firstmate
 - [ ] 报告落盘：口径见 `templates/playbooks/maintain-verification.md`「运行记录」（禁止正文进 Bash 命令文本；`crew-write.py --from-transcript`；claude/opencode 通道与分段兜底见该节；审批等待不可自救，检测归 guard 卡死检测）。
 - [ ] 评审/终验报告必须与回执成对：报告路径/结论/工位处置随回执一并给出，缺回执不得报收口（交叉 FB-041）
+- [ ] 收口判定：总舵按独立验证证据判定（`crew-acceptance.md` A3.5），不设 Captain 签认环节；不可逆/对外动作仍按原授权
 - [ ] 按 R2 写回执：版本/commit/push/用户目录/init/doctor/guard 新 pid/guard 存在核验（`doctor --only runtime.guard` 结果）/长驻角色处置/工位处置
 - [ ] 更新 plan 的 Status 与 Next Step，刷新看板（`python3 scripts/plan-status.py --write`）；交接前 `--check-fresh`
 - [ ] 回执包含 Phase 6 验证技能检查结果（feature 名 / 命令 → 通过失败；细节在 `release-evidence.md`）与 Phase 7 维护 outcome（clean/changed/blocked）；两项缺失不得报发布收口

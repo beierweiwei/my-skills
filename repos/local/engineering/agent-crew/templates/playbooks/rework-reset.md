@@ -49,7 +49,7 @@
 ### Phase 7: 交付验收
 - owner: firstmate
 - [ ] 真实数据回放逐节点抽验，证据齐（脚本输出/明细/抽验表）
-- [ ] Captain 确认交付验收；未过则回 Phase 2 重新归因
+- [ ] 总舵按独立验证证据判定交付验收（`crew-acceptance.md` A3.5）；未过则回 Phase 2 重新归因
 - **Status:** pending
 
 ## 跳过规则

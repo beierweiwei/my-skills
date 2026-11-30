@@ -30,7 +30,7 @@
 
 ### Phase 3: 决策前置告知
 - owner: helm/firstmate
-- [ ] 需 Captain 决策事项（AGENTS 必须清单 + 难回头/影响验收两类）派单前一次性列清（≤3 项/次，三段式+推荐），不挤牙膏
+- [ ] 需 Captain 决策事项（AGENTS 必须清单 + 难回头/验收口径变更两类）派单前一次性列清（≤3 项/次，三段式+推荐），不挤牙膏
 - **Status:** pending
 
 ### Phase 4: 攒批规则（P2/P3 适用）
