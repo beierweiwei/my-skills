@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.51 — 2026-12-01
+
+T35（AGENTS 块模板漂移检查）+ T34（upgrade 安装源新增受管脚本）回归护栏（切片 `0b66743`，合并 `0e51b8b`，合并点全量 3008 passed / 1977 subtests / rc=0）。
+
+- **T35 回归护栏**：功能 2.2.15 已实现（`rendered_agents_block_body`/`agents.drift`）；本版补两例——项目配置变更（模板不变，`redLines` 参与渲染）也报 `AGENTS.md#block(template-drift)` 并给 `--refresh-block --confirm` next；无标记 pending 场景不误报模板漂移，且 `init --check` 对 AGENTS/pending 文件零写入。
+- **T34 回归护栏**：补重复 `upgrade --apply --confirm` 幂等一例——第二次 rc=0 输出「已是最新，无需升级」、manifest/config/备份数不变，doctor `install.scripts_source` strict pass。
+- **评审 P2 小修**：证据「真实 CLI 复跑」改引用 pytest 命令，不依赖未提交 `/tmp` 脚本；两测试模块 docstring 覆盖清单同步新增场景。
+- **生产代码零改动**：仅测试与证据，安装升级后无需重启 guard。
+
 ## 2.2.50 — 2026-12-01
 
 T101（AGENTS 编排块尺寸口径 A）+ T150（评审残留小修批）（切片 `7b2528d`/`3c7fa17`，合并 `2d6f804`，合并点全量 3005 passed / 1977 subtests / rc=0）。

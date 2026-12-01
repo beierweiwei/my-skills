@@ -7,6 +7,7 @@
 
 覆盖：stale 夹具真实报出（manifest 存值与项目实际一致）、一致场景不误报、
 模板不可读 skip、既有 manifest.hash.block / agents.block 检查不回退。
+2.2.51 补充：项目配置变更（模板不变）也报漂移；无标记 pending 不误报且零写入。
 """
 
 from __future__ import annotations
@@ -129,6 +130,48 @@ class AgentsDriftTest(unittest.TestCase):
         proc = self.init_check()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertNotIn(DRIFT_MARK, proc.stdout)
+
+    def test_config_change_reports_drift(self):
+        # 模板未变、仅项目配置渲染源变化（redLines 参与块渲染）也须报过期
+        config_path = self.root / ".planning/orchestration.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["redLines"].append("T35 配置变更红线（模拟渲染配置升级）")
+        config_path.write_text(
+            json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        proc = self.init_check()
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn(DRIFT_MARK, proc.stdout)
+        self.assertIn(REFRESH_HINT, proc.stdout)
+        _, report = self.doctor_report("--only", "agents.drift")
+        self.assertEqual("warn", self.item(report, "agents.drift")["status"])
+
+    def test_pending_agents_not_reported_and_zero_write(self):
+        # 无标记 pending：先移除受管块并按 init 契约放 pending 文件，再升级模板。
+        agents = self.root / "AGENTS.md"
+        text = agents.read_text(encoding="utf-8")
+        pending_rel = "docs/crew/AGENTS-block.pending.md"
+        pending = self.root / pending_rel
+        agents.write_text(
+            text.split(init_lib.MARK_START, 1)[0]
+            + text.split(init_lib.MARK_END, 1)[1],
+            encoding="utf-8")
+        pending.write_text("# pending\n\n待人工插入。\n", encoding="utf-8")
+        agents_before = agents.read_bytes()
+        pending_before = pending.read_bytes()
+        self.upgrade_template()
+        proc = self.init_check()
+        self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("无受管标记（pending）", proc.stdout)
+        self.assertNotIn(DRIFT_MARK, proc.stdout)
+        # 零写入：AGENTS 与 pending 文件均原样
+        self.assertEqual(agents_before, agents.read_bytes())
+        self.assertEqual(pending_before, pending.read_bytes())
+        # doctor 不把 pending 误报为模板漂移
+        _, report = self.doctor_report(
+            "--only", "agents.drift", "--only", "agents.markers")
+        self.assertEqual("skip", self.item(report, "agents.drift")["status"])
+        self.assertEqual("pending", self.item(report, "agents.markers")["status"])
 
     # ---------- doctor ----------
 

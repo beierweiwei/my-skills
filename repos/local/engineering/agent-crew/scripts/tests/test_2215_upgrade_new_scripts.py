@@ -6,6 +6,7 @@ scripts/new-tool.py，SCRIPT_MANIFEST 同步新增，版本 2.0.0→2.1.0）→ 
 scripts/upgrade.py 升级。项目内 upgrade.py 默认与当前源同版（新版）；「pre-T34 旧
 入口首升」由 test_first_run_old_upgrade_... 显式把安装副本降级为旧语义模拟。
 upgrade 必须读取「安装源 SCRIPT_MANIFEST ∪ manifest entries」而不是只看已安装清单。
+2.2.51 补充：重复 upgrade 幂等（不改 manifest/config、不加备份）。
 """
 
 from __future__ import annotations
@@ -182,6 +183,30 @@ class UpgradeNewScriptTest(unittest.TestCase):
         item = payload["items"][0]
         self.assertEqual("install.scripts_source", item["id"])
         self.assertEqual("pass", item["status"], item["detail"])
+
+    def test_repeated_upgrade_is_idempotent(self):
+        # 首升安装新增脚本；再跑一次不得重复备份/改 manifest/config
+        activate_new_source(self.skill)
+        first = self.upgrade("--apply", "--confirm")
+        self.assertEqual(0, first.returncode, first.stdout + first.stderr)
+        manifest_before = sha_file(self.root / "docs/crew/manifest.json")
+        config_before = sha_file(self.root / ".planning/orchestration.json")
+        backups_before = len(self.backups())
+        installed_sha = sha_text(self.root / "scripts" / NEW_SCRIPT)
+
+        second = self.upgrade("--apply", "--confirm")
+        self.assertEqual(0, second.returncode, second.stdout + second.stderr)
+        self.assertIn("已是最新，无需升级", second.stdout)
+        self.assertEqual(manifest_before,
+                         sha_file(self.root / "docs/crew/manifest.json"))
+        self.assertEqual(config_before,
+                         sha_file(self.root / ".planning/orchestration.json"))
+        self.assertEqual(backups_before, len(self.backups()))
+        self.assertEqual(installed_sha, sha_text(self.root / "scripts" / NEW_SCRIPT))
+        # 重复升级后 doctor 状态自洽
+        doctor = self.doctor_scripts_source("--strict", "--json")
+        self.assertEqual(0, doctor.returncode, doctor.stdout + doctor.stderr)
+        self.assertEqual("pass", json.loads(doctor.stdout)["items"][0]["status"])
 
     def test_diff_lists_new_script_missing_and_writes_nothing(self):
         activate_new_source(self.skill)
