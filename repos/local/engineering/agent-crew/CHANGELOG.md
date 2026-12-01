@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.52 — 2026-12-01
+
+T151（发布收口回填 backlog + lint 回填提醒）（切片 `eafcf48`/`4375c4f`，合并 `92e5820`；合并点全量 3014 passed / 1978 subtests / 1 failed，唯一失败为 2.2.51 遗留的项目指南版本漂移，本轮修复后定向复跑转绿）。
+
+- **发布收口回填 backlog**：`release.md` Phase 8 新增「回填 backlog」——本次发布的每个 T-ID 在 `.planning/portfolio/task_plan.md` 逐条核销为 ✅ 并附版本/证据，不得遗留「待批/待排期」（FB-098）。
+- **lint 回填提醒**：`plan-status.py --lint --changelog <PATH>` 检查 Backlog 未到终态但 T-ID 已出现在 CHANGELOG 已发布版本段的行，输出卫生提醒；默认不扫、相对路径按 `--root` 解析、非阻断；`plan-discipline.md` 同步口径。新增 `test_t151_backlog_lint.py` 7 用例。
+- **合并点全量**：pytest 3014 passed / 1978 subtests / 1 failed（唯一失败为 2.2.51 遗留指南版本行；本轮修复后 `test_s6_docs_slim` 定向复跑转绿）。
+
 ## 2.2.51 — 2026-12-01
 
 T35（AGENTS 块模板漂移检查）+ T34（upgrade 安装源新增受管脚本）回归护栏（切片 `0b66743`，合并 `0e51b8b`，合并点全量 3008 passed / 1977 subtests / rc=0）。

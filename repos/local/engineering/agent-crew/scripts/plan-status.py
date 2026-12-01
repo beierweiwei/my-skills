@@ -11,6 +11,10 @@
                                               # 另附内容卫生提醒：Next Step 超长/含 ✅ 或 [x]、
                                               # 🟡 无 owner、样板占位残留；默认只提醒 rc=0，
                                               # --strict 才把卫生提醒升为失败）
+    python3 scripts/plan-status.py --lint --changelog CHANGELOG.md
+                                              # 追加回填提醒（T151/FB-098）：Backlog 行未到终态
+                                              # 但其 T-ID 已出现在 CHANGELOG 已发布版本段 →
+                                              # 提示逐条回填状态；默认不扫，相对路径按 --root 解析
     python3 scripts/plan-status.py --brief    # 一屏摘要（≤40 行）：活跃流表（流/阶段/阶段完成数+健康/
                                               # 下一步/待 Captain）+ 待 Captain 摘要 + 今日变化
                                               # （progress 今日条目 ≤3 行）；只读不写
@@ -114,6 +118,7 @@ import crew_config  # noqa: E402  # helm.ctxWarn 默认值唯一来源
 import plan_board  # noqa: E402  # 看板渲染
 import plan_digest  # noqa: E402  # digest/摘要
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
+import backlog_doc  # noqa: E402  # Backlog legacy 表状态解析唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 import plan_checks  # noqa: E402  # plan 结构 lint / 内容卫生唯一实现
 from plan_checks import LintIssue  # noqa: E402
@@ -2641,17 +2646,84 @@ def _promise_lint_issues(root: Path, cfg: dict, plans: list[Plan]) -> list[LintI
     return issues
 
 
+_RELEASED_VERSION_RE = re.compile(r"^##\s+\[?v?(\d+\.\d+\.\d+)\]?")
+
+
+def _changelog_released_sections(text: str) -> list[tuple[str, int, str]]:
+    """CHANGELOG 已发布版本段：[(版本号, 标题行号, 正文)]；只认 `## N.N.N` 标题。"""
+    sections: list[tuple[str, int, str]] = []
+    version: str | None = None
+    heading_line = 0
+    body: list[str] = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        match = _RELEASED_VERSION_RE.match(line)
+        if match:
+            if version is not None:
+                sections.append((version, heading_line, "\n".join(body)))
+            version, heading_line, body = match.group(1), line_no, []
+        elif line.startswith("## "):
+            if version is not None:
+                sections.append((version, heading_line, "\n".join(body)))
+            version, body = None, []
+        elif version is not None:
+            body.append(line)
+    if version is not None:
+        sections.append((version, heading_line, "\n".join(body)))
+    return sections
+
+
+def _backlog_changelog_hygiene(root: Path, cfg: dict,
+                               changelog: Path) -> list[LintIssue]:
+    """T151/FB-098：Backlog 行未到终态但其 T-ID 已随版本发布 → 提示回填状态。
+
+    只读、不阻断（计入卫生提醒）；Backlog 状态口径复用 backlog_doc 唯一实现。
+    """
+    try:
+        rel = changelog.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        rel = changelog.resolve().as_posix()
+    try:
+        sections = _changelog_released_sections(changelog.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        return [LintIssue(rel, 1, "backlog-changelog",
+                          f"CHANGELOG 不可读，跳过回填核对：{exc}")]
+    path = _portfolio_file(root, cfg, TASK_PLAN_NAME)
+    try:
+        doc = backlog_doc.parse_backlog(path, prefix=cfg["backlog"]["agentPrefix"])
+    except backlog_doc.BacklogParseError as exc:
+        return [LintIssue(rel, 1, "backlog-changelog",
+                          f"Backlog 不可读，跳过回填核对：{exc}")]
+    issues: list[LintIssue] = []
+    for item in doc.items:
+        if item.status in backlog_doc.TERMINAL:
+            continue
+        pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(item.id)}(?![0-9])")
+        hit = next(((ver, line) for ver, line, body in sections
+                    if pattern.search(body)), None)
+        if hit is None:
+            continue
+        issues.append(LintIssue(
+            rel, hit[1], "backlog-changelog",
+            f"Backlog「{item.id}」标「{item.status_cell}」，但 CHANGELOG {hit[0]} "
+            "已发布该 ID（回填：状态改 ✅ 并附版本/证据）"))
+    return issues
+
+
 def run_lint(plans: list[Plan], strict: bool = False,
-             root: Path | None = None, cfg: dict | None = None) -> int:
+             root: Path | None = None, cfg: dict | None = None,
+             changelog: Path | None = None) -> int:
     """结构 lint（rc=1）+ 内容卫生提醒（默认 rc=0，--strict 才 rc=1）。
 
     root/cfg 提供时追加承诺 lint（C 行已完成须带证据，结构失败 rc=1）；
+    changelog 提供时追加 Backlog 回填提醒（T151/FB-098，卫生提醒，不阻断）；
     缺省跳过以兼容既有内部调用。
     """
     issues = lint_plans(plans)
     if root is not None and cfg is not None:
         issues.extend(_promise_lint_issues(root, cfg, plans))
     hygiene = hygiene_issues(plans)
+    if changelog is not None and root is not None and cfg is not None:
+        hygiene.extend(_backlog_changelog_hygiene(root, cfg, changelog))
     for issue in issues:
         print(issue.format(), file=sys.stderr)
     for issue in hygiene:
@@ -2964,6 +3036,13 @@ def _add_maint_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="与 --lint 连用：把内容卫生提醒升为失败（rc=1；结构 lint 契约不变）",
     )
+    parser.add_argument(
+        "--changelog",
+        metavar="PATH",
+        help="与 --lint 连用：核对 Backlog 未到终态的行是否已出现在 CHANGELOG 已发布"
+             "版本段中（提示回填状态；非阻断，计入卫生提醒）；相对路径按 --root 解析；"
+             "默认不扫描",
+    )
 
 
 def _add_view_args(parser: argparse.ArgumentParser) -> None:
@@ -3086,6 +3165,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.strict and not args.lint:
         print("--strict 只能与 --lint 一起使用（把内容卫生提醒升为失败）。", file=sys.stderr)
         return 1
+    if args.changelog and not args.lint:
+        print("--changelog 只能与 --lint 一起使用（Backlog 回填提醒）。", file=sys.stderr)
+        return 1
     if args.json and not args.streams:
         print("--json 只能与 --streams 一起使用。", file=sys.stderr)
         return 1
@@ -3123,7 +3205,13 @@ def main(argv: list[str] | None = None) -> int:
         selftest(plans, cfg)
         return 0
     if args.lint:
-        return run_lint(plans, strict=args.strict, root=root, cfg=cfg)
+        changelog = None
+        if args.changelog:
+            changelog = Path(args.changelog).expanduser()
+            if not changelog.is_absolute():
+                changelog = root / changelog
+        return run_lint(plans, strict=args.strict, root=root, cfg=cfg,
+                        changelog=changelog)
     if args.check_fresh:
         return check_fresh(root, cfg, plans)
 

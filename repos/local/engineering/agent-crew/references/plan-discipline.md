@@ -51,6 +51,7 @@
 - **自检**：`python3 scripts/plan-status.py --selftest` 验证 T/C 分流与流表结构（核心契约），部署后先跑一次。
 - **一屏摘要**：`python3 scripts/plan-status.py --brief` 输出活跃流表（流｜阶段｜阶段完成数/健康｜下一步｜待 Captain）+ 待 Captain 摘要 + 今日变化（≤40 行）；用于每轮汇报与交接速读，只读不落盘。
 - **卫生 lint**：`--lint` 的结构错误按 `文件:行号` 非零退出；内容卫生（Next Step 超长/含 ✅、🟡 无 owner、样板残留）默认不阻断（只提醒 rc=0），加 `--strict` 才升失败。
+- **Backlog 回填提醒**：`--lint --changelog <PATH>` 另查 Backlog 未到终态、但其 T-ID 已出现在 CHANGELOG 已发布版本段的行（提示逐条回填状态）；默认不扫，相对路径按 `--root` 解析，非阻断（计入卫生提醒）。
 
 ## 4. 业务链与看板写法规范（Captain 2026-10-30）
 
