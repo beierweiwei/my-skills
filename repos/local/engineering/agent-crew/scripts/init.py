@@ -58,7 +58,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.46"
+SKILL_VERSION_FALLBACK = "2.2.47"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -143,9 +143,7 @@ SCRIPT_MANIFEST = [
     "plan-archive.py",  # 2.2.32 补 2.2.30 缺口：同上
     "crew_gitops.py",  # 2.2.33/A4：guard 破坏性 git 操作观测（guard import 依赖）
 ]
-COPY_BASENAMES = ("crew-rules.md", "crew-acceptance.md",
-                  "orchestration-guide.md", "plan-discipline.md",
-                  "verification-redlines.md", "receipts.md")
+# T146：副本清单统一由 crew_util 定义（与 doctor skill.source 同口径）
 
 DEFAULT_ROLES = {"enabled": list(ROLE_ORDER), "instances": {}}
 # 角色→模型映射（I 切片）：配置唯一落 orchestration.json；派单时由 helm/firstmate
@@ -1104,12 +1102,16 @@ def forbidden_copies(root: Path, skill_root: str) -> list[str]:
         rel = path.relative_to(root).as_posix()
         if rel.startswith((".git/", ".planning/")):
             continue
+        if rel.startswith(crew_util.PROJECT_SKILLS_PREFIXES):
+            continue  # 项目级 skills 由安装器管理，不判技能源副本（与 doctor 同口径）
+        if any(part in crew_util.THIRD_PARTY_DIRS for part in Path(rel).parts):
+            continue
         try:
             path.resolve().relative_to(skill_path)
             continue
         except ValueError:
             pass
-        if path.name in COPY_BASENAMES and not git_ignored_path(root, rel):
+        if path.name in crew_util.SOURCE_COPY_BASENAMES and not git_ignored_path(root, rel):
             copies.append(rel)
     return sorted(set(copies))
 

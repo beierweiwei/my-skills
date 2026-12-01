@@ -330,6 +330,20 @@ class DoctorConfigTest(unittest.TestCase):
         self.assertEqual(0, rc, report)
         self.assertNotIn("receipts.md", self.fx.item(report, "skill.source")["detail"])
 
+    def test_skill_source_flags_skill_md_copy(self):
+        # T146/FB-094：SKILL.md 副本与 init --check 同口径（两侧共用 crew_util 清单）
+        copy = self.fx.root / "docs/crew/SKILL.md"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text("# skill copy\n", encoding="utf-8")
+        rc, report = self.fx.doctor_json("--only", "skill.source")
+        self.assertEqual(1, rc, report)
+        self.assertIn("docs/crew/SKILL.md", self.fx.item(report, "skill.source")["detail"])
+
+        copy.unlink()
+        rc, report = self.fx.doctor_json("--only", "skill.source")
+        self.assertEqual(0, rc, report)
+        self.assertNotIn("SKILL.md", self.fx.item(report, "skill.source")["detail"])
+
     def test_skill_source_clean_project_passes(self):
         self.fx.config["skillRoot"] = "../skill"
         self.fx.write_config()

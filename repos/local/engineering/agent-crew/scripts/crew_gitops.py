@@ -51,6 +51,9 @@ EVENTS_REL = Path("guard.gitops.jsonl")
 STATE_REL = Path("guard.gitops.json")
 # 命令原文截断（供人工甄别；D7 §2.3）
 COMMAND_SNIPPET = 200
+# seenEvents 去重键保留期（T82/REC-A3）：仅需覆盖崩溃窗口尾部行重读，7 天足够；
+# 过期键每轮修剪，避免状态文件无界增长。
+SEEN_EVENT_TTL = 7 * 24 * 60 * 60
 
 
 def slug_of(path: Path) -> str:
@@ -88,7 +91,7 @@ def _read_state(crew_dir: Path) -> dict:
       立即产生新 reset 行」一行（漏检优于误报，失败侧安全）。
     """
     fresh = {"version": 1, "fileOffsets": {}, "alerted": {},
-             "reflogOffset": None, "seenEvents": {}}
+             "reflogOffset": None, "seenEvents": {}, "noCandidateLogged": False}
     try:
         data = json.loads((crew_dir / STATE_REL).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -99,6 +102,7 @@ def _read_state(crew_dir: Path) -> dict:
     data.setdefault("fileOffsets", {})
     data.setdefault("alerted", {})
     data.setdefault("seenEvents", {})
+    data.setdefault("noCandidateLogged", False)
     data.setdefault("reflogOffset", None)
     if data["reflogOffset"] == 0:  # 旧格式 int 0 → 重走基线（见 docstring）
         data["reflogOffset"] = None
@@ -147,8 +151,7 @@ def _tail_read(path: Path, offset: int) -> tuple[str, int, bool]:
 
 
 def scan_transcripts(files: list[Path], offsets: dict, seen: dict,
-                     roots: set[Path], now: float,
-                     source_dir: Path) -> list[dict]:
+                     roots: set[Path], now: float) -> list[dict]:
     """S3：claude session JSONL 增量扫描（纯函数内核；BLK-5 离线可测）。
 
     files/offsets/seen 由调用方持有（可注入）；返回新事件列表并原地更新
@@ -308,13 +311,16 @@ def observe(guard, projects_dir: Path | None = None) -> None:
     seen = dict(state["seenEvents"])
 
     projects_dir = projects_dir or Path.home() / ".claude" / "projects"
-    files = sorted(
-        path for directory in find_transcript_dirs(projects_dir, roots)
-        for path in directory.glob("*.jsonl"))
-    if not files and not find_transcript_dirs(projects_dir, roots):
+    directories = find_transcript_dirs(projects_dir, roots)  # T82/REC-A1：只发现一次
+    files = sorted(path for directory in directories for path in directory.glob("*.jsonl"))
+    if directories:
+        state["noCandidateLogged"] = False
+    elif not state.get("noCandidateLogged"):
+        # D7 §2.2：按错误签名去重（同 episode 只记一行，候选目录复现后复位）
         guard.log("gitops 观测：无候选 session 目录（本仓可能无 claude 会话）")
+        state["noCandidateLogged"] = True
 
-    events = scan_transcripts(files, offsets, seen, roots, now, projects_dir)
+    events = scan_transcripts(files, offsets, seen, roots, now)
 
     reflog = None
     common = git_common_dir(root)
@@ -349,7 +355,8 @@ def observe(guard, projects_dir: Path | None = None) -> None:
                   f"（其余见 {EVENTS_REL.name}）")
 
     state["fileOffsets"] = offsets
-    state["seenEvents"] = seen
+    state["seenEvents"] = {key: ts for key, ts in seen.items()
+                           if isinstance(ts, (int, float)) and now - ts <= SEEN_EVENT_TTL}
     state["reflogOffset"] = reflog_offset
     _write_state(crew_dir, state)
 

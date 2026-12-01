@@ -97,9 +97,7 @@ AGENTS_CONFIG_NEXT = (
 AGENTS_COMMAND_NEXT = "安装缺失命令或改用已安装的 backend（backend 只影响派单启动）"
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-COPY_BASENAMES = ("crew-rules.md", "crew-acceptance.md",
-                  "orchestration-guide.md", "plan-discipline.md",
-                  "verification-redlines.md", "receipts.md")
+# T146：副本清单统一由 crew_util 定义（与 init --check 同口径）
 # docs.duplicate 扫描清单：AGENTS.md、配置 topology/projectExt、角色文件，以及
 # docs/**/*.md 中文件名匹配 编排|orchestration|协作|agents（大小写不敏感）的编排文档。
 ORCH_DOC_NAME_RE = re.compile(r"(编排|orchestration|协作|agents)", re.IGNORECASE)
@@ -116,7 +114,6 @@ ABS_PATH_RE = re.compile(
 # 与 crew-guard.py 的 DEFAULT_BLOCKED_{REPEAT,GRACE}_MINUTES 对齐；缺省参与 effective 比较
 GUARD_BLOCKED_REPEAT_DEFAULT = 15
 GUARD_BLOCKED_GRACE_DEFAULT = 30
-PROJECT_SKILLS_PREFIXES = (".qoder/skills/", ".opencode/skills/")
 ROLE_FILE_PREFIXES = (".qoder/agents/", ".opencode/agent/", ".claude/agents/")
 QODER_AGENT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 CORE_IDS = set(dispatch_lib.CORE_ROLES)
@@ -135,7 +132,6 @@ RUNTIME_DIRECT_PATTERNS = (
     re.compile(r"opencode\s+run\b[^\n]*\s--agent\b"),
     re.compile(r"opencode\s+--agent\b"),
 )
-THIRD_PARTY_DIRS = frozenset({".venv", "site-packages", "node_modules"})
 ARCHIVED_DOCS_PREFIX = "docs/历史/"
 PLAYBOOK_SEEDS = ("autonomous-run.md", "babysit.md", "session-pickup.md", "investigation.md")
 # 项目层剧本与技能层同名文件的相似度阈值（整篇复制 → warn，建议只写增量）
@@ -561,7 +557,7 @@ class Doctor:
 
     def _skip_scan_path(self, path: Path, archived: bool = False) -> bool:
         rel = path.relative_to(self.root).as_posix()
-        if any(part in THIRD_PARTY_DIRS for part in Path(rel).parts):
+        if any(part in crew_util.THIRD_PARTY_DIRS for part in Path(rel).parts):
             return True
         return archived and rel.startswith(ARCHIVED_DOCS_PREFIX)
 
@@ -594,7 +590,7 @@ class Doctor:
                 continue
             path = str(entry.get("path") or "")
             basename = Path(path).name
-            if basename in COPY_BASENAMES:
+            if basename in crew_util.COPY_BASENAMES:
                 problems.append(f"entries[{index}] 登记了规则/验收副本：{path}")
             if entry["kind"] == "file":
                 for key in ("path", "sha256"):
@@ -1064,14 +1060,14 @@ class Doctor:
             if not (rel.startswith(".qoder/skills/") or rel.startswith(".opencode/skills/")):
                 problems.append(f"skillRoot 位置非法：{rel}（只允许 .qoder/skills/ 或 .opencode/skills/）")
         copies: list[str] = []
-        source_names = set(COPY_BASENAMES) | {"SKILL.md"}
+        source_names = set(crew_util.SOURCE_COPY_BASENAMES)
         for path in self.root.rglob("*"):
             rel = path.relative_to(self.root).as_posix()
             if not path.is_file() or rel.startswith(".git/") or rel.startswith(".planning/"):
                 continue
             if self._skip_scan_path(path):
                 continue
-            if rel.startswith(PROJECT_SKILLS_PREFIXES):
+            if rel.startswith(crew_util.PROJECT_SKILLS_PREFIXES):
                 continue  # 项目级 skills 目录由技能安装器管理，不判技能源副本
             if path.name in source_names and not is_inside(path, skill_root):
                 if self._is_git_ignored(rel):

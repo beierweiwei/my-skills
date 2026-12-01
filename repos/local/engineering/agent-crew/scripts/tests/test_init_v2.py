@@ -412,6 +412,41 @@ class InitV2Test(unittest.TestCase):
         self.assertEqual(0, code, out)
         self.assertNotIn("receipts.md", out)
 
+    def test_check_flags_skill_md_copy(self):
+        # T146/FB-094：SKILL.md 纳入技能源副本口径，init --check 与 doctor skill.source 同拦
+        base = Path(self._tmp.name) / "fx"
+        fx = ProjectFixture(base)
+        fx.config["skillVersion"] = init_v2.read_skill_version()
+        fx.write_config()
+        self.write_aligned_manifest(fx)
+        copy = fx.root / "docs/crew/SKILL.md"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text("# skill copy\n", encoding="utf-8")
+
+        code, out = self.run_init_at(fx.root, "--check")
+        self.assertEqual(1, code, out)
+        self.assertIn("docs/crew/SKILL.md", out)
+
+        copy.unlink()
+        code, out = self.run_init_at(fx.root, "--check")
+        self.assertEqual(0, code, out)
+        self.assertNotIn("SKILL.md", out)
+
+    def test_check_skips_project_skill_dirs(self):
+        # T146：项目级 skills 目录由安装器管理，不判技能源副本（与 doctor 同口径）
+        base = Path(self._tmp.name) / "fx"
+        fx = ProjectFixture(base)
+        fx.config["skillVersion"] = init_v2.read_skill_version()
+        fx.write_config()
+        self.write_aligned_manifest(fx)
+        copy = fx.root / ".qoder/skills/demo/SKILL.md"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text("# project skill\n", encoding="utf-8")
+
+        code, out = self.run_init_at(fx.root, "--check")
+        self.assertEqual(0, code, out)
+        self.assertNotIn(".qoder/skills/demo/SKILL.md", out)
+
     def test_absolute_skill_root_warns(self):
         self.run_init("--yes")
         cfg = json.loads((self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))

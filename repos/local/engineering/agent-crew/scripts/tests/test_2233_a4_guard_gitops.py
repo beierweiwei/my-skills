@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -119,8 +120,7 @@ class ScanTranscriptsTest(unittest.TestCase):
 
     def scan(self) -> list[dict]:
         return gitops.scan_transcripts(
-            [self.jsonl], self.offsets, self.seen, self.roots,
-            now=1.0, source_dir=self.projects)
+            [self.jsonl], self.offsets, self.seen, self.roots, now=1.0)
 
     def test_first_baseline_is_end_no_backtrack(self):
         """BLK-6①：首次基线=末尾——历史破坏命令不回溯（零事件）。"""
@@ -180,7 +180,7 @@ class ScanTranscriptsTest(unittest.TestCase):
         self.assertIn(str(self.jsonl), self.offsets)
         self.jsonl.unlink()
         gitops.scan_transcripts([self.jsonl], self.offsets, self.seen,
-                                self.roots, now=1.0, source_dir=self.projects)
+                                self.roots, now=1.0)
         self.assertNotIn(str(self.jsonl), self.offsets)
 
     def test_truncated_file_resets_offset(self):
@@ -380,6 +380,39 @@ class ObserveIntegrationTest(unittest.TestCase):
         empty_projects.mkdir()
         gitops.observe(self.guard, projects_dir=empty_projects)
         self.assertTrue(any("无候选 session 目录" in m for m in self.guard.logs))
+
+    def test_no_candidate_dirs_logged_once_per_episode(self):
+        """T82/REC-A1：无候选目录日志按 D7 签名去重，候选目录复现前不重复记。"""
+        empty_projects = self.base / "empty-projects"
+        empty_projects.mkdir()
+        gitops.observe(self.guard, projects_dir=empty_projects)
+        gitops.observe(self.guard, projects_dir=empty_projects)
+        logs = [m for m in self.guard.logs if "无候选 session 目录" in m]
+        self.assertEqual(1, len(logs), self.guard.logs)
+
+        # 候选目录出现 → 签名复位；再次消失 → 新 episode 再记一行
+        transient = empty_projects / gitops.slug_of(self.root)
+        transient.mkdir()
+        gitops.observe(self.guard, projects_dir=empty_projects)
+        transient.rmdir()
+        gitops.observe(self.guard, projects_dir=empty_projects)
+        logs = [m for m in self.guard.logs if "无候选 session 目录" in m]
+        self.assertEqual(2, len(logs), self.guard.logs)
+
+    def test_seen_events_pruned_by_ttl(self):
+        """T82/REC-A3：seenEvents 按 TTL 修剪，陈旧去重键不无限增长。"""
+        self.observe()  # 建状态基线
+        state_path = self.crew / "guard.gitops.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["seenEvents"] = {
+            "stale": time.time() - gitops.SEEN_EVENT_TTL - 60,
+            "fresh": time.time(),
+        }
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.observe()
+        seen = json.loads(state_path.read_text(encoding="utf-8"))["seenEvents"]
+        self.assertNotIn("stale", seen)
+        self.assertIn("fresh", seen)
 
 
 class GuardHookContractTest(unittest.TestCase):

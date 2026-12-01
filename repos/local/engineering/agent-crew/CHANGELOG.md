@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.47 — 2026-12-01
+
+T82（2.2.33 A 路评审遗留 4 条）+ T146（副本清单单一来源）（切片 `3b1f1ae`，合并 `02e5479`，合并点全量 pytest 2947 passed / 1943 subtests / rc=0）。
+
+- **T82 gitops 观测降噪与内存收敛（REC-A1–A3）**：`crew_gitops.observe` 每轮只发现一次候选目录；「无候选 session 目录」日志按错误签名去重（`noCandidateLogged`，候选目录复现后复位，再消失才重记）；删除 `scan_transcripts` 死参数 `source_dir`；`seenEvents` 按 7 天 TTL 修剪，防状态文件无界增长（崩溃窗口去重语义不变）。
+- **T82 release-check 快照路径（REC-A4）**：`--snapshot-dir` 相对路径按 `--root` 解析，不再随调用方 CWD 漂移；help/docstring 同步。
+- **T146/FB-094 副本清单单一来源**：`COPY_BASENAMES`/`SOURCE_COPY_BASENAMES`/项目 skills 与第三方目录前缀收敛到 `crew_util`，doctor 与 init --check 共用；`init --check` 纳入 `SKILL.md` 副本，并补齐 `.qoder/skills/`、`.opencode/skills/`、第三方目录排除口径，避免项目级 skills 误报；`manifest.schema` 仍只禁规则正文副本（差异已在常量注释说明）。
+- **合并点全量**：pytest 2947 passed / 1943 subtests / rc=0。
+
 ## 2.2.46 — 2026-12-01
 
 T144 ctx gate 收敛 + T99/T100 文档口径 + 合并授权文案清理（合并 `a75822f`/`6d49648`，返工 `cf66ceb`/`d433e28`，合并点全量 pytest 2941 passed / 1943 subtests / unittest Ran 2941 OK）。

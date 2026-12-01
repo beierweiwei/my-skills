@@ -195,7 +195,7 @@ class GateReviewRecordTest(unittest.TestCase):
             "# 评审\n任务: x\n改了什么: y\n验证: z\n风险: 无\n", encoding="utf-8")
         self.crew = self.root / ".crew"
         (self.crew / "inbox").mkdir(parents=True)
-        self.config = {"mode": "warn", "templateVersion": "2.2.46",
+        self.config = {"mode": "warn", "templateVersion": "2.2.47",
                        "warnStartedAt": "2026-11-29", "warnUntil": "2099-12-31",
                        "portfolioDir": ".planning/portfolio", "projectId": "fx",
                        "agentPrefix": "T", "captainPrefix": "C", "skillRoot": ""}
@@ -232,12 +232,12 @@ class GateReviewRecordTest(unittest.TestCase):
 
     def test_release_ref_accepted(self):
         """T139：验收/发布工单的 `release:<ver>` 引用不得判为格式非法。"""
-        refs = receipt_gate.parse_refs(["release:2.2.46"])
-        self.assertEqual([{"kind": "release", "version": "2.2.46"}], refs)
+        refs = receipt_gate.parse_refs(["release:2.2.47"])
+        self.assertEqual([{"kind": "release", "version": "2.2.47"}], refs)
         out = self._evaluate(self._receipt(
             completion="complete", task_refs=refs))
         self.assertNotEqual("reject", out.result, out.reasons)
-        self.assertIn("ref:release:2.2.46", out.checks)
+        self.assertIn("ref:release:2.2.47", out.checks)
         self.assertFalse(any("ref 格式非法" in reason for reason in out.reasons))
 
     def test_review_without_commit_or_report_recorded(self):

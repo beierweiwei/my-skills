@@ -30,6 +30,7 @@
 
 `--snapshot-dir <dir>`：检查前把项目编排配置（`.planning/orchestration.json` 与
 `docs/crew/manifest.json`）按字节复制到证据目录并写 `config-snapshot.json`
+（相对路径按 `--root` 解析，不随调用方 CWD 漂移）
 （ts/源路径/sha256/size），配置缺失记 `missing` 不崩（FB-063：配置被破坏后
 凭发布证据可逐字节还原，恢复命令见备份文件 sha256 对照）。快照不改检查表与
 rc；快照写入失败按环境错误 rc=3。
@@ -829,7 +830,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--snapshot-dir", metavar="DIR",
         help="检查前把编排配置（orchestration.json/manifest.json）按字节快照到该"
-             "目录并写 config-snapshot.json（sha256+ts；FB-063 证据固定）")
+             "目录并写 config-snapshot.json（sha256+ts；FB-063 证据固定；"
+             "相对路径按 --root 解析）")
     parser.add_argument("--json", action="store_true", help="输出机读 JSON")
     parser.add_argument("--timeout", type=int, default=120,
                         help="init/doctor 子进程超时秒数（默认 120）")
@@ -857,9 +859,11 @@ def main(argv: list[str] | None = None) -> int:
                   timeout=args.timeout, config=config, config_error=config_error)
     snapshot: dict | None = None
     if args.snapshot_dir:
+        snapshot_dir = Path(args.snapshot_dir).expanduser()
+        if not snapshot_dir.is_absolute():
+            snapshot_dir = root / snapshot_dir  # T82/REC-A4：相对路径按项目根解析
         try:
-            snapshot = snapshot_configs(root,
-                                        Path(args.snapshot_dir).expanduser().resolve())
+            snapshot = snapshot_configs(root, snapshot_dir.resolve())
         except OSError as exc:
             print(f"release-check: 配置快照写入失败：{exc}", file=sys.stderr)
             return 3

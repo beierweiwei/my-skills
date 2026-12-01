@@ -154,6 +154,13 @@ class ConfigSnapshotTest(unittest.TestCase):
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertTrue((target / "orchestration.json").is_file())
 
+    def test_snapshot_relative_dir_resolves_against_root(self):
+        """T82/REC-A4：相对路径按 --root 解析，不随调用方 CWD 漂移。"""
+        proc = self.run_check("--snapshot-dir", "evidence/rel-snapshot")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue((self.root / "evidence/rel-snapshot" / "orchestration.json").is_file())
+        self.assertFalse((self.tmp / "evidence/rel-snapshot").exists())
+
     # ---------- 缺配置：skip 不崩 ----------
 
     def test_snapshot_missing_configs_skip(self):
