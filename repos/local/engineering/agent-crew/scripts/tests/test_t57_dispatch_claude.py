@@ -415,6 +415,39 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertEqual("claude", info["runtime"])
         self.assertNotIn("actualRuntime", info)
 
+    def test_start_claude_first_inject_logs_first_report_kind(self):
+        """T143：首注入行带 kind=first-report，供 guard 识别首报（非证据关键词）。"""
+        proc = self._start_claude()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        log = dispatch_mod.crew_dir(self.root) / "agent-log.jsonl"
+        rows = [json.loads(line) for line in
+                log.read_text(encoding="utf-8").splitlines() if line]
+        first = [row for row in rows if row.get("focus") == "first-inject"]
+        self.assertEqual(1, len(first), rows)
+        self.assertEqual("first-report", first[0].get("kind"))
+        self.assertIsNone(first[0].get("task"))
+
+    def test_start_qoder_opencode_logs_first_report_marker(self):
+        """T143/P2-2：qoder/opencode 首注入也落 first-inject 标记行。"""
+        for runtime, name in (("qoder", "proj-qoder"),
+                              ("opencode", "proj-opencode")):
+            with self.subTest(runtime=runtime):
+                self.write_role(runtime, "builder")
+                self.write_composed(runtime, "builder")
+                proc = self.run_dispatch(
+                    "start", "--role", "builder", "--runtime", runtime,
+                    "--pane", "wX:p1", "--name", name, "--json")
+                self.assertEqual(0, proc.returncode,
+                                 proc.stdout + proc.stderr)
+                log = dispatch_mod.crew_dir(self.root) / "agent-log.jsonl"
+                rows = [json.loads(line) for line in
+                        log.read_text(encoding="utf-8").splitlines() if line]
+                first = [row for row in rows
+                         if row.get("focus") == "first-inject"
+                         and row.get("agent") == name]
+                self.assertEqual(1, len(first), rows[-3:])
+                self.assertEqual("first-report", first[0].get("kind"))
+
     def test_start_claude_model_from_config_via_flag(self):
         # 2.2.32/T76/C2：模型不手传——agents.roles.<role> 解析后经 --model 传 claude
         self.config["agents"] = {

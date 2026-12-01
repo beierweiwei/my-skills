@@ -108,9 +108,11 @@ class GuardBase(unittest.TestCase):
                       rid: str = "r-1", *, task: str = "T141",
                       summary: str = "首报", changed_files: list[str] | None = None,
                       evidence: list[str] | None = None,
-                      kind: str | None = None) -> None:
+                      kind: str | None = None, commit: str = "",
+                      status: str = "done") -> None:
         receipt = {"receipt_id": rid, "from": name, "runtime": "claude",
-                   "task": task, "status": "done", "ts": iso(ts),
+                   "task": task, "status": status, "ts": iso(ts),
+                   "commit": commit,
                    "changed_files": list(changed_files or []),
                    "evidence": list(evidence or []),
                    "summary": summary}
@@ -120,10 +122,11 @@ class GuardBase(unittest.TestCase):
             json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
 
     def agent(self, name: str, status: str = "done",
-              seq: int | None = 10) -> dict:
+              seq: int | None = 10,
+              cwd: str = "/home/fixture/proj") -> dict:
         # cwd 用非 /tmp 虚拟路径：tempfile 下会被 is_probe_agent 误判为探针。
         entry = {"name": name, "agent_status": status,
-                 "pane_id": "wQ:p1", "cwd": "/home/fixture/proj"}
+                 "pane_id": "wQ:p1", "cwd": cwd}
         if seq is not None:
             entry["completion_seq"] = seq
         return entry

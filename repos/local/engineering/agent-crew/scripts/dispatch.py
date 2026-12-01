@@ -2103,6 +2103,27 @@ def cmd_compose(args: argparse.Namespace, root: Path) -> int:
     return 0 if outcome.ok else 1
 
 
+def _log_first_inject(root: Path, name: str, role_id: str, runtime: str,
+                      digest: str | None = None) -> None:
+    """T143：首注入标记行（guard 据此切新判据；claude 额外带 digest 对账）。"""
+    row = {
+        "ts": utc_now(),
+        "action": "prompt",
+        "agent": name,
+        "role": role_id,
+        "runtime": runtime,
+        "delivery": "composed-agent",
+        "focus": "first-inject",
+        "kind": "first-report",
+        "sender": sender_agent_name(),
+        "task": None,
+        "result": "ok",
+    }
+    if digest:
+        row["message_digest"] = digest
+    append_log(root, row)
+
+
 def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,
                   run_dir: Path, permission_mode: str | None,
                   model: str | None = None) -> dict:
@@ -2138,6 +2159,7 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,
     # 工单 08 建议 4：deliver 在 cmd_start 的 registry.lock 临界区内执行，
     # herdr 调用必须带上界（防持锁卡死；超时按 rc=3 报出，不静默）。
     run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)
+    _log_first_inject(outcome.root, name, outcome.role_id, "qoder")
     return {
         "delivery": "composed-agent",
         "composePath": str(run_dir),
@@ -2165,6 +2187,7 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
         "--agent", f"crew-{outcome.role_id}",
         *(["-m", model] if model else []),
     ], timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
+    _log_first_inject(outcome.root, name, outcome.role_id, "opencode")
     return {
         "delivery": "composed-agent",
         "composePath": str(run_dir),
@@ -2593,19 +2616,9 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
             f"{name} 已启动但角色装配未注入（herdr prompt 失败）；人工补注入："
             f"herdr agent prompt {name} '读 {agent_rel.as_posix()} 并按其履职'")
     # T135/P2-3：首注入也记 digest，供队列 flush 跨渠道对账（不只认 _prompt_deliver）。
-    append_log(outcome.root, {
-        "ts": utc_now(),
-        "action": "prompt",
-        "agent": name,
-        "role": outcome.role_id,
-        "runtime": "claude",
-        "delivery": "composed-agent",
-        "focus": "first-inject",
-        "sender": sender_agent_name(),
-        "task": None,
-        "message_digest": message_digest(first_message),
-        "result": "ok",
-    })
+    # T143：kind=first-report 为首报识别标记（新旧判据切换）。
+    _log_first_inject(outcome.root, name, outcome.role_id, "claude",
+                      message_digest(first_message))
     # T139：排队工单一律等首报后由 guard `prompt --flush` 重投，不在启动路径
     # 直投——启动直投会绕过首报/聚焦/审批门，且无锁读改写会吞并发 enqueue。
     return {

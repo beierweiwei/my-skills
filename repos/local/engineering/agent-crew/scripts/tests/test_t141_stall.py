@@ -7,12 +7,18 @@
 - guard 停滞检测：done + 本任务无回执 + completion_seq 连续 ≥180s 未变
   → 自动重投「继续执行」最多 2 次，仍未响应 notify 升级一次，不无限重投；
   有回执 / 新输出 / working / 编排角色 / 有排队派单不介入。
+- T143：首注入后第一条回执＝首报，只认 commit/非证据 changed_files（报告类
+  evidence 不在首报生效）；首报之后的回执按收紧判据（status=done + commit/
+  非证据 changed_files，报告类 evidence 须落在项目 docs//.planning/ 且存在）；
+  无标记旧派单沿用证据优先；最近回执 blocked/captain 不催。
 """
 
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from t141_t104_helpers import SKILL_ROOT, SCRIPTS, GuardBase, iso
 
@@ -83,6 +89,27 @@ class StallWatchTest(GuardBase):
         with open(self.crew / "agent-log.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
+    def write_enqueue(self, name: str, ts: float) -> None:
+        """首报窗口入队行（result=queued/source=enqueue，不是实际投递）。"""
+        row = {"ts": iso(ts), "action": "prompt", "agent": name,
+               "role": "builder", "runtime": "claude", "delivery": "queued",
+               "focus": "deferred-first-report", "task": "T143",
+               "source": "enqueue", "result": "queued"}
+        with open(self.crew / "agent-log.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def write_first_inject(self, name: str, ts: float,
+                           kind: str | None = "first-report") -> None:
+        """dispatch 首注入行（T143：focus=first-inject，2.2.4x 起带 kind）。"""
+        row = {"ts": iso(ts), "action": "prompt", "agent": name,
+               "role": "builder", "runtime": "claude",
+               "delivery": "composed-agent", "focus": "first-inject",
+               "task": None, "result": "ok"}
+        if kind:
+            row["kind"] = kind
+        with open(self.crew / "agent-log.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
     def test_queued_redelivery_does_not_advance_task_start(self):
         """T141 残余：01:07 已完成回执 + 01:09 队列重投，不得把起点推到 01:09。"""
         self.write_start(self.NAME, self.start)
@@ -133,6 +160,7 @@ class StallWatchTest(GuardBase):
     def test_first_report_does_not_suppress_stall(self):
         # P2-1：首报/就位类回执不是交付，首报后停摆仍要催。
         self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
         registry = self.write_registry(self.NAME)
         self.write_receipt(self.NAME, self.start + 60, task="T141 首报",
                            summary="首报：已读完角色与工单", kind="ops")
@@ -156,8 +184,7 @@ class StallWatchTest(GuardBase):
         self.assertEqual(self.prompts, [], "有交付证据即工作回执，不催")
 
     def test_bare_done_without_evidence_still_nudged(self):
-        # 无交付证据的 done 回执（含关键词或无关键词）保守不计工作回执；
-        # 首报带 evidence 的例外按证据优先计入（r3 P2-1 documented trade-off）。
+        # 无交付证据的 done 回执（含关键词或无关键词）保守不计工作回执。
         self.write_start(self.NAME, self.start)
         registry = self.write_registry(self.NAME)
         self.write_receipt(self.NAME, self.start + 60, summary="做完但没写证据",
@@ -168,20 +195,235 @@ class StallWatchTest(GuardBase):
         self.scan(guard, registry, self.agent(self.NAME))
         self.assertEqual(len(self.prompts), 1, "无证据回执不抑制催办")
 
-    def test_first_report_with_evidence_counts_as_work_tradeoff(self):
-        # r3 P2-1 documented trade-off：证据优先使「带 evidence 但不含关键词」
-        # 的中间回执也计为工作回执（S4.3 要求完成回执带证据；真实首报
-        # evidence 多为空，复核 732 份中仅此形态低频）。
+    def _write_file(self, ref: str) -> None:
+        path = self.root / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("report\n", encoding="utf-8")
+
+    def _run_first_report_case(self, kind: str) -> None:
+        """P1-1 a：真实首报形态（kind=ops/review/audit，evidence 指向存在的
+        首报文件、项目根内）→ 首注入后第一条回执只认 commit/非证据改动 → 催。"""
         self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        report = ".planning/portfolio/evidence/20261130-first-report.md"
+        self._write_file(report)
         registry = self.write_registry(self.NAME)
-        self.write_receipt(self.NAME, self.start + 60,
-                           summary="已读完角色与工单，待办如下",
-                           evidence=["unit"])
+        self.write_receipt(
+            self.NAME, self.start + 60, rid="r-first", task="T143 首报",
+            kind=kind, summary="首报：已读完角色与工单",
+            changed_files=[report], evidence=[report])
+        guard = self.make_guard()
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.now[0] = self.start + 190
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(len(self.prompts), 1,
+                         f"{kind} 首报带存在证据仍不算交付，停摆要催")
+
+    def test_ops_first_report_with_existing_evidence_still_nudged(self):
+        self._run_first_report_case("ops")
+
+    def test_review_first_report_with_existing_evidence_still_nudged(self):
+        self._run_first_report_case("review")
+
+    def test_audit_first_report_with_existing_evidence_still_nudged(self):
+        self._run_first_report_case("audit")
+
+    def test_completion_receipt_before_first_delivery_suppresses(self):
+        """P1-1：完工回执早于首条实际投递（queuedFlush），不得当首报丢弃。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_enqueue(self.NAME, self.start + 10)
+        registry = self.write_registry(self.NAME)
+        self.write_receipt(self.NAME, self.start + 60, summary="完成",
+                           commit="a4409ab")
+        self.write_prompt(self.NAME, self.start + 120, queued_flush=True)
+        guard = self.make_guard()
+        for offset in (0, 190, 380, 570):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "完工回执不得被投递窗口丢弃")
+        self.assertEqual(self.notifies, [])
+
+    def test_completion_without_any_delivery_suppresses(self):
+        """P1-1：无实际投递但已完工，照样不算停滞。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        registry = self.write_registry(self.NAME)
+        self.write_receipt(self.NAME, self.start + 60, summary="完成",
+                           changed_files=["scripts/x.py"])
         guard = self.make_guard()
         for offset in (0, 190, 380):
             self.now[0] = self.start + offset
             self.scan(guard, registry, self.agent(self.NAME))
-        self.assertEqual(self.prompts, [], "有证据即工作回执（记录取舍）")
+        self.assertEqual(self.prompts, [], "无投递的完工回执不催")
+
+    def test_multiple_first_injects_do_not_discard_completion(self):
+        """P1-1：多次首注入/重投（重启）后完工回执照样计交付。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start + 30)
+        registry = self.write_registry(self.NAME)
+        self.write_receipt(self.NAME, self.start + 60, summary="完成",
+                           commit="a4409ab")
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "重投不得丢弃完工回执")
+
+    def _write_first_report(self, ts: float, *, kind: str = "ops",
+                            report: str | None = None) -> None:
+        """首注入后的第一条回执（首报）：可带存在的首报证据，仍不算交付。"""
+        kw = {"evidence": [report]} if report else {}
+        self.write_receipt(self.NAME, ts, rid="r-first", task="T143 首报",
+                           kind=kind, summary="首报：已读完角色与工单", **kw)
+
+    def _run_report_case(self, kind: str, evidence: list[str]) -> None:
+        """P1-1 c：首报之后以报告为唯一交付 → 算交付、不催。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, queued_flush=True)
+        registry = self.write_registry(self.NAME)
+        first_report = ".planning/portfolio/evidence/20261130-first-report.md"
+        self._write_file(first_report)
+        self._write_first_report(self.start + 40, report=first_report)
+        self.write_receipt(self.NAME, self.start + 60, rid="r-report",
+                           summary="报告完成", kind=kind, evidence=evidence)
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], f"{kind} 首报后报告交付算交付")
+
+    def test_audit_kind_existing_evidence_suppresses(self):
+        """T143/P2-1：首报后报告类回执 evidence 指向存在文件时算交付。"""
+        self._write_file("docs/evidence/t143/20261130-verify.md")
+        self._run_report_case("audit",
+                              ["docs/evidence/t143/20261130-verify.md"])
+
+    def test_ops_kind_existing_evidence_suppresses(self):
+        """T143/P2-1：首报后 ops 以报告为唯一交付时同样计交付。"""
+        self._write_file(".planning/portfolio/evidence/20261130-ops.md")
+        self._run_report_case(
+            "ops", ["report:.planning/portfolio/evidence/20261130-ops.md "
+                    "（9 行 / 933 字节）"])
+
+    def _run_bad_evidence_case(self, kind: str, evidence: list[str],
+                               extra_ref: str | None = None) -> None:
+        """首报后报告 evidence 不合格（常量/不存在/越界）→ 仍催。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, queued_flush=True)
+        registry = self.write_registry(self.NAME)
+        if extra_ref:
+            self._write_file(extra_ref)
+        self._write_first_report(self.start + 40)
+        self.write_receipt(self.NAME, self.start + 60, rid="r-report",
+                           summary="报告", kind=kind, evidence=evidence)
+        guard = self.make_guard()
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.now[0] = self.start + 190
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(len(self.prompts), 1, f"{kind} 不合格证据仍要催")
+
+    def test_audit_kind_constant_evidence_still_nudged(self):
+        """T143/P2-1：常量串 evidence 不算报告交付。"""
+        self._run_bad_evidence_case("audit", ["unit"])
+
+    def test_ops_kind_missing_evidence_still_nudged(self):
+        """T143/P2-1：不存在的 evidence 路径不算报告交付。"""
+        self._run_bad_evidence_case("ops", ["docs/evidence/missing.md"])
+
+    def test_report_evidence_outside_allowed_dirs_nudged(self):
+        """T143/P2-1：存在但落在 docs//.planning/ 之外的路径不算交付。"""
+        self._run_bad_evidence_case("audit", ["assets/report.md"],
+                                    extra_ref="assets/report.md")
+
+    def test_report_evidence_traversal_rejected(self):
+        """T143/P2-1：穿越回项目根（禁越出允许目录）不算交付。"""
+        self._run_bad_evidence_case("audit", ["docs/../secret.md"],
+                                    extra_ref="secret.md")
+
+    def test_report_kind_evidence_in_worker_cwd_suppresses(self):
+        """T143/P2-1：工位 cwd 内 docs/ 报告也计交付（P2-3 夹具自建）。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, queued_flush=True)
+        registry = self.write_registry(self.NAME)
+        self._write_first_report(self.start + 40)
+        # cwd 用非 /tmp 临时目录（is_probe_agent 跳过 /tmp 探针路径），
+        # 报告文件在夹具内自建，不依赖仓库内既有证据（P2-3 自足）。
+        cwd_tmp = tempfile.TemporaryDirectory(prefix="t143-cwd-", dir="/var/tmp")
+        self.addCleanup(cwd_tmp.cleanup)
+        cwd = Path(cwd_tmp.name)
+        report = cwd / "docs" / "evidence" / "t141" / "report.md"
+        report.parent.mkdir(parents=True)
+        report.write_text("# 报告\n", encoding="utf-8")
+        self.write_receipt(
+            self.NAME, self.start + 60, rid="r-report", summary="报告完成",
+            kind="audit", evidence=["docs/evidence/t141/report.md"])
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME, cwd=str(cwd)))
+        self.assertEqual(self.prompts, [], "工位 cwd docs/ 内报告证据算交付")
+
+    def test_commit_only_receipt_after_delivery_suppresses(self):
+        """T143：commit 是最小工作回执门槛（不需 changed_files）。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, queued_flush=True)
+        registry = self.write_registry(self.NAME)
+        self.write_receipt(self.NAME, self.start + 60, summary="完成",
+                           commit="abc1234")
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "有 commit 即工作回执，不催")
+
+    def test_legacy_receipt_without_marker_keeps_evidence_priority(self):
+        """T143 兼容：无首注入标记（旧派单/非 claude 栈）沿用证据优先，不误催。"""
+        self.write_start(self.NAME, self.start)
+        registry = self.write_registry(self.NAME)
+        self.write_receipt(
+            self.NAME, self.start + 60, summary="完成",
+            changed_files=[".planning/portfolio/evidence/x-report.md"],
+            evidence=[".planning/portfolio/evidence/x-report.md"])
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "旧回执证据优先，不误催已完成")
+
+    def test_blocked_receipt_skips_stall_nudges(self):
+        """P2-3：最近回执 blocked 的工位不再收「继续执行/停滞升级」。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, queued_flush=True)
+        registry = self.write_registry(self.NAME)
+        self.write_receipt(self.NAME, self.start + 60, summary="卡住",
+                           status="blocked", changed_files=["scripts/x.py"])
+        guard = self.make_guard()
+        for offset in (0, 190, 380, 570):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "blocked 工位不催")
+        self.assertEqual(self.notifies, [])
+
+    def test_captain_receipt_skips_stall_nudges(self):
+        """P2-3：最近回执 captain（待决策）的工位同样不催。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, queued_flush=True)
+        registry = self.write_registry(self.NAME)
+        self.write_receipt(self.NAME, self.start + 60, summary="待决策",
+                           status="captain")
+        guard = self.make_guard()
+        for offset in (0, 190, 380, 570):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "captain 工位不催")
 
     def test_focused_defer_skips_without_consuming_retry(self):
         # P1-1：聚焦时复用 defer 门，不注入、不耗重试；解除后从 1/2 开始。

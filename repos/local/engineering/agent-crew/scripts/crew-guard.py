@@ -53,9 +53,15 @@ T140 补强：fast_wake 边沿一律先入队（含 blocked/等待审批并存�
 待再核；待发边沿不受全局冷却门限制，重复叫醒轮（blockedRepeat < wakeCooldown）
 也能按期带出；任一叫醒通道仅在正文覆盖时出队（blocked/审批轮未到期边沿留到
 nextAt）。
-T141 停滞重投：注册表托管的 worker 处于 done、本任务无「工作回执」（首报/就位
-类不算）、`completion_seq` 连续 `STALL_MIN_SECONDS`（180s）未变时，自动重投
-「继续执行」（最多 2 次，间隔同阈值）；仍未响应则 notify 升级一次并停止。
+T141 停滞重投：注册表托管的 worker 处于 done、本任务无「工作回执」、`completion_seq`
+连续 `STALL_MIN_SECONDS`（180s）未变时，自动重投「继续执行」（最多 2 次，间隔同
+阈值）；仍未响应则 notify 升级一次并停止。T143：首注入后的第一条回执＝首报，
+只认 commit 或非证据路径 changed_files（报告类 evidence 不在首报生效，真实首报
+会把首报文件写进证据目录）；首报之后的回执按收紧判据——status=done 且 commit/
+非证据 changed_files，报告类 kind（review/audit/scout/investigation/ops）的
+evidence 须落在项目 docs//.planning/ 内且存在才计交付；无标记的 qoder/opencode
+旧派单沿用证据优先（claude 自 2.2.44 起首注入即带标记）；最近回执 blocked/
+captain 的工位不催（P2-3）。
 重投前复用未消费唤醒的聚焦/审批安全门（被延后不注入、不耗重试），审计落
 agent-log（stall-detect/skip/inject/escalate）。新输出/working/编排角色及有
 排队派单的工位不介入；状态进程内记忆，重启保守重计时。
@@ -1737,34 +1743,188 @@ class Guard:
         return False
 
     @staticmethod
-    def _is_work_receipt(receipt: dict) -> bool:
-        """T141（r3 P1-1）：交付证据优先，关键词不参与否决。
+    def _is_evidence_path(path: str) -> bool:
+        """T143：证据落点路径（任一 `evidence/` 目录段）不是交付改动。
 
-        - 有 `changed_files`/`commit`/`evidence` 任一 → 工作回执。完成回执正文
-          可能含「交接/就位」等字样，不得据此误判为首报（r3 复核 75/732）。
-        - 无交付证据 → 非工作回执：首报/就位/接手类明确不算；无证据的畸形
-          done 回执同样保守不计（S4.3 要求完成回执带证据），避免抑制催办。
+        覆盖 receipts.md 的证据落点：`.planning/**/evidence/**`、
+        `docs/evidence/**`；首报常把首报文件列进 changed_files。
         """
+        parts = str(path or "").strip().replace("\\", "/").split("/")
+        return "evidence" in [part for part in parts if part]
+
+    @staticmethod
+    def _receipt_is_done(receipt: dict) -> bool:
+        return str(receipt.get("status") or "") == "done"
+
+    REPORT_RECEIPT_KINDS = ("review", "audit", "scout", "investigation", "ops")
+    EVIDENCE_ALLOWED_DIRS = ("docs", ".planning")
+
+    def _evidence_file_exists(self, ref: object,
+                              cwd: str | None = None) -> bool:
+        """T143/P2-1：报告类 evidence 须指向项目内 `docs/`/`.planning/` 文件。
+
+        支持 `report:<路径>` 前缀与「（N 行 / M 字节）」注记；按项目根与工位
+        cwd 解析并 resolve，穿越后越出允许目录（或目录不存在）不算交付。
+        收窄自证面：任意路径/常量串不能算报告交付。
+        """
+        text = str(ref or "").strip()
+        for prefix in ("report:", "evidence:", "commit:", "receipt:",
+                       "changelog:"):
+            if text.startswith(prefix):
+                text = text[len(prefix):].strip()
+                break
+        text = re.split(r"[\s（(]", text, maxsplit=1)[0]
+        if not text:
+            return False
+        path = Path(text)
+        bases = [self.root] + ([Path(cwd)] if cwd else [])
+        for base in bases:
+            try:
+                base = base.resolve()
+                candidate = (path if path.is_absolute()
+                             else base / path).resolve()
+            except (OSError, RuntimeError):
+                continue
+            if not candidate.is_file():
+                continue
+            for allowed in self.EVIDENCE_ALLOWED_DIRS:
+                allowed_root = (base / allowed).resolve()
+                if (candidate == allowed_root
+                        or allowed_root in candidate.parents):
+                    return True
+        return False
+
+    def _is_first_report_delivery(self, receipt: dict) -> bool:
+        """T143/P1-1：首注入后第一条回执＝首报，只认 commit/非证据 changed_files。
+
+        仅 evidence 路径（含报告类 kind）不能让首报计交付——真实首报常把首报
+        文件写进证据目录且 evidence 指向它。报告类交付只在首报之后成立。
+        """
+        if not self._receipt_is_done(receipt):
+            return False
+        if str(receipt.get("commit") or "").strip():
+            return True
+        for path in receipt.get("changed_files") or []:
+            text = str(path).strip()
+            if text and not self._is_evidence_path(text):
+                return True
+        return False
+
+    def _is_work_receipt(self, receipt: dict,
+                         cwd: str | None = None) -> bool:
+        """T143 新派单判据：status=done 且（commit 或非证据路径 changed_files）。
+
+        `evidence[]` 与 `evidence/` 目录段路径不算交付（p2 两工位首报带证据
+        路径被当成已交付、停住后不催）。报告类回执（review/audit/scout/
+        investigation/ops）的交付物就是报告本身，evidence 指向存在的文件时
+        计交付；work/design 仍须 commit/changed_files。
+        """
+        if not self._receipt_is_done(receipt):
+            return False
+        if str(receipt.get("commit") or "").strip():
+            return True
+        for path in receipt.get("changed_files") or []:
+            text = str(path).strip()
+            if text and not self._is_evidence_path(text):
+                return True
+        if str(receipt.get("kind") or "") in self.REPORT_RECEIPT_KINDS:
+            return any(self._evidence_file_exists(ref, cwd)
+                       for ref in receipt.get("evidence") or [])
+        return False
+
+    @classmethod
+    def _is_legacy_work_receipt(cls, receipt: dict) -> bool:
+        """T143 兼容：无首注入标记的旧派单沿用证据优先（不误催已完成）。
+
+        兼容路径只覆盖 qoder/opencode 旧派单与更早日志——claude 自 2.2.44
+        起首注入即记 `focus=first-inject`，旧 claude 工位同样走收紧判据。
+        """
+        if not cls._receipt_is_done(receipt):
+            return False
         if receipt.get("changed_files"):
             return True
         if str(receipt.get("commit") or "").strip():
             return True
         return bool(receipt.get("evidence"))
 
-    def _worker_has_work_receipt(self, name: str,
-                                 since: float | None) -> bool:
-        """T141 P2-1：本任务起点之后是否有工作回执（首报不计）。"""
+    def _latest_first_inject_ts(self, name: str) -> float | None:
+        """T143/P1-1：该工位最近一次派单首注入时间（无标记返回 None）。
+
+        首注入行由 dispatch 写 agent-log（focus=first-inject；T143 起带
+        kind=first-report，兼容 task=first-report）。用它锁定首注入后的
+        第一条回执＝首报，不做时间窗口丢弃（完工回执可能早于首条实际投递）。
+        """
+        try:
+            lines = (self.crew_dir / "agent-log.jsonl").read_text(
+                encoding="utf-8").splitlines()
+        except OSError:
+            return None
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("agent") != name:
+                continue
+            if row.get("action") != "prompt":
+                continue
+            if not (str(row.get("focus") or "") == "first-inject"
+                    or str(row.get("kind") or "") == "first-report"
+                    or str(row.get("task") or "") == "first-report"):
+                continue
+            ts = parse_iso_ts(row.get("ts"))
+            if ts is not None:
+                return ts
+        return None
+
+    def _worker_receipt_state(self, name: str, since: float | None,
+                              cwd: str | None = None) -> tuple[bool, bool]:
+        """T143：一次扫描返回（本任务有工作回执, 最近回执 blocked/captain）。
+
+        首注入后的第一条回执＝首报：只认 commit/非证据 changed_files，报告类
+        evidence 不在首报生效（真实首报会把首报文件写进证据目录）。首报之后
+        的回执按收紧判据（`_is_work_receipt`，含报告类 evidence）；无标记的旧
+        派单（qoder/opencode）沿用证据优先。P2-3：最近一条回执（本任务起点后）
+        为 blocked/captain 的工位不再收停滞催办。
+        """
         if since is None:
-            return False
-        for data in self._inbox_receipts():
-            if str(data.get("from") or "") != name:
-                continue
+            return False, False
+        inject_at = self._latest_first_inject_ts(name)
+        receipts = [data for data in self._inbox_receipts()
+                    if str(data.get("from") or "") == name]
+        first_report_rid = ""
+        if inject_at is not None:
+            candidates = []
+            for index, data in enumerate(receipts):
+                ts = parse_iso_ts(data.get("ts"))
+                if ts is not None and ts >= inject_at:
+                    candidates.append((ts, index, data))
+            if candidates:
+                _, _, first = min(candidates, key=lambda item: item[:2])
+                first_report_rid = str(first.get("receipt_id") or "")
+        has_work = False
+        latest_ts = None
+        latest_status = ""
+        for data in receipts:
             ts = parse_iso_ts(data.get("ts"))
-            if ts is None or ts < since:
+            if ts is None:
                 continue
-            if self._is_work_receipt(data):
-                return True
-        return False
+            if latest_ts is None or ts > latest_ts:
+                latest_ts, latest_status = ts, str(data.get("status") or "")
+            if ts < since:
+                continue
+            if inject_at is None:
+                matched = self._is_legacy_work_receipt(data)
+            elif (first_report_rid
+                    and str(data.get("receipt_id") or "") == first_report_rid):
+                matched = self._is_first_report_delivery(data)
+            else:
+                matched = self._is_work_receipt(data, cwd)
+            if matched:
+                has_work = True
+        blocked = (latest_ts is not None and latest_ts >= since
+                   and latest_status in ("blocked", "captain"))
+        return has_work, blocked
 
     def _audit_agent_log(self, action: str, name: str, **fields) -> None:
         """T141：停滞判定审计行落 agent-log（stall-detect/skip/inject/escalate）。"""
@@ -1814,8 +1974,11 @@ class Guard:
                 self.stall_watch.pop(name, None)
                 continue
             start = self._worker_task_starts({name}).get(name)
-            # P2-1：首报/就位类回执不算交付，仍要催；只有工作回执才免催。
-            if start is None or self._worker_has_work_receipt(name, start):
+            # T143：首报不算交付，停住仍要催；工作回执按收紧判据免催。
+            # P2-3：最近回执 blocked/captain 的工位不再收「继续执行/升级」。
+            has_work, receipt_blocked = (
+                self._worker_receipt_state(name, start, agent.get("cwd")))
+            if start is None or receipt_blocked or has_work:
                 self.stall_watch.pop(name, None)
                 continue
             fingerprint = self._worker_output_fingerprint(agent)
