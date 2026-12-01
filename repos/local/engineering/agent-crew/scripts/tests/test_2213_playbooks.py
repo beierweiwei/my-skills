@@ -308,6 +308,17 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
         lines = [line for line in self.text.splitlines() if line.startswith("- [ ] ④ 证据落")]
         self.assertEqual([PHASE6_EVIDENCE_LINE], lines)
 
+    def test_project_guide_version_sync_in_upgrade_phase(self):
+        """T152/FB-099：项目侧使用指南「适用版本」随定版同步（2.2.51 漏更教训）。"""
+        chunk = phase_by_title(self.text, "项目升级与体检")
+        for phrase in (
+            "docs/crew/使用指南-新增技能与编排.md",
+            "适用版本",
+            "随定版同步",
+            "test_s6_docs_slim",
+        ):
+            self.assertIn(phrase, chunk, f"Phase「项目升级与体检」缺少：{phrase}")
+
     def test_maintenance_phase_precedes_receipt(self):
         maintenance = phase_index(self.text, "发布后维护循环（验证技能）")
         receipt = phase_index(self.text, "收口回执")

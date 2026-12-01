@@ -50,6 +50,7 @@
 - [ ] **源新增受管脚本时 upgrade 需跑两次**：项目内旧 upgrade（pre-T34，只认本进程清单）首跑复制完旧清单脚本即 rc=0 并写版本，新脚本漏装。判定：首跑后 `python3 scripts/doctor.py --only install.scripts_source` 报 `项目缺失 N 项：scripts/...`（或首跑输出无 `补登` 而源清单已增）；处置：再运行一次 `python3 scripts/upgrade.py --apply --confirm`（此时项目内 upgrade 已是新版），输出应含 `补登 N 个受管脚本条目` 且 doctor pass；两次 upgrade 输出与 doctor 结果并入 `evidence/release/upgrade-apply.txt`
 - [ ] **汇总门（发布前）**：`python3 scripts/release-check.py --dry-run --snapshot-dir .planning/<task>/evidence/release/config-snapshot-pre`——聚合版本/安装 diff/upgrade/init/doctor/guard 为 pass/fail 表；发布前允许在途 fail，逐项记录由后续哪一步消除（用户目录刷新/upgrade/提交），不替代上述逐步命令；结果并入 `release-evidence.md`「发布前检查」段；`--snapshot-dir` 同步把编排配置全文（`orchestration.json`/`manifest.json` 按字节 + `config-snapshot.json` 含 sha256/ts）快照进证据目录（FB-063：配置被破坏后凭证据可逐字节还原，恢复=`cp <快照>/<file> <项目源路径>` 后跑 `init.py --check` 复核）
 - [ ] `python3 scripts/init.py --check`（输出并入 `release-evidence.md`「init-check」段）与 `python3 scripts/doctor.py --root . --profile release --strict --json`（机器件落 `evidence/release/doctor-after.json`，不合并）：按当前基线核对通过数/失败数；`--strict` 下 warn 也会使 rc=1（既有语义），判定以 fail=0 为准，warn 计数记录并在证据注明触发原因（含 H2/H3 新增 warn），不得因 warn 停发；仅有未解释的 fail 才停，按输出 `next` 处置
+- [ ] **项目侧使用指南版本行随定版同步**：把 `docs/crew/使用指南-新增技能与编排.md` 顶部 `> 适用版本：<旧版本>` 改为本次版本（一行替换，随项目发布提交）；`test_s6_docs_slim` 在下一合并点校验一致（FB-099）
 - [ ] 项目仓本地 commit（只提交发布相关改动）
 - **Status:** pending
 
