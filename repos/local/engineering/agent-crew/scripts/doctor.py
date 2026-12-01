@@ -2571,38 +2571,42 @@ class Doctor:
         return Result("runtime.worktree", "pass", "工作区干净")
 
     def check_claim_coverage(self) -> Result:
-        """T85/FB-069：工作区有改动但无占用记录 → 非阻断 warn（可配置关闭）。
+        """T98/FB-069：改动路径无对应占用 → 非阻断 warn（可配置关闭）。
 
-        occupancy 只做提醒，不阻断交付；有任一占用记录即视为已声明（多工位
-        共享树时由各工位 self-claim，doctor 不替人认领）。
+        口径（helm 代决，覆盖 T85「任一记录=已声明」）：改动路径必须有对应
+        占用键才算已声明；`.planning/**` 与派生看板等编排自写路径不计入。
+        检测逻辑与 preflight 共用 `crew_util.claim_coverage`，避免两处漂移。
         """
         config = self.config() or {}
         policy = config.get("occupancy")
         if isinstance(policy, dict) and policy.get("warnUnclaimed") is False:
             return Result("claim.coverage", "skip", "已配置关闭（occupancy.warnUnclaimed=false）")
-        rc, stdout, _ = self._run_cli(["git", "-C", str(self.root), "status", "--porcelain"])
-        if rc != 0:
-            return Result("claim.coverage", "skip", "非 git 项目，跳过占用检查")
-        changed = [line[3:].strip().strip('"') for line in stdout.splitlines()
-                   if line.strip()]
-        if not changed:
-            return Result("claim.coverage", "pass", "工作区干净，无需占用声明")
         try:
-            path = crew_dir(self.root) / "occupancy.json"
-            data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        except (CrewPathsError, OSError, ValueError):
-            data = {}
-        held = data.get("files") if isinstance(data, dict) and "files" in data else data
-        if isinstance(held, dict) and held:
+            crew = crew_dir(self.root)
+        except CrewPathsError:
+            crew = None
+        coverage = crew_util.claim_coverage(
+            self.root, crew, exempt=crew_config.claim_exempt_paths(self.root))
+        status = coverage["status"]
+        changed = coverage["changed"]
+        if status == "skip":
+            return Result("claim.coverage", "skip", "非 git 项目，跳过占用检查")
+        if status == "clean":
             return Result("claim.coverage", "pass",
-                          f"工作区 {len(changed)} 项改动；占用记录 {len(held)} 条")
-        sample = " ".join(changed[:3])
+                          f"{coverage['reason']}，无需占用声明")
+        held = coverage["held"]
+        if status == "claimed":
+            return Result("claim.coverage", "pass",
+                          f"工作区 {len(changed)} 项改动均有占用记录"
+                          f"（占用记录 {len(held)} 条）")
+        uncovered = coverage["uncovered"]
+        sample = " ".join(uncovered[:3])
         return Result(
             "claim.coverage", "warn",
-            f"工作区有 {len(changed)} 项改动但无占用记录",
-            evidence={"changed": changed[:20]},
-            next=("写前用 python3 scripts/crew-ticket.py claim --owner <工位> "
-                  f"{sample} 声明；写后 release 释放；可在配置设 "
+            f"工作区 {len(changed)} 项改动，未覆盖 {len(uncovered)} 项无占用记录",
+            evidence={"changed": uncovered[:20]},
+            next=("写前在对应仓库用 python3 scripts/crew-ticket.py claim "
+                  f"--owner <工位> {sample} 声明；写后 release 释放；可在配置设 "
                   "occupancy.warnUnclaimed=false 关闭"),
         )
 

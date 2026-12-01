@@ -63,11 +63,12 @@
 - 回执写一行结果（命令 → 通过/失败），失败附输出摘要；不可复跑场景（真实数据、UI、人工确认、发布快照、blocked 复现）保留一个入口。
 - 规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据，安装后 1 个 smoke feature 为辅证。
 - 证据层级与顶层验证口径见 [verification-redlines.md](verification-redlines.md)（VR1/VR5），本文不重复层级判定。
+- **切片长度检查（T149/FB-097）**：代码切片回执的 `evidence[]` 必须含一条函数长度（单函数 >80 行）检查结果——在技能根（agent-crew）下执行 `python3 scripts/tests/test_s12f_function_lengths.py` → 通过/失败（或等价 lint）；缺失视为证据不全，不得报 `done`。
 - 工单要求证据文件时，头部按 `templates/evidence-template.md`（任务/根因/改动/验证/风险/未竟项），原始输出作附录；可复跑场景不强制落文件。
 
 ## 写入纪律（O1–O3、P1–P3）
 
-- **O1 声明先于写入**：写前用 `python3 scripts/crew-ticket.py claim --owner <工位> <仓库相对路径...>` 声明占用；未声明不得写入。
+- **O1 声明先于写入**：写前用 `python3 scripts/crew-ticket.py claim --owner <工位> <仓库相对路径...>` 声明占用；未声明不得写入。覆盖检测按「改动路径 vs 占用键」比对，`.planning/**` 与派生看板等编排自写路径不计入；「占用表非空」不等于已声明（T98）。
 - **O2 冲突即停**：目标已被占用时立即停止相关写入，回执 `blocked` 并列出冲突项；不抢占、不协商共写。
 - **O3 释放与回收**：切片结束（完成/中止/失败）立即 `release`；失联占用由派单方核验后回收，不得静默覆盖。
 - **P1 单写者**：同一文件/资产同一时刻只有一个写者。plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。

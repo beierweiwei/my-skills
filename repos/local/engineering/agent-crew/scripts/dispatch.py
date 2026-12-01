@@ -1371,6 +1371,11 @@ def herdr_agent_names() -> list[str]:
 
 
 RECEIPT_LINE = "请完成处置后回执到发送方 inbox（R2），并注明 receipt_id。"
+# T98/FB-076：已启动工位重载/派单时随发 O1 占用提示（写前 claim、写完 release）。
+CLAIM_LINE = ("写项目文件前先 `python3 scripts/crew-ticket.py claim --owner <工位> "
+              "<仓库相对路径...>` 声明占用、完成后 `release`（O1/O3，见 "
+              "references/receipts.md）。")
+CLAIM_REMINDER_SKIP_ROLES = frozenset({"helm", "firstmate", "reviewer", "scout"})
 GENERATION_RE = re.compile(r"-(\d+)$")
 
 # —— T69①：worker ctx 硬性限制（Captain 2026-11-13 口径：>40% compact、≥60% 关闭重建；
@@ -3193,18 +3198,40 @@ def _message_with_receipt(args: argparse.Namespace) -> tuple[str, bool]:
     return message, receipt_required
 
 
-def _prompt_message(args: argparse.Namespace) -> tuple[str, bool]:
+def _claim_reminder_applies(info: dict | None) -> bool:
+    """T98：只给会写项目文件的切片角色加 claim 提示（编排/只读角色不加）。"""
+    role = str((info or {}).get("role") or "").strip().lower()
+    return bool(role) and role not in CLAIM_REMINDER_SKIP_ROLES
+
+
+def _with_claim_line(message: str, receipt_required: bool) -> str:
+    """在回执行之前插入 CLAIM_LINE（已含则不重复；回执行保持末行）。"""
+    if CLAIM_LINE in message:
+        return message
+    body = message.rstrip("\n")
+    if receipt_required and body.endswith(RECEIPT_LINE):
+        body = body[:-len(RECEIPT_LINE)].rstrip("\n")
+        return f"{body}\n{CLAIM_LINE}\n{RECEIPT_LINE}"
+    return f"{body}\n{CLAIM_LINE}"
+
+
+def _prompt_message(args: argparse.Namespace,
+                    info: dict | None = None) -> tuple[str, bool]:
     """返回 (message, receipt_required)。
 
     T144/FB-092：`--compact` 固定投递裸 /compact（补救命令不能带回执行，
     否则会被当成命令参数）；与 --message/--message-file 互斥。
+    T98/FB-076：切片角色默认追加 CLAIM_LINE（O1 占用提示）。
     """
     if getattr(args, "compact", False):
         if args.message or getattr(args, "message_file", None):
             raise DispatchError(
                 "--compact 与 --message/--message-file 互斥：compact 投递固定为 /compact", 1)
         return "/compact", False
-    return _message_with_receipt(args)
+    message, receipt_required = _message_with_receipt(args)
+    if _claim_reminder_applies(info):
+        message = _with_claim_line(message, receipt_required)
+    return message, receipt_required
 
 
 def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
@@ -3219,7 +3246,7 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
                 "不接受对整批排队消息套用豁免", 1)
         return _prompt_flush(args, root, info)
     if _prompt_is_first_report_pending(root, args.agent, info):
-        message, receipt_required = _prompt_message(args)
+        message, receipt_required = _prompt_message(args, info)
         enqueue_prompt(root, args.agent, message, receipt_required, args.task,
                        compact=bool(getattr(args, "compact", False)))
         append_log(root, {
@@ -3244,7 +3271,7 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
             print(f"已排队（首报后重投）：{args.agent}")
         return 0
     ctx_note = _prompt_check_ctx(args, info, root)
-    message, receipt_required = _prompt_message(args)
+    message, receipt_required = _prompt_message(args, info)
     focused_empty = _prompt_check_focus(
         args, info, ctx_note, receipt_required, root)
     _prompt_check_approvals(args, info, ctx_note, receipt_required, root)

@@ -111,13 +111,35 @@ class ClaimCoverageDoctorTest(unittest.TestCase):
         self.assertIn("crew-ticket.py claim", item["next"])
 
     def test_occupancy_record_passes(self):
+        """T98 返工：覆盖比对按改动路径；把实际改动（除 .planning）全部声明。"""
         (self.fx.root / ".git/crew").mkdir(parents=True, exist_ok=True)
+        changed = self._changed_files()
         (self.fx.root / ".git/crew/occupancy.json").write_text(
-            json.dumps({"files": {"scripts/dispatch.py": "builder-1"}}),
-            encoding="utf-8")
+            json.dumps({"files": {path: "builder-1" for path in changed}},
+                       ensure_ascii=False), encoding="utf-8")
         rc, item = self._item()
         self.assertEqual(0, rc)
         self.assertEqual("pass", item["status"], item)
+
+    def test_occupancy_for_other_file_warns(self):
+        """T98 返工 P1-1：占用表非空但未覆盖改动路径 → warn。"""
+        (self.fx.root / ".git/crew").mkdir(parents=True, exist_ok=True)
+        (self.fx.root / ".git/crew/occupancy.json").write_text(
+            json.dumps({"files": {"scripts/other.py": "builder-1"}}),
+            encoding="utf-8")
+        rc, item = self._item()
+        self.assertEqual(0, rc)
+        self.assertEqual("warn", item["status"], item)
+        self.assertIn("未覆盖", item["detail"])
+
+    def _changed_files(self) -> list[str]:
+        out = subprocess.run(
+            ["git", "-C", str(self.fx.root), "-c", "core.quotepath=false",
+             "status", "--porcelain", "-uall"],
+            capture_output=True, text=True, check=True).stdout
+        files = [line[3:].strip().strip('"') for line in out.splitlines()
+                 if line.strip()]
+        return [path for path in files if not path.startswith(".planning/")]
 
     def test_clean_worktree_passes(self):
         self.fx.commit()

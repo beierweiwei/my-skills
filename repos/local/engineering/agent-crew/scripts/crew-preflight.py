@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""轮次预检：一次输出默认十项开工检查；缺失或命令失败一律标注「不可用/未知」，
+"""轮次预检：一次输出默认十一项开工检查；缺失或命令失败一律标注「不可用/未知」，
 不崩、不误报（检查器语义）。
 
-十项（`--ticket` 追加第十一项「并行依赖分析」；①b ctxalert 与⑦容量为附项）：
+十一项（`--ticket` 追加「并行依赖分析」；①b ctxalert、⑦容量与⑪占用声明为附项）：
   ① guard.wake 新鲜度：有无 / 首行 generated_at / 是否超过 TTL（默认 7200s）
   ①b guard.ctxalert（T114）：ctx 告警/交接预警独立留痕，与 wake 并列展示
   ② 未读回执：inbox 文件；T42 已读游标（inbox-read-cursor.json）就绪时按其扣减，
@@ -21,7 +21,10 @@
      `## 并行依赖分析` 的六字段、
      判定枚举与并行上限 ≤4；parallel 可写「无」（无共享文件），仅冲突点缺失/空/
      未填占位符拒绝。单切片工单可省略该节（不适用跳过）；多切片（切片条目 ≥2）或声明并行缺失 → rc=1。
-  ⑩ helm 名一致性（T102，warn 附项）：配置 `helm.agentName` 与 dispatch registry
+  ⑩ 占用声明（T98/O1，warn 附项）：改动路径无对应占用键时提示「开工前
+     claim」并列出未覆盖样例（`.planning/**` 与派生看板不计入）；与 doctor
+     claim.coverage 同口径，不改变退出码语义。
+  ⑪ helm 名一致性（T102，warn 附项）：配置 `helm.agentName` 与 dispatch registry
      最新 role=helm 是否一致；registry 无 helm 记录时跳过。
 
 每项输出「值 / 来源 / 是否可用」；`--json` 输出同一结构。
@@ -82,6 +85,7 @@ TITLES = {
     "board": "看板新鲜度",
     "guard": "guard pid",
     "session": "会话读量 + 首报",
+    "claim": "占用声明（O1，T98）",
     "helmname": "helm 名一致性（附项）",
     "parallel": "并行依赖分析",
 }
@@ -887,6 +891,59 @@ def check_session(root: Path, projects_dir: Path | None = None,
     return check_session_budget(path)
 
 
+def _claim_warn_enabled(root: Path) -> bool:
+    """occupancy.warnUnclaimed（默认 true）；读配置失败按开启处理。"""
+    try:
+        policy = crew_config.load_config(root).get("occupancy")
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(policy, dict)
+                and policy.get("warnUnclaimed") is False)
+
+
+def check_claim(root: Path, crew: Path | None,
+                crew_error: str = "") -> dict:
+    """T98/O1：改动路径无对应占用 → 需关注（warn，不改变退出码语义）。
+
+    与 doctor `claim.coverage` 同口径（同一 `crew_util.claim_coverage`）：
+    按改动路径 vs 占用键比对，`.planning/**` 与派生看板不计入；覆盖
+    「已启动工位开工未 claim」：每轮 preflight 即可看到未覆盖清单。
+    """
+    if crew is None:
+        return _crew_missing("claim", crew_error)
+    if not _claim_warn_enabled(root):
+        return _check("claim", available=True, ok=True,
+                      value="已配置关闭（occupancy.warnUnclaimed=false）",
+                      source="仓库配置")
+    source = str(crew / "occupancy.json")
+    coverage = crew_util.claim_coverage(
+        root, crew, exempt=crew_config.claim_exempt_paths(root))
+    status, changed = coverage["status"], coverage["changed"]
+    if status == "skip":
+        return _check("claim", available=True, ok=True,
+                      value="不适用（非 git 项目，跳过）", source=source)
+    if status == "clean":
+        return _check("claim", available=True, ok=True,
+                      value=f"{coverage['reason']}，无需占用声明",
+                      source=source)
+    held = coverage["held"]
+    if status == "claimed":
+        return _check("claim", available=True, ok=True,
+                      value=(f"改动 {len(changed)} 项均有占用"
+                             f"（占用记录 {len(held)} 条）"), source=source)
+    uncovered = coverage["uncovered"]
+    sample = " ".join(uncovered[:5])
+    detail = (
+        f"未覆盖改动（{len(uncovered)} 项，样例）：{sample}\n"
+        "提示：写前在对应仓库执行 python3 scripts/crew-ticket.py claim "
+        "--owner <工位> " + " ".join(uncovered[:3]) + " 声明占用（O1），"
+        "写完 release（O3）。")
+    return _check("claim", available=True, ok=False,
+                  value=(f"改动 {len(changed)} 项，未覆盖 {len(uncovered)} 项"
+                         f"（样例：{sample}）"),
+                  source=source, detail=detail)
+
+
 def _parallel_section(text: str) -> str | None:
     """取 `## 并行依赖分析` 节正文；缺失返回 None。"""
     heading = PARALLEL_HEADING_RE.search(text)
@@ -1039,7 +1096,9 @@ def collect_checks(root: Path, wake_ttl: int,
     }
     # T96 Phase A：⑦ 会话读量 + 首报（warn 不阻断，见模块 docstring）
     session_check = check_session(root)
-    items = [*checks, capacity_check, session_check]
+    # T98/O1：占用声明覆盖（warn 附项，与 doctor claim.coverage 同口径）
+    claim_check = check_claim(root, crew, crew_error)
+    items = [*checks, capacity_check, session_check, claim_check]
     if ticket is not None:  # S3：⑧ 并行依赖分析（仅 --ticket 模式）
         items.append(check_parallel_analysis(ticket))
     # T102：⑨ helm 名一致性（warn 附项；无 --ticket 时渲染为 ⑧）
@@ -1139,7 +1198,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crew-preflight.py",
         description="轮次预检：一次输出 guard.wake/guard.ctxalert/未读回执/agent+ctx/"
-                    "总舵 tab 工位/看板新鲜度/guard pid/容量/会话读量/helm 名一致性十项。",
+                    "总舵 tab 工位/看板新鲜度/guard pid/容量/会话读量/占用声明/"
+                    "helm 名一致性十一项。",
     )
     parser.add_argument(
         "--root", help="目标仓根（默认脚本所在仓，即 scripts/ 的上一级）")
@@ -1165,10 +1225,11 @@ def main(argv: list[str] | None = None) -> int:
     ticket = Path(args.ticket).expanduser().resolve() if args.ticket else None
     checks, crew, crew_error = collect_checks(
         root, args.wake_ttl, full=args.full, ticket=ticket)
-    # 附项（capacity/session/helmname）只展示，不改变退出码语义
-    # （07B / T96 / T102 warn 不阻断）
+    # 附项（capacity/session/claim/helmname）只展示，不改变退出码语义
+    # （07B / T96 / T98 / T102 warn 不阻断）
     healthy = all(item["available"] and item["ok"] for item in checks
-                 if item.get("id") not in ("capacity", "session", "helmname"))
+                 if item.get("id") not in ("capacity", "session", "claim",
+                                           "helmname"))
     if args.json:
         print(json.dumps({
             "generated_at": utc_now(),

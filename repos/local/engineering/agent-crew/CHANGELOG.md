@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.49 — 2026-12-01
+
+T149（切片长度检查入评审/回执）+ T98（开工前 claim 覆盖检查）（切片 `c63e136`/`68dcdb7`，合并 `a9d27db`，去门化措辞修复 `ebd0f3e`，合并点全量 2994 passed / 1977 subtests / rc=0）。
+
+- **T149 切片长度检查**：`review.md` 阶段口径固定「切片长度检查」——切片交付前与评审定向检查在技能根下跑 `scripts/tests/test_s12f_function_lengths.py`（或等价函数长度 lint，单函数 >80 行即失败），只跑功能用例不算定向检查全绿；`receipts.md` F6 要求代码切片回执 `evidence[]` 必列该项「命令 → 结果」；新增文档断言测试防口径漂移。
+- **T98 开工前 claim 覆盖检查**：`crew_util.claim_coverage` 按「改动路径 vs 占用键」比对（与 `crew-ticket.overlap_keys` 同口径），不再以「占用表非空」判已声明；`.planning/**` 与派生看板（`board.path`/`archive`）等编排自写路径豁免并写入 O1 口径；`crew-preflight.py` 新增 ⑩ 占用声明 warn 附项（输出「改动 N / 未覆盖 M（样例 ≤5）」并给可直接执行的 claim 命令）；`doctor.py` `claim.coverage` 同口径共用；`dispatch.py prompt` 对切片角色（helm/firstmate/reviewer/scout 除外）在回执行前追加 O1 claim 提示，已启动工位重载同样生效；`git status` 按 `-uall` + `core.quotepath=false` 采集，未跟踪目录展开到文件、中文路径不转义。
+- **合并点全量**：pytest 2994 passed / 1977 subtests / rc=0（唯一权威，HEAD `ebd0f3e`）。
+
 ## 2.2.48 — 2026-12-01
 
 T145（任务级首报标记）+ T148（helm 未读回执叫醒）+ T147（合并授权文案清理补漏）（切片 `21d326d`/`c666675`/`4a9b7a0`，合并 `cf62591`/`592758a`/`9e26a5b`，函数长度门禁修复 `464b225`，合并点全量 2970 passed / 1977 subtests / rc=0）。

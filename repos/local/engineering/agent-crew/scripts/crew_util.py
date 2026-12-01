@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
@@ -453,3 +454,79 @@ def lock_held(path: Path) -> tuple[bool, str]:
             return False, ""
     except OSError as exc:
         return False, str(exc)
+
+
+# --- 占用声明覆盖（T85 doctor / T98 preflight 唯一实现） ---
+def git_status_paths(root: Path) -> list[str] | None:
+    """`git status --porcelain -uall` 的改动路径；非 git 或失败返回 None。
+
+    `-uall` 展开未跟踪目录为具体文件，避免整目录一条记录无法与占用键比对。
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "-c", "core.quotepath=false",
+             "status", "--porcelain", "-uall"],
+            capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [line[3:].strip().strip('"') for line in proc.stdout.splitlines()
+            if line.strip()]
+
+
+def occupancy_holders(crew: Path | None) -> dict:
+    """读取 occupancy.json 占用表（files 容器或旧平铺格式）；损坏按空表。"""
+    if crew is None:
+        return {}
+    path = Path(crew) / "occupancy.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    held = data.get("files") if isinstance(data, dict) and "files" in data else data
+    return held if isinstance(held, dict) else {}
+
+
+def _path_exempt(path: str, exempt) -> bool:
+    """改动路径是否属于编排自写豁免（`.planning/**`、派生看板等）。"""
+    for prefix in exempt or ():
+        base = str(prefix).strip().rstrip("/")
+        if base and (path == base or path.startswith(base + "/")):
+            return True
+    return False
+
+
+def _path_covered(path: str, held: dict) -> bool:
+    """改动路径是否有对应占用键（与 crew-ticket.overlap_keys 同口径：
+    精确相等，或一方以 `/<另一方>` 结尾——兼容旧式子目录相对键）。"""
+    return any(key == path or key.endswith("/" + path)
+               or path.endswith("/" + key) for key in held)
+
+
+def claim_coverage(root: Path, crew: Path | None, *,
+                   exempt=()) -> dict:
+    """工作区改动与占用记录按路径比对（O1 未声明检测，T98）。
+
+    `exempt` 为编排自写路径前缀（`.planning/`、派生看板），不计入覆盖检查。
+    返回 {"status": clean|claimed|unclaimed|skip, "changed": [计入的改动],
+    "held": {...}, "uncovered": [未覆盖改动], "reason": str}；只做提醒依据，
+    不改变任何退出码。判定口径：改动有对应占用＝已声明，而非「占用表非空」。
+    """
+    changed = git_status_paths(root)
+    if changed is None:
+        return {"status": "skip", "changed": [], "held": {}, "uncovered": [],
+                "reason": "非 git 项目或 git 不可用"}
+    relevant = [path for path in changed if not _path_exempt(path, exempt)]
+    if not relevant:
+        reason = ("工作区干净" if not changed
+                  else "改动均为编排自写路径（.planning/派生看板）")
+        return {"status": "clean", "changed": [], "held": {}, "uncovered": [],
+                "reason": reason}
+    held = occupancy_holders(crew)
+    uncovered = [path for path in relevant if not _path_covered(path, held)]
+    if not uncovered:
+        return {"status": "claimed", "changed": relevant, "held": held,
+                "uncovered": [], "reason": ""}
+    return {"status": "unclaimed", "changed": relevant, "held": held,
+            "uncovered": uncovered, "reason": ""}

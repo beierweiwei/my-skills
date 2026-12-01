@@ -92,6 +92,27 @@ def load_config(root: Path, *, defaults: dict | None = None,
     return deep_merge(base, data)
 
 
+# --- O1 占用覆盖检测豁免（T98） ---
+CLAIM_EXEMPT_PREFIX = ".planning/"
+
+
+def claim_exempt_paths(root: str | Path = ".") -> tuple[str, ...]:
+    """占用覆盖检测的编排自写豁免路径：`.planning/**` 与派生看板（board.path/archive）。
+
+    这些路径由 plan/看板工具生成或维护，不走 worker 的 O1 claim；口径见
+    `references/receipts.md` O1。配置缺失/损坏按默认看板路径处理。
+    """
+    paths = [CLAIM_EXEMPT_PREFIX]
+    config = load_config(Path(root))
+    board = config.get("board")
+    if isinstance(board, dict):
+        for key in ("path", "archive"):
+            value = board.get(key)
+            if isinstance(value, str) and value.strip():
+                paths.append(value.strip().lstrip("./"))
+    return tuple(dict.fromkeys(item for item in paths if item))
+
+
 # --- 总舵 tab 识别（dispatch fail-closed / preflight / doctor / pane-audit 共用） ---
 
 def load_helm_labels(root: str | Path = ".",
