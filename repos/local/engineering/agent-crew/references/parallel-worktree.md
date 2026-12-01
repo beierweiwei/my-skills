@@ -126,7 +126,7 @@ python3 scripts/worktree-watch.py --check-merge <源分支> --base <目标分支
 - 主仓工作区干净；
 - 缺一不得报「合并完成」（WT4）。
 
-### Step 3 合并（Captain 授权后）
+### Step 3 合并（评审 PASS 后，由总舵/大副执行）
 
 | 校验 | 命令 | 失败处置 |
 |---|---|---|
@@ -141,7 +141,7 @@ git -C <主仓> merge --no-ff <源分支>          # 合并动作
 python3 scripts/worktree-watch.py --check-merge <源分支> --base <目标分支>
 ```
 
-合并动作只由总舵/大副在主仓根执行；`push` 与清理另需 Captain 授权（X2）。提交/合并用显式路径（FB-071），不夹带他人改动。
+`push` 与清理另需 Captain 授权（X2）；合并动作只由总舵/大副在主仓根执行（评审 PASS 后）。提交/合并用显式路径（FB-071），不夹带他人改动。
 
 ### Step 4 清理与写回（WT5）
 

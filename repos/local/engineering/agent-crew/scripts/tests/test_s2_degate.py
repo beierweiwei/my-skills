@@ -101,7 +101,8 @@ class ProjectDegateTest(unittest.TestCase):
         config = json.loads(
             (PROJECT_ROOT / ".planning/orchestration.json").read_text(encoding="utf-8"))
         decisions = config["captainDecisions"]
-        self.assertEqual(6, len(decisions))
+        # Captain 2026-12-01 口令：合并不再需 Captain 授权，决策清单 6→5。
+        self.assertEqual(5, len(decisions))
         self.assertFalse(any("门" in item for item in decisions), decisions)
         self.assertFalse(any("验收效果" in item for item in decisions), decisions)
         self.assertGreaterEqual(len(config["redLines"]), 2)

@@ -99,7 +99,7 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 COPY_BASENAMES = ("crew-rules.md", "crew-acceptance.md",
                   "orchestration-guide.md", "plan-discipline.md",
-                  "verification-redlines.md")
+                  "verification-redlines.md", "receipts.md")
 # docs.duplicate 扫描清单：AGENTS.md、配置 topology/projectExt、角色文件，以及
 # docs/**/*.md 中文件名匹配 编排|orchestration|协作|agents（大小写不敏感）的编排文档。
 ORCH_DOC_NAME_RE = re.compile(r"(编排|orchestration|协作|agents)", re.IGNORECASE)
@@ -1064,9 +1064,7 @@ class Doctor:
             if not (rel.startswith(".qoder/skills/") or rel.startswith(".opencode/skills/")):
                 problems.append(f"skillRoot 位置非法：{rel}（只允许 .qoder/skills/ 或 .opencode/skills/）")
         copies: list[str] = []
-        source_names = {"crew-rules.md", "crew-acceptance.md", "SKILL.md",
-                        "orchestration-guide.md", "plan-discipline.md",
-                        "verification-redlines.md"}
+        source_names = set(COPY_BASENAMES) | {"SKILL.md"}
         for path in self.root.rglob("*"):
             rel = path.relative_to(self.root).as_posix()
             if not path.is_file() or rel.startswith(".git/") or rel.startswith(".planning/"):

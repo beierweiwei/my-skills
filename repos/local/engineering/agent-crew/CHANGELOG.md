@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.46 — 2026-12-01
+
+T144 ctx gate 收敛 + T99/T100 文档口径 + 合并授权文案清理（合并 `a75822f`/`6d49648`，返工 `cf66ceb`/`d433e28`，合并点全量 pytest 2941 passed / 1943 subtests / unittest Ran 2941 OK）。
+
+- **T144 dispatch ctx 门禁拒投 /compact（FB-092）**：`dispatch.py prompt` 对切片 worker 的 ctx 硬门（>40% 拒派）此前连内容为 `/compact` 的补救投递也拒，而 dispatch 无 compact 子命令 → 压缩补救无入口（只能绕 `herdr agent prompt` 直发，agent-log 无痕）。新增 `prompt --compact` 显式开关：固定投递裸 `/compact`（不追加回执行、不接受 `--message/--message-file`），worker ctx >40% 时豁免 ctx 门放行并落 agent-log `compact=1`；≥60% 不豁免，仍拒派并要求关闭重建；40% 拒派提示语指明可用 `--compact` 投递。普通切片拒派行为不变。同步 `references/dispatch.md` 与 `templates/playbooks/dispatch-preflight.md` 的 compact 操作口径。
+- **T144 评审返工（第 1 轮 P0）**：`--compact` help 文本裸 `%` 在系统 Python 3.13+ 构造 parser 即 `ValueError`（生产 guard 为 `/usr/bin/python3.14`，合并后派单/重投/巡检全部停摆）——help 改 `%%` 转义，并加生产 scripts 全域 AST 守卫（argparse 文本禁裸 `%`）与系统 python `--help`/`--compact` 冒烟。P2-2：compact 语义随队列项落盘、`--flush` 与 `--compact` 互斥，flush 的 ctx 门按队列项逐条判定（入队 compact 重投仍豁免、普通消息仍被拒）；P2-4：compact 不产生 R1 回执，剧本改为按 ctx 读数/agent-log 复核。第 2 轮 P2：flush 逐项判定，被 ctx 拒的项保留排队但不再阻断后续 compact 投递（混合队列不饿死 compact）；聚焦/审批拒绝行复用逐项判定的实际 ctx 读数。
+- **T144 合并点返工**（`cf66ceb`）：`dispatch.py` 拆出 `_flush_deliver_queue`，`_prompt_flush` 93→≤80 行（行为不变）；预检剧本 compact 文案改用 `helm.ctxWarn`/`helm.ctxHandoff`（去裸百分比）；T144 docstring 去「门禁」字样，恢复去门化扫描。
+- **T99 副本漂移检测**（`ab79228`）：doctor `COPY_BASENAMES` 纳入 `receipts.md`、`skill.source` 复用该集合（+`SKILL.md`），init 副本检测同口径；补「漂移 fail / 移除后 pass」两例。
+- **T100 AGENTS/refresh-block 口径**（`ab79228`）：AGENTS 受管块与 `init --help` 明确 `--refresh-block` 只刷 AGENTS 块、不重生角色；组合角色重生走 `init --yes`/`upgrade`；补文案防回退断言。
+- **合并授权文案清理（Captain 2026-12-01 口令）**：全仓删除「合并须 Captain 授权」文案，统一为「合并按评审 PASS 由总舵/大副执行」；`push`、worktree 清理、采购、客户数据、合规、主数据/范围等红线原文保留；默认 `captainDecisions` 去合并项（6→5）；同步 `test_2213` D1 快照、`test_s2_degate` 决策数断言与 `test_init_v2` 默认清单断言。
+- **合并点全量（最终 HEAD `d433e28`）**：pytest 2941 passed / 1943 subtests / rc=0；unittest Ran 2941 / OK / rc=0。
+
 ## 2.2.45 — 2026-12-01
 
 T143 首报不漏催修复（分支 `slice/t143-stall` 合并 `10b6d0c`，3 轮独立评审 PASS：`97b881f` + P2 小修 `c4ff310`）。

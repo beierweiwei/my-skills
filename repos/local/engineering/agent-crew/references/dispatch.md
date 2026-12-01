@@ -5,11 +5,12 @@
 
 ## D 派单
 
-- **D1 工单五段**：每张工单写齐目标（业务状态一句话）、现状（路径引用 + 根因；返工/修复/升级必填，首版写「无（首版）」）、边界（能改/不能改；合并/推送/清理须 Captain 授权）、验收断言（可现场复现）、证据落点（回执 evidence 指向哪里）+ 一行「按你的角色回执规范回执」指针；不抄回执字段、角色职责、常用命令。缺段或缺根因不得派出（无根因不派活）。
+- **D1 工单五段**：每张工单写齐目标（业务状态一句话）、现状（路径引用 + 根因；返工/修复/升级必填，首版写「无（首版）」）、边界（能改/不能改；推送/清理须 Captain 授权；合并按评审 PASS 由总舵/大副执行）、验收断言（可现场复现）、证据落点（回执 evidence 指向哪里）+ 一行「按你的角色回执规范回执」指针；不抄回执字段、角色职责、常用命令。缺段或缺根因不得派出（无根因不派活）。
 - **D2 只给边界不给做法**：工单不写文件白名单、行数预算、实现步骤与字段级设计；根因属上下文，不属实现步骤；实现方式由 worker 现场决定并回写证据。
 - **D3–D6（worker 面）**：单写者入界、最小改动、扩围先 AMEND、发现清单——正文见 [receipts.md](receipts.md)「worker 交付纪律」；本文件不重复。
-- **D8 YOLO 派单**：`dispatch.py start` 不手传 `--permission-mode`（手传被拒）；qoder/claude 的权限模式由配置 `agents.permissionMode` 自动补传并记录来源；opencode 由角色模板 frontmatter `permission:` 块承担。所有角色无例外；派单记录与回执写明 permissionMode 及来源；只在工单边界内免确认，合并/推送/清理须 Captain 授权、数据安全红线不放宽。权限缺失由 pane-audit 的 `yolo-missing` 巡检告警。
+- **D8 YOLO 派单**：`dispatch.py start` 不手传 `--permission-mode`（手传被拒）；qoder/claude 的权限模式由配置 `agents.permissionMode` 自动补传并记录来源；opencode 由角色模板 frontmatter `permission:` 块承担。所有角色无例外；派单记录与回执写明 permissionMode 及来源；只在工单边界内免确认，推送/清理须 Captain 授权、合并按评审 PASS 由总舵/大副执行、数据安全红线不放宽。权限缺失由 pane-audit 的 `yolo-missing` 巡检告警。
 - **D9 派单前置纪律**：行为参数（阈值/频率/默认值）必须给依据（口径来源/对标/数据），拍脑袋数值禁止进工单；改动既有机制/规则/参数前先答原设计意图——原设计的合理内核是什么、新方案是否破坏、使用者视角体验（频率/打扰/噪音）如何；审查不过不派单（流程骨架见 `templates/playbooks/dispatch-preflight.md` Phase 0，项目层同名剧本可扩展）。
+- **prompt ctx 安全门（T69/T144）**：`dispatch.py prompt` 对切片 worker 强制 ctx 门（>40% 拒派新切片、≥60% 拒派关闭重建、解析不出 fail-closed 拒派 + `--allow-unknown-ctx` 逃生门）；compact 补救用 `prompt --compact` 投递——>40% 放行并落 agent-log `compact=1`，≥60% 不豁免；compact 语义随队列项落盘（`--flush` 不接受整批 `--compact`），派前口径与流程见 `templates/playbooks/dispatch-preflight.md` Phase 2。
 
 ## §0 角色→模型选择（配置口径）
 

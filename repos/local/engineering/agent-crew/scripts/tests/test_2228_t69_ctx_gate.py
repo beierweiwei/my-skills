@@ -10,9 +10,11 @@ Captain 口径（2026-11-13，流 plan Decisions，不得改数）：
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -236,6 +238,251 @@ class CtxGateTest(CtxGateHarness):
             "prompt", "--agent", "t69-builder", "--message-file", self._write_msg("hi"))
         self.assertEqual(1, code)
         self.assertIn("fail-closed", err)
+
+
+class T144CompactGateTest(CtxGateHarness):
+    """T144/FB-092：worker ctx >40% 时 `--compact` 投递放行，≥60% 不豁免。
+
+    40% 门禁此前连内容为 /compact 的 prompt 也拒（dispatch 无 compact 子命令），
+    唯一注入入口无法执行它要求的补救 → 加 `--compact` 显式开关：固定投递裸
+    /compact（不追加回执行），>40% 放行并落 agent-log `compact=1`，≥60% 仍拒。
+    """
+
+    def _write_msg(self, text: str) -> str:
+        """2.2.32/T76/B3：--message/--message-file 只收文件路径（夹具落盘）。"""
+        import tempfile as _tf
+        path = Path(_tf.mkstemp(suffix=".md")[1])
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def _prompt_messages(self) -> list[str]:
+        return [call[4] for call in self.calls
+                if call[:3] == ["herdr", "agent", "prompt"]]
+
+    def _write_start_log(self) -> None:
+        """造一个「新工位首报未完成」窗口（start 在 15 分钟内、其后无 ok prompt）。"""
+        path = dispatch_mod.crew_dir(self.root) / "agent-log.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "ts": dispatch_mod.utc_now(),
+            "action": "start",
+            "agent": "t69-builder",
+            "result": "ok",
+        }) + "\n", encoding="utf-8")
+
+    def _queue(self) -> list[dict]:
+        path = dispatch_mod.prompt_queue_path(self.root, "t69-builder")
+        if not path.is_file():
+            return []
+        return json.loads(path.read_text(encoding="utf-8")).get("messages", [])
+
+    def test_compact_allowed_over_40_percent_and_logged(self):
+        self.pane_text = "ctx 410k/1M"
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--compact",
+            "--task", "t144-compact", "--json")
+        self.assertEqual(0, code, err)
+        row = self.agent_log()[-1]
+        self.assertEqual("ok", row["result"])
+        self.assertEqual("herdr", row["delivery"])
+        self.assertEqual(1, row["compact"])
+        self.assertIn("41%", row["ctx"])
+        self.assertEqual("t144-compact", row["task"])
+        self.assertEqual(["/compact"], self._prompt_messages(),
+                         "compact 投递必须是裸 /compact（不得追加回执行）")
+
+    def test_plain_message_over_40_percent_still_rejected_with_compact_hint(self):
+        self.pane_text = "ctx 410k/1M"
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder",
+            "--message-file", self._write_msg("hi"))
+        self.assertEqual(1, code)
+        self.assertIn(">40%", err)
+        self.assertIn("--compact", err, "拒派提示必须指明 compact 可用 dispatch 投递")
+        self.assertEqual([], self._prompt_messages())
+
+    def test_compact_rejected_at_60_percent(self):
+        self.pane_text = "ctx 610k/1M"
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--compact")
+        self.assertEqual(1, code)
+        self.assertIn("≥60%", err)
+        self.assertIn("重建", err)
+        refused = [r for r in self.agent_log() if r.get("result") == "refused-ctx"]
+        self.assertEqual(1, len(refused))
+        self.assertEqual(1, refused[0]["compact"])
+        self.assertEqual([], self._prompt_messages(), "≥60% 不豁免 compact")
+
+    def test_compact_under_threshold_unchanged(self):
+        self.pane_text = "ctx 210k/1M"
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--compact", "--json")
+        self.assertEqual(0, code, err)
+        row = self.agent_log()[-1]
+        self.assertEqual("ok", row["result"])
+        self.assertEqual(1, row["compact"])
+        self.assertEqual(["/compact"], self._prompt_messages())
+
+    def test_compact_focused_empty_delivered_bare(self):
+        """聚焦空输入注入也必须保持裸 /compact：叫醒前缀会让斜杠命令失效。"""
+        (self.root / ".planning").mkdir(parents=True, exist_ok=True)
+        (self.root / ".planning" / "orchestration.json").write_text(
+            '{"guard": {"focusedEmptyInject": true}}', encoding="utf-8")
+        self.pane_text = "ctx 410k/1M"
+        with mock.patch.object(dispatch_mod, "pane_focus_state",
+                               return_value=(True, "", True)), \
+                mock.patch.object(
+                    dispatch_mod.crew_prompt_box, "focused_empty_inject",
+                    return_value={"verdict": "empty", "reason": "输入区空"}):
+            code, _out, err = self.dispatch_main(
+                "prompt", "--agent", "t69-builder", "--compact", "--json")
+        self.assertEqual(0, code, err)
+        self.assertEqual(["/compact"], self._prompt_messages())
+
+    def test_compact_conflicts_with_message_file(self):
+        self.pane_text = "ctx 210k/1M"
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--compact",
+            "--message-file", self._write_msg("hi"))
+        self.assertEqual(1, code)
+        self.assertIn("互斥", err)
+        self.assertEqual([], self._prompt_messages())
+
+    def test_flush_with_compact_flag_rejected(self):
+        """P2-2：--flush --compact 不得把豁免套给整批普通排队消息。"""
+        self._write_start_log()
+        self.pane_text = "ctx 410k/1M"
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder",
+            "--message-file", self._write_msg("hi"))
+        self.assertEqual(0, code, err)  # 首报窗口内先入队
+        self.assertEqual(1, len(self._queue()))
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--flush", "--compact")
+        self.assertEqual(1, code)
+        self.assertIn("互斥", err)
+        self.assertEqual([], self._prompt_messages(), "普通排队消息不得被投递")
+        self.assertEqual(1, len(self._queue()), "队列应保持原样")
+
+    def test_queued_compact_exempted_on_flush(self):
+        """P2-2：入队 compact → flush 在 41% 仍豁免并落 compact=1。"""
+        self._write_start_log()
+        self.pane_text = "ctx 410k/1M"
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--compact")
+        self.assertEqual(0, code, err)
+        self.assertEqual(["/compact"], [m["message"] for m in self._queue()])
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--flush", "--json")
+        self.assertEqual(0, code, err)
+        self.assertEqual(["/compact"], self._prompt_messages())
+        row = self.agent_log()[-1]
+        self.assertEqual("ok", row.get("result"))
+        self.assertEqual(1, row.get("compact"))
+        self.assertEqual([], self._queue(), "投递后队列清空")
+
+    def test_flush_plain_message_over_40_percent_rejected(self):
+        """P2-2：flush 普通队列消息在 41% 仍拒，消息并回队列不投递。"""
+        self._write_start_log()
+        self.pane_text = "ctx 410k/1M"
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder",
+            "--message-file", self._write_msg("hi"))
+        self.assertEqual(0, code, err)
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--flush")
+        self.assertEqual(1, code)
+        self.assertIn(">40%", err)
+        self.assertEqual([], self._prompt_messages())
+        self.assertEqual(1, len(self._queue()), "被拒消息应并回队列")
+        refused = [r for r in self.agent_log() if r.get("result") == "refused-ctx"]
+        self.assertEqual(1, len(refused))
+
+    def _enqueue(self, kind: str) -> int:
+        if kind == "compact":
+            args = ("prompt", "--agent", "t69-builder", "--compact")
+        else:
+            args = ("prompt", "--agent", "t69-builder",
+                    "--message-file", self._write_msg("普通排活消息"))
+        code, _out, err = self.dispatch_main(*args)
+        self.assertEqual(0, code, err)
+        return code
+
+    def _assert_mixed_flush(self, order: tuple[str, ...]) -> None:
+        """P2-1：混合队列里前置普通项被拒不得阻断后续 compact 投递。"""
+        self._write_start_log()
+        self.pane_text = "ctx 410k/1M"
+        for kind in order:
+            self._enqueue(kind)
+        self.assertEqual(len(order), len(self._queue()))
+        code, _out, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--flush", "--json")
+        self.assertEqual(0, code, err)
+        self.assertEqual(["/compact"], self._prompt_messages(),
+                         "mixed 队列的 compact 必须投递（不饿死）")
+        left = self._queue()
+        self.assertEqual(1, len(left), "被拒的普通项应保留排队")
+        self.assertNotEqual("/compact", left[0]["message"])
+        refused = [r for r in self.agent_log() if r.get("result") == "refused-ctx"]
+        self.assertEqual(1, len(refused))
+        self.assertIn(">40%", refused[0].get("reason", ""))
+
+    def test_mixed_queue_plain_then_compact(self):
+        self._assert_mixed_flush(("plain", "compact"))
+
+    def test_mixed_queue_compact_then_plain(self):
+        self._assert_mixed_flush(("compact", "plain"))
+
+
+class ArgparseHelpPercentTest(unittest.TestCase):
+    """T144 P0-1：Python 3.13+ 在 add_argument 时校验 help 格式，裸 % 直接崩溃。
+
+    uv pytest 跑 3.12 覆盖不到该行为，故加 AST 守卫（production scripts 全域）。
+    """
+
+    KWARGS = {"help", "description", "epilog", "usage"}
+    SPEC = re.compile(r"%\([A-Za-z_][A-Za-z0-9_]*\)[sdr]")
+
+    @staticmethod
+    def _text(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            return "".join(v.value for v in node.values
+                           if isinstance(v, ast.Constant) and isinstance(v.value, str))
+        return None
+
+    def test_no_bare_percent_in_argparse_texts(self):
+        offenders = []
+        for path in sorted((SKILL_DIR / "scripts").glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+                if name not in {"add_argument", "add_parser", "ArgumentParser"}:
+                    continue
+                for kw in node.keywords:
+                    if kw.arg not in self.KWARGS:
+                        continue
+                    text = self._text(kw.value)
+                    if not text or "%" not in text:
+                        continue
+                    rest = self.SPEC.sub("", text.replace("%%", ""))
+                    if "%" in rest:
+                        offenders.append(f"{path.name}:{node.lineno} {kw.arg}")
+        self.assertEqual(
+            [], offenders, f"argparse 文本含裸 %（Python 3.13+ rc=1）：{offenders}")
+
+    def test_dispatch_help_builds(self):
+        """本测试栈（3.12）同口径冒烟：全部关键子命令 --help rc=0。"""
+        for argv in (["--help"], ["prompt", "--help"], ["start", "--help"]):
+            with self.subTest(argv=argv), \
+                    redirect_stdout(io.StringIO()), \
+                    redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    dispatch_mod.main(argv)
+                self.assertEqual(0, ctx.exception.code)
 
 
 class SenderTaskLogTest(CtxGateHarness):

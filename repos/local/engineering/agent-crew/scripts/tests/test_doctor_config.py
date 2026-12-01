@@ -314,6 +314,22 @@ class DoctorConfigTest(unittest.TestCase):
         self.assertNotIn("verification-and-delivery.md",
                          self.fx.item(report, "skill.source")["detail"])
 
+    def test_skill_source_flags_receipts_copy(self):
+        # T99：receipts.md 纳入副本集合（设计 §4.2-6 扩展 COPY_BASENAMES）
+        copy = self.fx.root / "docs/crew/receipts.md"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text("# receipts copy\n", encoding="utf-8")
+        rc, report = self.fx.doctor_json("--only", "skill.source")
+        self.assertEqual(1, rc, report)
+        item = self.fx.item(report, "skill.source")
+        self.assertEqual("fail", item["status"], item)
+        self.assertIn("docs/crew/receipts.md", item["detail"])
+
+        copy.unlink()
+        rc, report = self.fx.doctor_json("--only", "skill.source")
+        self.assertEqual(0, rc, report)
+        self.assertNotIn("receipts.md", self.fx.item(report, "skill.source")["detail"])
+
     def test_skill_source_clean_project_passes(self):
         self.fx.config["skillRoot"] = "../skill"
         self.fx.write_config()

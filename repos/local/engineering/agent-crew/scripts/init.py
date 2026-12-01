@@ -19,7 +19,8 @@
   人工回滚：`cp <crew-dir>/backups/<id>/<相对路径> <项目>/<相对路径>`
   （orchestration.json 亦可用 `upgrade.py --rollback <id>`；upgrade 不还原
   manifest；backup id 见运行输出「写前备份 →」行）。
-- `--refresh-block [--confirm]` 只重渲染 AGENTS 受管块；无 --confirm rc=2 且零写入；
+- `--refresh-block [--confirm]` 只重渲染 AGENTS 受管块（不重生项目角色；组合角色
+  重生用 `init --yes` 或 `upgrade`）；无 --confirm rc=2 且零写入；
   --confirm 后块外与 orchestration.json 字节不变，manifest 更新 blockSha256/renderVersion/configHash。
 
 退出码：0 成功；1 校验/拒绝；2 待人工（pending/冲突/锁）；3 环境缺失。
@@ -57,7 +58,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.45"
+SKILL_VERSION_FALLBACK = "2.2.46"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -144,7 +145,7 @@ SCRIPT_MANIFEST = [
 ]
 COPY_BASENAMES = ("crew-rules.md", "crew-acceptance.md",
                   "orchestration-guide.md", "plan-discipline.md",
-                  "verification-redlines.md")
+                  "verification-redlines.md", "receipts.md")
 
 DEFAULT_ROLES = {"enabled": list(ROLE_ORDER), "instances": {}}
 # 角色→模型映射（I 切片）：配置唯一落 orchestration.json；派单时由 helm/firstmate
@@ -182,7 +183,7 @@ DEFAULT_CONFIG: dict = {
     "backlog": {"captainPrefix": "C", "agentPrefix": "T", "captainBlocks": {}},
     "docNames": {"req": "需求.md", "reqPath": "", "accept": "验收.md", "context": "CONTEXT.md"},
     "captainDecisions": [
-        "合并/推送/worktree 清理",
+        "推送/worktree 清理",
         "花钱采购",
         "客户数据与对接人",
         "法律合规与风险确认",
@@ -2042,7 +2043,8 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--check", action="store_true", help="只读校验安装状态与漂移")
     mode.add_argument("--only-failed", action="store_true", help="只重跑上次冲突/失败项")
     mode.add_argument("--refresh-block", action="store_true",
-                      help="只重渲染 AGENTS 受管块（需 --confirm 才写）")
+                      help="只重渲染 AGENTS 受管块，不重生角色"
+                           "（组合角色重生用 init --yes 或 upgrade；需 --confirm 才写）")
     parser.add_argument("--confirm", action="store_true", help="配合 --refresh-block 确认写入")
     return parser
 

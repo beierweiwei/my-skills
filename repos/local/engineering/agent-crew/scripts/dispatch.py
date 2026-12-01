@@ -1408,7 +1408,8 @@ def worker_ctx_ratio(name: str) -> tuple[float | None, str]:
 
 
 def check_worker_ctx(name: str, role: str | None,
-                     allow_unknown: bool) -> tuple[float | None, str]:
+                     allow_unknown: bool, compact: bool = False
+                     ) -> tuple[float | None, str]:
     """T69① worker ctx 硬性限制；超阈/未知时抛 DispatchError（rc=1）。
 
     helm/firstmate（编排角色，非切片 worker）不走本门：其 ctx 归角色纪律与
@@ -1416,7 +1417,9 @@ def check_worker_ctx(name: str, role: str | None,
     helm.ctxHandoff），firstmate 交接口径见角色模板；4c③ 更正此前「由 guard
     交接机制管理」的不实表述（guard 40/60 只作用 helm）。ctx 解析不出
     fail-closed 拒派（plan Decisions），逃生门 --allow-unknown-ctx 显式放行。
-    通过时返回 (ratio, reason) 供 log 记录。
+    通过时返回 (ratio, reason) 供 log 记录。T144/FB-092：compact=True 表示这次
+    投递的内容就是 /compact 补救本身——超过 helm.ctxWarn 放行（否则硬性限制连
+    补救命令也拒，压缩无入口），达 helm.ctxHandoff 不豁免、仍关闭重建。
     """
     if str(role or "").strip().lower() in ("helm", "firstmate"):
         return None, ("编排角色（helm/firstmate）非切片 worker：ctx 归角色纪律"
@@ -1433,9 +1436,12 @@ def check_worker_ctx(name: str, role: str | None,
             f"目标 {name} ctx {ratio:.0%} ≥60%：拒绝派活，请关闭该工位并重建"
             f"（冷启动新工位）后再派。" + COMPACT_CHECKLIST, 1)
     if ratio > WORKER_CTX_COMPACT:
+        if compact:
+            return ratio, f"ctx {ratio:.0%}（compact 投递放行）"
         raise DispatchError(
             f"目标 {name} ctx {ratio:.0%} >40%：拒绝派新切片，先让 worker "
-            "/compact（compact 前按保真清单写全 plan/progress/findings），"
+            f"/compact（用 `dispatch.py prompt --agent {name} --compact` 投递，"
+            "compact 前按保真清单写全 plan/progress/findings），"
             "compact 后重试。" + COMPACT_CHECKLIST, 1)
     return ratio, f"ctx {ratio:.0%}"
 
@@ -2326,8 +2332,11 @@ def _log_prompt_dedupe_skip(root: Path, agent: str, task: str | None,
 
 def _flush_deliver_one(args: argparse.Namespace, info: dict, ctx_note: str,
                        root: Path, item: dict, focused_empty: bool,
-                       seen: dict[str, set[str]]) -> bool:
-    """flush 单条：窗口内已有同摘要且 task 相容的到达记录则跳过（T139）。"""
+                       seen: dict[str, set[str]], compact: bool = False) -> bool:
+    """flush 单条：窗口内已有同摘要且 task 相容的到达记录则跳过（T139）。
+
+    T144/P2-2：compact 与 receipt_required 按队列项取，不按整批 flush 参数。
+    """
     message = str(item["message"])
     task = item.get("task")
     digest = message_digest(message)
@@ -2336,8 +2345,10 @@ def _flush_deliver_one(args: argparse.Namespace, info: dict, ctx_note: str,
         print(f"跳过重复派单（窗口内已投）：{args.agent} task={task}",
               file=sys.stderr)
         return False
-    _prompt_deliver(args, info, ctx_note, True, root, message,
-                    focused_empty=focused_empty, task=task, queued_flush=True)
+    receipt_required = bool(item.get("receipt_required", True))
+    _prompt_deliver(args, info, ctx_note, receipt_required, root, message,
+                    focused_empty=focused_empty, task=task, queued_flush=True,
+                    compact=compact)
     seen.setdefault(digest, set()).add(str(task or "").strip())
     return True
 
@@ -2397,11 +2408,12 @@ def _prompt_is_first_report_pending(root: Path, agent: str, info: dict) -> bool:
 
 
 def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
-                   task: str | None) -> Path:
+                   task: str | None, compact: bool = False) -> Path:
     """把首报窗口内的派单原子追加到 `<crew-dir>/prompt-queue/<agent>.json`。
 
     P1-1：与 flush/restore 共用同一 flock，读改写串行；损坏 JSON 显式报错且
-    不覆盖，结构空/非法则视为空队列重置（无可保留消息）。"""
+    不覆盖，结构空/非法则视为空队列重置（无可保留消息）。
+    T144/P2-2：compact 语义随队列项落盘（flush 逐条生效，整批 --compact 被拒）。"""
     path = prompt_queue_path(root, agent)
     lock_path = prompt_queue_lock_path(root, agent)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2423,6 +2435,7 @@ def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
             "task": task,
             "sender": sender_agent_name(),
             "ts": utc_now(),
+            "compact": bool(compact),
         })
         write_json_atomic(path, data)
     return path
@@ -3180,16 +3193,35 @@ def _message_with_receipt(args: argparse.Namespace) -> tuple[str, bool]:
     return message, receipt_required
 
 
+def _prompt_message(args: argparse.Namespace) -> tuple[str, bool]:
+    """返回 (message, receipt_required)。
+
+    T144/FB-092：`--compact` 固定投递裸 /compact（补救命令不能带回执行，
+    否则会被当成命令参数）；与 --message/--message-file 互斥。
+    """
+    if getattr(args, "compact", False):
+        if args.message or getattr(args, "message_file", None):
+            raise DispatchError(
+                "--compact 与 --message/--message-file 互斥：compact 投递固定为 /compact", 1)
+        return "/compact", False
+    return _message_with_receipt(args)
+
+
 def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
     registry = load_registry(root)
     info = registry.get(args.agent)
     if not isinstance(info, dict):
         raise DispatchError(f"{args.agent} 不是 dispatch 托管的 agent；不能用 prompt 直发")
     if getattr(args, "flush", False):
+        if getattr(args, "compact", False):
+            raise DispatchError(
+                "--flush 与 --compact 互斥：compact 语义随队列项逐条生效，"
+                "不接受对整批排队消息套用豁免", 1)
         return _prompt_flush(args, root, info)
     if _prompt_is_first_report_pending(root, args.agent, info):
-        message, receipt_required = _message_with_receipt(args)
-        enqueue_prompt(root, args.agent, message, receipt_required, args.task)
+        message, receipt_required = _prompt_message(args)
+        enqueue_prompt(root, args.agent, message, receipt_required, args.task,
+                       compact=bool(getattr(args, "compact", False)))
         append_log(root, {
             "ts": utc_now(),
             "action": "prompt",
@@ -3212,7 +3244,7 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
             print(f"已排队（首报后重投）：{args.agent}")
         return 0
     ctx_note = _prompt_check_ctx(args, info, root)
-    message, receipt_required = _message_with_receipt(args)
+    message, receipt_required = _prompt_message(args)
     focused_empty = _prompt_check_focus(
         args, info, ctx_note, receipt_required, root)
     _prompt_check_approvals(args, info, ctx_note, receipt_required, root)
@@ -3262,35 +3294,67 @@ def _prompt_flush(args: argparse.Namespace, root: Path, info: dict) -> int:
         inflight = path.with_name(
             f"{path.name}.inflight-{os.getpid()}-{time.time_ns()}")
         os.replace(path, inflight)
+    delivered, deferred = _flush_deliver_queue(
+        args, info, root, queued, inflight, path)
+    _restore_prompt_queue(path, inflight, deferred)
+    if deferred and not delivered:
+        raise DispatchError(
+            f"排队消息均被 ctx 门拒绝（已保留排队）：{args.agent}", 1)
+    if deferred:
+        print(f"已暂缓被 ctx 门拒绝的排队消息 {len(deferred)} 条（保留排队）："
+              f"{args.agent}", file=sys.stderr)
+    _print_flush_result(args, delivered)
+    return 0
+
+
+def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
+                         queued: list[dict], inflight: Path,
+                         path: Path) -> tuple[int, list[dict]]:
+    """逐条投递认领队列；单项 ctx 被拒保留排队，异常并回。返回 (投递数, 暂缓项)。"""
     delivered = 0
     handled = 0
+    deferred: list[dict] = []  # 单项 ctx 被拒、保留排队的消息（按原顺序）
+    focused_empty: bool | None = None
     try:
-        ctx_note = _prompt_check_ctx(args, info, root)
-        focused_empty = _prompt_check_focus(args, info, ctx_note, True, root)
-        _prompt_check_approvals(args, info, ctx_note, True, root)
         # T135：窗口内已投过的同 task+正文跳过，防队列重投与人工重投叠发。
         seen = recent_prompt_digests(root, args.agent)
         for index, item in enumerate(queued):
-            if _flush_deliver_one(args, info, ctx_note, root, item,
-                                  focused_empty, seen):
-                delivered += 1
+            item_compact = bool(item.get("compact"))
+            # T144/P2-2：ctx 门按队列项逐条判定——compact 项豁免、普通项照常拒，
+            # 不再用整批 flush 参数（否则 --flush --compact 会把豁免套给普通消息）。
+            try:
+                ctx_note = _prompt_check_ctx(
+                    args, info, root, compact=item_compact, task=item.get("task"))
+            except DispatchError as exc:
+                # T144/P2-1：单项被 ctx 拒不再中止整批——保留排队、继续投后面的项，
+                # 否则 [普通, compact] 里 compact 永远投不出去（混合队列饿死）。
+                deferred.append(item)
+                print(
+                    f"跳过被 ctx 门拒绝的排队消息（保留排队）：{args.agent} "
+                    f"task={item.get('task')}：{exc}", file=sys.stderr)
+            else:
+                if focused_empty is None:
+                    # P2-3：聚焦/审批拒绝行复用逐项判定的实际 ctx 读数，不再用占位串。
+                    focused_empty = _prompt_check_focus(args, info, ctx_note, True, root)
+                    _prompt_check_approvals(args, info, ctx_note, True, root)
+                if _flush_deliver_one(args, info, ctx_note, root, item,
+                                      focused_empty, seen, compact=item_compact):
+                    delivered += 1
             handled = index + 1
-            remaining = queued[handled:]
-            if remaining:
-                # journal：每投一条后原子收缩 inflight；中断后按剩余恢复。
+            pending = deferred + queued[handled:]
+            if pending:
+                # journal：每处理一条后原子收缩 inflight；中断后按剩余恢复。
                 write_json_atomic(
-                    inflight, {"agent": args.agent, "messages": remaining})
+                    inflight, {"agent": args.agent, "messages": pending})
             else:
                 inflight.unlink(missing_ok=True)
     except (DispatchError, OSError) as exc:
-        _restore_prompt_queue(path, inflight, queued[handled:])
+        _restore_prompt_queue(path, inflight, deferred + queued[handled:])
         if isinstance(exc, OSError):
             raise DispatchError(
                 f"排队 journal 写入失败，已并回队列：{exc}", 1) from exc
         raise
-    inflight.unlink(missing_ok=True)
-    _print_flush_result(args, delivered)
-    return 0
+    return delivered, deferred
 
 
 def _print_flush_result(args: argparse.Namespace, delivered: int) -> None:
@@ -3302,15 +3366,23 @@ def _print_flush_result(args: argparse.Namespace, delivered: int) -> None:
         print(f"无排队消息：{args.agent}")
 
 
-def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path) -> str:
+def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path,
+                      *, compact: bool | None = None,
+                      task: str | None = None) -> str:
     # T69①：worker ctx 硬性限制（>40% 拒派新切片、≥60% 拒派关闭重建、解析不出
     # fail-closed；helm/firstmate 编排角色豁免）。安全门（聚焦/审批）在其后照常。
     # S-4：拒派必须落 agent-log（result=refused-ctx），事后可查「为何没派出去」。
+    # T144/P2-2：flush 逐条传 compact/task（队列项语义），普通 prompt 缺省取 args。
+    if compact is None:
+        compact = bool(getattr(args, "compact", False))
+    if task is None:
+        task = getattr(args, "task", None)
     try:
         _ctx_ratio, ctx_note = check_worker_ctx(
-            args.agent, info.get("role"), getattr(args, "allow_unknown_ctx", False))
+            args.agent, info.get("role"),
+            getattr(args, "allow_unknown_ctx", False), compact=compact)
     except DispatchError as exc:
-        append_log(root, {
+        row = {
             "ts": utc_now(),
             "action": "prompt",
             "agent": args.agent,
@@ -3319,12 +3391,15 @@ def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path) -> str:
             "delivery": "none",
             "focus": "unchecked",
             "sender": sender_agent_name(),
-            "task": getattr(args, "task", None),
+            "task": task,
             "ctx": "refused-ctx",
             "receipt_required": None,
             "result": "refused-ctx",
             "reason": str(exc)[:200],
-        })
+        }
+        if compact:
+            row["compact"] = 1
+        append_log(root, row)
         raise
     return ctx_note
 
@@ -3456,9 +3531,14 @@ def _prompt_check_approvals(args: argparse.Namespace, info: dict, ctx_note: str,
 def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
                     receipt_required: bool, root: Path, message: str,
                     *, focused_empty: bool = False, task: str | None = None,
-                    queued_flush: bool = False) -> None:
+                    queued_flush: bool = False,
+                    compact: bool | None = None) -> None:
     digest = message_digest(message)  # 前缀前计算，与队列 flush 去重同口径
-    if focused_empty:
+    if compact is None:
+        compact = bool(getattr(args, "compact", False))
+    if focused_empty and not compact:
+        # T144：/compact 必须整条以斜杠开头才能被识别为命令，聚焦空输入也
+        # 不能加叫醒前缀（否则会当成普通文本，压缩不执行）。
         message = crew_prompt_box.prefixed(message)
     run_herdr(["herdr", "agent", "prompt", args.agent, message])
     row = {
@@ -3478,6 +3558,8 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
     }
     if queued_flush:
         row["queuedFlush"] = True
+    if compact:
+        row["compact"] = 1
     append_log(root, row)
     print(f"已发送提示：{args.agent}" if not args.json else json.dumps(
         {"agent": args.agent, "result": "ok", "delivery": "herdr"}, ensure_ascii=False))
@@ -4513,6 +4595,10 @@ def _add_prompt_parser(sub) -> None:
     prompt_p.add_argument(
         "--allow-unknown-ctx", action="store_true",
         help="ctx 解析不出时显式放行（默认 fail-closed 拒派，T69①）")
+    prompt_p.add_argument(
+        "--compact", action="store_true",
+        help="投递裸 /compact 压缩命令（T144/FB-092）：worker ctx >40%% 时仍放行"
+             "并落 agent-log compact=1；≥60%% 不豁免；与 --message/--message-file 互斥")
     prompt_p.add_argument("--no-require-receipt", action="store_true",
                           help="不自动追加回执要求行（与 notify 同名参数）")
     prompt_p.add_argument(

@@ -5,7 +5,7 @@
 #       scripts/start-agent.sh reviewer wX:p41 --instance 2
 # runtime/权限模式由配置解析（agents.roles.<role>.backend > agents.default.backend）；
 # 2.2.34/S0 起不手传 --runtime/--permission-mode（后者会被 dispatch rc=2 拒绝）。
-# 边界: YOLO 仅限隔离 worktree 与明确任务边界；合并/推送/清理与数据安全门禁不因 YOLO 放宽。
+# 边界: YOLO 仅限隔离 worktree 与明确任务边界；推送/清理与数据安全门禁不因 YOLO 放宽；合并按评审 PASS 执行。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROLE="${1:?用法: start-agent.sh <role> [pane-id] [extra...]}"

@@ -55,14 +55,15 @@ class InitV2Test(unittest.TestCase):
         fx.write_manifest(manifest)
 
     def test_default_config_and_template_redlines_are_generic(self):
-        # G10/G12：默认红线与模板同步，去掉平台专属项；Captain 决策保留通用 6 项（T121 去掉验收效果最终确认）
+        # G10/G12：默认红线与模板同步，去掉平台专属项；Captain 决策保留通用 6 项
+        # （T121 去掉验收效果最终确认；Captain 2026-12-01 口令移除合并授权，首项为推送/worktree 清理）
         template = json.loads(
             (init_v2.SKILL_DIR / "templates/project.config.json").read_text(encoding="utf-8"))
         self.assertEqual(init_v2.DEFAULT_CONFIG["redLines"], template["redLines"])
         self.assertEqual(2, len(template["redLines"]))
         self.assertFalse(any("平台通用能力分层" in item for item in template["redLines"]))
         self.assertEqual([
-            "合并/推送/worktree 清理",
+            "推送/worktree 清理",
             "花钱采购",
             "客户数据与对接人",
             "法律合规与风险确认",
@@ -390,6 +391,26 @@ class InitV2Test(unittest.TestCase):
         code, out = self.run_init_at(fx.root, "--check")
         self.assertEqual(0, code, out)
         self.assertNotIn("verification-and-delivery.md", out)
+
+    def test_check_flags_receipts_copy(self):
+        # T99：receipts.md 纳入副本集合，init --check 与 doctor skill.source 同口径
+        base = Path(self._tmp.name) / "fx"
+        fx = ProjectFixture(base)
+        fx.config["skillVersion"] = init_v2.read_skill_version()
+        fx.write_config()
+        self.write_aligned_manifest(fx)
+        copy = fx.root / "docs/crew/receipts.md"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text("# receipts copy\n", encoding="utf-8")
+
+        code, out = self.run_init_at(fx.root, "--check")
+        self.assertEqual(1, code, out)
+        self.assertIn("docs/crew/receipts.md", out)
+
+        copy.unlink()
+        code, out = self.run_init_at(fx.root, "--check")
+        self.assertEqual(0, code, out)
+        self.assertNotIn("receipts.md", out)
 
     def test_absolute_skill_root_warns(self):
         self.run_init("--yes")
