@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.48 — 2026-12-01
+
+T145（任务级首报标记）+ T148（helm 未读回执叫醒）+ T147（合并授权文案清理补漏）（切片 `21d326d`/`c666675`/`4a9b7a0`，合并 `cf62591`/`592758a`/`9e26a5b`，函数长度门禁修复 `464b225`，合并点全量 2970 passed / 1977 subtests / rc=0）。
+
+- **T145 任务级首报标记**：dispatch 直投带 `task` 的提示后落 `action=task-marker`（flush 重投不落）；guard 以「工位首注入 + 当前任务最近一次直投标记」为窗口起点，复用工位新任务首条回执按首报排除；有任务级标记时首报候选须归属当前 task；重复首报仅在与窗口首报同 task/summary/evidence 时排除，report-kind 完工回执即使 summary 含「首报」也按交付。
+- **T148 helm 未读回执叫醒**：guard 每轮扫 helm 收件箱，未读 done/blocked/captain 且龄期 ≥ `guard.helmReceiptWakeMinutes`（默认 5，夹取 1–60）在总舵 idle/done 时叫醒；同批按 `guard.helmReceiptWakeRepeatMinutes`（默认 10，夹取 10–240）退避重叫，agent-log 记 `wake-receipt`/`wake-receipt-skip`/`wake-receipt-clear`，与空闲兜底共享全局冷却；`_wake_helm_unconsumed` 拆分为辅助函数以满足函数长度门禁。
+- **T147 合并授权文案清理补漏**：firstmate（claude/qoder）frontmatter description 改为「合并按评审 PASS 执行；worktree 清理须 Captain 同意」；新增 `auth-copy-cleanup` 剧本（frontmatter description + 生成物快照扫描面）并登记 README；防回退断言覆盖全部角色模板 description 与 firstmate 共享正文。
+- **合并点全量**：pytest 2970 passed / 1977 subtests / rc=0。
+
 ## 2.2.47 — 2026-12-01
 
 T82（2.2.33 A 路评审遗留 4 条）+ T146（副本清单单一来源）（切片 `3b1f1ae`，合并 `02e5479`，合并点全量 pytest 2947 passed / 1943 subtests / rc=0）。

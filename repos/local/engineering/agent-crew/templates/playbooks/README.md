@@ -23,6 +23,7 @@
 | `investigation.md` | 只读调研、方案对比与结论输出，不产生代码改动 |
 | `arena.md` | 形状敏感、需多候选择优的方案/设计（经济档默认 2 候选、跳过评委） |
 | `release.md` | 技能版本发布/升级（版本五处、合并点证据核对（不重复跑）、同步 push、用户目录刷新、项目升级、升级后重启与可交接检查、安装后验证技能检查、发布后维护循环先于收口回执；发布不跑测试套件） |
+| `auth-copy-cleanup.md` | Captain 口令的合并/推送/清理授权口径、红线措辞、默认决策清单等跨文件文案清理（扫描面含 frontmatter description 与生成物快照） |
 | `maintain-verification.md` | 验证技能维护循环：source wave + live pass 审计 feature map 漂移；结论 clean/changed/blocked |
 | `agents-md-slimming.md` | AGENTS 瘦身与维护流程 |
 | `rework-reset.md` | 同一 task/fix 回执 ≥3 或同一功能 ≥3 轮返工：停手归集、根因归类、补验收、重开需求定稿、对抗审查、切片重排、交付验收 |

@@ -3541,6 +3541,7 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
         # 不能加叫醒前缀（否则会当成普通文本，压缩不执行）。
         message = crew_prompt_box.prefixed(message)
     run_herdr(["herdr", "agent", "prompt", args.agent, message])
+    task_value = task if task is not None else getattr(args, "task", None)
     row = {
         "ts": utc_now(),
         "action": "prompt",
@@ -3550,7 +3551,7 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
         "delivery": "herdr",
         "focus": "focused-empty" if focused_empty else "unfocused",
         "sender": sender_agent_name(),
-        "task": task if task is not None else getattr(args, "task", None),
+        "task": task_value,
         "ctx": ctx_note,
         "receipt_required": receipt_required,
         "message_digest": digest,
@@ -3561,6 +3562,25 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
     if compact:
         row["compact"] = 1
     append_log(root, row)
+    # T145：任务级派单标记——guard 以「当前任务最近一次标记」为首报窗口起点，
+    # 复用工位不重新 start 也能识别新任务首报；无 task 的提示（如 /compact）不落。
+    # P1-1（评审第 1 轮）：flush/queuedFlush 是首报窗口内的重投，不构成任务级
+    # 起点（与 `_worker_task_starts` 排除 queuedFlush 同口径）——否则标记会把
+    # 首报窗口推到重投时刻，已完工报告类工位的完工回执会被误判为首报。
+    if str(task_value or "").strip() and not queued_flush:
+        append_log(root, {
+            "ts": utc_now(),
+            "action": "task-marker",
+            "agent": args.agent,
+            "role": info.get("role"),
+            "runtime": info.get("runtime"),
+            "delivery": "task-marker",
+            "focus": "task-inject",
+            "kind": "task-dispatch",
+            "sender": sender_agent_name(),
+            "task": task_value,
+            "result": "ok",
+        })
     print(f"已发送提示：{args.agent}" if not args.json else json.dumps(
         {"agent": args.agent, "result": "ok", "delivery": "herdr"}, ensure_ascii=False))
 

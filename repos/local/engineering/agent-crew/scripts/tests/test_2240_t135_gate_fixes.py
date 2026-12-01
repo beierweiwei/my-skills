@@ -195,7 +195,7 @@ class GateReviewRecordTest(unittest.TestCase):
             "# 评审\n任务: x\n改了什么: y\n验证: z\n风险: 无\n", encoding="utf-8")
         self.crew = self.root / ".crew"
         (self.crew / "inbox").mkdir(parents=True)
-        self.config = {"mode": "warn", "templateVersion": "2.2.47",
+        self.config = {"mode": "warn", "templateVersion": "2.2.48",
                        "warnStartedAt": "2026-11-29", "warnUntil": "2099-12-31",
                        "portfolioDir": ".planning/portfolio", "projectId": "fx",
                        "agentPrefix": "T", "captainPrefix": "C", "skillRoot": ""}
@@ -232,12 +232,12 @@ class GateReviewRecordTest(unittest.TestCase):
 
     def test_release_ref_accepted(self):
         """T139：验收/发布工单的 `release:<ver>` 引用不得判为格式非法。"""
-        refs = receipt_gate.parse_refs(["release:2.2.47"])
-        self.assertEqual([{"kind": "release", "version": "2.2.47"}], refs)
+        refs = receipt_gate.parse_refs(["release:2.2.48"])
+        self.assertEqual([{"kind": "release", "version": "2.2.48"}], refs)
         out = self._evaluate(self._receipt(
             completion="complete", task_refs=refs))
         self.assertNotEqual("reject", out.result, out.reasons)
-        self.assertIn("ref:release:2.2.47", out.checks)
+        self.assertIn("ref:release:2.2.48", out.checks)
         self.assertFalse(any("ref 格式非法" in reason for reason in out.reasons))
 
     def test_review_without_commit_or_report_recorded(self):
@@ -443,13 +443,41 @@ class FlushDedupeTest(unittest.TestCase):
 
     def test_flush_delivers_outside_window(self):
         run = self.patches()
-        self.write_queue("同样的工单正文")
+        self.write_queue("同样的工单正文",
+                         task="T145")
         self.write_log("同样的工单正文",
                        seconds_ago=d.PROMPT_DEDUPE_WINDOW_SECONDS + 60)
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
         run.assert_called_once()
         self.assertFalse(any(row.get("result") == "dedupe-skip"
                              for row in self.log_rows()))
+        # P1-1：flush 是首报窗口内重投，不落任务级标记（与 queuedFlush 排除同口径）。
+        self.assertFalse([row for row in self.log_rows()
+                          if row.get("focus") == "task-inject"],
+                         "flush 重投不得落 task-marker")
+
+    def test_direct_prompt_logs_task_marker(self):
+        run = self.patches()
+        args = Namespace(agent="w-1", message_file=str(self.msg), json=False,
+                         task="T145", no_require_receipt=False,
+                         allow_unknown_ctx=False, flush=False)
+        self.assertEqual(0, d.cmd_prompt(args, self.root))
+        run.assert_called_once()
+        markers = [row for row in self.log_rows()
+                   if row.get("focus") == "task-inject"]
+        self.assertTrue(markers, self.log_rows())
+        self.assertEqual("T145", markers[-1].get("task"))
+
+    def test_prompt_without_task_logs_no_task_marker(self):
+        run = self.patches()
+        args = Namespace(agent="w-1", message_file=str(self.msg), json=False,
+                         task=None, no_require_receipt=False,
+                         allow_unknown_ctx=False, flush=False)
+        self.assertEqual(0, d.cmd_prompt(args, self.root))
+        run.assert_called_once()
+        self.assertFalse([row for row in self.log_rows()
+                          if row.get("focus") == "task-inject"],
+                         "无 task 派单不落任务级标记")
 
     def test_flush_delivers_different_message(self):
         run = self.patches()

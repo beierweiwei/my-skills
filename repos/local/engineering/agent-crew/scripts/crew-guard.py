@@ -123,6 +123,13 @@ rotate 失败或异常只写 guard.log 告警，继续原交接流程（不阻�
 回执返工提醒：每轮扫描 <crew-dir>/inbox/*.json 中带 `task` 的回执并分组，
 同一 task ≥3 条时写一行 guard.log「返工提醒」（同一进程每 task 只记一次）；
 不叫醒、不改 plan、不阻断、不删回执；--once --json 输出 `rework` 数组。
+helm 未读回执叫醒（T148/FB-096）：每轮扫 helm 收件箱，未读且
+status ∈ {done,blocked,captain}、龄期 ≥ `guard.helmReceiptWakeMinutes`（默认
+5，夹取 1–60）、非 helm 自身发出的回执，在总舵 idle/done 时写 wake + 通知
+叫醒；同一批未读重复叫醒退避 ≥ `guard.helmReceiptWakeRepeatMinutes`（默认
+10，夹取 10–240，退避期只记一次 `wake-receipt-skip`）；叫醒成功后更新全局
+冷却（与空闲兜底同轮去重），回执标读后停止；叫醒/退避/停止均落 agent-log
+（`wake-receipt` / `wake-receipt-skip` / `wake-receipt-clear`）。
 
 用法：
   python3 scripts/crew-guard.py                 # 零参数长驻：helm 取配置
@@ -214,6 +221,16 @@ APPROVAL_MAX_AGE_MAX = 1440
 # pending 真 idle 周期心跳与全局叫醒冷却（原硬编码 600s 配置化）。
 DEFAULT_WAKE_COOLDOWN_MINUTES = 10
 DEFAULT_PENDING_HEARTBEAT_MINUTES = 15
+# T148/FB-096：helm 未读回执叫醒。回执龄期达到阈值才叫（避开正常回合间隙），
+# 同一批未读重复叫醒退避 ≥10 分钟防刷屏；两值均可经 orchestration.json 的
+# guard.helmReceiptWakeMinutes / guard.helmReceiptWakeRepeatMinutes 覆盖。
+DEFAULT_HELM_RECEIPT_WAKE_MINUTES = 5
+HELM_RECEIPT_WAKE_MINUTES_MIN = 1
+HELM_RECEIPT_WAKE_MINUTES_MAX = 60
+DEFAULT_HELM_RECEIPT_WAKE_REPEAT_MINUTES = 10
+HELM_RECEIPT_WAKE_REPEAT_MINUTES_MIN = 10
+HELM_RECEIPT_WAKE_REPEAT_MINUTES_MAX = 240
+HELM_RECEIPT_WAKE_STATUSES = ("done", "blocked", "captain")
 # 2.2.34 工单 10-B：wakeMode 只控「是否 prompt/注入」，不改变叫醒记录与升级路径。
 # notify（缺省）：写 guard.wake + 通知，不注入；未读完成超 pendingHeartbeatMinutes
 # 再通知一次「仍未核收」、超 30 分钟仍未消费尝试注入一次（P0-2，注入受聚焦/审批
@@ -567,6 +584,9 @@ def _config_defaults() -> dict:
             "approvalMaxAgeMinutes": DEFAULT_APPROVAL_MAX_AGE_MINUTES,
             "wakeCooldownMinutes": DEFAULT_WAKE_COOLDOWN_MINUTES,
             "pendingHeartbeatMinutes": DEFAULT_PENDING_HEARTBEAT_MINUTES,
+            "helmReceiptWakeMinutes": DEFAULT_HELM_RECEIPT_WAKE_MINUTES,
+            "helmReceiptWakeRepeatMinutes": (
+                DEFAULT_HELM_RECEIPT_WAKE_REPEAT_MINUTES),
             "idleWakeRounds": DEFAULT_IDLE_WAKE_ROUNDS,
             "wakeMode": DEFAULT_WAKE_MODE,
             "focusedEmptyInject": DEFAULT_FOCUSED_EMPTY_INJECT,
@@ -613,6 +633,10 @@ def _config_guard(config: dict, guard: dict) -> None:
         ("approvalMaxAgeMinutes", BLOCKED_MINUTES_MIN, APPROVAL_MAX_AGE_MAX),
         ("wakeCooldownMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
         ("pendingHeartbeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
+        ("helmReceiptWakeMinutes", HELM_RECEIPT_WAKE_MINUTES_MIN,
+         HELM_RECEIPT_WAKE_MINUTES_MAX),
+        ("helmReceiptWakeRepeatMinutes", HELM_RECEIPT_WAKE_REPEAT_MINUTES_MIN,
+         HELM_RECEIPT_WAKE_REPEAT_MINUTES_MAX),
         ("idleWakeRounds", 0, IDLE_WAKE_ROUNDS_MAX),
         ("helmMissingRounds", HELM_MISSING_ROUNDS_MIN, HELM_MISSING_ROUNDS_MAX),
     ):
@@ -1877,31 +1901,141 @@ class Guard:
                 return ts
         return None
 
+    # T145/P1-1：flush 投递行与其（修复前落盘/合成）标记行的秒级偏差容忍。
+    TASK_MARKER_FLUSH_TOLERANCE = 2.0
+
+    def _latest_task_dispatch(self, name: str) -> tuple[float | None, str]:
+        """T145：该工位最近一次「直投」任务级派单标记（ts, task）。
+
+        dispatch 实际投递带 task 的提示后落 `action=task-marker`/
+        `focus=task-inject`/`kind=task-dispatch` 行；复用工位（同名重派、不重新
+        start）没有新的 first-inject，用该行作为任务级首报窗口起点。
+
+        P1-1：flush/queuedFlush 是首报窗口内重投，不构成任务级起点（与
+        `_worker_task_starts` 排除 queuedFlush 同口径）。dispatch 已不在 flush
+        路径落新标记；对修复前落盘或外部合成的「与 queuedFlush 投递同刻
+        （≤2s、同 task）」标记，同样跳过——否则窗口会被推到重投时刻，已完工
+        报告类工位的完工回执会被误判为首报。
+        """
+        try:
+            lines = (self.crew_dir / "agent-log.jsonl").read_text(
+                encoding="utf-8").splitlines()
+        except OSError:
+            return None, ""
+        flush_rows: list[tuple[float, str]] = []
+        markers: list[tuple[float, str]] = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("agent") != name:
+                continue
+            ts = parse_iso_ts(row.get("ts"))
+            if ts is None:
+                continue
+            task = str(row.get("task") or "").strip()
+            if row.get("action") == "prompt" and row.get("queuedFlush"):
+                flush_rows.append((ts, task))
+            elif (row.get("action") == "task-marker"
+                    and str(row.get("focus") or "") == "task-inject"):
+                markers.append((ts, task))
+        for ts, task in reversed(markers):
+            if not task:
+                continue
+            if any(
+                    abs(ts - flush_ts) <= self.TASK_MARKER_FLUSH_TOLERANCE
+                    and (not flush_task or flush_task == task
+                         or self._receipt_task_matches(task, flush_task)
+                         or self._receipt_task_matches(flush_task, task))
+                    for flush_ts, flush_task in flush_rows):
+                continue
+            return ts, task
+        return None, ""
+
+    @staticmethod
+    def _receipt_task_matches(receipt_task: str, task_id: str) -> bool:
+        """回执 task 是否归属当前任务（等值或带分隔后缀，避免 T1 误配 T145）。"""
+        text = str(receipt_task or "").strip()
+        task = str(task_id or "").strip()
+        if not text or not task:
+            return False
+        if text == task:
+            return True
+        if not text.startswith(task):
+            return False
+        rest = text[len(task):len(task) + 1]
+        return bool(rest) and not rest.isalnum()
+
+    @staticmethod
+    def _first_report_fingerprint(receipt: dict) -> tuple[str, tuple[str, ...]]:
+        """T145/P2-2：回执内容指纹（summary + evidence 集合），用于确认重复投递。"""
+        summary = str(receipt.get("summary") or "").strip()
+        evidence = tuple(sorted(str(item).strip()
+                                for item in receipt.get("evidence") or []))
+        return summary, evidence
+
+    def _is_duplicate_first_report(self, receipt: dict, first_report: dict | None,
+                                   task_id: str) -> bool:
+        """T145/P2-2：仅当与窗口首报内容一致时判为重复投递（不计交付）。
+
+        评审第 2 轮指出：按 summary 含「首报」文本单向判定会反向误伤
+        report-kind 完工回执（无 commit、仅带有效 evidence）。改为内容关联：
+        同 task、同 summary、同 evidence 且双方都无 commit/非证据路径
+        changed_files 才排除；report-kind 完工回执即使 summary 含「首报」
+        也优先按交付（`_is_work_receipt`）。
+        """
+        if not task_id or not isinstance(first_report, dict):
+            return False
+        if not self._receipt_task_matches(
+                str(receipt.get("task") or ""), task_id):
+            return False
+        if (self._is_first_report_delivery(receipt)
+                or self._is_first_report_delivery(first_report)):
+            return False
+        return (self._first_report_fingerprint(receipt)
+                == self._first_report_fingerprint(first_report))
+
     def _worker_receipt_state(self, name: str, since: float | None,
                               cwd: str | None = None) -> tuple[bool, bool]:
-        """T143：一次扫描返回（本任务有工作回执, 最近回执 blocked/captain）。
+        """T143/T145：一次扫描返回（本任务有工作回执, 最近回执 blocked/captain）。
 
-        首注入后的第一条回执＝首报：只认 commit/非证据 changed_files，报告类
-        evidence 不在首报生效（真实首报会把首报文件写进证据目录）。首报之后
-        的回执按收紧判据（`_is_work_receipt`，含报告类 evidence）；无标记的旧
-        派单（qoder/opencode）沿用证据优先。P2-3：最近一条回执（本任务起点后）
-        为 blocked/captain 的工位不再收停滞催办。
+        首报窗口起点＝工位首注入与「直投」任务级派单标记（`focus=task-inject`，
+        flush 重投不算，见 `_latest_task_dispatch`）的较晚者；有任务级标记时
+        首报候选须归属当前 task（P2-2）。窗口内第一条回执＝首报：只认 commit/
+        非证据 changed_files，报告类 evidence 不在首报生效（真实首报会把首报
+        文件写进证据目录）。首报之后的回执按收紧判据（`_is_work_receipt`，含
+        报告类 evidence），仅当与窗口首报内容一致（同 task/summary/evidence）
+        时才按重复投递排除（`_is_duplicate_first_report`，report-kind 完工
+        回执即使 summary 含「首报」也按交付）；无标记的旧派单（qoder/opencode）
+        沿用证据优先。P2-3：最近一条回执（本任务起点后）为
+        blocked/captain 的工位不再收停滞催办。
         """
         if since is None:
             return False, False
-        inject_at = self._latest_first_inject_ts(name)
+        task_inject_at, task_id = self._latest_task_dispatch(name)
+        inject_marks = [ts for ts in (self._latest_first_inject_ts(name),
+                                      task_inject_at) if ts is not None]
+        inject_at = max(inject_marks) if inject_marks else None
         receipts = [data for data in self._inbox_receipts()
                     if str(data.get("from") or "") == name]
         first_report_rid = ""
+        first_report: dict | None = None
         if inject_at is not None:
             candidates = []
             for index, data in enumerate(receipts):
+                # P2-2：有任务级标记时首报候选须归属当前 task；否则并行多任务
+                # 时旧任务回执会占住「首报位」，把新任务首报误当工作回执。
+                if task_id and not self._receipt_task_matches(
+                        str(data.get("task") or ""), task_id):
+                    continue
                 ts = parse_iso_ts(data.get("ts"))
                 if ts is not None and ts >= inject_at:
                     candidates.append((ts, index, data))
             if candidates:
                 _, _, first = min(candidates, key=lambda item: item[:2])
                 first_report_rid = str(first.get("receipt_id") or "")
+                first_report = first
         has_work = False
         latest_ts = None
         latest_status = ""
@@ -1920,6 +2054,9 @@ class Guard:
                 matched = self._is_first_report_delivery(data)
             else:
                 matched = self._is_work_receipt(data, cwd)
+                if matched and self._is_duplicate_first_report(
+                        data, first_report, task_id):
+                    matched = False
             if matched:
                 has_work = True
         blocked = (latest_ts is not None and latest_ts >= since
@@ -2242,40 +2379,89 @@ class Guard:
         return (isinstance(info, dict)
                 and str(info.get("role") or "").strip().lower() == "helm")
 
-    def _wake_helm_unconsumed(self, agents: list[dict], unread: list[dict],
-                              now: float) -> set[str]:
-        """P1/B2：`to == helm` 的未读回执在总舵空闲时作为叫醒理由走 `_wake`。
+    @staticmethod
+    def _receipt_wake_age(receipt: dict, now: float) -> float | None:
+        """回执龄期（秒）；ts 缺失/不可解析返回 None（按已到龄处理，宁叫不漏）。"""
+        stamp = _promise_stamp(str(receipt.get("ts") or ""))
+        if stamp is None:
+            return None
+        return max(0.0, now - stamp)
 
-        只认配置总舵名 / dispatch 注册表 role=helm；总舵非 idle/done 不叫；
-        notify/interrupt、聚焦与审批安全矩阵由 `_wake` 承担。同一回执只叫一次
-        （unconsumed_woken 记账），不产生通知风暴。
-        """
+    def _helm_wake_settings(self) -> tuple[float, float]:
+        """T148：helm 未读回执叫醒的龄期阈值与重复退避（秒）。"""
         try:
-            registry_roles = self._dispatch_registry()
-        except Exception:  # noqa: BLE001 - 注册表不可读按配置名兜底
-            registry_roles = {}
+            guard_cfg = load_config(self.root)["guard"]
+        except Exception:  # noqa: BLE001 - 配置不可读用默认值
+            guard_cfg = _config_defaults()["guard"]
+        age_limit = float(guard_cfg.get(
+            "helmReceiptWakeMinutes", DEFAULT_HELM_RECEIPT_WAKE_MINUTES)) * 60
+        repeat = float(guard_cfg.get(
+            "helmReceiptWakeRepeatMinutes",
+            DEFAULT_HELM_RECEIPT_WAKE_REPEAT_MINUTES)) * 60
+        return age_limit, repeat
+
+    def _helm_target_receipts(self, unread: list[dict],
+                              registry_roles: dict) -> tuple[list[dict], set[str]]:
+        """T148：筛出 `to=helm` 的未读回执与记账键（排除 herdr 直投）。"""
         helm_receipts = [
             receipt for receipt in unread
             if str(receipt.get("delivery") or "") != "herdr"
             and self._receipt_targets_helm(receipt, registry_roles)]
         keys = {f"receipt|{receipt.get('receipt_id')}"
                 for receipt in helm_receipts if receipt.get("receipt_id")}
-        if not keys:
-            return keys
-        helm_agent = self._find_agent(agents, self.helm)
-        if (helm_agent is None
-                or str(helm_agent.get("agent_status") or "") not in ("idle", "done")):
-            return keys
-        pending = [
-            (f"receipt|{receipt.get('receipt_id')}", receipt)
-            for receipt in helm_receipts if receipt.get("receipt_id")
-            and not self.unconsumed_woken.get(
-                f"receipt|{receipt.get('receipt_id')}", {}).get("done")]
-        if not pending:
-            return keys
+        return helm_receipts, keys
+
+    def _clear_stale_helm_wakes(self, keys: set[str]) -> None:
+        """T148：曾由 helm 桶叫醒、现已离开未读集合的条目清理并留痕。"""
+        stale = [key for key, entry in self.unconsumed_woken.items()
+                 if entry.get("via") == "helm-receipt" and key not in keys]
+        for key in stale:
+            self.unconsumed_woken.pop(key, None)
+        if stale:
+            self._audit_agent_log(
+                "wake-receipt-clear", self.helm, cleared=len(stale))
+            self.log(f"未消费唤醒（helm {self.helm}）：{len(stale)} 条回执已"
+                     "核收，停止重叫")
+
+    def _helm_wake_due(self, helm_receipts: list[dict], now: float,
+                       age_limit: float,
+                       repeat: float) -> list[tuple[str, dict, float | None]]:
+        """T148：按 status/龄期/退避筛出本轮应叫醒的回执（退避期记一次 skip）。"""
+        due: list[tuple[str, dict, float | None]] = []
+        for receipt in helm_receipts:
+            rid = receipt.get("receipt_id")
+            if not rid:
+                continue
+            if str(receipt.get("from") or "").strip() == self.helm:
+                continue  # 自身发出的回执不叫醒
+            if str(receipt.get("status") or "").strip().lower() not in (
+                    HELM_RECEIPT_WAKE_STATUSES):
+                continue
+            age = self._receipt_wake_age(receipt, now)
+            if age is not None and age < age_limit:
+                continue
+            key = f"receipt|{rid}"
+            entry = self.unconsumed_woken.get(key) or {}
+            last_at = entry.get("at")
+            if (entry.get("via") == "helm-receipt"
+                    and isinstance(last_at, (int, float))
+                    and now - float(last_at) < repeat):
+                if not entry.get("skipLogged"):
+                    entry["skipLogged"] = True
+                    self._audit_agent_log(
+                        "wake-receipt-skip", self.helm, receipt_id=rid,
+                        reason="backoff",
+                        nextInSeconds=int(repeat - (now - float(last_at))))
+                continue
+            due.append((key, receipt, age))
+        return due
+
+    def _deliver_helm_wake(self, due: list[tuple[str, dict, float | None]],
+                           agents: list[dict], now: float) -> bool:
+        """T148：对 due 批次走 `_wake` 并记 wake-receipt；失败保留待下一轮。"""
         ids = ", ".join(str(receipt.get("receipt_id") or "?")
-                        for _key, receipt in pending)
-        message = (f"guard 叫醒：你名下有 {len(pending)} 项未消费回执"
+                        for _key, receipt, _age in due)
+        message = (f"guard 叫醒：你名下有 {len(due)} 项未消费回执"
                    f" | worker=- | receipt={ids}\n"
                    "请逐条 `crew-msg.py read --mark-read <id>` 核收并标读；"
                    "被拒派单明细见 agent-log.jsonl 的 result=refused 行"
@@ -2285,13 +2471,51 @@ class Guard:
         except Exception as exc:  # noqa: BLE001 - 失败保留待下一轮
             self.log(f"未消费唤醒（helm {self.helm}）叫醒失败："
                      f"{type(exc).__name__}: {exc}")
-            return keys
-        for key, _receipt in pending:
+            return False
+        self.last_wake_at = now
+        for key, receipt, age in due:
             entry = self.unconsumed_woken.setdefault(key, {})
-            entry["done"] = True
-            entry["at"] = now
-        self.log(f"未消费唤醒（helm {self.helm}）：{len(pending)} 条 to=helm "
+            entry.update({"done": True, "at": now, "via": "helm-receipt",
+                          "skipLogged": False})
+            self._audit_agent_log(
+                "wake-receipt", self.helm, receipt_id=receipt.get("receipt_id"),
+                count=len(due),
+                ageMinutes=(int(age // 60) if age is not None else None),
+                outcome=outcome)
+        self.log(f"未消费唤醒（helm {self.helm}）：{len(due)} 条 to=helm "
                  f"未读回执，outcome={outcome}")
+        return True
+
+    def _wake_helm_unconsumed(self, agents: list[dict], unread: list[dict],
+                              now: float) -> set[str]:
+        """T148/FB-096：`to == helm` 的未读回执在总舵空闲时作为叫醒理由走 `_wake`。
+
+        只认配置总舵名 / dispatch 注册表 role=helm；排除 helm 自身发出的回执与
+        herdr 直投回执。actionable = status ∈ {done,blocked,captain} 且龄期 ≥
+        `guard.helmReceiptWakeMinutes`（默认 5 分钟；ts 不可解析按已到龄）。
+        helm 非 idle/done（working 等）延后本轮。同一批未读重复叫醒退避
+        ≥ `guard.helmReceiptWakeRepeatMinutes`（默认 10 分钟），退避期只记一次
+        `wake-receipt-skip`。叫醒走 `_wake`（notify/interrupt、聚焦/审批安全矩阵
+        不变），成功后更新全局冷却 `last_wake_at`（与空闲兜底同轮去重），
+        agent-log 记 `wake-receipt`（receipt_id/count/ageMinutes）；回执标读或
+        离开收件集合后清理记账并记 `wake-receipt-clear`。
+        """
+        try:
+            registry_roles = self._dispatch_registry()
+        except Exception:  # noqa: BLE001 - 注册表不可读按配置名兜底
+            registry_roles = {}
+        age_limit, repeat = self._helm_wake_settings()
+        helm_receipts, keys = self._helm_target_receipts(unread, registry_roles)
+        self._clear_stale_helm_wakes(keys)
+        if not keys:
+            return keys
+        helm_agent = self._find_agent(agents, self.helm)
+        if (helm_agent is None
+                or str(helm_agent.get("agent_status") or "") not in ("idle", "done")):
+            return keys
+        due = self._helm_wake_due(helm_receipts, now, age_limit, repeat)
+        if due:
+            self._deliver_helm_wake(due, agents, now)
         return keys
 
     def _scan_unconsumed_wake(self, agents: list[dict], now: float,
@@ -5772,7 +5996,11 @@ interrupt 档注入失败按心跳重试、3 次后按通知契约落 helm inbox
 重投（失败 10 分钟重试）；中断残留 `.inflight-*` 在下次 flush 恢复并重投
 （at-least-once，损坏转人工）；
 blocked 与 awaiting_approval 单独叫醒；pending 真 idle 按
-guard.pendingHeartbeatMinutes 心跳；
+guard.pendingHeartbeatMinutes 心跳；helm 未读回执叫醒（T148/FB-096）：未读
+status∈{done,blocked,captain} 的回执龄期 ≥ guard.helmReceiptWakeMinutes
+（默认 5 分钟）时写 wake + 通知叫醒，重复退避
+guard.helmReceiptWakeRepeatMinutes（默认 10 分钟），agent-log 记
+wake-receipt / wake-receipt-skip / wake-receipt-clear；
 空闲兜底（2.2.26 T63，2.2.31 改版）：idleWakeRounds=0（默认）为状态变化驱动——
 仅兜底盲区两桶（Backlog 暂停 ⏸/⛔ 与排队到期）逐轮集合 diff（指纹落
 <crew-dir>/guard.state.json），安静期（idle_quiet）下变化 → 下一轮叫醒一次只含

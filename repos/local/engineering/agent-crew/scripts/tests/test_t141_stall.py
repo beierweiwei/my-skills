@@ -11,6 +11,10 @@
   evidence 不在首报生效）；首报之后的回执按收紧判据（status=done + commit/
   非证据 changed_files，报告类 evidence 须落在项目 docs//.planning/ 且存在）；
   无标记旧派单沿用证据优先；最近回执 blocked/captain 不催。
+- T145：任务级标记（dispatch 直投带 task 记 focus=task-inject，flush 重投不记）
+  作为窗口起点，复用工位的新任务首条回执同样按首报排除；仅当与窗口首报
+  内容一致（同 task/summary/evidence）时才按重复投递排除，report-kind 完工
+  回执即使 summary 含「首报」也按交付（P2-2）。
 """
 
 from __future__ import annotations
@@ -18,9 +22,13 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
+from unittest import mock
 
 from t141_t104_helpers import SKILL_ROOT, SCRIPTS, GuardBase, iso
+
+import dispatch as d  # noqa: E402  # 依赖 helper 先把 scripts 目录加入 sys.path
 
 
 class StallWatchTest(GuardBase):
@@ -80,20 +88,49 @@ class StallWatchTest(GuardBase):
         self.assertEqual(len(self.audit_rows("stall-escalate")), 1)
 
     def write_prompt(self, name: str, ts: float, *,
-                     queued_flush: bool = False) -> None:
+                     queued_flush: bool = False, task: str = "T141") -> None:
         row = {"ts": iso(ts), "action": "prompt", "agent": name,
-               "role": "builder", "runtime": "claude", "task": "T141",
+               "role": "builder", "runtime": "claude", "task": task,
                "result": "ok"}
         if queued_flush:
             row["queuedFlush"] = True
         with open(self.crew / "agent-log.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    def write_enqueue(self, name: str, ts: float) -> None:
+    def write_task_inject(self, name: str, ts: float, task: str) -> None:
+        """dispatch 任务级派单标记（T145：focus=task-inject/kind=task-dispatch）。"""
+        row = {"ts": iso(ts), "action": "task-marker", "agent": name,
+               "role": "builder", "runtime": "claude",
+               "delivery": "task-marker", "focus": "task-inject",
+               "kind": "task-dispatch", "task": task, "result": "ok"}
+        with open(self.crew / "agent-log.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def deliver_flush(self, task: str = "T145") -> None:
+        """走真实 dispatch._prompt_deliver(queued_flush=True) 落投递行。
+
+        P2-1（评审第 2 轮）：flush 用例必须经过生产投递路径，验证其不落
+        task-marker；手写 prompt 行无法钉住该修复。
+        """
+        args = Namespace(agent=self.NAME, json=True, task=task)
+        info = {"role": "builder", "runtime": "claude"}
+        stamp = iso(self.start + 25)
+        with mock.patch.object(d, "run_herdr"), \
+                mock.patch.object(d, "crew_dir", lambda _root: self.crew), \
+                mock.patch.object(d, "utc_now", lambda: stamp):
+            d._prompt_deliver(args, info, "ctx 10%", True, self.root,
+                              "复核工单正文", task=task, queued_flush=True)
+
+    def log_rows(self) -> list[dict]:
+        path = self.crew / "agent-log.jsonl"
+        return [json.loads(line) for line in
+                path.read_text(encoding="utf-8").splitlines() if line]
+
+    def write_enqueue(self, name: str, ts: float, task: str = "T143") -> None:
         """首报窗口入队行（result=queued/source=enqueue，不是实际投递）。"""
         row = {"ts": iso(ts), "action": "prompt", "agent": name,
                "role": "builder", "runtime": "claude", "delivery": "queued",
-               "focus": "deferred-first-report", "task": "T143",
+               "focus": "deferred-first-report", "task": task,
                "source": "enqueue", "result": "queued"}
         with open(self.crew / "agent-log.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -395,6 +432,198 @@ class StallWatchTest(GuardBase):
             self.now[0] = self.start + offset
             self.scan(guard, registry, self.agent(self.NAME))
         self.assertEqual(self.prompts, [], "旧回执证据优先，不误催已完成")
+
+    def test_reused_worker_new_task_first_report_not_delivery(self):
+        """T145：复用工位（不重新 start）新任务首条 report-kind 回执不算交付。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_receipt(self.NAME, self.start + 20, rid="r-old",
+                           task="T140", summary="完成", commit="abc1234")
+        # 同名工位不重新 start，直接派新任务：只有任务级标记，无新首注入。
+        self.write_prompt(self.NAME, self.start + 100, task="T145")
+        self.write_task_inject(self.NAME, self.start + 100, "T145")
+        report = ".planning/portfolio/evidence/20261201-first-report.md"
+        self._write_file(report)
+        self.write_receipt(
+            self.NAME, self.start + 130, rid="r-first-new", task="T145",
+            kind="ops", summary="首报：已收工单，开始执行",
+            evidence=[report])
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.now[0] = self.start + 190
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.assertGreaterEqual(
+            len(self.prompts), 1, "复用工位新任务首报带证据仍不算交付，停摆要催")
+
+    def test_duplicate_first_report_within_task_not_delivery(self):
+        """T145：同一任务内重复投递的首报同样不计交付。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, task="T145")
+        self.write_task_inject(self.NAME, self.start + 30, "T145")
+        report = ".planning/portfolio/evidence/20261201-first-report.md"
+        self._write_file(report)
+        self.write_receipt(self.NAME, self.start + 50, rid="r-first",
+                           task="T145", kind="ops",
+                           summary="首报：已收工单", evidence=[report])
+        self.write_receipt(self.NAME, self.start + 70, rid="r-first-dup",
+                           task="T145", kind="ops",
+                           summary="首报：已收工单", evidence=[report])
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.now[0] = self.start + 190
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(len(self.prompts), 1, "重复首报不算交付，停摆要催")
+
+    def test_post_first_report_completion_not_mistaken(self):
+        """T145：首报之后的正常报告类完工回执仍计交付（不误伤）。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, task="T145")
+        self.write_task_inject(self.NAME, self.start + 30, "T145")
+        report = ".planning/portfolio/evidence/20261201-review.md"
+        self._write_file(report)
+        self.write_receipt(self.NAME, self.start + 50, rid="r-first",
+                           task="T145", kind="ops",
+                           summary="首报：已收工单", evidence=[report])
+        self.write_receipt(self.NAME, self.start + 70, rid="r-report",
+                           task="T145", kind="review",
+                           summary="复核完成：PASS", evidence=[report])
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "正常完工回执不得被当成首报")
+
+    def test_report_completion_with_first_report_text_counts(self):
+        """P2-2：report-kind 完工回执即使 summary 含「首报」也计交付（0 催）。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, task="T145")
+        self.write_task_inject(self.NAME, self.start + 30, "T145")
+        report = ".planning/portfolio/evidence/20261201-review.md"
+        self._write_file(report)
+        self.write_receipt(self.NAME, self.start + 50, rid="r-first",
+                           task="T145", kind="ops",
+                           summary="首报：已收工单", evidence=[report])
+        self.write_receipt(self.NAME, self.start + 70, rid="r-report",
+                           task="T145", kind="review",
+                           summary="首报：复核完成 PASS", evidence=[report])
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [],
+                         "report-kind 完工回执不得因含「首报」字样被误排除")
+
+    def test_task_first_receipt_with_commit_counts(self):
+        """T145：任务窗口首条回执带 commit 即交付，不误催。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, task="T145")
+        self.write_task_inject(self.NAME, self.start + 30, "T145")
+        self.write_receipt(self.NAME, self.start + 50, rid="r-done",
+                           task="T145", summary="完成", commit="abc1234")
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "任务窗口首条带 commit 仍算交付")
+
+    def test_flush_redelivery_completion_report_counts(self):
+        """P1-1：入队→首报→真实 dispatch flush 重投→完工报告回执仍计交付。
+
+        P2-1（评审第 2 轮）：走 `dispatch._prompt_deliver(queued_flush=True)`
+        落行并断言不产生 task-marker——手写 prompt 行钉不住该修复。
+        """
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_enqueue(self.NAME, self.start + 10, task="T145")
+        self.deliver_flush("T145")
+        self.assertFalse([row for row in self.log_rows()
+                          if row.get("focus") == "task-inject"],
+                         "flush 重投不得落 task-marker")
+        report = ".planning/portfolio/evidence/20261201-first-report.md"
+        self._write_file(report)
+        self.write_receipt(self.NAME, self.start + 20, rid="r-first",
+                           task="T145", kind="ops",
+                           summary="首报：已收工单", evidence=[report])
+        self.write_receipt(self.NAME, self.start + 40, rid="r-done",
+                           task="T145", kind="review",
+                           summary="复核完成：PASS", evidence=[report])
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "flush 重投后完工报告回执应计交付")
+
+    def test_flush_marker_does_not_shift_first_report_window(self):
+        """P1-1：修复前落盘/合成在 flush 同刻的 task-marker 不得推后首报窗口。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_enqueue(self.NAME, self.start + 10, task="T145")
+        self.write_prompt(self.NAME, self.start + 25, queued_flush=True,
+                          task="T145")
+        self.write_task_inject(self.NAME, self.start + 25, "T145")
+        report = ".planning/portfolio/evidence/20261201-first-report.md"
+        self._write_file(report)
+        self.write_receipt(self.NAME, self.start + 20, rid="r-first",
+                           task="T145", kind="ops",
+                           summary="首报：已收工单", evidence=[report])
+        self.write_receipt(self.NAME, self.start + 40, rid="r-done",
+                           task="T145", kind="review",
+                           summary="复核完成：PASS", evidence=[report])
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(self.prompts, [], "flush 同刻 marker 不得把完工回执当首报")
+
+    def test_first_report_attribution_ignores_old_task_receipt(self):
+        """P2-2：有任务级标记时首报候选须属于当前 task，旧任务回执不得占位。
+
+        P2-1（评审第 2 轮）：首报用中性文本，避免被重复首报启发式兜住而
+        钉不住归属修复；并直接断言状态。
+        """
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 30, task="T145")
+        self.write_task_inject(self.NAME, self.start + 30, "T145")
+        report = ".planning/portfolio/evidence/20261201-first-report.md"
+        self._write_file(report)
+        # 旧任务 T140 的 done 回执（无 commit/非证据改动，本就不算交付）
+        self.write_receipt(self.NAME, self.start + 40, rid="r-old",
+                           task="T140", kind="work", summary="状态更新",
+                           evidence=[report])
+        # 新任务 T145 首报：中性文本，按首报位排除（非被旧回执占位后误计交付）
+        self.write_receipt(self.NAME, self.start + 50, rid="r-first",
+                           task="T145", kind="ops",
+                           summary="工单已收，开始复核", evidence=[report])
+        guard = self.make_guard()
+        self.assertEqual(
+            (False, False), guard._worker_receipt_state(self.NAME,
+                                                        self.start + 30),
+            "旧任务回执不得占据新任务首报位")
+        registry = self.write_registry(self.NAME)
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.now[0] = self.start + 190
+        self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(len(self.prompts), 1, "旧任务回执不得占据新任务首报位")
+
+    def test_task_match_boundary(self):
+        """T145：task 归属按分隔边界匹配，T1 不得误配 T145。"""
+        guard = self.make_guard()
+        self.assertTrue(guard._receipt_task_matches("T145 首报", "T145"))
+        self.assertTrue(guard._receipt_task_matches("T145-review", "T145"))
+        self.assertFalse(guard._receipt_task_matches("T1450", "T145"))
+        self.assertFalse(guard._receipt_task_matches("T14", "T145"))
 
     def test_blocked_receipt_skips_stall_nudges(self):
         """P2-3：最近回执 blocked 的工位不再收「继续执行/停滞升级」。"""

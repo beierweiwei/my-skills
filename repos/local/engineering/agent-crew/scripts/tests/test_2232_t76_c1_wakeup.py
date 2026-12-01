@@ -22,6 +22,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -235,17 +236,29 @@ class UnconsumedWakeTest(unittest.TestCase):
                 "cwd": "/home/fixture/proj"}
 
     def write_receipt(self, rid: str, *, to: str = "", work_slot: str = "",
-                      sender: str = "patch-2232-firstmate") -> None:
+                      status: str = "done", sender: str = "patch-2232-firstmate",
+                      age_seconds: int = 600) -> None:
+        # ts 相对当前测试时钟，供 T148 龄期判定（默认 10 分钟前，已到龄）。
+        stamp = datetime.fromtimestamp(
+            self.now[0] - age_seconds, timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
         receipt = {
             "receipt_id": rid, "from": sender, "runtime": "claude",
-            "task": "patch-2232/03-C", "status": "done", "commit": "",
+            "task": "patch-2232/03-C", "status": status, "commit": "",
             "changed_files": [], "evidence": [], "work_slot": work_slot,
-            "findings": [], "summary": "测试回执", "ts": "2026-11-14T00:00:00Z",
+            "findings": [], "summary": "测试回执", "ts": stamp,
         }
         if to:
             receipt["to"] = to
         (self.inbox / f"{rid}.json").write_text(
             json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+
+    def agent_log_actions(self) -> list[str]:
+        path = self.crew / "agent-log.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line).get("action") for line in
+                path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def write_refused(self, target: str, ts: str = "2026-11-14T10:00:00Z") -> None:
         row = {"ts": ts, "action": "prompt", "agent": target, "result": "refused",
@@ -374,13 +387,87 @@ class UnconsumedWakeTest(unittest.TestCase):
         self.assertEqual([], self.prompt_calls)
         self.assertFalse(any("无在册归属" in line for line in self.logs))
 
-    def test_helm_to_receipt_wakes_once(self):
-        self.write_receipt("r-b2-helm-once", to="crew-helm-live")
+    def test_helm_receipt_age_threshold_defers_recent(self):
+        """T148：未读到龄阈值（默认 5 分钟）前不叫，到龄后叫。"""
+        self.write_receipt("r-t148-age", to="crew-helm-live", age_seconds=60)
         guard = self.make_guard()
         agents = [self.agent("crew-helm-live")]
-        guard._scan_unconsumed_wake(agents, self.now[0])
-        guard._scan_unconsumed_wake(agents, self.now[0] + 600)
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
+        self.assertEqual([], self.notify_calls)
+        self.now[0] += 240  # 龄期达 5 分钟
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
         self.assertEqual(1, len(self.notify_calls))
+
+    def test_helm_receipt_status_filter(self):
+        """T148：未读 done/blocked/captain 叫醒；processed 等非行动态忽略。"""
+        self.write_receipt("r-t148-done", to="crew-helm-live", status="done")
+        self.write_receipt("r-t148-blocked", to="crew-helm-live", status="blocked")
+        self.write_receipt("r-t148-captain", to="crew-helm-live", status="captain")
+        self.write_receipt("r-t148-proc", to="crew-helm-live", status="processed")
+        guard = self.make_guard()
+        agents = [self.agent("crew-helm-live")]
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
+        self.assertEqual(1, len(self.notify_calls))
+        body = self.notify_calls[0][1]
+        for rid in ("r-t148-done", "r-t148-blocked", "r-t148-captain"):
+            self.assertIn(rid, body)
+        self.assertNotIn("r-t148-proc", body)
+
+    def test_helm_receipt_self_receipt_ignored(self):
+        """T148：helm 自己发出的回执不在叫醒范围。"""
+        self.write_receipt("r-t148-self", to="crew-helm-live",
+                           sender="crew-helm-live")
+        guard = self.make_guard()
+        agents = [self.agent("crew-helm-live")]
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
+        self.assertEqual([], self.notify_calls)
+
+    def test_helm_receipt_repeat_backoff(self):
+        """T148：同一未读回执重复叫醒退避 ≥10 分钟；到点重叫。"""
+        self.write_receipt("r-t148-rep", to="crew-helm-live")
+        guard = self.make_guard()
+        agents = [self.agent("crew-helm-live")]
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
+        guard._scan_unconsumed_wake([], self.now[0] + 599, all_agents=agents)
+        self.assertEqual(1, len(self.notify_calls))  # 退避内不重叫
+        guard._scan_unconsumed_wake([], self.now[0] + 600, all_agents=agents)
+        self.assertEqual(2, len(self.notify_calls))  # 退避期满重叫
+
+    def test_helm_receipt_stops_after_read(self):
+        """T148：回执标读后停止叫醒，agent-log 记 clear。"""
+        self.write_receipt("r-t148-stop", to="crew-helm-live")
+        guard = self.make_guard()
+        agents = [self.agent("crew-helm-live")]
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
+        (self.crew / "inbox-read-cursor.json").write_text(
+            json.dumps({"read": {"r-t148-stop": "2026-12-01T00:00:00Z"}}),
+            encoding="utf-8")
+        guard._scan_unconsumed_wake([], self.now[0] + 700, all_agents=agents)
+        self.assertEqual(1, len(self.notify_calls))
+        self.assertIn("wake-receipt-clear", self.agent_log_actions())
+
+    def test_helm_receipt_wake_logs_agent_log(self):
+        """T148：叫醒落 agent-log：action=wake-receipt + receipt_id/数量/龄期。"""
+        self.write_receipt("r-t148-log", to="crew-helm-live")
+        guard = self.make_guard()
+        agents = [self.agent("crew-helm-live")]
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
+        rows = [json.loads(line) for line in
+                (self.crew / "agent-log.jsonl").read_text(
+                    encoding="utf-8").splitlines() if line.strip()]
+        row = next(r for r in rows if r.get("action") == "wake-receipt")
+        self.assertEqual("crew-helm-live", row.get("agent"))
+        self.assertEqual(1, row.get("count"))
+        self.assertIn("r-t148-log", row.get("receipt_id"))
+        self.assertGreaterEqual(row.get("ageMinutes"), 10)
+
+    def test_helm_receipt_wake_updates_global_cooldown(self):
+        """T148：叫醒后更新全局冷却，与空闲兜底同轮去重。"""
+        self.write_receipt("r-t148-cd", to="crew-helm-live")
+        guard = self.make_guard()
+        agents = [self.agent("crew-helm-live")]
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
+        self.assertEqual(self.now[0], guard.last_wake_at)
 
     def test_queue_max_bounds_candidates(self):
         for i in range(cg.UNCONSUMED_QUEUE_MAX + 5):

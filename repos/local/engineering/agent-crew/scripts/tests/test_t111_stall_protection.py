@@ -149,8 +149,10 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         self.assertEqual(["herdr", "agent", "prompt", "w-1"], argv[:4])
         self.assertIn("T111 工单正文", argv[4])
         self.assertFalse(self.queue_file().exists(), "重投成功后必须清空队列")
-        self.assertEqual("ok", self.agent_log()[-1]["result"])
-        self.assertTrue(self.agent_log()[-1].get("queuedFlush"))
+        deliveries = [row for row in self.agent_log()
+                      if row.get("action") == "prompt"]
+        self.assertEqual("ok", deliveries[-1]["result"])
+        self.assertTrue(deliveries[-1].get("queuedFlush"))
 
     def test_prompt_after_successful_prompt_injects_directly(self):
         self.write_log("start", seconds_ago=30)
