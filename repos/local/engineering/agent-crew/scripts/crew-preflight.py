@@ -2,34 +2,34 @@
 """轮次预检：一次输出默认十一项开工检查；缺失或命令失败一律标注「不可用/未知」，
 不崩、不误报（检查器语义）。
 
-十一项（`--ticket` 追加「并行依赖分析」；①b ctxalert、⑦容量与⑪占用声明为附项）：
+编号按默认渲染（附项：⑧ 容量、⑨ 会话、⑩ 占用声明、⑪ helm 名）：
   ① guard.wake 新鲜度：有无 / 首行 generated_at / 是否超过 TTL（默认 7200s）
-  ①b guard.ctxalert（T114）：ctx 告警/交接预警独立留痕，与 wake 并列展示
-  ② 未读回执：inbox 文件；T42 已读游标（inbox-read-cursor.json）就绪时按其扣减，
+  ② guard.ctxalert（T114）：ctx 告警/交接预警独立留痕，与 wake 并列展示
+  ③ 未读回执：inbox 文件；T42 已读游标（inbox-read-cursor.json）就绪时按其扣减，
      未就绪或损坏时按全部回执计数并标注
-  ③ herdr agent 状态 + ctx：本仓（含 `git worktree list` 的 linked worktree）cwd 的
+  ④ herdr agent 状态 + ctx：本仓（含 `git worktree list` 的 linked worktree）cwd 的
      agent；`herdr pane read` 可解析时给出 ctx（与 crew-guard.py 同口径），不可解析标未知
-  ④ 总舵 tab 工位违规（T118/FB-087）：本仓非 helm agent 不得位于总舵 tab（健康检查项）
-  ⑤ 看板新鲜度：调用 plan-status.py --check-fresh
-  ⑥ guard pid：guard.lock + 进程存活 + 锁持有
-  ⑦ 工位容量（附项）：本仓工位数与 warn/hard 阈值
-  ⑧ 会话读量 + 首报（T96 Phase A，warn 不阻断）：按当前 herdr pane 定位 claude
+  ⑤ 总舵 tab 工位违规（T118/FB-087）：本仓非 helm agent 不得位于总舵 tab（健康检查项）
+  ⑥ 看板新鲜度：调用 plan-status.py --check-fresh
+  ⑦ guard pid：guard.lock + 进程存活 + 锁持有
+  ⑧ 工位容量（附项）：本仓工位数与 warn/hard 阈值
+  ⑨ 会话读量 + 首报（T96 Phase A，warn 不阻断）：按当前 herdr pane 定位 claude
      session JSONL，统计 tool_result 累计字节（>64KB warn）、首报前 Bash 命令数
      （>4 warn）、首报前是否派单（dispatch.py prompt/start）。首报锚点＝会话中第一条
      纯文本 assistant 回复；未首报时按当前全部命令计。定位失败标不可用。
-  ⑨ 并行依赖分析（S3，仅 `--ticket`，追加为第 11 个检查项）：工单固定节
-     `## 并行依赖分析` 的六字段、
-     判定枚举与并行上限 ≤4；parallel 可写「无」（无共享文件），仅冲突点缺失/空/
-     未填占位符拒绝。单切片工单可省略该节（不适用跳过）；多切片（切片条目 ≥2）或声明并行缺失 → rc=1。
   ⑩ 占用声明（T98/O1，warn 附项）：改动路径无对应占用键时提示「开工前
      claim」并列出未覆盖样例（`.planning/**` 与派生看板不计入）；与 doctor
      claim.coverage 同口径，不改变退出码语义。
   ⑪ helm 名一致性（T102，warn 附项）：配置 `helm.agentName` 与 dispatch registry
      最新 role=helm 是否一致；registry 无 helm 记录时跳过。
+  `--ticket` 追加并行依赖分析（S3）：插在 ⑩ 之后为第 11 个检查项，helm 名顺延为第 12 个。
+     工单固定节 `## 并行依赖分析` 的六字段、
+     判定枚举与并行上限 ≤4；parallel 可写「无」（无共享文件），仅冲突点缺失/空/
+     未填占位符拒绝。单切片工单可省略该节（不适用跳过）；多切片（切片条目 ≥2）或声明并行缺失 → rc=1。
 
 每项输出「值 / 来源 / 是否可用」；`--json` 输出同一结构。
 退出码：0 检查完成（默认检查器语义）；`--strict` 时任一检查不可用或不健康 → 1
-（⑥⑦ 为附项/warn 项，不改变退出码语义；⑧ 不合法恒为 1）。
+（⑧⑨⑩⑪ 为附项/warn 项，不改变退出码语义；并行依赖分析不合法恒为 1）。
 
 用法：
   python3 scripts/crew-preflight.py [--root <仓根>] [--json] [--strict] \\
@@ -758,7 +758,7 @@ def summarize_session(path: Path) -> dict:
 
 
 def check_session_budget(path: Path) -> dict:
-    """⑦ 会话读量 + 首报检查项：warn 不阻断（ok=False 只展示）。"""
+    """⑨ 会话读量 + 首报检查项：warn 不阻断（ok=False 只展示）。"""
     source = str(path)
     if not path.is_file():
         return _unavailable("session", f"transcript 不存在：{path}", source)
@@ -789,7 +789,7 @@ def check_session_budget(path: Path) -> dict:
 
 
 def check_helm_name(root: Path, crew: Path | None, crew_error: str = "") -> dict:
-    """⑨ helm 名一致性：配置 `helm.agentName` 与 registry 最新 role=helm（T102）。
+    """⑪ helm 名一致性（--ticket 时为第 12 个）：配置 `helm.agentName` 与 registry 最新 role=helm（T102）。
 
     活 helm 以 dispatch registry 最新 `startedAt` 为准；registry 无 helm 记录
     （未启动/已清理）时跳过。不一致只 warn（附项，不改变退出码语义）。
@@ -1045,7 +1045,7 @@ def validate_parallel_section(text: str) -> tuple[list[str], dict]:
 
 
 def check_parallel_analysis(ticket: Path) -> dict:
-    """⑧ 工单并行依赖分析固定节校验（派单前置检查）。"""
+    """⑪ 工单并行依赖分析固定节校验（派单前置检查；仅 --ticket）。"""
     source = str(ticket)
     try:
         text = ticket.read_text(encoding="utf-8")
@@ -1094,14 +1094,14 @@ def collect_checks(root: Path, wake_ttl: int,
         "ok": capacity["level"] in ("ok", "warn"),
         "detail": f"{capacity['capacity']} level={capacity['level']}",
     }
-    # T96 Phase A：⑦ 会话读量 + 首报（warn 不阻断，见模块 docstring）
+    # T96 Phase A：⑨ 会话读量 + 首报（warn 不阻断，见模块 docstring）
     session_check = check_session(root)
     # T98/O1：占用声明覆盖（warn 附项，与 doctor claim.coverage 同口径）
     claim_check = check_claim(root, crew, crew_error)
     items = [*checks, capacity_check, session_check, claim_check]
-    if ticket is not None:  # S3：⑧ 并行依赖分析（仅 --ticket 模式）
+    if ticket is not None:  # S3：⑪ 并行依赖分析（仅 --ticket 模式）
         items.append(check_parallel_analysis(ticket))
-    # T102：⑨ helm 名一致性（warn 附项；无 --ticket 时渲染为 ⑧）
+    # T102：⑪ helm 名一致性（warn 附项；--ticket 时顺延为第 12 个）
     items.append(check_helm_name(root, crew, crew_error))
     return items, crew, crew_error
 
@@ -1129,7 +1129,7 @@ def _ctx_warn(root: Path) -> float:
 
 
 def over_threshold_agents(detail: str, warn_ratio: float) -> list[str]:
-    """从 ③ detail 提取 ctx ≥ helm.ctxWarn（1M 对应的 k 值）的 agent，
+    """从 ④ detail 提取 ctx ≥ helm.ctxWarn（1M 对应的 k 值）的 agent，
     格式 `name ctx=NNNk`；无法解析 ctx 的行跳过（未知不冒充超阈）。"""
     threshold_k = warn_ratio * 1000  # ctx 以 k/1M 展示
     found: list[str] = []

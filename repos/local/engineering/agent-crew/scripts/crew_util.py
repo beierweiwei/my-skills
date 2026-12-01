@@ -458,21 +458,34 @@ def lock_held(path: Path) -> tuple[bool, str]:
 
 # --- 占用声明覆盖（T85 doctor / T98 preflight 唯一实现） ---
 def git_status_paths(root: Path) -> list[str] | None:
-    """`git status --porcelain -uall` 的改动路径；非 git 或失败返回 None。
+    """`git status --porcelain -z -uall` 的改动路径；非 git 或失败返回 None。
 
-    `-uall` 展开未跟踪目录为具体文件，避免整目录一条记录无法与占用键比对。
+    `-z` 免引号转义，含空格的路径原样返回；重命名/复制记录取新路径并跳过
+    紧随其后的原路径记录。`-uall` 展开未跟踪目录为具体文件，避免整目录
+    一条记录无法与占用键比对。
     """
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "-c", "core.quotepath=false",
-             "status", "--porcelain", "-uall"],
+             "status", "--porcelain", "-z", "-uall"],
             capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0:
         return None
-    return [line[3:].strip().strip('"') for line in proc.stdout.splitlines()
-            if line.strip()]
+    paths: list[str] = []
+    records = proc.stdout.split("\0")
+    index = 0
+    while index < len(records):
+        entry = records[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        status, path = entry[:2], entry[3:]
+        if "R" in status or "C" in status:
+            index += 1  # 原路径记录：占用比对只取新路径
+        paths.append(path)
+    return paths
 
 
 def occupancy_holders(crew: Path | None) -> dict:

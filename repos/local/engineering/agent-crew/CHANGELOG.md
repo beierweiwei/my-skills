@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.50 — 2026-12-01
+
+T101（AGENTS 编排块尺寸口径 A）+ T150（评审残留小修批）（切片 `7b2528d`/`3c7fa17`，合并 `2d6f804`，合并点全量 3005 passed / 1977 subtests / rc=0）。
+
+- **T101 AGENTS 块尺寸口径（口径 A）**：`templates/AGENTS-编排节.md` 的 3584B 上限只约束模板（3072→3584 的防回退棘轮，模板现 3581B），不是上下文预算；渲染块＝模板+项目配置注入（captainDecisions/redLines 等）不参与该上限，由 ≤150 行与 `doctor context.baseline`（60KB）兜底；`review.md` 明确评审不得以「渲染块 > 3584B」判缺陷；恢复并强化 `test_2234` 渲染块不被模板字节上限闸住的回归断言。
+- **T150 评审残留小修**：`crew-preflight.py` docstring/注释编号按实际渲染统一（②ctxalert ⑧capacity ⑨session ⑩claim ⑪helm；`--ticket` 追加项为第 11 个检查项，不改渲染逻辑）；`crew_util.git_status_paths` 改用 `--porcelain -z` 解析，重命名取新路径、含空格路径免引号，消除 claim 覆盖误报（补已占用/未占用两例）；`references/orchestration-core.md` G2 改为「叫醒成功后刷新全局冷却以抑制空闲兜底」；`crew-guard._first_report_fingerprint` 对 evidence 字符串/None 归一化。
+- **合并点全量**：pytest 3005 passed / 1977 subtests / rc=0（唯一权威，HEAD `2d6f804`）。
+
 ## 2.2.49 — 2026-12-01
 
 T149（切片长度检查入评审/回执）+ T98（开工前 claim 覆盖检查）（切片 `c63e136`/`68dcdb7`，合并 `a9d27db`，去门化措辞修复 `ebd0f3e`，合并点全量 2994 passed / 1977 subtests / rc=0）。

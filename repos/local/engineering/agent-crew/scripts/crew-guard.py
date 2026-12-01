@@ -1969,10 +1969,22 @@ class Guard:
 
     @staticmethod
     def _first_report_fingerprint(receipt: dict) -> tuple[str, tuple[str, ...]]:
-        """T145/P2-2：回执内容指纹（summary + evidence 集合），用于确认重复投递。"""
+        """T145/P2-2：回执内容指纹（summary + evidence 集合），用于确认重复投递。
+
+        evidence 容错归一：数组按元素、字符串按单条、None/缺失为空集合
+        （T150/P2-3：旧码对字符串逐字符迭代，指纹失真）。
+        """
         summary = str(receipt.get("summary") or "").strip()
-        evidence = tuple(sorted(str(item).strip()
-                                for item in receipt.get("evidence") or []))
+        raw = receipt.get("evidence")
+        if isinstance(raw, str):
+            items = [raw]
+        elif isinstance(raw, (list, tuple)):
+            items = list(raw)
+        elif raw is None:
+            items = []
+        else:
+            items = [raw]
+        evidence = tuple(sorted(str(item).strip() for item in items))
         return summary, evidence
 
     def _is_duplicate_first_report(self, receipt: dict, first_report: dict | None,
