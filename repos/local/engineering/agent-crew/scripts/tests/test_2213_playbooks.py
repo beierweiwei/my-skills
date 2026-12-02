@@ -319,6 +319,20 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
         ):
             self.assertIn(phrase, chunk, f"Phase「项目升级与体检」缺少：{phrase}")
 
+    def test_verification_skill_version_sync_in_upgrade_phase(self):
+        """T155：项目验证技能「适用版本」随定版同步（24 篇仍 2.2.50 教训）。"""
+        chunk = phase_by_title(self.text, "项目升级与体检")
+        for phrase in (
+            "项目验证技能版本行随定版同步",
+            "features/*.md",
+            "含 README",
+            "适用版本",
+            "路径与篇数以项目为准",
+            "doctor.py --only verify.version",
+            "随项目发布提交",
+        ):
+            self.assertIn(phrase, chunk, f"Phase「项目升级与体检」缺少：{phrase}")
+
     def test_maintenance_phase_precedes_receipt(self):
         maintenance = phase_index(self.text, "发布后维护循环（验证技能）")
         receipt = phase_index(self.text, "收口回执")

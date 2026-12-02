@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.55 — 2026-12-02
+
+T155（发布剧本固化项目验证技能版本行同步，切片 `8241e64` / 合并 `baedc4e`）；合并点全量 3043 tests OK / rc=0。
+
+- **T155 发布剧本固化**：`templates/playbooks/release.md` Phase 5 在「项目侧使用指南版本行」步骤旁新增「项目验证技能版本行随定版同步」——项目验证技能 `features/*.md`（含 README）的「适用版本」随定版更新，以 `doctor.py --only verify.version` 复核；`test_2213_playbooks.py` 补断言，防止同类版本行漂移再次漏更。
+- **项目验证技能版本行补齐**：项目验证技能 24 篇版本行由 2.2.50 同步至 2.2.54，本次随发布继续同步至 2.2.55；项目 `doctor verify.version` 由 warn 转 pass。
+- **合并点全量**：3043 tests OK / rc=0（608s）。
+
 ## 2.2.54 — 2026-12-02
 
 T67（qoder 审批数据链迁移到 segment 事件，切片 `abca09e` / 合并 `d13611f`）+ T154（非总舵角色禁用交互式选择框，遇阻走 blocked 回执，切片 `eb01f80` / 合并 `70b5564`）；合并点全量 3042 tests OK / rc=0。
