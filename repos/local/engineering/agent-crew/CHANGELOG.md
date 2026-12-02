@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.54 — 2026-12-02
+
+T67（qoder 审批数据链迁移到 segment 事件，切片 `abca09e` / 合并 `d13611f`）+ T154（非总舵角色禁用交互式选择框，遇阻走 blocked 回执，切片 `eb01f80` / 合并 `70b5564`）；合并点全量 3042 tests OK / rc=0。
+
+- **T67 审批检测迁 segment**：`crew_approvals.py` 解析 qoder segment 的 `permission.requested` / `permission.resolved`，按 `tool_call_id` + `seq/ts` 配对；segment 有权限事件即以其为准，无事件/不可读回退旧 `[permission-ask]` 日志；缺 session 时按 pid → run_id → 同名 segment 解析；CLI 支持 `.jsonl` 段文件。新增 10 用例与脱敏夹具；既有审批回归全绿。
+- **T154 消灭交互式选择框**：三运行时六角色提示词新增硬规则——禁止交互式选择框/提问工具/「请确认后继续」式等待；需要人工决策/授权/权限时立即停止，按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵。claude 非 helm 角色 `disallowedTools` 增 `AskUserQuestion`，`dispatch.py` 经 `--disallowedTools` 下发到交互工位；helm 保留提问。评审 P2 小修：非 helm 旧「确有不明确」句清零，补齐停滞重投话术断言。
+- **合并点全量**：3042 tests OK / rc=0（608s）。
+
 ## 2.2.53 — 2026-12-01
 
 T152（发布剧本同步项目侧使用指南版本行）（切片 `4c5bec6`，合并 `c904f97`，合并点全量 3016 passed / 1979 subtests / rc=0）。

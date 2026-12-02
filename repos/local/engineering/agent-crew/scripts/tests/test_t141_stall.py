@@ -762,7 +762,9 @@ class TemplateWordingTest(unittest.TestCase):
                 text = (SKILL_ROOT / "templates" / "agents" / "_shared"
                         / f"{role}.body.md").read_text(encoding="utf-8")
                 self.assertIn("工单要素已明确则直接实施", text)
-                self.assertIn("一次问清后按工单默认继续", text)
+                self.assertIn("不明确时立即 blocked 回执上报，不原地提问/等待",
+                              text)
+                self.assertNotIn("一次问清后按工单默认继续", text)
 
     def test_opencode_worker_templates_strengthened(self):
         for role in self.WORKER_ROLES:
@@ -770,16 +772,25 @@ class TemplateWordingTest(unittest.TestCase):
                 text = (SKILL_ROOT / "templates" / "agents" / "opencode"
                         / f"{role}.md").read_text(encoding="utf-8")
                 self.assertIn("工单要素已明确则直接实施", text)
+                self.assertIn("不明确时立即 blocked 回执上报，不原地提问/等待",
+                              text)
+                self.assertNotIn("一次问清后按工单默认继续", text)
 
     def test_dispatch_first_inject_prompt_strengthened(self):
         text = (SCRIPTS / "dispatch.py").read_text(encoding="utf-8")
         self.assertIn("工单要素已明确则直接实施", text)
-        self.assertIn("一次问清后按工单默认继续", text)
+        # 非 helm 首注入用新话术；旧「一次问清」只保留在 helm 常量（T154 P2-2）
+        self.assertIn("禁止使用交互式选择框、提问工具", d.CLAUDE_DIALOG_RULE)
+        self.assertIn("--missing", d.CLAUDE_DIALOG_RULE)
+        self.assertNotIn("一次问清后按工单默认继续", d.CLAUDE_DIALOG_RULE)
+        self.assertIn("一次问清后按工单默认继续", d.CLAUDE_DIALOG_RULE_HELM)
 
     def test_ticket_template_has_execution_discipline(self):
         text = (SKILL_ROOT / "templates" / "_templates" / "ticket.md"
                 ).read_text(encoding="utf-8")
         self.assertIn("不等待二次确认", text)
+        self.assertIn("不明确时立即 blocked 回执上报，不原地提问/等待", text)
+        self.assertNotIn("确有不明确", text)
 
 
 if __name__ == "__main__":

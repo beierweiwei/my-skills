@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""T154：从提示词与工具层消灭非总舵角色的交互式选择框。
+
+验收断言：
+① claude 非总舵角色模板 frontmatter 的 disallowedTools 含 AskUserQuestion；
+② claude 总舵模板保留 AskUserQuestion（仅总舵可向 Captain 发起选择）；
+③ 非总舵角色提示词（共享正文 + opencode 独立正文）含工单要求的硬规则：
+   禁止交互式选择框/提问工具/「请确认后继续」等待，遇阻按 blocked 回执
+   （--missing 写事实/授权/数据/环境）上报总舵；
+④ 组合产物（claude/qoder/opencode）正文含该硬规则；claude 非 helm 组合
+   frontmatter 含 AskUserQuestion、helm 不含；
+⑤ dispatch claude 首注入提示词同步该口径；
+⑥ dispatch deliver_claude 启动参数真实下发 --disallowedTools（工具层生效，
+   不只停留在文件 frontmatter）；helm 不下发 AskUserQuestion；
+⑦ references/receipts.md 补 blocked 回执=唯一上报通道入口。
+
+运行：导出 PYTHONPATH=scripts/tests 后
+`python3 -m unittest scripts.tests.test_2254_t154_nodialog -v`
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SKILL_DIR = Path(__file__).resolve().parent.parent.parent
+DISPATCH = SKILL_DIR / "scripts" / "dispatch.py"
+_spec = importlib.util.spec_from_file_location("dispatch_t154", DISPATCH)
+dispatch_mod = importlib.util.module_from_spec(_spec)
+sys.modules["dispatch_t154"] = dispatch_mod
+_spec.loader.exec_module(dispatch_mod)
+
+NON_HELM_ROLES = ("builder", "firstmate", "planner", "reviewer", "runner", "scout")
+# P2-1 涉及 5 份 worker 正文（firstmate 本来没有旧「确有不明确」句）
+WORKER_ROLES = ("builder", "planner", "reviewer", "runner", "scout")
+ALL_ROLES = ("helm",) + NON_HELM_ROLES
+RUNTIMES = ("claude", "qoder", "opencode")
+CAPABILITIES = {
+    "helm": ["read", "dispatch"],
+    "firstmate": ["read", "write-docs", "dispatch"],
+    "builder": ["read", "write-code", "run-commands"],
+    "planner": ["read", "write-docs"],
+    "reviewer": ["read", "report"],
+    "runner": ["read", "run-commands"],
+    "scout": ["read", "report"],
+}
+LIFECYCLE = {
+    "helm": "persistent",
+    "firstmate": "persistent",
+    "builder": "keep-until",
+}
+HARD_RULE = "禁止使用交互式选择框、提问工具或「请确认后继续」式等待"
+NO_ASK_RULE = "不明确时立即 blocked 回执上报，不原地提问/等待"
+OLD_ASK_RULE = "确有不明确"
+FRONTMATTER_RE = re.compile(r"disallowedTools:\s*\[([^\]]*)\]")
+
+
+def read(rel: str) -> str:
+    return (SKILL_DIR / rel).read_text(encoding="utf-8")
+
+
+def disallowed_tools(rel: str) -> list[str]:
+    match = FRONTMATTER_RE.search(read(rel))
+    if not match:
+        return []
+    return [item.strip() for item in match.group(1).split(",") if item.strip()]
+
+
+class TemplateToolLayerTest(unittest.TestCase):
+    def test_claude_non_helm_frontmatter_disables_ask_user_question(self):
+        for role in NON_HELM_ROLES:
+            rel = f"templates/agents/claude/{role}.md"
+            with self.subTest(role=role):
+                self.assertIn("AskUserQuestion", disallowed_tools(rel), rel)
+
+    def test_claude_helm_keeps_ask_user_question(self):
+        rel = "templates/agents/claude/helm.md"
+        self.assertNotIn("AskUserQuestion", disallowed_tools(rel), rel)
+
+
+class PromptLayerTest(unittest.TestCase):
+    def assert_hard_rule(self, text: str, rel: str) -> None:
+        self.assertIn(HARD_RULE, text, rel)
+        self.assertIn("按 `blocked` 回执", text, rel)
+        self.assertIn("`--missing`", text, rel)
+        self.assertIn("事实/授权/数据/环境", text, rel)
+        self.assertIn("上报总舵", text, rel)
+        self.assertIn("不在原地等待", text, rel)
+
+    def test_shared_non_helm_bodies_have_hard_rule(self):
+        for role in NON_HELM_ROLES:
+            rel = f"templates/agents/_shared/{role}.body.md"
+            text = read(rel)
+            self.assert_hard_rule(text, rel)
+            if role in WORKER_ROLES:
+                self.assertIn(NO_ASK_RULE, text, rel)
+                self.assertNotIn(OLD_ASK_RULE, text, rel)
+
+    def test_opencode_non_helm_templates_have_hard_rule(self):
+        for role in NON_HELM_ROLES:
+            rel = f"templates/agents/opencode/{role}.md"
+            text = read(rel)
+            self.assert_hard_rule(text, rel)
+            if role in WORKER_ROLES:
+                self.assertIn(NO_ASK_RULE, text, rel)
+                self.assertNotIn(OLD_ASK_RULE, text, rel)
+
+    def test_ticket_uses_blocked_not_ask(self):
+        text = read("templates/_templates/ticket.md")
+        self.assertIn(NO_ASK_RULE, text)
+        self.assertNotIn(OLD_ASK_RULE, text)
+
+    def test_receipts_document_blocked_as_only_channel(self):
+        text = read("references/receipts.md")
+        self.assertIn("blocked 回执是唯一上报通道", text)
+        self.assertIn("禁用交互式选择框", text)
+        self.assertIn("请确认后继续", text)
+
+    def test_first_inject_prompt_has_hard_rule(self):
+        self.assertIn("{dialog_rule}", dispatch_mod.CLAUDE_FIRST_INJECT_TEMPLATE)
+        rule = dispatch_mod.CLAUDE_DIALOG_RULE
+        self.assertIn(HARD_RULE, rule)
+        self.assertIn("--missing", rule)
+        self.assertIn("blocked 回执", rule)
+        self.assertNotIn("交互式选择框", dispatch_mod.CLAUDE_DIALOG_RULE_HELM)
+
+    def test_guard_stall_reinject_template_has_hard_rule(self):
+        spec = importlib.util.spec_from_file_location(
+            "crew_guard_t154", SKILL_DIR / "scripts" / "crew-guard.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["crew_guard_t154"] = module
+        spec.loader.exec_module(module)
+        text = module.STALL_REINJECT_TEMPLATE
+        self.assertIn(HARD_RULE, text)
+        self.assertIn("blocked 回执", text)
+        self.assertIn("--missing", text)
+        self.assertNotIn("一次问清后按工单默认继续", text)
+
+
+class ProjectFixture(unittest.TestCase):
+    """最小项目夹具：真实技能模板 + 临时项目角色 stub。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        config = {
+            "projectId": "proj",
+            "projectName": "Probe",
+            "skillRoot": str(SKILL_DIR),
+            "skillVersion": "2.2.54",
+            "portfolioDir": ".planning/portfolio",
+            "roles": {"enabled": list(ALL_ROLES)},
+            "hooks": {"gatePolicy": {"appendGates": []}, "customRoles": []},
+            "redLines": ["probe red line"],
+        }
+        config_path = self.root / ".planning/orchestration.json"
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text(
+            json.dumps(config, ensure_ascii=False), encoding="utf-8")
+
+    def write_role(self, role: str, runtime: str = "claude") -> Path:
+        path = dispatch_mod.role_file_path(self.root, runtime, role, False)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = {
+            "id": role,
+            "runtime": runtime,
+            "extends": f"skill:{role}",
+            "managed": False,
+            "capabilities": CAPABILITIES[role],
+            "gates": [],
+            "lifecycle": LIFECYCLE.get(role, "one-shot"),
+            "prompt": path.relative_to(self.root).as_posix(),
+        }
+        if runtime == "opencode":
+            frontmatter = "description: probe overlay\nmode: primary"
+        else:
+            frontmatter = f"name: {role}\ndescription: probe overlay"
+        path.write_text(
+            "---\n" + frontmatter + "\n---\n"
+            + "<!-- crew-role\n"
+            + json.dumps(descriptor, ensure_ascii=False)
+            + "\n-->\n# probe\n",
+            encoding="utf-8")
+        return path
+
+    def compose(self, role: str, runtime: str):
+        outcome = dispatch_mod.build_compose(self.root, role, runtime)
+        self.assertTrue(outcome.ok, (runtime, role, outcome.errors))
+        return outcome
+
+
+class ComposedProductTest(ProjectFixture):
+    def test_non_helm_composed_body_has_hard_rule(self):
+        for runtime in RUNTIMES:
+            for role in NON_HELM_ROLES:
+                self.write_role(role, runtime)
+                with self.subTest(runtime=runtime, role=role):
+                    outcome = self.compose(role, runtime)
+                    self.assertIn(HARD_RULE, outcome.composed_body)
+
+    def test_claude_non_helm_composed_frontmatter_disallows_question(self):
+        for role in NON_HELM_ROLES:
+            self.write_role(role, "claude")
+            with self.subTest(role=role):
+                outcome = self.compose(role, "claude")
+                tools = dispatch_mod.parse_list(
+                    outcome.base_frontmatter, "disallowedTools")
+                self.assertIn("AskUserQuestion", tools)
+
+    def test_claude_helm_composed_keeps_question(self):
+        self.write_role("helm", "claude")
+        outcome = self.compose("helm", "claude")
+        self.assertNotIn(HARD_RULE, outcome.composed_body)
+        tools = dispatch_mod.parse_list(
+            outcome.base_frontmatter, "disallowedTools")
+        self.assertNotIn("AskUserQuestion", tools)
+
+
+class DeliverClaudeToolFlagsTest(ProjectFixture):
+    """真实调用 deliver_claude（拦 herdr），核启动参数而非只看模板文本。"""
+
+    def setUp(self):
+        super().setUp()
+        for role in ("helm", "builder"):
+            self.write_role(role, "claude")
+        self.calls: list[list[str]] = []
+        original_run = dispatch_mod.run_herdr
+        original_log = dispatch_mod._log_first_inject
+
+        def fake_run(argv, timeout=None):
+            self.calls.append(list(argv))
+
+        dispatch_mod.run_herdr = fake_run
+        dispatch_mod._log_first_inject = lambda *a, **k: None
+        self.addCleanup(setattr, dispatch_mod, "run_herdr", original_run)
+        self.addCleanup(setattr, dispatch_mod, "_log_first_inject", original_log)
+
+    def _start_argv(self, role: str) -> list[str]:
+        outcome = self.compose(role, "claude")
+        composed = self.root / ".claude/agents" / f"crew-{role}.md"
+        composed.parent.mkdir(parents=True, exist_ok=True)
+        composed.write_text(outcome.composed_body, encoding="utf-8")
+        run_dir = self.base / "run"
+        dispatch_mod.deliver_claude(
+            outcome, f"proj-{role}", "wX:p1", run_dir,
+            "bypass_permissions", "glm-test")
+        starts = [call for call in self.calls
+                  if call[:3] == ["herdr", "agent", "start"]]
+        self.assertEqual(1, len(starts), self.calls)
+        return starts[0]
+
+    def _prompt_text(self, role: str) -> str:
+        self._start_argv(role)
+        prompts = [call for call in self.calls
+                   if call[:3] == ["herdr", "agent", "prompt"]]
+        self.assertEqual(1, len(prompts), self.calls)
+        return prompts[0][4]
+
+    @staticmethod
+    def _tool_values(argv: list[str], flag: str) -> list[str]:
+        if flag not in argv:
+            return []
+        values: list[str] = []
+        for token in argv[argv.index(flag) + 1:]:
+            if token.startswith("--"):
+                break
+            values.append(token)
+        return values
+
+    def test_builder_start_disables_ask_user_question(self):
+        argv = self._start_argv("builder")
+        tools = self._tool_values(argv, "--disallowedTools")
+        self.assertIn("AskUserQuestion", tools, argv)
+        # 既有 tool 约束不回退
+        self.assertIn("SendMessage", tools, argv)
+
+    def test_helm_start_keeps_ask_user_question(self):
+        argv = self._start_argv("helm")
+        tools = self._tool_values(argv, "--disallowedTools")
+        self.assertNotIn("AskUserQuestion", tools, argv)
+        self.assertIn("SendMessage", tools, argv)
+
+    def test_model_flag_still_last(self):
+        argv = self._start_argv("builder")
+        self.assertIn("--", argv)
+        self.assertEqual(["--model", "glm-test"], argv[-2:], argv)
+
+    def test_builder_first_inject_carries_hard_rule(self):
+        text = self._prompt_text("builder")
+        self.assertIn(HARD_RULE, text)
+        self.assertIn("--missing", text)
+
+    def test_helm_first_inject_keeps_asking(self):
+        text = self._prompt_text("helm")
+        self.assertNotIn("交互式选择框", text)
+        self.assertIn("一次问清后按工单默认继续", text)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,7 @@
+{"ts":"2026-11-13T06:30:00.000Z","seq":10,"level":"info","type":"permission.requested","tool_call_id":"call_t67_open","data":{"tool_name":"Bash","args":{"command":"echo demo"},"ask_message":"Allow Bash to run: echo demo?"}}
+{"ts":"2026-11-13T06:31:10.000Z","seq":22,"level":"info","type":"permission.resolved","tool_call_id":"call_t67_closed","data":{"tool_name":"Bash","source":"user","allowed":true,"duration_ms":5000}}
+{"ts":"2026-11-13T06:31:05.000Z","seq":21,"level":"info","type":"permission.requested","tool_call_id":"call_t67_closed","data":{"tool_name":"Bash","args":{"command":"echo closed"},"ask_message":"Allow Bash to run: echo closed?"}}
+{"ts":"2026-11-13T06:32:00.000Z","seq":30,"level":"info","type":"permission.requested","tool_call_id":"call_t67_question","data":{"tool_name":"AskUserQuestion","args":{"questions":[{"question":"demo?"}]},"ask_message":"Answer questions?"}}
+{"ts":"2026-11-13T06:32:30.000Z","seq":40,"level":"info","type":"tool.requested","tool_call_id":"call_t67_noise","data":{"tool_name":"Read"}}
+{"ts":"2026-11-13T06:33:00.000Z","seq":41,"level":"info","type":"permission.resolved","tool_call_id":"call_t67_orphan","data":{"tool_name":"Bash","source":"system","allowed":false}}
+{"type":"permission.requested","seq":42,"tool_call_id":"call_t67_broken"

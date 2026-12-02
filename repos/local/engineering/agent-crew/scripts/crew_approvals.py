@@ -3,32 +3,33 @@
 
 背景：qoder worker 在 yolo 下等待权限对话框时，`herdr agent_status` 仍是
 working；guard 会把它算「在跑」，G2「有待办且无在跑」永不成立。等待权限
-对话框不会产生 herdr blocked。本模块从 qoder 运行日志读取
-`[permission-ask] prompt` 与 `[permission-ask] settle` 行，按 callId 配对，
+对话框不会产生 herdr blocked。本模块读取 qoder 的权限事件，按 callId 配对，
 返回未闭合的等待审批项（含等待年龄），供叫醒/注入前安全检查使用。
 
-数据源（只读）：
-  agent（agent_session.value / pane_id / cwd）
-  → `~/.qoder-cn/logs/sessions/*/<session>/segments/*.jsonl`（取最新）
-  → run_id = 文件名 stem
-  → `~/.qoder-cn/logs/runs/<run_id>/qodercli.log`（尾部 ≤1MB）
-缺 segment / run 日志时回退：
-  `herdr pane process-info --pane <pane>` 取 pid
-  → 扫 `~/.qoder-cn/logs/runs/*/manifest.json` 中 pid 匹配（只扫近 7 天目录）。
+数据源（只读，按优先级）：
+  1) qoder segment 结构化事件（当前真源，T67）：
+     agent（agent_session.value / pane_id / cwd）
+     → `~/.qoder-cn/logs/sessions/*/<session>/segments/*.jsonl`（取最新）
+     → 解析 `permission.requested` / `permission.resolved`，按 tool_call_id 配对。
+     只要 segment 可读且出现权限事件，就以 segment 为准（已解决→空，
+     不再回落旧日志，避免旧残留复活）。
+  2) 旧 `qodercli.log` 的 `[permission-ask] prompt/settle`（回退）：
+     segment 不存在 / 不可读 / 无权限事件时回退，兼容历史会话。
+  3) 缺 session 时用 `herdr pane process-info --pane <pane>` 取 pid
+     → 扫近 7 天 `~/.qoder-cn/logs/runs/*/manifest.json` 匹配 pid
+     → run_id 同名 segment；segment 缺失再回退该 run 的 qodercli.log 尾部。
 
 实现约定：
 - 纯只读，不执行任何写操作；不向 pane 发送文本/按键。
-- 日志不可读、缺会话、herdr 不可用一律 fail-soft：返回空并记录原因，
+- 数据源不可读、缺会话、herdr 不可用一律 fail-soft：返回空并记录原因，
   调用方不得因检测失败中断。
 - `now` 为 epoch 秒（可注入 clock）；`qoder_home` / `process_info` 可注入，
   便于单测与不同机器布局。
-- **claude 工位不支持（T57/R6 过渡口径）**：本模块只解析 qodercli 日志；
-  claude（`--kind claude` 交互工位）的权限审批对话框检测不到——
-  `pending_approval_for` 对 claude 工位返回空 ≠ 无审批。安全矩阵因此降级：
-  claude 工位 prompt 注入前由人工/派单方确认无审批对话框挂起
-  （口径见 crew-rules R6 过渡节与 templates/agents/claude 角色提示词）。
-  TODO(T57 后置票)：接 claude transcripts（~/.claude/projects/**.jsonl 的
-  tool_use permission 请求事件）补齐 claude 工位审批检测数据链。
+- **claude 工位不做 exact 检测**：claude transcript 只在用户做出决定后写
+  `permissionDecision`（`user` 事件顶层字段），没有「审批弹出/等待中」事件源；
+  未闭合 tool_use 无法区分审批等待与长命令/中断。来源治理由 T154 负责
+  （提示词/工具层禁止弹框 + blocked 上报）。本模块对 claude 工位返回空
+  ≠ 无审批；不再规划 claude transcript 适配器。
 """
 
 from __future__ import annotations
@@ -46,6 +47,9 @@ DEFAULT_TAIL_BYTES = 1024 * 1024
 DEFAULT_SCAN_DAYS = 7
 PREVIEW_LIMIT = 120
 PROCESS_INFO_TIMEOUT = 10.0
+PERMISSION_REQUESTED = "permission.requested"
+PERMISSION_RESOLVED = "permission.resolved"
+SEGMENT_MARKERS = ('"permission.requested"', '"permission.resolved"')
 
 PERMISSION_ASK_RE = re.compile(
     r"^(?P<ts>\S+)\s+.*?\[permission-ask\]\s+prompt\s+"
@@ -327,6 +331,145 @@ def read_tail_approvals(
     return parse_approval_lines(text.splitlines(), now), ""
 
 
+def find_segment_by_run_id(qoder_home: Path, run_id: str) -> Path | None:
+    """按 run_id 找同名 segment（`sessions/*/*/segments/<run_id>.jsonl`）。"""
+    if not run_id:
+        return None
+    try:
+        matches = list((Path(qoder_home) / "logs" / "sessions").glob(
+            f"*/*/segments/{run_id}.jsonl"))
+    except OSError:
+        return None
+    return max(matches) if matches else None
+
+
+def agent_segment(
+    agent: dict,
+    *,
+    qoder_home: str | Path | None = None,
+    now: float | None = None,
+    process_info: Callable[[str], int | None] | None = None,
+    scan_days: int = DEFAULT_SCAN_DAYS,
+) -> Path | None:
+    """agent → 当前 segment；映射失败返回 None（fail-soft）。"""
+    home = qoder_home_path(qoder_home)
+    segment = latest_segment(home, session_value(agent))
+    if segment is not None:
+        return segment
+    pane = pane_value(agent)
+    if not pane:
+        return None
+    finder = process_info or herdr_process_pid
+    try:
+        pid = finder(pane)
+    except Exception:  # noqa: BLE001 - herdr 故障按无结果处理
+        return None
+    if not pid:
+        return None
+    current = now if now is not None else datetime.now(timezone.utc).timestamp()
+    run_log = find_run_by_pid(home, int(pid), current, scan_days=scan_days)
+    if run_log is None:
+        return None
+    return find_segment_by_run_id(home, run_log.parent.name)
+
+
+def _segment_event(raw: str) -> dict | None:
+    try:
+        event = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(event, dict):
+        return None
+    kind = event.get("type")
+    if kind not in (PERMISSION_REQUESTED, PERMISSION_RESOLVED):
+        return None
+    data = event.get("data")
+    return {
+        "kind": kind,
+        "call_id": str(event.get("tool_call_id") or "").strip(),
+        "ts": str(event.get("ts") or "").strip(),
+        "seq": event.get("seq"),
+        "tool": str((data or {}).get("tool_name") or "?")
+        if isinstance(data, dict) else "?",
+        "data": data if isinstance(data, dict) else {},
+    }
+
+
+def _segment_event_order(event: dict) -> tuple[int, float]:
+    try:
+        seq = int(event.get("seq"))
+    except (TypeError, ValueError):
+        seq = 1 << 60
+    asked = _parse_timestamp(event.get("ts") or "")
+    return (seq, asked.timestamp() if asked else 0.0)
+
+
+def _segment_preview(data: dict) -> str:
+    text = data.get("ask_message") if isinstance(data, dict) else ""
+    if not text:
+        args = data.get("args") if isinstance(data, dict) else None
+        if isinstance(args, dict):
+            for key in ("command", "file_path", "description", "pattern"):
+                value = args.get(key)
+                if isinstance(value, str) and value.strip():
+                    text = value
+                    break
+    return _preview(str(text or ""))
+
+
+def parse_segment_events(events: list[dict], now: float) -> list[dict]:
+    """按 seq/ts 排序后配对 requested/resolved；返回未闭合项（纯函数）。"""
+    open_asks: dict[str, dict] = {}
+    for event in sorted(events, key=_segment_event_order):
+        call_id = event.get("call_id") or ""
+        if not call_id:
+            continue
+        if event.get("kind") == PERMISSION_REQUESTED:
+            if call_id in open_asks:
+                continue
+            asked = _parse_timestamp(event.get("ts") or "")
+            if asked is None:
+                continue
+            open_asks[call_id] = {
+                "call_id": call_id,
+                "asked_dt": asked,
+                "tool": str(event.get("tool") or "?"),
+                "command_preview": _segment_preview(event.get("data") or {}),
+            }
+        else:
+            open_asks.pop(call_id, None)
+    results: list[dict] = []
+    for call_id, info in open_asks.items():
+        asked = info.pop("asked_dt")
+        results.append({
+            **info,
+            "asked_at": asked.isoformat().replace("+00:00", "Z"),
+            "age_seconds": max(0, int(now - asked.timestamp())),
+        })
+    results.sort(key=lambda item: (-int(item.get("age_seconds") or 0),
+                                   item.get("call_id") or ""))
+    return results
+
+
+def read_segment_approvals(
+    path: str | Path,
+    now: float,
+) -> tuple[list[dict], str, bool]:
+    """返回（未闭合审批, 失败原因, 是否读到权限事件）；只读、fail-soft。"""
+    events: list[dict] = []
+    try:
+        with Path(path).open("r", encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                if not any(marker in raw for marker in SEGMENT_MARKERS):
+                    continue
+                event = _segment_event(raw)
+                if event is not None:
+                    events.append(event)
+    except (OSError, ValueError) as exc:
+        return [], f"{type(exc).__name__}: {exc}", False
+    return parse_segment_events(events, now), "", bool(events)
+
+
 def pending_approvals(
     agents: list[dict],
     now: float,
@@ -347,6 +490,18 @@ def pending_approvals(
         if not isinstance(agent, dict):
             continue
         name = str(agent.get("name") or agent.get("pane_id") or "?").strip()
+        segment = agent_segment(agent, qoder_home=home, now=now,
+                                process_info=process_info, scan_days=scan_days)
+        if segment is not None:
+            entries, reason, has_events = read_segment_approvals(segment, now)
+            if reason:
+                _note(log, f"审批检测：{name} segment 不可读（{reason}），回退旧日志")
+            elif has_events:
+                for entry in entries:
+                    entry["agent"] = str(agent.get("name") or "").strip()
+                    entry["pane"] = pane_value(agent)
+                    results.append(entry)
+                continue
         path = agent_run_log(agent, qoder_home=home, now=now,
                              process_info=process_info, scan_days=scan_days)
         if path is None:
@@ -366,12 +521,19 @@ def pending_approvals(
     return results
 
 
-if __name__ == "__main__":  # 人工抽查：python3 scripts/crew_approvals.py <run-log>...
+if __name__ == "__main__":  # 人工抽查：按扩展名解析 segment / 旧 run 日志
     import sys
 
     if len(sys.argv) < 2:
-        raise SystemExit("用法: python3 scripts/crew_approvals.py <qodercli.log> [...]")
+        raise SystemExit(
+            "用法: python3 scripts/crew_approvals.py <segment.jsonl|qodercli.log> [...]")
     current = datetime.now(timezone.utc).timestamp()
     for raw in sys.argv[1:]:
-        items = scan_run_log(raw, current)
-        print(json.dumps({"log": raw, "pending": items}, ensure_ascii=False))
+        if Path(raw).suffix == ".jsonl":
+            items, reason, _ = read_segment_approvals(raw, current)
+        else:
+            items, reason = scan_run_log(raw, current), ""
+        payload = {"source": raw, "pending": items}
+        if reason:
+            payload["error"] = reason
+        print(json.dumps(payload, ensure_ascii=False))

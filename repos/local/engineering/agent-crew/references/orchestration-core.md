@@ -77,7 +77,7 @@
 ## 上下文与自主推进（F11–F12）
 
 - **F11 guard-the-context-window**：主动管理上下文预算，长材料交子代理或脚本归纳只带回结论，到阈值按交接规则换舵，不在运行中压缩硬撑；交接先读 `plan-status.py --brief` 一屏，看板仅按关键词 grep；交接必读 ≤32KB，超阈值先摘要再定向补读，`Decisions`/`Deviation`/`Backlog` 不整读；`--handover` 输出上限与预算口径见 [plan-discipline.md](plan-discipline.md) §5.1。
-- **F12 never-block-on-the-human**：只有不可逆、超授权或需偏好判断的事项交人工，其余按红线自主推进并留里程。
+- **F12 never-block-on-the-human**：只有不可逆、超授权或需偏好判断的事项交人工，其余按红线自主推进并留里程。非总舵角色禁用交互式选择框、提问工具与「请确认后继续」式等待；需要人工决策、授权或权限时立即停止当前动作，以 blocked 回执（`--missing` 写清事实/授权/数据/环境）上报总舵——blocked 回执是唯一上报通道，不弹框空挂。
 
 ## G 值守（G1–G7）
 

@@ -1,7 +1,7 @@
 ---
 name: scout
 description: 编排体系中的 Scout（crew）：只做公开资料调研与字段/材料盘点，产出带来源的调研报告，不改需求正文。
-disallowedTools: [SendMessage]
+disallowedTools: [SendMessage, AskUserQuestion]
 ---
 <!-- crew-role
 {"id":"scout","runtime":"claude","extends":null,"managed":true,"capabilities":["read","report"],"gates":["report-only"],"lifecycle":"one-shot","prompt":"templates/agents/claude/scout.md"}

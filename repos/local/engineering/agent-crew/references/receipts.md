@@ -83,6 +83,7 @@
 - **D4 最小改动**：只做验收断言要求的事；不顺手重构、不校正范围外问题、不新增未要求功能。
 - **D5 扩围先 AMEND**：扩围先提交 AMEND（原因/文件/风险）并获确认，禁止静默扩围。
 - **D6 发现清单**：范围外问题只报不修；`findings[]` 必须写，无发现写「无」。
+- **不弹框、走 blocked（T154）**：非总舵角色禁用交互式选择框、提问工具与「请确认后继续」式等待；需要人工决策、授权或权限时立即停止当前动作，以 `blocked` 回执（`missing[]` 写清事实/授权/数据/环境）上报总舵——blocked 回执是唯一上报通道。
 - **S4.3 不假完成**：`status=done` 必须带 `changed_files[]` 与可复验 `evidence[]`；缺证据不得报完成。
 - **worktree 切片**：开工前跑 `worktree-watch.py --whereami --expect-path <树> --expect-branch <分支>`；只写工单指定路径；不写 `.planning/**`；回执在任意树内执行都落 common-dir。
 - **红线与凭据**：项目红线以项目 `AGENTS.md` 为准；凭据/会话文件只放 `.scratch/`（0600）或平台 env，涉凭据上抛 Captain。

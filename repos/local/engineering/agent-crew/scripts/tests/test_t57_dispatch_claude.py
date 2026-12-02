@@ -462,7 +462,9 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertEqual("roles.builder", payload["modelSource"])
         starts = [c for c in self.herdr_calls() if c[:2] == ["agent", "start"]]
         self.assertEqual(1, len(starts))
-        self.assertEqual(["--", "--model", "glm-5.3"], starts[0][-3:])
+        # T154 后角色 disallowedTools 也进 tail；模型仍为最后一个旗标值
+        self.assertIn("--", starts[0])
+        self.assertEqual(["--model", "glm-5.3"], starts[0][-2:])
 
     def test_start_claude_rejects_manual_model_and_permission_mode(self):
         # 手传一律 rc=2（配置解析为唯一入口；permissionMode 由配置/模板归一化）

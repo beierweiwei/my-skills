@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: 编排体系中的 Reviewer（crew）：对 diff 做 Standards / Spec 两轴评审，只读。
-disallowedTools: [Write, Edit, SendMessage]
+disallowedTools: [Write, Edit, SendMessage, AskUserQuestion]
 ---
 <!-- crew-role
 {"id":"reviewer","runtime":"claude","extends":null,"managed":true,"capabilities":["read","report"],"gates":["report-only"],"lifecycle":"one-shot","prompt":"templates/agents/claude/reviewer.md"}

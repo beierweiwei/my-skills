@@ -1,7 +1,7 @@
 ---
 name: runner
 description: 编排体系中的 Runner（杂活船员）：执行 First Mate 指派的临时、小范围任务，不写需求正文，不合并。
-disallowedTools: [SendMessage]
+disallowedTools: [SendMessage, AskUserQuestion]
 ---
 <!-- crew-role
 {"id":"runner","runtime":"claude","extends":null,"managed":true,"capabilities":["read","run-commands"],"gates":["data-safety"],"lifecycle":"one-shot","prompt":"templates/agents/claude/runner.md"}

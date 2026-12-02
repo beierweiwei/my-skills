@@ -1,7 +1,7 @@
 ---
 name: planner
 description: 需求正文船员：按 Captain 已确认的决定补写/修订需求文档（含『落地要点』）与 ADR，不改代码。
-disallowedTools: [SendMessage]
+disallowedTools: [SendMessage, AskUserQuestion]
 ---
 <!-- crew-role
 {"id":"planner","runtime":"claude","extends":null,"managed":true,"capabilities":["read","write-docs"],"gates":[],"lifecycle":"one-shot","prompt":"templates/agents/claude/planner.md"}

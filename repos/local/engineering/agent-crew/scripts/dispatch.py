@@ -2223,9 +2223,16 @@ CLAUDE_FIRST_INJECT_TEMPLATE = (
     "你是新任 {name}（{role} 角色，claude 交互工位）。第一动作（本轮完成）：\n"
     "完整读取 `{agent_rel}`，将其作为你的角色规范（职责边界/动作清单/回复格式）严格执行。\n"
     "读完完成首报（角色/职责/当前待办），首报前不接新活；首报后必须执行已收工单，"
-    "工单要素已明确则直接实施，不等待二次确认；"
-    "确有不明确才问，一次问清后按工单默认继续。"
+    "工单要素已明确则直接实施，不等待二次确认；{dialog_rule}"
 )
+# T154：非总舵角色禁用交互式选择框，遇阻一律 blocked 回执上报总舵；
+# 总舵是 Captain 唯一对话入口，保留提问与选择能力。
+CLAUDE_DIALOG_RULE = (
+    "禁止使用交互式选择框、提问工具或「请确认后继续」式等待；"
+    "需要人工决策、授权或权限时立即停止当前动作，按 blocked 回执"
+    "（--missing 写清事实/授权/数据/环境）上报总舵，不在原地等待。"
+)
+CLAUDE_DIALOG_RULE_HELM = "确有不明确一次问清后按工单默认继续。"
 
 # T111/FB-082：新工位首报窗口（start 后 N 秒内、尚无成功 prompt 的派单先入队，
 # 避免与「读角色 + 首报」首轮并发注入被吞；首报后由 `prompt --flush` 重投）。
@@ -2615,6 +2622,15 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
         "--pane", pane,
     ]
     tail: list[str] = []
+    # T154 工具层：把角色 frontmatter 的 disallowedTools 真正下发到交互工位
+    # （首注入只让 agent 读角色文件，frontmatter 本身不生效）。
+    disallowed = parse_list(
+        getattr(outcome, "base_frontmatter", None) or {}, "disallowedTools")
+    # T154：非总舵角色工具层兜底——自定义角色即使未声明也禁用交互式选择框。
+    if outcome.role_id != "helm" and "AskUserQuestion" not in disallowed:
+        disallowed.append("AskUserQuestion")
+    if disallowed:
+        tail.extend(["--disallowedTools", *disallowed])
     mode = (permission_mode or "").strip()
     if mode:
         tail.extend(["--permission-mode",
@@ -2624,8 +2640,11 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     if tail:
         argv.extend(["--"] + tail)
     run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
+    dialog_rule = (CLAUDE_DIALOG_RULE_HELM if outcome.role_id == "helm"
+                   else CLAUDE_DIALOG_RULE)
     first_message = CLAUDE_FIRST_INJECT_TEMPLATE.format(
-        name=name, role=outcome.role_id, agent_rel=agent_rel.as_posix())
+        name=name, role=outcome.role_id, agent_rel=agent_rel.as_posix(),
+        dialog_rule=dialog_rule)
     try:
         run_herdr(["herdr", "agent", "prompt", name, first_message],
                   timeout=HERDR_LOCKED_TIMEOUT)

@@ -1,7 +1,7 @@
 ---
 name: firstmate
 description: 编排体系中的大副（First Mate）：总舵按需启动（≥2 活跃流或 Captain 要求并行值守）；只编排、派活、跟踪进度与收口；合并按评审 PASS 执行；worktree 清理须 Captain 同意。
-disallowedTools: [SendMessage]
+disallowedTools: [SendMessage, AskUserQuestion]
 ---
 <!-- crew-role
 {"id":"firstmate","runtime":"claude","extends":null,"managed":true,"capabilities":["read","write-docs","dispatch"],"gates":["no-merge","no-push"],"lifecycle":"persistent","prompt":"templates/agents/claude/firstmate.md"}
