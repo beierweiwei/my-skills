@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.64 — 2026-12-03
+
+T163 旧格式 handoff 失败自愈（切片 `52b4b90`/`283c5a7`，合并 `bf85aa4`）；合并点全量 3131 tests OK / rc=0（unittest 581.261s；pytest 3131 passed + 2072 subtests 610.96s）。
+
+- **T163 旧格式交接自愈**：`_continue_handoff_wait` 重建 base 时补 `startedAt`（优先原值，缺失回退旧 `time`）；升级前无 `startedAt` 的旧格式 handoff 等待失败后仍保留交接起始时刻，继任首报落在起始与失败之间即自愈 `done/ok`，不再需要人工改文件。
+- **测试**：新增旧格式正例「started→failed→首报回执自愈」与反向用例「失败后继任无回执仍 failed」；`test_t162_handoff_idle` 18 例。
+
 ## 2.2.63 — 2026-12-03
 
 T162 guard 交接等待接受首报回执、idle 容忍与 failed 恢复（切片 `749cc26`/`6128ee9`/`bd7b8ac`，合并 `73c4c69`）；合并点全量 3129 tests OK / rc=0（unittest 588.683s；pytest 3129 passed + 2072 subtests 625.44s）。

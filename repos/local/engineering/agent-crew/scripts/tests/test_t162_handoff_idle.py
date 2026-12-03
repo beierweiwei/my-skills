@@ -61,6 +61,16 @@ class HandoffIdleTest(GuardTestBase):
             "result=ok", f"successorWasWorking={successor_was_working}",
         )
 
+    def started_handoff_legacy(self, successor_was_working: str = "0") -> None:
+        """升级前旧格式：只有 time，无 startedAt（T163 升级窗口）。"""
+        self.write_handoff(
+            "phase=started", "old=helm-1", f"oldPane={OLD_PANE}", f"oldTab={OLD_TAB}",
+            "new=helm-1-2", f"newPane={NEW_PANE}", f"newTab={NEW_TAB}",
+            f"time={HANDOFF_TIME}",
+            "reason=ctx 650k/1M >= 60% 交接阈值",
+            "result=ok", f"successorWasWorking={successor_was_working}",
+        )
+
     def failed_handoff(self, retry: int | None = None) -> None:
         lines = [
             "phase=done", "old=helm-1", f"oldPane={OLD_PANE}", f"oldTab={OLD_TAB}",
@@ -284,6 +294,52 @@ class HandoffIdleTest(GuardTestBase):
         self.assertEqual("done", fields["phase"])
         self.assertEqual("ok", fields["result"])
         self.assertIn("recoveredAt", fields)
+
+    def test_legacy_failed_handoff_backfills_started_at_and_recovers(self):
+        """T163/P2-1：旧格式无 startedAt，等待失败后按原起始时刻自愈。"""
+        self.prepare()
+        self.started_handoff_legacy(successor_was_working="0")
+        self.agents = [
+            {"name": "helm-1", "pane_id": OLD_PANE, "tab_id": OLD_TAB,
+             "agent_status": "idle"},
+        ]
+        guard = self.make_guard()
+        for _ in range(cg.HANDOFF_STALL_ROUNDS - 1):
+            self.assertEqual("wait", guard.run_once()["handoff"]["action"])
+        failed = guard.run_once()
+        self.assertEqual("failed", failed["handoff"]["action"])
+        fields = self.handoff_fields()
+        # 失败仍把 time 改写为失败时刻，但须回填原始起始时刻到 startedAt。
+        self.assertNotEqual(HANDOFF_TIME, fields["time"])
+        self.assertEqual(HANDOFF_TIME, fields["startedAt"])
+        # 继任首报发生在交接起始与失败之间 → 自愈 done/ok。
+        self.handoff_agents(new_status="idle")
+        self.write_receipt(ts="2026-11-10T16:18:30Z")
+        guard.run_once()
+        fields = self.handoff_fields()
+        self.assertEqual("done", fields["phase"])
+        self.assertEqual("ok", fields["result"])
+        self.assertIn("recoveredAt", fields)
+
+    def test_legacy_failed_handoff_without_receipt_stays_failed(self):
+        """T163 反向：旧格式失败后继任仍无首报回执 → 保持 failed，不自愈。"""
+        self.prepare()
+        self.started_handoff_legacy(successor_was_working="0")
+        self.agents = [
+            {"name": "helm-1", "pane_id": OLD_PANE, "tab_id": OLD_TAB,
+             "agent_status": "idle"},
+        ]
+        guard = self.make_guard()
+        for _ in range(cg.HANDOFF_STALL_ROUNDS - 1):
+            self.assertEqual("wait", guard.run_once()["handoff"]["action"])
+        self.assertEqual("failed", guard.run_once()["handoff"]["action"])
+        # 继任在册但没有任何回执：自愈条件不成立，失败结论保持。
+        self.handoff_agents(new_status="idle")
+        guard.run_once()
+        fields = self.handoff_fields()
+        self.assertEqual("failed", fields["result"])
+        self.assertNotIn("recoveredAt", fields)
+        self.assertEqual([], self.closes())
 
     def test_recovery_resets_attempted_and_allows_next_handoff(self):
         """P1-2：自愈后须复位 attempted，同进程内继任再达阈值可再次交接。"""

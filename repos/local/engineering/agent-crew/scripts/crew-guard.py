@@ -3477,6 +3477,8 @@ class Guard:
             "new": successor,
             "newPane": fields.get("newPane", ""),
             "newTab": fields.get("newTab", ""),
+            # T163：旧格式无 startedAt；失败会改写 time，此处补齐交接起始基准。
+            "startedAt": fields.get("startedAt") or fields.get("time", ""),
             "time": utc_now(),
             "reason": fields.get("reason", ""),
         }
