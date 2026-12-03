@@ -151,6 +151,21 @@ def _worktree_reason(root: Path, path: Path, branch: str, base: str,
     return "unmerged"
 
 
+def _ambiguous_reason(workspace: dict | None, source: dict | None) -> str:
+    """ambiguous 跳过原因：带出冲突工作区/pane/命中 cwd/checkout_path 实际值。"""
+    pane = (source or {}).get("pane") or {}
+    hit_path = str((source or {}).get("path") or "")
+    ws_id = str((workspace or {}).get("workspace_id") or pane.get("workspace_id") or "未知")
+    pane_id = str(pane.get("pane_id") or "未知")
+    tree = (workspace or {}).get("worktree")
+    checkout = tree.get("checkout_path") if isinstance(tree, dict) else None
+    checkout_text = checkout if isinstance(checkout, str) and checkout else "无"
+    return (
+        f"非专属工作区 {ws_id}（pane {pane_id} cwd={hit_path}；"
+        f"checkout_path={checkout_text}），占用未知，保守跳过"
+    )
+
+
 def _decide_worktree_action(row: dict, path: Path,
                             state: tuple[list, list, list] | None) -> None:
     """填 action/skip_reason/workspace：只对已合入且干净、工作区全空闲的树执行删除。"""
@@ -164,7 +179,10 @@ def _decide_worktree_action(row: dict, path: Path,
         row["skip_reason"] = "herdr 状态未知，无法确认工作区空闲"
         return
     workspaces, panes, agents = state
-    workspace = workspace_for_path(path, workspaces, panes)
+    workspace, match, source = workspace_for_path(path, workspaces, panes)
+    if match == "ambiguous":
+        row["skip_reason"] = _ambiguous_reason(workspace, source)
+        return
     if workspace is None:
         row["action"] = "remove"
         return

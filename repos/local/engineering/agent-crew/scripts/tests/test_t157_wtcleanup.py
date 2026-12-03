@@ -12,7 +12,8 @@
 ⑧ herdr 读取失败/未安装 → 保守跳过（未安装可显式 --assume-no-herdr）；
 ⑨ workspace close / worktree remove 失败 → 树与分支保留；
 ⑩ master/main/backup/* 与当前树/基线树受保护；stale prune 首跑删已合入分支；
-⑪ 主 checkout 在 master、base=crew-v2 时，已合入分支按 base 校验后用 -D 删除。
+⑪ 主 checkout 在 master、base=crew-v2 时，已合入分支按 base 校验后用 -D 删除；
+⑫ 仅 checkout_path 绑定候选树可正常处置；pane-cwd 命中一律 unknown 跳过（T159/FB-101）。
 
 herdr 全用 PATH stub；git 现场用临时仓制造。
 运行：python3 -m unittest scripts.tests.test_t157_wtcleanup
@@ -122,6 +123,12 @@ class T157Base(unittest.TestCase):
                     "workspace_id": workspace, "agent_status": status,
                     "pane_id": f"{workspace}:p{index}",
                 })
+        self.state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    def _write_state(self, workspaces: list[dict], panes: list[dict],
+                     agents: list[dict] | None = None) -> None:
+        state = {"workspaces": workspaces, "panes": panes,
+                 "agents": agents if agents is not None else []}
         self.state_path.write_text(json.dumps(state), encoding="utf-8")
 
     def env(self, **extra: str) -> dict[str, str]:
@@ -293,6 +300,60 @@ class ApplyTest(T157Base):
         row = json.loads(proc.stdout)["worktrees"][0]
         self.assertEqual("skipped", row["result"])
         self.assertIn("close", row["error"])
+        self.assertTrue(wt.exists())
+        self.assertTrue(self.branch_exists("slice/t157-x"))
+
+
+class PaneCwdFallbackTest(T157Base):
+    """T159/FB-101：仅 checkout_path 专属绑定可正常处置；pane-cwd 回退一律 unknown 跳过。"""
+
+    def _workspace(self, checkout: Path | None = None) -> dict:
+        workspace = {"workspace_id": "w9", "agent_status": "idle"}
+        if checkout is not None:
+            workspace["worktree"] = {"checkout_path": str(checkout)}
+        return workspace
+
+    def _panes(self, *cwds: Path) -> list[dict]:
+        return [{"workspace_id": "w9", "pane_id": f"w9:p{index}",
+                 "cwd": str(cwd), "foreground_cwd": str(cwd)}
+                for index, cwd in enumerate(cwds)]
+
+    def _assert_skipped_unknown(self, proc: subprocess.CompletedProcess,
+                                *expected: str) -> None:
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        row = json.loads(proc.stdout)["worktrees"][0]
+        self.assertEqual("skipped", row["result"])
+        self.assertIn("非专属工作区", row["skip_reason"])
+        for text in expected:
+            self.assertIn(text, row["skip_reason"])
+        self.assertEqual([], self.close_calls())
+
+    def test_bound_to_candidate_workspace_handled_normally(self):
+        wt = self._worktree("slice/t157-x", merge=True)
+        self._write_state([self._workspace(wt)], self._panes(wt))
+        proc = self.run_ww("--cleanup", "--apply", "--json")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        row = json.loads(proc.stdout)["worktrees"][0]
+        self.assertEqual("removed", row["result"])
+        self.assertEqual("w9", row["workspace"])
+        self.assertIn(["workspace", "close", "w9"], self.close_calls())
+        self.assertFalse(wt.exists())
+
+    def test_unbound_workspace_pane_cwd_match_skipped_unknown(self):
+        wt = self._worktree("slice/t157-x", merge=True)
+        self._write_state([self._workspace()], self._panes(wt))
+        proc = self.run_ww("--cleanup", "--apply", "--json")
+        self._assert_skipped_unknown(proc, "w9", "w9:p0", f"cwd={wt}", "checkout_path=无")
+        self.assertTrue(wt.exists())
+        self.assertTrue(self.branch_exists("slice/t157-x"))
+
+    def test_shared_workspace_with_helm_pane_not_closed(self):
+        wt = self._worktree("slice/t157-x", merge=True)
+        # 舵区形态：绑定主仓、含 helm pane；另一 pane cwd 落在候选树内
+        self._write_state([self._workspace(self.repo)], self._panes(self.repo, wt))
+        proc = self.run_ww("--cleanup", "--apply", "--json")
+        self._assert_skipped_unknown(
+            proc, "w9", "w9:p1", f"cwd={wt}", f"checkout_path={self.repo}")
         self.assertTrue(wt.exists())
         self.assertTrue(self.branch_exists("slice/t157-x"))
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.60 — 2026-12-03
+
+T159 清理工具 pane-cwd 回退加固（切片 `16a3ed4` / `537501c` / `b9d261f`，合并 `49fd442`）；合并点全量 3088 tests OK / rc=0。
+
+- **T159 pane-cwd 回退加固**：`worktree-watch.py --cleanup` 只有 workspace `worktree.checkout_path` 指向候选树时才认定占用并正常处置；无此绑定时即使 pane cwd 落在树内也按 unknown 跳过，不再关闭工作区，避免共享工作区（如舵区）被整区误关。`skip_reason` 带出 workspace_id / pane_id / cwd / checkout_path 实际值，便于定位冲突来源。
+- **测试与文档**：新增 3 例回归（checkout_path 指向候选树正常处置、无绑定 pane-cwd 命中跳过不关区、含舵区 pane 不误关）；`references/parallel-worktree.md` 同步「pane-cwd 回退需工作区专属」口径；证据 `docs/evidence/t159/20261203-t159.md`。
+
 ## 2.2.59 — 2026-12-03
 
 T158 worktree-watch 按职责拆分（切片 `217bd72` / `922b141` / `03090c8`，合并 `c15dd55`）；合并点全量 3085 tests OK / rc=0。

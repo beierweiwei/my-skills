@@ -159,7 +159,7 @@ git -C <主仓> branch --list
 
 - 基线解析：`--base` > 配置 `worktree.baseBranch` > `crew-v2` > `master` > 当前 HEAD。分支删除前先用 `git merge-base --is-ancestor <branch> <base>` 复核已合入，通过后用 `git branch -D`（校验后删除，不是盲 force）；主 checkout 不必停在基线分支。
 - 前置判定（全部满足才删）：分支已合入基线、worktree 干净（`git status --porcelain` 空）、无独有提交。未合入/脏树一律保留并给出原因；detached 已合入树允许删除（无分支可删）。
-- herdr 感知：按 workspace `worktree.checkout_path` 或 pane `cwd/foreground_cwd` 定位占用工作区；工作区内有 `working`/`blocked`（含 `unknown`）agent、herdr 状态读取失败或 herdr 未安装 → 跳过并报告；只有全部空闲才 `herdr workspace close` 后再 `git worktree remove`（非 force）。确认环境无 herdr 工作区时显式 `--assume-no-herdr` 才允许继续。当前树、基线分支、主工作树分支及 `master`/`main`/`backup/*` 受保护，不进入候选。
+- herdr 感知：只有 workspace `worktree.checkout_path` 指向该树时才认定占用并正常处置；无此绑定时即使 pane `cwd/foreground_cwd` 落在树内也不关闭工作区（pane-cwd 回退需工作区专属，无法确认即按 unknown 跳过并报告），避免共享工作区（如舵区）被整区误关（T159/FB-101）。工作区内有 `working`/`blocked`（含 `unknown`）agent、herdr 状态读取失败或 herdr 未安装 → 跳过并报告；只有全部空闲才 `herdr workspace close` 后再 `git worktree remove`（非 force）。确认环境无 herdr 工作区时显式 `--assume-no-herdr` 才允许继续。当前树、基线分支、主工作树分支及 `master`/`main`/`backup/*` 受保护，不进入候选。
 - 未合并但决定放弃的分支走 `--abandon <branch>`（只核销状态，不删）；已 squash 的走 `--squash <commit>`；二者都只是核销标记，不等于删除（`--apply` 也不删）。
 - 清理后释放占用、关闭工位、更新 plan（F3/F4/WT5）；sidecar 悬空条目由 `--cleanup --apply` 与 `dispatch worktree create` 自动清理（T110），`--cleanup --dry-run` 只报 `would_prune`、不写盘（T157 返工 P1-1）；以 `git worktree list` 与实际路径为收口证据。
 - 写回内容：合并 commit、测试结果、`--cleanup --dry-run/--apply` 输出、`worktree list` 结果、plan 指针。

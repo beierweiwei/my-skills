@@ -46,22 +46,29 @@ def herdr_state(warnings: list[str],
 
 
 def workspace_for_path(path: Path, workspaces: list[dict],
-                       panes: list[dict]) -> dict | None:
-    """定位占用该 worktree 的工作区：worktree.checkout_path 或 pane cwd/foreground_cwd。"""
+                       panes: list[dict]) -> tuple[dict | None, str, dict | None]:
+    """定位占用该 worktree 的工作区，返回 (workspace, match, source)。
+
+    match ∈ bound / ambiguous / none：
+    - bound：worktree.checkout_path 落在该树（工作区专属绑定，正常处置）；
+    - ambiguous：仅 pane cwd 命中、无 checkout_path 专属绑定（共享工作区或
+      未绑定），占用未知，调用方必须按 unknown 跳过，不得整区关闭
+      （T159/FB-101）；source={"pane": <命中 pane>, "path": <命中的 cwd>}；
+    - none：无命中。
+    """
     for workspace in workspaces:
         tree = workspace.get("worktree")
         checkout = tree.get("checkout_path") if isinstance(tree, dict) else None
         if isinstance(checkout, str) and checkout and _is_within(Path(checkout), path):
-            return workspace
+            return workspace, "bound", None
     by_id = {str(item.get("workspace_id")): item for item in workspaces}
     for pane in panes:
         for key in ("cwd", "foreground_cwd"):
             raw = pane.get(key)
             if isinstance(raw, str) and raw and _is_within(Path(raw), path):
                 workspace = by_id.get(str(pane.get("workspace_id") or ""))
-                if workspace is not None:
-                    return workspace
-    return None
+                return workspace, "ambiguous", {"pane": pane, "path": raw}
+    return None, "none", None
 
 
 def close_workspace(ws_id: str) -> str | None:
