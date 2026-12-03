@@ -2482,8 +2482,8 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
         self.assertTrue(any("blocked" in body for _, body in self.notify_calls))
         self.assertEqual([], self.closes())
 
-    def test_idle_successor_without_first_report_fails_after_three_rounds(self):
-        """B2r：重启窗口内继任已 idle 但 successorWasWorking≠1 → 有界等待后 failed。"""
+    def test_idle_successor_without_first_report_waits_without_failing(self):
+        """B2r（T162/FB-104）：idle 属可达状态，不累计失败轮次、不记 failed。"""
         self.prepare()
         self.started_handoff(successor_was_working="0")
         self.agents = [
@@ -2493,23 +2493,14 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
              "agent_status": "idle"},
         ]
         guard = self.make_guard()
-        for _ in range(cg.HANDOFF_STALL_ROUNDS - 1):
+        for _ in range(cg.HANDOFF_STALL_ROUNDS * 2):
             result = guard.run_once()
             self.assertEqual("wait", result["handoff"]["action"])
             self.assertEqual("started", self.handoff_fields()["phase"])
-        failed = guard.run_once()
-        self.assertEqual("failed", failed["handoff"]["action"])
         fields = self.handoff_fields()
-        self.assertEqual("done", fields["phase"])
-        self.assertEqual("failed", fields["result"])
-        self.assertIn("idle", fields["error"])
-        self.assertIn("首报等待", fields["error"])
+        self.assertNotEqual("failed", fields.get("result"))
+        self.assertFalse(any("交接失败" in title for title, _ in self.notify_calls))
         self.assertEqual([], self.closes())
-        body = next(body for title, body in self.notify_calls
-                    if "交接失败" in title)
-        self.assertIn("保留", body)
-        self.assertNotIn("清理", body)
-        self.assertEqual("none", guard.run_once()["handoff"]["action"])
 
     def test_done_failed_restart_keeps_configured_helm(self):
         """B3：done(failed) 重启后叫醒真实旧舵，不指向失败继任名。"""

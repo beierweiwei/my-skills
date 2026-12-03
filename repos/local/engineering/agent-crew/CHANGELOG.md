@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.63 — 2026-12-03
+
+T162 guard 交接等待接受首报回执、idle 容忍与 failed 恢复（切片 `749cc26`/`6128ee9`/`bd7b8ac`，合并 `73c4c69`）；合并点全量 3129 tests OK / rc=0（unittest 588.683s；pytest 3129 passed + 2072 subtests 625.44s）。
+
+- **T162 交接等待不误判（FB-104）**：就绪判定新增 inbox 首报回执证据（`from=继任` 的 done 回执或带 `handoff_read_bytes`，按 `startedAt` 过滤旧回执）；idle 属可达不累计失败轮次，仅 missing/blocked/unknown 连续 3 轮 failed；blocked 回执/继任不据此关闭旧舵。
+- **failed 恢复**：继任已有首报回执 → 自愈 done/ok（`recoveredAt`）并复位 `handoff_attempted`；首报等待失败且失败继任已消失时按 config helm 有界重试（≤2 次）；失败继任仍在册时保留现场不新建；idle 无首报 15 轮提醒人工。
+- **测试与去重**：新增 `test_t162_handoff_idle`（16 例，含 r2 反例）；时间解析复用 `crew_util.parse_iso_epoch`，移除本地重复实现。
+
 ## 2.2.62 — 2026-12-03
 
 T161 看板「agent 待办」计数 canonical 化 + 排队词表统一（切片 `6636a6c` / `1baf7aa` / `fc026f0`，合并 `88a8c74`）；合并点全量 3113 tests OK / rc=0。

@@ -114,8 +114,11 @@ detection → recent，总延迟 ≥4s，失败落 <crew-dir>/guard.ctxfail-<pan
 并通知；≥交接阈值一次性新建 tab/继任/首报后关旧 pane 与旧 tab，失败只通知不循环；
 `tab create` 后按 pane list 校验新 tab pane 数=1，多出的明确空 pane 经
 `dispatch pane close` 关闭并记 guard.log（FB-038）；取数/关闭失败只告警不中断交接。
-旧舵一律按 handoff `old` 身份判定，working 不杀；继任缺失/blocked/idle 无首报或旧舵
-持续未收口连续 HANDOFF_STALL_ROUNDS 轮后记 failed 并通知人工。交接操作前以 oldPane
+旧舵一律按 handoff `old` 身份判定，working 不杀；继任缺失/blocked/unknown 或旧舵
+持续未收口连续 HANDOFF_STALL_ROUNDS 轮后记 failed 并通知人工；继任已产出首报/回执
+即视为接手（blocked 除外，旧舵保留；idle 属可达，不累计失败轮次，长窗提醒一次；
+FB-104），failed 后先按 startedAt 基准的回执自愈、否则按 config helm 有界重试
+（仅首报等待阶段且失败继任已不在册）。交接操作前以 oldPane
 反查 pane/tab（pane list 权威、agent list 兜底，FB-045）：oldTab 缺失/不一致以反查为准
 并写回 handoff；反查不到（pane/agent 消失）不按未验证 oldTab 操作。交接完成（phase=done）后
 继续监控继任总舵，不因 done 永久短路；并对残留旧 helm 做一次有界回收（idle/done 且
@@ -196,9 +199,15 @@ ROTATE_KEEP = 10
 PROBE_NAME_PREFIXES = ("s9-", "probe-", "test-")
 DEFAULT_CTX_WARN = 0.40
 DEFAULT_CTX_HANDOFF = 0.60
-# 交接等待有界：继任缺失/blocked/idle 无首报，或旧舵持续未收口满 N 轮
-# → phase=done result=failed
+# 交接等待有界：继任缺失/blocked/unknown，或旧舵持续未收口满 N 轮
+# → phase=done result=failed（idle 属可达不累计，FB-104）
 HANDOFF_STALL_ROUNDS = 3
+# FB-104/T162：failed 后按 config helm 自动重试上限（不含首次尝试）；防无限
+# 新建继任/重复通知，达上限后停手等人工。
+HANDOFF_MAX_RETRIES = 2
+# P2-4：继任 idle 无首报时判定口径不变（可达），长窗后提醒人工一次，防
+# prompt 丢失导致交接无限挂起（120s × 15 = 30 分钟）。
+HANDOFF_IDLE_REMIND_ROUNDS = 15
 # D-7：guard 每 N 轮调用一次 crew-reaper（--apply --json）；失败只记日志不阻断
 REAPER_EVERY_ROUNDS = 15
 # 残留回收白名单：Captain 个人窗口 / 流程优化专用 tab 不自动关
@@ -394,6 +403,13 @@ def _float_or_none(value: object) -> float | None:
         return float(str(value))
     except (TypeError, ValueError):
         return None
+
+
+def _int_or_zero(value: object) -> int:
+    try:
+        return max(0, int(str(value)))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _promise_day_stamp(value: str) -> float | None:
@@ -1280,6 +1296,11 @@ class Guard:
     ctx_last_known: dict[str, float] = field(default_factory=dict, init=False)
     handoff_wait_rounds: int = field(default=0, init=False)
     handoff_close_rounds: int = field(default=0, init=False)
+    # FB-104：上次已记录的等待状态（idle 可达不累计轮次，只在状态变化时记日志）。
+    handoff_wait_note: str = field(default="", init=False)
+    # P2-4：idle 无首报的连续轮数与长窗提醒去重（判定口径不变）。
+    handoff_idle_rounds: int = field(default=0, init=False)
+    handoff_idle_notified: bool = field(default=False, init=False)
     reaper_rounds: int = field(default=0, init=False)
     # 2.2.31 工单 07B：容量叫醒签名（清单不变不重复叫醒）+ >hard 首见时间戳；
     # 工单 08 B-2：升级通知按签名一次性（同 episode 不重发，签名变化复位）。
@@ -3280,13 +3301,22 @@ class Guard:
                          f"（继续交接，请人工核查 tab {new_tab}）")
 
     def _handoff_init(self, agents: list[dict], ctx_k: float,
-                      old_pane: str) -> tuple[dict | None, dict | None]:
+                      old_pane: str,
+                      retry: int = 0) -> tuple[dict | None, dict | None]:
         if self.handoff_attempted:
             return None, {"action": "wait", "reason": "交接已尝试，等待继任首报"}
         self.handoff_attempted = True
         self.handoff_failed_noted = False
         self.handoff_wait_rounds = 0
         self.handoff_close_rounds = 0
+        self.handoff_wait_note = ""
+        self.handoff_idle_rounds = 0
+        self.handoff_idle_notified = False
+        if retry:
+            self.log(
+                f"上次交接失败后按 config helm 恢复自动交接"
+                f"（重试 {retry}/{HANDOFF_MAX_RETRIES}）"
+            )
         pct = ctx_k / 1000.0
         helm_cfg = load_config(self.root)["helm"]
         reason = f"ctx {ctx_k:g}k/1M ≥ {helm_cfg['ctxHandoff']:.0%} 交接阈值"
@@ -3295,12 +3325,17 @@ class Guard:
         workspace = str(old_agent.get("workspace_id") or "") if old_agent else ""
         if not workspace and ":" in old_pane:
             workspace = old_pane.split(":", 1)[0]
+        started_at = utc_now()
         base = {
             "old": self.helm,
             "oldPane": old_pane,
             "oldTab": old_tab,
-            "time": utc_now(),
+            # P1-1：time 会被后续失败重写为失败时刻，自愈基准固定用 startedAt。
+            "startedAt": started_at,
+            "time": started_at,
             "reason": reason,
+            # 每次新交接重置；failed 后重试时保留递增计数（FB-104）。
+            "retry": str(retry),
         }
         if not workspace:
             return None, self._handoff_fail(
@@ -3398,7 +3433,7 @@ class Guard:
         # 新一轮交接：清掉上一轮 handoff 的校验/回收标记，避免误抑制本轮残留回收。
         self._write_handoff(
             **base, phase="started", result="ok", successorWasWorking="0",
-            tabCheck="", reclaim="",
+            tabCheck="", reclaim="", error="",
         )
         name_note = self._sync_helm_agent_name(ctx["successor"])
         self._notify_handoff(
@@ -3410,8 +3445,9 @@ class Guard:
         return {"action": "started", "reason": ctx["reason"], "new": ctx["successor"],
                 "newPane": new_pane, "newTab": new_tab}
 
-    def _start_handoff(self, agents: list[dict], ctx_k: float, old_pane: str) -> dict:
-        ctx, early = self._handoff_init(agents, ctx_k, old_pane)
+    def _start_handoff(self, agents: list[dict], ctx_k: float, old_pane: str,
+                       retry: int = 0) -> dict:
+        ctx, early = self._handoff_init(agents, ctx_k, old_pane, retry=retry)
         if early is not None:
             return early
         new_pane, new_tab, early = self._handoff_create_tab(ctx)
@@ -3451,32 +3487,140 @@ class Guard:
             self._write_handoff(successorWasWorking="1")
             fields["successorWasWorking"] = "1"
             self.log(f"继任 {successor} 正在接手")
+        # FB-104：继任已产出首报/回执即视为接手成功——交互式继任可能在做完首报
+        # 后立即回到 idle，采样永远等不到 working（successorWasWorking 未置 1）。
+        # P2-3：blocked 继任不能靠回执直接关旧舵（唯一总舵可能 blocked），
+        # 继续按 blocked 走有界等待，旧舵保留并最终失败通知。
+        since = fields.get("startedAt") or fields.get("time", "")
+        reported = (status != "blocked"
+                    and self._successor_first_report(successor, since))
+        if reported and fields.get("successorWasWorking") != "1":
+            self._write_handoff(successorWasWorking="1")
+            fields["successorWasWorking"] = "1"
+            self.log(f"继任 {successor} 已有首报回执，视为已接手")
         ready = status == "done" or (
             status == "idle" and fields.get("successorWasWorking") == "1"
-        )
+        ) or reported
         if not ready:
-            # 有界等待：继任缺失/blocked/unknown，或 idle 但未观测到首报
-            # （successorWasWorking≠1，常见于 guard 停机窗口内完成首报）连续 N 轮
-            # → failed 通知人工。
-            if agent is None or status in ("idle", "blocked", "unknown"):
-                self.handoff_wait_rounds += 1
-                state_text = "不存在" if agent is None else status
-                if status == "idle":
-                    state_text = "idle（successorWasWorking≠1）"
-                if self.handoff_wait_rounds >= HANDOFF_STALL_ROUNDS:
-                    return None, self._handoff_fail(
-                        "首报等待",
-                        f"继任 {successor} {state_text}"
-                        f"（连续 {self.handoff_wait_rounds} 轮）",
-                        base,
-                    )
-                self.log(
-                    f"继任 {successor} {state_text}，等待首报"
-                    f"（{self.handoff_wait_rounds}/{HANDOFF_STALL_ROUNDS} 轮）"
-                )
+            outcome = self._handoff_wait_round(successor, agent, status, base)
+            if outcome is not None:
+                return None, outcome
             return None, {"action": "wait", "reason": f"等待继任 {successor} 首报"}
         return {"base": base, "successor": successor,
                 "old_pane": old_pane, "old_name": old_name}, None
+
+    def _handoff_wait_round(
+            self, successor: str, agent: dict | None, status: str,
+            base: dict[str, str]) -> dict | None:
+        """未就绪的一轮等待（FB-104/P2-4）：返回 None=继续等待，dict=本轮结论。
+
+        - 缺失/blocked/unknown：连续 HANDOFF_STALL_ROUNDS 轮 → failed；
+        - idle 等可达状态：不累计失败轮次；idle 无首报长窗提醒人工一次。
+        """
+        stalled = agent is None or status in ("blocked", "unknown")
+        state_text = "不存在" if agent is None else (status or "未知")
+        if stalled:
+            self.handoff_wait_rounds += 1
+            self.handoff_wait_note = state_text
+            if self.handoff_wait_rounds >= HANDOFF_STALL_ROUNDS:
+                return self._handoff_fail(
+                    "首报等待",
+                    f"继任 {successor} {state_text}"
+                    f"（连续 {self.handoff_wait_rounds} 轮）",
+                    base,
+                )
+            self.log(
+                f"继任 {successor} {state_text}，等待首报"
+                f"（{self.handoff_wait_rounds}/{HANDOFF_STALL_ROUNDS} 轮）"
+            )
+            return None
+        if status == "idle":
+            self.handoff_idle_rounds += 1
+        if self.handoff_wait_note != state_text:
+            self.handoff_wait_note = state_text
+            self.log(
+                f"继任 {successor} {state_text}"
+                "（可达，不累计失败轮次），等待首报"
+            )
+        if (status == "idle"
+                and self.handoff_idle_rounds >= HANDOFF_IDLE_REMIND_ROUNDS
+                and not self.handoff_idle_notified):
+            self.handoff_idle_notified = True
+            self._notify_handoff(
+                "guard 交接等待",
+                f"继任 {successor} 连续 {self.handoff_idle_rounds} 轮空闲且无首报；"
+                "交接仍在等待、旧舵保留。请人工核查继任是否收到交接 prompt。",
+            )
+            self.log(
+                f"继任 {successor} 空闲无首报 "
+                f"{self.handoff_idle_rounds} 轮，已提醒人工核查"
+            )
+        return None
+
+    def _successor_first_report(self, successor: str, since: str = "") -> bool:
+        """继任是否已产出首报/回执（FB-104）。
+
+        只认 from=继任 且（status=done 或带 `handoff_read_bytes`）的回执；handoff
+        带起始时间时要求回执 ts 不早于该时间，避免旧任务回执误判。状态口径与
+        runtime 无关（qoder/opencode/claude 共用 inbox 真源）。
+        """
+        since_epoch = crew_util.parse_iso_epoch(since)
+        for receipt in self._inbox_receipts():
+            if str(receipt.get("from") or "") != successor:
+                continue
+            receipt_status = receipt.get("status")
+            # P2-3：blocked 回执不算接手成功（唯一总舵可能 blocked，须保留旧舵）。
+            if receipt_status == "blocked":
+                continue
+            if receipt_status != "done" and "handoff_read_bytes" not in receipt:
+                continue
+            if since_epoch is not None:
+                ts_epoch = crew_util.parse_iso_epoch(receipt.get("ts"))
+                if ts_epoch is None or ts_epoch < since_epoch:
+                    continue
+            return True
+        return False
+
+    def _recover_failed_handoff(self, fields: dict[str, str],
+                                agents: list[dict]) -> bool:
+        """failed 交接自愈（FB-104）：继任已有首报回执 → 改写 done/ok。
+
+        失败可能发生在 guard 采样空窗（继任已完成首报又回到 idle）。此时按
+        实际接手处理：清 reclaim 标记让旧舵残留回收照常执行一次。blocked
+        继任不自愈（旧舵保留，P2-3）；自愈成功后复位 attempted 等等待字段
+        （P1-2），同进程内可再次交接。
+        """
+        successor = str(fields.get("new") or "").strip()
+        agent = self._find_agent(agents, successor) if successor else None
+        if not successor or agent is None:
+            return False
+        # P2-3：blocked 继任不自愈、不关旧舵（唯一总舵可能 blocked），保留现场。
+        if str(agent.get("agent_status") or "") == "blocked":
+            return False
+        # P1-1：失败会把 time 重写为失败时刻，自愈基准用交接起始 startedAt。
+        since = fields.get("startedAt") or fields.get("time", "")
+        if not self._successor_first_report(successor, since):
+            return False
+        self._write_handoff(
+            phase="done", result="ok", successorWasWorking="1",
+            doneAt=utc_now(), recoveredAt=utc_now(), error="", reclaim="",
+        )
+        self.helm = successor
+        self.handoff_failed_noted = False
+        # P1-2：与 _continue_handoff_finish 同口径复位，同进程内可再次交接。
+        self.handoff_attempted = False
+        self.handoff_wait_rounds = 0
+        self.handoff_close_rounds = 0
+        self.handoff_wait_note = ""
+        self.handoff_idle_rounds = 0
+        self.handoff_idle_notified = False
+        self._notify_handoff(
+            "guard 交接",
+            f"交接失败已恢复：继任 {successor} 已有首报回执，按实际接手处理；"
+            "请 Captain 知悉。",
+        )
+        self.log(f"交接失败已恢复：继任 {successor} 已有首报回执（FB-104）")
+        return True
 
     def _continue_handoff_prepare(self, ctx: dict, fields: dict[str, str],
                                   agents: list[dict]) -> tuple[str, object]:
@@ -3583,6 +3727,9 @@ class Guard:
         self.handoff_attempted = False
         self.handoff_wait_rounds = 0
         self.handoff_close_rounds = 0
+        self.handoff_wait_note = ""
+        self.handoff_idle_rounds = 0
+        self.handoff_idle_notified = False
         # T102：交接完成再兜底同步一次（guard 重启跨过 started 写配置窗口时补写）。
         close_note += self._sync_helm_agent_name(successor)
         self._notify_handoff(
@@ -3828,21 +3975,69 @@ class Guard:
         self.log(f"连续 {limit} 轮未找到总舵，值守退出（agent {self.helm}）")
         return True
 
-    def _check_handoff(self, agents: list[dict]) -> dict:
-        fields = self._read_handoff()
-        phase = fields.get("phase")
-        if phase == "started":
-            return self._continue_handoff(fields, agents)
-        if phase == "done" and fields.get("result") == "failed":
-            # 交接失败不自动重试（防循环）；失败时已通知，等待人工处置。
+    def _resolve_failed_handoff(
+            self, fields: dict[str, str],
+            agents: list[dict]) -> tuple[dict[str, str], int, bool, dict | None]:
+        """failed 交接裁决（FB-104）：自愈 → 有界重试 → 停手等人工。
+
+        返回 (fields, retry_next, failed_retry, early)；early 非空表示本轮直接返回。
+        """
+        if self._recover_failed_handoff(fields, agents):
+            return self._read_handoff(), 0, False, None
+        retry = _int_or_zero(fields.get("retry"))
+        # 只对「首报等待」失败自动重试——创建/关闭阶段失败重试会重复建资源
+        # 或反复关同一个 pane（既有防循环口径保持不变）。
+        retryable = str(fields.get("error", "")).startswith("首报等待")
+        if not retryable or retry >= HANDOFF_MAX_RETRIES:
+            if not self.handoff_failed_noted:
+                self.handoff_failed_noted = True
+                if retryable:
+                    self.log(
+                        f"上次交接失败（{fields.get('error', '')}）已达自动重试"
+                        f"上限 {HANDOFF_MAX_RETRIES}，不再自动重试，等待人工处置"
+                    )
+                else:
+                    self.log(
+                        f"上次交接失败（{fields.get('error', '')}），"
+                        "不再自动重试，等待人工处置"
+                    )
+            return fields, 0, False, {"action": "none"}
+        # P2-2：失败继任仍在册时不新建继任（避免孤儿/双活总舵），保留现场
+        # 等人工；仅当其已消失（agent 不在册）才允许新建。
+        successor = str(fields.get("new") or "").strip()
+        if successor and self._find_agent(agents, successor) is not None:
             if not self.handoff_failed_noted:
                 self.handoff_failed_noted = True
                 self.log(
-                    f"上次交接失败（{fields.get('error', '')}），"
-                    "不再自动重试，等待人工处置"
+                    f"上次交接失败（{fields.get('error', '')}）后失败继任 "
+                    f"{successor} 仍在册，保留其 pane/tab 现场不自动重试"
+                    "（避免孤儿/双活），等待人工处置"
                 )
-            return {"action": "none"}
-        if phase == "done":
+            return fields, 0, False, {"action": "none"}
+        retry_next = retry + 1
+        self.handoff_attempted = False
+        self.handoff_wait_rounds = 0
+        self.handoff_close_rounds = 0
+        self.handoff_wait_note = ""
+        self.handoff_idle_rounds = 0
+        self.handoff_idle_notified = False
+        self.handoff_failed_noted = False
+        return fields, retry_next, True, None
+
+    def _check_handoff(self, agents: list[dict]) -> dict:
+        fields = self._read_handoff()
+        phase = fields.get("phase")
+        retry_next = 0
+        failed_retry = False
+        if phase == "started":
+            return self._continue_handoff(fields, agents)
+        if phase == "done" and fields.get("result") == "failed":
+            fields, retry_next, failed_retry, early = self._resolve_failed_handoff(
+                fields, agents)
+            if early is not None:
+                return early
+            phase = fields.get("phase")
+        if phase == "done" and not failed_retry:
             # done 不得永久短路：交接完成后继续监控继任总舵（handoff new）。
             successor = fields.get("new", "")
             if successor and successor != self.helm:
@@ -3863,7 +4058,7 @@ class Guard:
         ratio = ctx_k / 1000.0
         cfg = load_config(self.root)["helm"]
         if ratio >= cfg["ctxHandoff"]:
-            return self._start_handoff(agents, ctx_k, pane)
+            return self._start_handoff(agents, ctx_k, pane, retry=retry_next)
         if ratio >= cfg["ctxWarn"]:
             # T114：warn 不再一次性——每 +5%（50k）或 30 分钟重提醒一次；60%
             # 交接判断在此分支之前，phase=warn 不阻断交接。
@@ -6083,11 +6278,15 @@ ctxHandoff（默认 60%）一次性 `dispatch.py tab create` 新 tab（配置 he
 默认「总舵」）→ `start --name <继任>` → `prompt` → 首报后 close 旧 pane，确认旧 tab
 无剩余 pane 后 close 旧 tab；guard.handoff 记录 oldTab/newTab（旧文件缺字段时只关旧 pane）；
 总舵 tab 永不 split。旧舵按 handoff old 身份判定且不杀：working 时保持 started 等待；
-继任缺失/blocked/idle 无首报或旧舵持续未收口连续 3 轮则记 phase=done result=failed + 通知人工，
-不循环、不自动重试、不回落 pane split；失败通知带出 newPane/newTab：
-创建阶段失败按孤儿资源提示清理，首报等待/旧舵收口失败提示保留待人工处置。
-交接完成（phase=done, result=ok）后继续监控继任总舵（handoff new），不因 done 永久短路；
-done(result=failed) 不自动重试，人工删除或改写 <crew-dir>/guard.handoff 后重启 guard 恢复。
+继任缺失/blocked/unknown 或旧舵持续未收口连续 3 轮则记 phase=done result=failed + 通知人工，
+不回落 pane split；失败通知带出 newPane/newTab：创建阶段失败按孤儿资源提示清理，
+首报等待/旧舵收口失败提示保留待人工处置。继任已产出首报/回执（inbox 有 from=继任
+的 done 回执或 handoff_read_bytes）即视为接手，采样 idle 不判未接手；blocked 继任
+不据此关闭旧舵（保留 + 失败通知）；idle 属可达，不累计失败轮次，无首报长窗提醒
+人工一次（P2-4）。交接完成（phase=done, result=ok）后继续监控继任总舵（handoff
+new），不因 done 永久短路；done(result=failed) 先按 startedAt 基准的首报回执自愈
+为 ok（并复位 attempted），否则对首报等待失败且失败继任已不在册时按 config helm
+有界重试，最多 HANDOFF_MAX_RETRIES 次后停手等人工。
 旧 tab 有剩余 pane/无法确认或关闭失败只记 note，由人工或 pane-audit --apply 兜底。
 FB-045 反查：交接操作前以 oldPane 反查 pane/tab（pane list 权威、agent list 兜底）；
 oldTab 缺失/不一致时以反查为准关闭并写回 handoff（tabCheck 字段记
