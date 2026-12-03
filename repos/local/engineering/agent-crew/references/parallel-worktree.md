@@ -157,7 +157,7 @@ git -C <主仓> worktree list
 git -C <主仓> branch --list
 ```
 
-- 基线解析：`--base` > 配置 `worktree.baseBranch` > `crew-v2` > `master` > 当前 HEAD。分支删除用 `git branch -d`（非 `-D`），因此须在基线分支的树内执行（HEAD 为合并目标）；HEAD 非基线时分支保留并报告原因。
+- 基线解析：`--base` > 配置 `worktree.baseBranch` > `crew-v2` > `master` > 当前 HEAD。分支删除前先用 `git merge-base --is-ancestor <branch> <base>` 复核已合入，通过后用 `git branch -D`（校验后删除，不是盲 force）；主 checkout 不必停在基线分支。
 - 前置判定（全部满足才删）：分支已合入基线、worktree 干净（`git status --porcelain` 空）、无独有提交。未合入/脏树一律保留并给出原因；detached 已合入树允许删除（无分支可删）。
 - herdr 感知：按 workspace `worktree.checkout_path` 或 pane `cwd/foreground_cwd` 定位占用工作区；工作区内有 `working`/`blocked`（含 `unknown`）agent、herdr 状态读取失败或 herdr 未安装 → 跳过并报告；只有全部空闲才 `herdr workspace close` 后再 `git worktree remove`（非 force）。确认环境无 herdr 工作区时显式 `--assume-no-herdr` 才允许继续。当前树、基线分支、主工作树分支及 `master`/`main`/`backup/*` 受保护，不进入候选。
 - 未合并但决定放弃的分支走 `--abandon <branch>`（只核销状态，不删）；已 squash 的走 `--squash <commit>`；二者都只是核销标记，不等于删除（`--apply` 也不删）。

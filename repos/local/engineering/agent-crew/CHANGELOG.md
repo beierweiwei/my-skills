@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.58 — 2026-12-03
+
+T157 分支删除缺陷修复（切片 `b8202bb` / 合并 `85faa99`）；合并点全量 3075 tests OK / rc=0。
+
+- **分支删除按基线复核**：`--cleanup --apply` 删除分支前用 `git merge-base --is-ancestor <branch> <base>` 复核，通过后用 `git branch -D`（校验后删除，非盲 force）。修复主 checkout 在 master、base=crew-v2 时已合入分支被 `git branch -d` 误拒（真实运行 rc=1）。
+- **同类收口**：worktree 删除、stale prune 与无 worktree 的独立分支删除统一走同一复核+删除路径。
+- **文档**：parallel-worktree / herdr-cheatsheet / release 剧本同步「`-D` 仅在 ancestor 校验后使用」。
+- **合并点全量**：3075 tests OK / rc=0（586s）；静态检查 lint/purity/links 与函数长度 OK。
+
 ## 2.2.57 — 2026-12-03
 
 T157（worktree 清理自动化，herdr 工作区感知；切片 `7c5939a` / 合并 `1475459`）；合并点全量 3071 tests OK / rc=0。

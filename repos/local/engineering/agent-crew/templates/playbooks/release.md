@@ -20,7 +20,7 @@
 - [ ] 核对合并点证据：全量测试与静态检查在合并点只跑一次，证据含命令、日志路径、sha256 与通过计数；发布阶段不重复跑测试套件
 - [ ] **仅定稿点后代码有变才重跑**：在合并点之外重跑一次全量并注明改动与原因；无代码变化不跑
 - [ ] **guard+parser 同版本**：`scripts/crew-guard.py` 与 `scripts/backlog_doc.py` 必须同批安装且都登记 manifest；`python3 scripts/doctor.py --only receipt.gate` 通过（缺一、只登其一或模板未含新回执字段即阻断）；禁止旧 guard 配新表（设计 v0.7 §9/§12.10）
-- [ ] **合并后 worktree 清理（T157）**：在基线分支的树内（HEAD 为合并目标，默认 `crew-v2`，可 `--base`/配置 `worktree.baseBranch` 覆盖）先 `python3 scripts/worktree-watch.py --cleanup --dry-run --json` 看动作清单，再 `python3 scripts/worktree-watch.py --cleanup --apply`；工具先关空闲 herdr 工作区再删已合入 worktree/分支，工作区内有 working/blocked agent、未合入或有未提交改动的树一律跳过并报告；只走非 force 删除，保留项与命令输出并入 `release-evidence.md`
+- [ ] **合并后 worktree 清理（T157）**：基线默认 `crew-v2`，可 `--base`/配置 `worktree.baseBranch` 覆盖；先 `python3 scripts/worktree-watch.py --cleanup --dry-run --json` 看动作清单，再 `python3 scripts/worktree-watch.py --cleanup --apply`；工具先关空闲 herdr 工作区再删已合入 worktree/分支（分支删除按基线复核祖先关系后用 `-D`，主 checkout 不必停在基线分支）；工作区内有 working/blocked agent、未合入或有未提交改动的树一律跳过并报告；只走非 force 删除，保留项与命令输出并入 `release-evidence.md`
 - [ ] **S4 grep 口径**：验收/清零 grep 一律 `grep -rnw '<词>'` 并限定生产目录（本仓 `references/`、`templates/`、`scripts/`，排除 `scripts/tests/` 的反向断言与常量），不裸 grep 全仓
 - **Status:** pending
 

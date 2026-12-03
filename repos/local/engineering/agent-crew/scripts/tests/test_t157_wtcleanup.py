@@ -11,7 +11,8 @@
 ⑦ detached 已合入树允许删除（无分支可删）；
 ⑧ herdr 读取失败/未安装 → 保守跳过（未安装可显式 --assume-no-herdr）；
 ⑨ workspace close / worktree remove 失败 → 树与分支保留；
-⑩ master/main/backup/* 与当前树/基线树受保护；stale prune 首跑删已合入分支。
+⑩ master/main/backup/* 与当前树/基线树受保护；stale prune 首跑删已合入分支；
+⑪ 主 checkout 在 master、base=crew-v2 时，已合入分支按 base 校验后用 -D 删除。
 
 herdr 全用 PATH stub；git 现场用临时仓制造。
 运行：python3 -m unittest scripts.tests.test_t157_wtcleanup
@@ -313,14 +314,67 @@ class ProtectActiveTreesTest(T157Base):
         git(self.repo, "worktree", "add", "-q", str(base_wt), "crew-v2")
         self._state(workspace=None)
         proc = self.run_ww("--cleanup", "--apply", "--json")
-        # HEAD 非基线：分支删除被 git -d 拒绝并保留（记录错误），但基线树本身不受影响
-        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        # 判定与删除均按 base=crew-v2：已合入分支可删，基线树本身不受影响
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         data = json.loads(proc.stdout)
         self.assertEqual([], [row for row in data["worktrees"]
                               if row["branch"] == "crew-v2"])
         self.assertTrue(base_wt.exists())
         self.assertTrue(self.branch_exists("crew-v2"))
         self.assertFalse(wt.exists())
+        self.assertFalse(self.branch_exists("slice/t157-x"))
+
+
+class BaseHeadMismatchTest(T157Base):
+    """主 checkout 在 master、base=crew-v2（真实发布布局）：判定与删除都应按 base。"""
+
+    def _merged_into_base_then_back_to_master(self) -> Path:
+        wt = self._worktree("slice/t157-x", merge=True)
+        git(self.repo, "checkout", "-q", "master")
+        return wt
+
+    def test_merged_branch_deleted_first_run_when_head_is_master(self):
+        wt = self._merged_into_base_then_back_to_master()
+        self._state(workspace=None)
+        proc = self.run_ww("--cleanup", "--apply", "--json")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        row = json.loads(proc.stdout)["worktrees"][0]
+        self.assertEqual("removed", row["result"])
+        self.assertTrue(row["branch_deleted"])
+        self.assertFalse(wt.exists())
+        self.assertFalse(self.branch_exists("slice/t157-x"))
+
+    def test_unmerged_branch_kept_when_head_is_master(self):
+        wt = self._worktree("slice/t157-x", merge=False)
+        git(self.repo, "checkout", "-q", "master")
+        self._state(workspace=None)
+        proc = self.run_ww("--cleanup", "--apply", "--json", "--base", "crew-v2")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        row = json.loads(proc.stdout)["worktrees"][0]
+        self.assertEqual("skipped", row["result"])
+        self.assertTrue(wt.exists())
+        self.assertTrue(self.branch_exists("slice/t157-x"))
+
+    def test_protected_branch_kept_when_head_is_master(self):
+        wt = self._worktree("backup/keep", merge=True)
+        git(self.repo, "checkout", "-q", "master")
+        self._state(workspace=None)
+        proc = self.run_ww("--cleanup", "--apply", "--json")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual([], json.loads(proc.stdout)["worktrees"])
+        self.assertTrue(wt.exists())
+        self.assertTrue(self.branch_exists("backup/keep"))
+
+    def test_merged_branch_without_worktree_deleted_when_head_is_master(self):
+        wt = self._merged_into_base_then_back_to_master()
+        git(self.repo, "worktree", "remove", str(wt))
+        self._state(workspace=None)
+        proc = self.run_ww("--cleanup", "--apply", "--json")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual([], data["worktrees"])
+        self.assertEqual(1, data["summary"]["branches_deleted"])
+        self.assertFalse(self.branch_exists("slice/t157-x"))
 
 
 class DryRunTest(T157Base):

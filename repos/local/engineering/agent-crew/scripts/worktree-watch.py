@@ -1182,22 +1182,31 @@ def _close_workspace(row: dict, warnings: list[str]) -> bool:
 
 def _delete_merged_branch(root: Path, row: dict, base: str, main_branch: str,
                           warnings: list[str]) -> None:
-    """已合入且非受保护的分支用 `-d` 删除；未合入/受保护/不存在一律保留。"""
+    """已合入且非受保护的分支删除；未合入/受保护/不存在一律保留。
+
+    删除前再次用 `merge-base --is-ancestor <branch> <base>` 对基线复核。
+    `git branch -d` 以当前 HEAD 判定合入，主 checkout 在 master、base=crew-v2
+    时会误拒；复核通过后改用 `-D`，属「校验后删除」，不是盲 force。
+    """
     branch = row["branch"]
     if branch == "(detached)" or is_protected_branch(branch, base, main_branch):
         return
     if not branch_exists(root, branch):
         return
     if not is_merged(root, f"refs/heads/{branch}", base):
+        if row.get("reason") == "merged":
+            row["error"] = f"分支未合入基线 {base}，拒绝删除"
+            warnings.append(f"分支 {branch} 删除前复核未合入基线 {base}，已保留")
         return
-    proc = git("-C", str(root), "branch", "-d", branch, check=False)
+    proc = git("-C", str(root), "branch", "-D", branch, check=False)
     row["branch_deleted"] = proc.returncode == 0
     if proc.returncode != 0:
         row["error"] = proc.stderr.strip()
         warnings.append(f"删除分支 {branch} 失败：{row['error']}")
 
 
-def _remove_worktree(root: Path, row: dict, warnings: list[str]) -> None:
+def _remove_worktree(root: Path, row: dict, base: str, main_branch: str,
+                     warnings: list[str]) -> None:
     proc = git("-C", str(root), "worktree", "remove", row["path"], check=False)
     if proc.returncode != 0:
         row["result"] = "skipped"
@@ -1205,13 +1214,7 @@ def _remove_worktree(root: Path, row: dict, warnings: list[str]) -> None:
         warnings.append(f"删除 worktree 失败（非 force，已保留）：{row['path']}：{row['error']}")
         return
     row["result"] = "removed"
-    if row["branch"] == "(detached)":
-        return
-    deleted = git("-C", str(root), "branch", "-d", row["branch"], check=False)
-    row["branch_deleted"] = deleted.returncode == 0
-    if deleted.returncode != 0:
-        row["error"] = deleted.stderr.strip()
-        warnings.append(f"删除分支 {row['branch']} 失败：{row['error']}")
+    _delete_merged_branch(root, row, base, main_branch, warnings)
 
 
 def _apply_worktree_rows(root: Path, base: str, main_branch: str,
@@ -1235,22 +1238,19 @@ def _apply_worktree_rows(root: Path, base: str, main_branch: str,
             continue
         if not _close_workspace(row, warnings):
             continue
-        _remove_worktree(root, row, warnings)
+        _remove_worktree(root, row, base, main_branch, warnings)
 
 
-def _apply_branch_rows(root: Path, rows: list[dict],
+def _apply_branch_rows(root: Path, base: str, main_branch: str, rows: list[dict],
                        warnings: list[str]) -> None:
     for row in rows:
         row["result"] = "skipped"
         row["error"] = None
         if row["action"] != "delete":
             continue
-        proc = git("-C", str(root), "branch", "-d", row["branch"], check=False)
-        if proc.returncode == 0:
+        _delete_merged_branch(root, row, base, main_branch, warnings)
+        if row.get("branch_deleted"):
             row["result"] = "deleted"
-        else:
-            row["error"] = proc.stderr.strip()
-            warnings.append(f"删除分支 {row['branch']} 失败：{row['error']}")
 
 
 def _cleanup_summary(worktree_rows: list[dict],
@@ -1347,7 +1347,7 @@ def cleanup(args: argparse.Namespace) -> int:
                               len(pruned), warnings)
         return 0
     _apply_worktree_rows(root, base, main_branch, worktree_rows, warnings)
-    _apply_branch_rows(root, branch_rows, warnings)
+    _apply_branch_rows(root, base, main_branch, branch_rows, warnings)
     after = prune_sidecar_entries(root, side)
     if after:
         save_sidecar(sidecar_path(root), side)
