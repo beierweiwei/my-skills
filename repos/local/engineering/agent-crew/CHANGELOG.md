@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.65 — 2026-12-03
+
+T164 清理批（FB-066 + FB-105；切片 `ca5da84`/`77c0b46`，合并 `53c1586`，发布打包补登 `7e3766d`）；合并点全量见 `.planning/release-2265/evidence/10/11`。
+
+- **FB-066 无人值守 shell 规则**：三栈 6 个非总舵角色（shared/opencode）与派单模板明确「禁止 shell `rm`/`mv`，改用 `os.remove`/`shutil.rmtree` 删除、`os.rename`（同盘）/`shutil.move`（跨盘）移动」，避免无人值守工位停在人工确认。
+- **FB-105 队列残留核销**：`crew-reaper.py --cleanup-queues`（默认 dry-run，`--apply` 才动作）——agent 与 registry pane 均不可达、非 helm、inflight 无存活 owner、队列消息全部过期或已有同工位且不早于消息时间的回执时，才归档 `prompt-queue` 残留、删除失效 dispatch 登记并追写 `queue-cleanup.log.jsonl`；新增 `crew_queue_cleanup.py`（已登记 SCRIPT_MANIFEST）。
+- **测试**：`test_t164_queue_cleanup` 31 例（判定正反例、apply/幂等、锁忙 rc=3、文本报告、结构非法、打包登记、三栈模板）。
+- **文档**：`herdr-cheatsheet` §6 与 `orchestration-core` W5 补核销 SOP；设计/证据在 `docs/evidence/t164/`。
+
 ## 2.2.64 — 2026-12-03
 
 T163 旧格式 handoff 失败自愈（切片 `52b4b90`/`283c5a7`，合并 `bf85aa4`）；合并点全量 3131 tests OK / rc=0（unittest 581.261s；pytest 3131 passed + 2072 subtests 610.96s）。

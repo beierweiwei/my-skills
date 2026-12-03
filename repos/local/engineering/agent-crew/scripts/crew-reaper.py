@@ -10,6 +10,11 @@ herdr 的 tab/pane/agent 现状。多个「总舵」tab 只保留现役；其余
 unknown 永不关闭。无法判定现役（缺 handoff、registry 无 helm、多候选并列、
 两源矛盾、字段不一致）→ 只报告，不执行任何关闭。
 
+`--cleanup-queues` 切换到 T164/FB-105 的队列卫生模式：清理失效工位残留的
+`<crew-dir>/prompt-queue/<agent>.json(.lock/.inflight-*)` 与失效 dispatch 登记。
+默认 dry-run，`--apply` 才归档（`_stale-queue-<日期>/`）并追写审计日志；判定与
+安全闸见 `scripts/crew_queue_cleanup.py` 与 `docs/evidence/t164/design.md`。
+
 分工：本脚本只处理「总舵 tab」与「旧 helm agent 残留」；完成流 tab、一般空
 pane / 空 tab 的巡检回收仍由 pane-audit 负责（working 永不关、聚焦/白名单跳过、
 空 pane 用 process-info 确认空闲交互 shell）。本脚本与 guard/pane-audit 新增的
@@ -51,6 +56,7 @@ sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 import herdr_cli  # noqa: E402  # herdr 解析唯一实现
+import crew_queue_cleanup as queue_cleanup  # noqa: E402  # T164 队列卫生唯一实现
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
 from crew_identity import RegistryHelm, pick_registry_helm  # noqa: E402,F401  # 选主唯一实现
 
@@ -989,10 +995,15 @@ def build_parser() -> argparse.ArgumentParser:
             "零关闭只报告；先跑 dry-run 核对再 --apply。\n"
             "守卫接线：guard 周期调用由 crew-guard 负责（建议 --apply --json，失败只记日志）；"
             "人工一键用 `python3 scripts/crew-reaper.py --apply`。\n"
-            "退出码：0 成功（含无可回收/无法判定现役）；1 参数或数据错误；"
-            "2 --snapshot 与 --apply 互斥。\n"
+            "队列卫生（T164/FB-105）：`--cleanup-queues` 只清理失效工位的 "
+            "prompt-queue 残留与失效 dispatch 登记；默认 dry-run，`--apply` 才归档到 "
+            "_stale-queue-<日期>/ 并追写 queue-cleanup.log.jsonl；agent 仍存活 / pane "
+            "仍存在 / helm / inflight 有存活 owner / 新鲜消息无同工位回执一律不动。\n"
+            "退出码：0 成功（含无可清理/无法判定现役）；1 参数或数据错误；"
+            "2 --snapshot 与 --apply 互斥；3 --cleanup-queues 时 registry 锁忙（零动作）。\n"
             "示例：python3 scripts/crew-reaper.py --apply --json\n"
-            "      python3 scripts/crew-reaper.py --snapshot snap.json --crew-dir <crew-dir>"
+            "      python3 scripts/crew-reaper.py --snapshot snap.json --crew-dir <crew-dir>\n"
+            "      python3 scripts/crew-reaper.py --cleanup-queues --apply --json"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1022,8 +1033,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="执行安全回收（pane close / tab close）；默认 dry-run 只报告；"
-             "与 --snapshot 互斥",
+        help="执行安全回收（pane close / tab close）或队列清理归档；默认 dry-run "
+             "只报告；与 --snapshot 互斥",
+    )
+    parser.add_argument(
+        "--cleanup-queues",
+        action="store_true",
+        help="T164/FB-105：只清理失效工位的 prompt-queue 残留与失效 dispatch 登记；"
+             "默认 dry-run，--apply 才归档并追写审计日志（不关闭 pane/tab）",
     )
     parser.add_argument(
         "--json",
@@ -1033,6 +1050,27 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     return parser
 
 
+def _run_queue_cleanup(args: argparse.Namespace, crew_dir: Path) -> int:
+    """T164/FB-105 队列卫生入口；仅经 crew_queue_cleanup 判定/执行。"""
+    try:
+        snapshot = (
+            load_snapshot(args.snapshot) if args.snapshot else load_live_snapshot()
+        )
+        registry = load_registry(crew_dir)
+        payload = queue_cleanup.run(
+            crew_dir, snapshot, registry, apply=args.apply)
+    except queue_cleanup.QueueCleanupBusy as exc:
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        return 3
+    except queue_cleanup.QueueCleanupError as exc:
+        raise ReaperError(str(exc)) from exc
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2), flush=True)
+    else:
+        print(queue_cleanup.format_report(payload))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = add_arguments(build_parser())
     try:
@@ -1040,10 +1078,10 @@ def main(argv: list[str] | None = None) -> int:
     except ReaperError:
         return 1
     if args.apply and args.snapshot:
-        # S-1：fixture 快照可能已过期，禁止据此执行真实关闭（与 pane-audit 同口径）。
+        # S-1：fixture 快照可能已过期，禁止据此执行真实动作（与 pane-audit 同口径）。
         print(
             "error: --apply 与 --snapshot 互斥：fixture 快照可能已过期，"
-            "禁止据此执行真实关闭；请去掉 --snapshot 基于 live 数据重跑，"
+            "禁止据此执行真实动作；请去掉 --snapshot 基于 live 数据重跑，"
             "或先 dry-run 只报告。",
             file=sys.stderr, flush=True,
         )
@@ -1059,6 +1097,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         except (CrewPathsError, OSError, RuntimeError) as exc:
             raise ReaperError(f"无法解析 crew-dir：{exc}") from exc
+        if args.cleanup_queues:
+            return _run_queue_cleanup(args, crew_dir)
         snapshot = (
             load_snapshot(args.snapshot) if args.snapshot else load_live_snapshot()
         )

@@ -58,7 +58,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.64"
+SKILL_VERSION_FALLBACK = "2.2.65"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -140,6 +140,7 @@ SCRIPT_MANIFEST = [
     "crew-claude.py",
     "pane-audit.py",
     "crew-reaper.py",
+    "crew_queue_cleanup.py",  # T164/FB-105：队列残留核销唯一实现（crew-reaper 依赖）
     "crew-evidence.py",
     "crew-preflight.py",
     "release-check.py",
