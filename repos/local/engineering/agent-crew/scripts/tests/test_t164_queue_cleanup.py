@@ -5,10 +5,11 @@
 ① 三栈非总舵角色模板（含共享正文展开后）可见「无人值守禁止 shell `rm`/`mv`，
    改用 `shutil`/`os.rename`」类规则；派单模板同步；总舵模板不写；
 ② `crew-reaper.py --cleanup-queues` 默认 dry-run，`--apply` 才归档；
-③ 正例：agent 不可达 + 队列过期/任务已有同工位回执 → 归档队列文件并删除失效
-   dispatch 登记，审计日志留痕；
+③ 正例：agent 不可达 + 队列过期/任务已有同工位、同 task 且回执 ts 不早于
+   消息 ts 的回执 → 归档队列文件并删除失效 dispatch 登记，审计日志留痕；
 ④ 反例：工位在 herdr 在跑 / pane 仍存活 / helm / inflight 被存活 owner 持有 /
-   新鲜消息且无同工位回执 / 队列 JSON 损坏 → 一律不动；
+   新鲜消息且无同工位、同 task 且回执 ts 不早于消息 ts 的回执 / 队列 JSON 损坏
+   → 一律不动；
 ⑤ 幂等：清理后第二次运行零候选；`--snapshot` 与 `--apply` 互斥拒绝。
 
 运行：`python3 scripts/tests/test_t164_queue_cleanup.py -v`
@@ -448,6 +449,27 @@ class ApplyTest(CleanupTestBase):
         self.assertNotIn("锁忙", text)
         self.assertNotIn("归档 crew-runner-old：", text)
 
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0,
+                     "依赖 POSIX 非 root 目录权限语义")
+    def test_mkdir_failure_raises_controlled_error_zero_action(self):
+        """T168：只读 crew-dir + 缺队列目录时，mkdir 失败受控报错、零动作。"""
+        registry = {"crew-runner-old": self.registry_entry("wX:p9")}
+        self.write_registry(registry)
+        (self.crew / "registry.lock").write_text("", encoding="utf-8")
+        os.rmdir(self.crew / "prompt-queue")
+        os.chmod(self.crew, 0o555)
+        self.addCleanup(os.chmod, self.crew, 0o755)
+        with self.assertRaises(cleanup.QueueCleanupError) as cm:
+            cleanup.run(self.crew, snapshot(), registry, apply=True, now=NOW)
+        self.assertIn("队列目录准备失败", str(cm.exception))
+        self.assertNotIn("锁忙", str(cm.exception))
+        self.assertFalse((self.crew / "prompt-queue").exists())
+        self.assertEqual([], list(self.crew.glob("_stale-queue-*")))
+        self.assertFalse((self.crew / "queue-cleanup.log.jsonl").exists())
+        registry_now = json.loads(
+            (self.crew / "dispatch-agents.json").read_text(encoding="utf-8"))
+        self.assertIn("crew-runner-old", registry_now)
+
 
 class CliTest(CleanupTestBase):
     """入口层：crew-reaper 路由与 --snapshot/--apply 互斥。"""
@@ -504,6 +526,34 @@ class CliTest(CleanupTestBase):
         self.assertNotIn("Traceback", stderr.getvalue())
         self.assertIn("稍后重试", stderr.getvalue())
         self.assertTrue(queue.is_file())
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0,
+                     "依赖 POSIX 非 root 目录权限语义")
+    def test_mkdir_failure_cli_rc1_no_traceback(self):
+        """T168：mkdir 失败走受控 rc=1 与可读提示，零动作。"""
+        registry = {"crew-runner-old": self.registry_entry("wX:p9")}
+        self.write_registry(registry)
+        (self.crew / "registry.lock").write_text("", encoding="utf-8")
+        os.rmdir(self.crew / "prompt-queue")
+        os.chmod(self.crew, 0o555)
+        self.addCleanup(os.chmod, self.crew, 0o755)
+        stderr = io.StringIO()
+        original = reaper.load_live_snapshot
+        reaper.load_live_snapshot = lambda: snapshot()
+        try:
+            with contextlib.redirect_stderr(stderr):
+                rc = reaper.main(["--cleanup-queues", "--apply",
+                                  "--crew-dir", str(self.crew)])
+        finally:
+            reaper.load_live_snapshot = original
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertIn("队列目录准备失败", stderr.getvalue())
+        registry_now = json.loads(
+            (self.crew / "dispatch-agents.json").read_text(encoding="utf-8"))
+        self.assertIn("crew-runner-old", registry_now)
+        self.assertEqual([], list(self.crew.glob("_stale-queue-*")))
+        self.assertFalse((self.crew / "queue-cleanup.log.jsonl").exists())
 
 
 class PackagingTest(unittest.TestCase):

@@ -7,8 +7,8 @@
 - agent 不在 herdr `agent list`，且 registry 的 pane 不在 `pane list`；
 - role 不是 helm（总舵生命周期归 crew-reaper 既有对账）；
 - 没有由存活 owner 持有的 `.inflight-*`（正在投递不打断）；
-- 队列 JSON 结构合法，且每条消息要么已过期（>3600s），要么已有同工位、且
-  不早于消息时间的回执（旧回执/缺 ts 不算）。
+- 队列 JSON 结构合法，且每条消息要么已过期（>3600s），要么已有同工位、同 task
+  且不早于消息时间的回执（旧回执/缺 ts 不算）。
 
 职责边界：只处理 `<crew-dir>/prompt-queue/*` 与 `dispatch-agents.json` 的失效
 登记；不调用 git、不碰业务数据、不关闭任何 pane/tab。判定层不写盘，执行层
@@ -37,7 +37,7 @@ _DISPATCH_CACHE = None
 
 
 class QueueCleanupError(RuntimeError):
-    """数据/参数错误；入口映射 rc=1。"""
+    """数据/参数/I/O 错误；入口映射 rc=1。"""
 
 
 class QueueCleanupBusy(QueueCleanupError):
@@ -210,7 +210,7 @@ def _judge_agent(name: str, info: dict, files: list[Path],
                                   max_age, api):
             task = str(message.get("task") or "?")
             return "skip", "fresh-pending", (
-                f"新鲜消息无同工位回执（task={task}）")
+                f"新鲜消息无同工位同 task 回执（task={task}）")
     return "candidate", "", {
         "agent": name,
         "role": role,
@@ -314,12 +314,17 @@ def _archive_files(files: list[Path], archive_dir: Path,
 
 def _apply_candidates(crew_dir: Path, candidates: list[dict],
                       archive_dir: Path) -> list[dict]:
-    """逐候选归档；锁忙与归档/删锁失败分型上报，后者不丢已移动文件。"""
+    """逐候选归档；目录准备失败抛 QueueCleanupError（零动作），
+    锁忙与归档/删锁失败按候选分型上报，不丢已移动文件。"""
     actions: list[dict] = []
     for item in candidates:
         agent = str(item["agent"])
         lock_path = Path(crew_dir) / QUEUE_SUBDIR / f"{agent}.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise QueueCleanupError(
+                f"队列目录准备失败：{lock_path.parent}：{exc}") from exc
         files = [Path(crew_dir) / QUEUE_SUBDIR / name
                  for name in item.get("files") or []]
         try:
@@ -413,7 +418,8 @@ def _acquire_registry_lock(crew_dir: Path):
 
 def apply_cleanup(crew_dir: Path, plan: dict, *,
                   now: float | None = None) -> dict:
-    """归档候选队列、删除失效登记并追写审计；registry 锁忙抛 Busy。"""
+    """归档候选队列、删除失效登记并追写审计；registry 锁忙抛 Busy，
+    队列目录准备失败抛 QueueCleanupError（均零动作）。"""
     crew_dir = Path(crew_dir)
     now = time.time() if now is None else now
     candidates = plan.get("candidates") or []

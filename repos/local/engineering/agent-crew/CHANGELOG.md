@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.67 — 2026-12-04
+
+T168 T167 评审 P2 收尾（切片 `ee64bcd`，合并 `821de8c`）；合并点全量见 `.planning/release-2267/evidence/10/11`。
+
+- **文档口径对齐**：`--help`、`herdr-cheatsheet` §6、`orchestration-core` W5 三处统一为「同工位、同 task 且回执 ts 不早于消息 ts」的回执，与 `_receipt_matches` 实现一致；模块 docstring、skip 原因与测试头注释同步。
+- **mkdir 受控分型**：`_apply_candidates` 的队列目录准备失败改抛 `QueueCleanupError`，入口 rc=1、stderr 可读提示、零动作（不归档/不删登记/不写审计），不再 traceback；`--help` 退出码说明区分受控 I/O 错误与逐候选归档失败（rc=0/actions=failed）。
+- **测试**：新增只读 crew-dir 零动作与入口 rc=1 无 traceback 用例，两处 chmod 用例按仓库惯例跳过 root；`test_t164_queue_cleanup` 34 例。
+- **评审 P2 追认**：测试 root 跳过、help 退出码精确口径、测试头注释同 task 表述三项随本次发布修复。
+
 ## 2.2.66 — 2026-12-04
 
 T167 crew-reaper 拆分 + T164 复审 P2 收尾（切片 `2466df1`，合并 `460d5b8`）；合并点全量见 `.planning/release-2266/evidence/10/11`。

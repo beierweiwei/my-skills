@@ -129,9 +129,10 @@ def build_parser() -> argparse.ArgumentParser:
             "队列卫生（T164/FB-105）：`--cleanup-queues` 只清理失效工位的 "
             "prompt-queue 残留与失效 dispatch 登记；默认 dry-run，`--apply` 才归档到 "
             "_stale-queue-<日期>/ 并追写 queue-cleanup.log.jsonl；agent 仍存活 / pane "
-            "仍存在 / helm / inflight 有存活 owner / 新鲜消息无同工位回执"
-            "（回执 ts 不早于消息 ts 才算对应任务已有回执）一律不动。\n"
-            "退出码：0 成功（含无可清理/无法判定现役）；1 参数或数据错误；"
+            "仍存在 / helm / inflight 有存活 owner / 新鲜消息无"
+            "「同工位、同 task 且回执 ts 不早于消息 ts」的回执一律不动。\n"
+            "退出码：0 成功（含无可清理/无法判定现役；逐候选归档失败见 actions=failed）；"
+            "1 参数/数据错误或受控 I/O 错误（registry 锁/读取、审计、队列目录准备失败）；"
             "2 --snapshot 与 --apply 互斥；3 --cleanup-queues 时 registry 锁忙（零动作）。\n"
             "示例：python3 scripts/crew-reaper.py --apply --json\n"
             "      python3 scripts/crew-reaper.py --snapshot snap.json --crew-dir <crew-dir>\n"
@@ -195,7 +196,8 @@ def _run_queue_cleanup(args: argparse.Namespace, crew_dir: Path) -> int:
         print(f"error: {exc}", file=sys.stderr, flush=True)
         return 3
     except queue_cleanup.QueueCleanupError as exc:
-        raise ReaperError(str(exc)) from exc
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        return 1
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2), flush=True)
     else:

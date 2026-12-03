@@ -137,13 +137,14 @@ class CliContractTest(unittest.TestCase):
                       "无法判定", "guard", "--cleanup-queues"):
             self.assertIn(token, text)
         self.assertIn("回执 ts 不早于消息 ts", text)
+        self.assertIn("同 task 且回执 ts 不早于消息 ts", text)
 
     def test_bad_argument_rc1(self):
         self.assertEqual(1, reaper.main(["--bogus"]))
 
 
 class DocsSyncTest(unittest.TestCase):
-    PHRASE = "回执 ts 不早于消息 ts"
+    PHRASE = "同 task 且回执 ts 不早于消息 ts"
 
     def test_cheatsheet_section6_mentions_receipt_ts_rule(self):
         text = (SKILL_ROOT / "references" / "herdr-cheatsheet.md").read_text(
