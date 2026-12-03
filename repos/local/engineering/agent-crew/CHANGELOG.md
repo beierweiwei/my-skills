@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.57 — 2026-12-03
+
+T157（worktree 清理自动化，herdr 工作区感知；切片 `7c5939a` / 合并 `1475459`）；合并点全量 3071 tests OK / rc=0。
+
+- **T157 worktree 清理自动化**：`worktree-watch.py --cleanup --apply` 先关空闲 herdr 工作区，再删已合入 worktree/分支（非 force）；前置判定分支已合入基线/树干净/无独有提交；工作区内 `working`/`blocked`/`unknown` 与 herdr 状态未知一律保守跳过；保护 `master`/`main`/`backup/*` 与当前树/基线树；`--dry-run` 只报动作与 `would_prune`、不写盘；herdr 未安装默认 fail-closed，显式 `--assume-no-herdr` 才放行。
+- **发布流程**：release.md Phase 2 固化「合并后 worktree 清理」；WT5 与 herdr 手册同步清理口径。
+- **合并点全量**：3071 tests OK / rc=0（585s）；静态检查 lint/purity/links 与函数长度 OK。
+
 ## 2.2.56 — 2026-12-03
 
 T156（worktree 清理不再需授权 + 评审返工，切片 `71afe4b` / 合并 `5189e5c` / 合并点修复 `3b11dfe`）；合并点全量 3050 tests OK / rc=0。

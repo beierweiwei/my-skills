@@ -3,7 +3,8 @@
 
 覆盖：
 1. prune_sidecar_entries：只保留仍在 git worktree list 且路径存在的条目；
-2. `--cleanup --dry-run` 报告并落盘清理结果，不触碰 worktree/分支；
+2. `--cleanup --dry-run` 只报告 would_prune、不写盘（T157 返工 P1-1）；
+   `--cleanup --apply` 才落盘清理结果，且不触碰未合入 worktree/分支；
 3. dispatch register_worktree（create 登记路径）登记前同样清理。
 
 运行：python3 -m unittest scripts.tests.test_t110_sidecar_prune
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -81,18 +83,44 @@ class PruneEntriesTest(SidecarPruneBase):
         self.assertEqual([str(self.live)],
                          [item["path"] for item in ww.sidecar_entries(data)])
 
-    def test_cleanup_dry_run_prunes_and_reports(self):
+    def test_cleanup_dry_run_reports_without_writing(self):
         self.write_sidecar()
+        before = self.side.read_bytes()
         proc = subprocess.run(
             [sys.executable, str(SCRIPTS / "worktree-watch.py"),
              "--cleanup", "--dry-run", "--base", "main"],
             cwd=str(self.repo), capture_output=True, text=True, check=False,
         )
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("已清理悬空 sidecar 条目 1 条", proc.stdout + proc.stderr)
-        self.assertEqual([str(self.live)],
+        self.assertIn("would prune 悬空 sidecar 条目 1 条", proc.stdout + proc.stderr)
+        self.assertEqual(before, self.side.read_bytes(), "dry-run 不得写 sidecar")
+        self.assertEqual([str(self.live), str(self.missing)],
                          [item["path"] for item in self.entries()])
         self.assertTrue(self.live.exists(), "dry-run 不得删除真实 worktree")
+
+    def test_cleanup_apply_prunes_sidecar(self):
+        self.write_sidecar()
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "herdr"
+        stub.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "print(json.dumps({'result': {'workspaces': [], 'panes': [], 'agents': []}}))\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "worktree-watch.py"),
+             "--cleanup", "--apply", "--base", "main"],
+            cwd=str(self.repo), capture_output=True, text=True, check=False, env=env,
+        )
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("已清理悬空 sidecar 条目 1 条", proc.stdout + proc.stderr)
+        self.assertFalse(self.live.exists())
+        self.assertEqual([], self.entries())
 
     def test_register_worktree_prunes_before_append(self):
         self.write_sidecar()

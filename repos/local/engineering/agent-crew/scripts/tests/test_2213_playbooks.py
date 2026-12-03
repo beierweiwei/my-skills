@@ -346,6 +346,19 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
         ):
             self.assertIn(phrase, chunk, f"Phase「项目升级与体检」缺少：{phrase}")
 
+    def test_worktree_cleanup_after_merge_in_phase2(self):
+        """T157：合并后 worktree 清理（herdr 工作区感知）进发布剧本。"""
+        chunk = phase_by_title(self.text, "合并点证据核对（不跑测试套件）")
+        for phrase in (
+            "合并后 worktree 清理（T157）",
+            "worktree-watch.py --cleanup --dry-run --json",
+            "worktree-watch.py --cleanup --apply",
+            "herdr 工作区",
+            "working/blocked",
+            "非 force",
+        ):
+            self.assertIn(phrase, chunk, f"Phase「合并点证据核对」缺少：{phrase}")
+
     def test_maintenance_phase_precedes_receipt(self):
         maintenance = phase_index(self.text, "发布后维护循环（验证技能）")
         receipt = phase_index(self.text, "收口回执")

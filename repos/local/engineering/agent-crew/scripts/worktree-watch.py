@@ -11,7 +11,8 @@
   --pre-merge [--base <target>]                       未合并分支清单（非空 rc=1）
   --abandon <branch>                                  核销未合并分支（只改状态，不删除）
   --squash <commit>                                   核销已 squash 的 commit（只改状态）
-  --cleanup --dry-run                                 列出将清理项（实删拒绝，rc=2）
+  --cleanup --dry-run                                 列出将清理项与动作（不删除）
+  --cleanup --apply                                   执行清理（T157：先关空闲 herdr 工作区，再删已合入 worktree/分支，非 force）
 
 真源：git worktree list + git branch --no-merged；登记 sidecar
 `<crew-dir>/worktrees.json` 可选，缺失只告警。跨仓（repo_key 不符）一律拒绝。
@@ -32,6 +33,7 @@ sidecar 结构（可手写，也可由 --abandon/--squash 递增）：
   python3 scripts/worktree-watch.py --pre-merge --base master
   python3 scripts/worktree-watch.py --abandon task/old
   python3 scripts/worktree-watch.py --cleanup --dry-run
+  python3 scripts/worktree-watch.py --cleanup --apply
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -49,6 +52,13 @@ sys.dont_write_bytecode = True  # 不在技能 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import crew_dir, git_common_dir  # noqa: E402
 import crew_util  # noqa: E402  # 原子写唯一实现
+import herdr_cli  # noqa: E402  # herdr 调用唯一封装
+
+# T157：工作区内只有 idle/done 才允许关闭；working/blocked/unknown 一律保守跳过。
+IDLE_AGENT_STATUSES = frozenset({"idle", "done"})
+# T157：无论基线如何都不进入清理候选的分支（主分支/备份分支）。
+PROTECTED_BRANCHES = frozenset({"master", "main"})
+PROTECTED_BRANCH_PREFIXES = ("backup/",)
 
 # WT3 环境就绪弱检查白名单：只查顶层存在性，不递归、不判定失败。
 ENV_PATTERNS = (".env", ".env.*", ".venv", "node_modules", "vendor", "config.local.*")
@@ -249,6 +259,84 @@ def squash_waived(tip: str, squashed: list[str]) -> bool:
     )
 
 
+# ---------- T157：herdr 工作区感知 ----------
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def herdr_state(warnings: list[str],
+                assume_no_herdr: bool = False) -> tuple[list, list, list] | None:
+    """读取 herdr 工作区/窗格/agent；读取失败返回 None（未知），由调用方保守跳过。
+
+    herdr 未安装默认也返回 None（无法确认工作区占用）；仅在显式
+    `--assume-no-herdr`（确认无 herdr 工作区）时按空状态继续。
+    """
+    if shutil.which("herdr") is None:
+        if assume_no_herdr:
+            warnings.append("herdr 未安装（--assume-no-herdr）：按无工作区占用处理")
+            return [], [], []
+        warnings.append("herdr 未安装：保守跳过所有删树动作"
+                        "（确认无 herdr 工作区时显式 --assume-no-herdr）")
+        return None
+    try:
+        return (
+            herdr_cli.list_items("workspaces", ["workspace", "list"]),
+            herdr_cli.panes(),
+            herdr_cli.agents(),
+        )
+    except herdr_cli.HerdrError as exc:
+        warnings.append(f"herdr 状态读取失败：{exc}（--apply 保守跳过候选）")
+        return None
+
+
+def workspace_for_path(path: Path, workspaces: list[dict],
+                       panes: list[dict]) -> dict | None:
+    """定位占用该 worktree 的工作区：worktree.checkout_path 或 pane cwd/foreground_cwd。"""
+    for workspace in workspaces:
+        tree = workspace.get("worktree")
+        checkout = tree.get("checkout_path") if isinstance(tree, dict) else None
+        if isinstance(checkout, str) and checkout and _is_within(Path(checkout), path):
+            return workspace
+    by_id = {str(item.get("workspace_id")): item for item in workspaces}
+    for pane in panes:
+        for key in ("cwd", "foreground_cwd"):
+            raw = pane.get(key)
+            if isinstance(raw, str) and raw and _is_within(Path(raw), path):
+                workspace = by_id.get(str(pane.get("workspace_id") or ""))
+                if workspace is not None:
+                    return workspace
+    return None
+
+
+def workspace_statuses(workspace: dict, agents: list[dict]) -> list[str]:
+    """工作区内 agent 状态（含 workspace 聚合状态）；空表示无 agent。"""
+    ws_id = str(workspace.get("workspace_id") or "")
+    statuses = [
+        str(agent.get("agent_status") or "").strip()
+        for agent in agents
+        if str(agent.get("workspace_id") or "") == ws_id
+    ]
+    aggregate = str(workspace.get("agent_status") or "").strip()
+    if aggregate:
+        statuses.append(aggregate)
+    return [status for status in statuses if status]
+
+
+def is_protected_branch(branch: str, base: str, main_branch: str) -> bool:
+    """永不清删的分支：master/main、基线、主工作树分支与 backup/*。"""
+    return (
+        branch in PROTECTED_BRANCHES
+        or branch == base
+        or branch == main_branch
+        or any(branch.startswith(prefix) for prefix in PROTECTED_BRANCH_PREFIXES)
+    )
+
+
 # ---------- WT2：当前 cwd 归属校验 ----------
 
 def whereami(args: argparse.Namespace) -> int:
@@ -437,7 +525,7 @@ def check_scope(args: argparse.Namespace) -> int:
 def check_merge(args: argparse.Namespace) -> int:
     root = Path(rev_parse("--show-toplevel")).resolve()
     source = args.check_merge
-    base = args.base
+    base = args.base or "master"
 
     merged = (
         git("-C", str(root), "merge-base", "--is-ancestor", source, base, check=False).returncode
@@ -706,7 +794,7 @@ def status(args: argparse.Namespace) -> int:
         print(refused, file=sys.stderr)
         return 1
 
-    base = args.base
+    base = args.base or "master"
     items = _status_worktree_items(base, warnings)
     refused = _status_branch_items(root, base, items)
     if refused is not None:
@@ -724,7 +812,7 @@ def pre_merge(args: argparse.Namespace) -> int:
     if refused:
         print(refused, file=sys.stderr)
         return 1
-    base = args.base
+    base = args.base or "master"
 
     proc = git(
         "-C", str(root), "branch", "--no-merged", base,
@@ -864,44 +952,106 @@ def squash(args: argparse.Namespace) -> int:
     return 0
 
 
+def _worktree_reason(root: Path, path: Path, branch: str, base: str,
+                     abandoned: set[str], squashed: list[str]) -> str:
+    if not path.exists():
+        return "stale"
+    tip = (
+        git("-C", str(root), "rev-parse", f"refs/heads/{branch}", check=False)
+        .stdout.strip()
+        if branch != "(detached)"
+        else ""
+    )
+    if branch in abandoned:
+        return "abandoned"
+    if squash_waived(tip, squashed):
+        return "squashed"
+    if is_merged(path, "HEAD", base):
+        return "merged"
+    return "unmerged"
+
+
+def _decide_worktree_action(row: dict, path: Path,
+                            state: tuple[list, list, list] | None) -> None:
+    """填 action/skip_reason/workspace：只对已合入且干净、工作区全空闲的树执行删除。"""
+    if row["reason"] != "merged":
+        row["skip_reason"] = f"{row['reason']}（未合入，--apply 不删除）"
+        return
+    if row["dirty"]:
+        row["skip_reason"] = "worktree 有未提交改动"
+        return
+    if state is None:
+        row["skip_reason"] = "herdr 状态未知，无法确认工作区空闲"
+        return
+    workspaces, panes, agents = state
+    workspace = workspace_for_path(path, workspaces, panes)
+    if workspace is None:
+        row["action"] = "remove"
+        return
+    ws_id = str(workspace.get("workspace_id") or "")
+    statuses = workspace_statuses(workspace, agents)
+    row["workspace"] = ws_id
+    row["agents"] = statuses
+    if any(status not in IDLE_AGENT_STATUSES for status in statuses):
+        row["skip_reason"] = f"工作区 {ws_id} 非空闲：{','.join(statuses)}"
+        return
+    row["action"] = "remove"
+
+
+def _worktree_row(root: Path, base: str, abandoned: set[str], squashed: list[str],
+                  worktree: dict, state: tuple[list, list, list] | None) -> dict | None:
+    raw = worktree.get("worktree")
+    if not raw:
+        return None
+    path = Path(raw)
+    branch = branch_name(worktree)
+    reason = _worktree_reason(root, path, branch, base, abandoned, squashed)
+    row = {
+        "path": str(path.resolve()) if path.exists() else raw,
+        "branch": branch,
+        "reason": reason,
+        "dirty": path.exists() and bool(
+            git("-C", str(path), "status", "--porcelain", check=False).stdout.strip()
+        ),
+        "workspace": None,
+        "agents": [],
+        "action": "prune" if reason == "stale" else "skip",
+        "skip_reason": "",
+    }
+    if reason != "stale":
+        _decide_worktree_action(row, path, state)
+    return row
+
+
 def _cleanup_worktree_rows(
-        root: Path, base: str, abandoned: set[str],
-        squashed: list[str], worktrees: list[dict]) -> list[dict]:
-    worktree_rows: list[dict] = []
-    for wt in worktrees[1:]:
-        raw = wt.get("worktree")
-        if not raw:
+        root: Path, base: str, abandoned: set[str], squashed: list[str],
+        worktrees: list[dict],
+        state: tuple[list, list, list] | None) -> list[dict]:
+    """候选工作树行；跳过当前树、基线树与受保护分支（防误删现役树）。"""
+    current = Path(rev_parse("--show-toplevel")).resolve()
+    main_branch = branch_name(worktrees[0]) if worktrees else ""
+    rows: list[dict] = []
+    for worktree in worktrees[1:]:
+        raw = worktree.get("worktree")
+        if raw and Path(raw).resolve() == current:
             continue
-        path = Path(raw)
-        branch = branch_name(wt)
-        tip = (
-            git("-C", str(root), "rev-parse", f"refs/heads/{branch}", check=False)
-            .stdout.strip()
-            if branch != "(detached)"
-            else ""
-        )
-        if not path.exists():
-            reason = "stale"
-        elif branch in abandoned:
-            reason = "abandoned"
-        elif squash_waived(tip, squashed):
-            reason = "squashed"
-        elif is_merged(path, "HEAD", base):
-            reason = "merged"
-        else:
+        if is_protected_branch(branch_name(worktree), base, main_branch):
             continue
-        worktree_rows.append({"path": str(path.resolve()), "branch": branch, "reason": reason})
-    return worktree_rows
+        row = _worktree_row(root, base, abandoned, squashed, worktree, state)
+        if row is not None:
+            rows.append(row)
+    return rows
 
 
 def _cleanup_branch_rows(
         root: Path, base: str, abandoned: set[str],
         squashed: list[str], worktrees: list[dict]) -> list[dict]:
     checked_out = {branch_name(wt) for wt in worktrees}
+    main_branch = branch_name(worktrees[0]) if worktrees else ""
     branch_rows: list[dict] = []
     proc = git("-C", str(root), "for-each-ref", "--format=%(refname:short)", "refs/heads/", check=False)
     for branch in proc.stdout.split():
-        if branch == base or branch in checked_out:
+        if branch in checked_out or is_protected_branch(branch, base, main_branch):
             continue
         tip = git(
             "-C", str(root), "rev-parse", f"refs/heads/{branch}", check=False
@@ -914,7 +1064,10 @@ def _cleanup_branch_rows(
             reason = "merged"
         else:
             continue
-        branch_rows.append({"branch": branch, "reason": reason})
+        branch_rows.append({
+            "branch": branch, "reason": reason,
+            "action": "delete" if reason == "merged" else "skip",
+        })
     return branch_rows
 
 
@@ -932,52 +1085,229 @@ def _cleanup_backups(root: Path) -> tuple[list[str], str]:
     backups = sorted(item.name for item in backup_dir.iterdir()) if backup_dir.is_dir() else []
     backup_hint = (
         "删除前请先建备份点：git branch backup/<branch> <sha> 或 git stash；"
-        "实删须 Captain 授权并手工执行"
+        "worktree/分支清理按流程由总舵/大副执行（--apply，非 force）；"
+        "删除/清理数据须 Captain 授权"
     )
     return backups, backup_hint
 
 
+def _configured_base(root: Path) -> str | None:
+    """配置 `worktree.baseBranch`（缺失/不可读按未配置）。"""
+    path = root / ".planning/orchestration.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    section = data.get("worktree") if isinstance(data, dict) else None
+    value = section.get("baseBranch") if isinstance(section, dict) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def resolve_cleanup_base(root: Path, explicit: str | None,
+                         warnings: list[str]) -> tuple[str, str]:
+    """cleanup 基线解析：--base > 配置 worktree.baseBranch > crew-v2 > master > HEAD。"""
+    if explicit and explicit.strip():
+        return explicit.strip(), "flag"
+    configured = _configured_base(root)
+    if configured:
+        if branch_exists(root, configured):
+            return configured, "config"
+        warnings.append(f"配置 worktree.baseBranch={configured} 不存在，改用默认基线")
+    for name in ("crew-v2", "master"):
+        if branch_exists(root, name):
+            return name, f"default:{name}"
+    head = git("-C", str(root), "symbolic-ref", "--short", "HEAD", check=False)
+    if head.returncode == 0 and head.stdout.strip():
+        return head.stdout.strip(), "symbolic-ref"
+    return "master", "default"
+
+
 def _print_cleanup_report(args: argparse.Namespace, key: str, base: str,
-                          worktree_rows: list[dict], branch_rows: list[dict],
-                          ignored: list[str], backups: list[str],
-                          backup_hint: str, warnings: list[str]) -> None:
+                          base_source: str, worktree_rows: list[dict],
+                          branch_rows: list[dict], ignored: list[str],
+                          backups: list[str], backup_hint: str,
+                          would_prune: int, warnings: list[str]) -> None:
     report = {
         "dry_run": True,
+        "apply": False,
         "repo_key": key,
         "base": base,
+        "base_source": base_source,
         "worktrees": worktree_rows,
         "branches": branch_rows,
         "ignored": ignored,
         "backups": backups,
         "backup_hint": backup_hint,
+        "would_prune": would_prune,
         "warnings": warnings,
     }
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        print(f"cleanup dry-run（不删除任何内容）  base={base}")
-        print(f"拟清理 worktree: {len(worktree_rows)}")
-        for row in worktree_rows:
-            print(f"  - {row['branch']:24} [{row['reason']}]  {row['path']}")
-        print(f"拟清理分支: {len(branch_rows)}")
-        for row in branch_rows:
-            print(f"  - {row['branch']:24} [{row['reason']}]")
-        print(f"git status --ignored 未跟踪文件: {len(ignored)}")
-        for item in ignored:
-            print(f"  - {item}")
-        print(f"已有备份点: {', '.join(backups) if backups else '无'}")
-        print(f"备份提示: {backup_hint}")
-        for warning in warnings:
-            print(f"warning: {warning}")
-        print("结论: dry-run 完成（0 删除）")
+        return
+    print(f"cleanup dry-run（不删除任何内容）  base={base}（{base_source}）")
+    print(f"拟清理 worktree: {len(worktree_rows)}")
+    for row in worktree_rows:
+        suffix = f" 跳过：{row['skip_reason']}" if row["skip_reason"] else ""
+        print(f"  - {row['branch']:24} [{row['reason']}] {row['action']}"
+              f" ws={row['workspace'] or '-'}  {row['path']}{suffix}")
+    print(f"拟清理分支: {len(branch_rows)}")
+    for row in branch_rows:
+        print(f"  - {row['branch']:24} [{row['reason']}] {row['action']}")
+    print(f"git status --ignored 未跟踪文件: {len(ignored)}")
+    for item in ignored:
+        print(f"  - {item}")
+    print(f"拟清理 sidecar 悬空条目: {would_prune}")
+    print(f"已有备份点: {', '.join(backups) if backups else '无'}")
+    print(f"备份提示: {backup_hint}")
+    for warning in warnings:
+        print(f"warning: {warning}")
+    print("结论: dry-run 完成（0 删除）")
+
+
+def _close_workspace(row: dict, warnings: list[str]) -> bool:
+    ws_id = row.get("workspace")
+    if not ws_id:
+        return True
+    try:
+        herdr_cli.run(["workspace", "close", str(ws_id)])
+    except herdr_cli.HerdrError as exc:
+        row["error"] = str(exc)
+        warnings.append(f"关闭工作区 {ws_id} 失败，保留 {row['path']}：{exc}")
+        return False
+    row["workspace_closed"] = True
+    return True
+
+
+def _delete_merged_branch(root: Path, row: dict, base: str, main_branch: str,
+                          warnings: list[str]) -> None:
+    """已合入且非受保护的分支用 `-d` 删除；未合入/受保护/不存在一律保留。"""
+    branch = row["branch"]
+    if branch == "(detached)" or is_protected_branch(branch, base, main_branch):
+        return
+    if not branch_exists(root, branch):
+        return
+    if not is_merged(root, f"refs/heads/{branch}", base):
+        return
+    proc = git("-C", str(root), "branch", "-d", branch, check=False)
+    row["branch_deleted"] = proc.returncode == 0
+    if proc.returncode != 0:
+        row["error"] = proc.stderr.strip()
+        warnings.append(f"删除分支 {branch} 失败：{row['error']}")
+
+
+def _remove_worktree(root: Path, row: dict, warnings: list[str]) -> None:
+    proc = git("-C", str(root), "worktree", "remove", row["path"], check=False)
+    if proc.returncode != 0:
+        row["result"] = "skipped"
+        row["error"] = proc.stderr.strip()
+        warnings.append(f"删除 worktree 失败（非 force，已保留）：{row['path']}：{row['error']}")
+        return
+    row["result"] = "removed"
+    if row["branch"] == "(detached)":
+        return
+    deleted = git("-C", str(root), "branch", "-d", row["branch"], check=False)
+    row["branch_deleted"] = deleted.returncode == 0
+    if deleted.returncode != 0:
+        row["error"] = deleted.stderr.strip()
+        warnings.append(f"删除分支 {row['branch']} 失败：{row['error']}")
+
+
+def _apply_worktree_rows(root: Path, base: str, main_branch: str,
+                         rows: list[dict], warnings: list[str]) -> None:
+    for row in rows:
+        row["result"] = "skipped"
+        row["workspace_closed"] = False
+        row["branch_deleted"] = False
+        row["error"] = None
+        if row["action"] == "prune":
+            proc = git("-C", str(root), "worktree", "prune", check=False)
+            if proc.returncode == 0:
+                row["result"] = "pruned"
+                # P2-3：prune 后该分支不再被检出，首跑即可删已合入分支
+                _delete_merged_branch(root, row, base, main_branch, warnings)
+            else:
+                row["error"] = proc.stderr.strip()
+                warnings.append(f"worktree prune 失败：{row['error']}")
+            continue
+        if row["action"] != "remove":
+            continue
+        if not _close_workspace(row, warnings):
+            continue
+        _remove_worktree(root, row, warnings)
+
+
+def _apply_branch_rows(root: Path, rows: list[dict],
+                       warnings: list[str]) -> None:
+    for row in rows:
+        row["result"] = "skipped"
+        row["error"] = None
+        if row["action"] != "delete":
+            continue
+        proc = git("-C", str(root), "branch", "-d", row["branch"], check=False)
+        if proc.returncode == 0:
+            row["result"] = "deleted"
+        else:
+            row["error"] = proc.stderr.strip()
+            warnings.append(f"删除分支 {row['branch']} 失败：{row['error']}")
+
+
+def _cleanup_summary(worktree_rows: list[dict],
+                     branch_rows: list[dict]) -> dict[str, int]:
+    all_rows = [*worktree_rows, *branch_rows]
+    return {
+        "worktrees_removed": sum(1 for row in worktree_rows if row.get("result") == "removed"),
+        "worktrees_pruned": sum(1 for row in worktree_rows if row.get("result") == "pruned"),
+        "branches_deleted": sum(
+            1 for row in worktree_rows if row.get("branch_deleted")
+        ) + sum(1 for row in branch_rows if row.get("result") == "deleted"),
+        "skipped": sum(1 for row in all_rows if row.get("result") == "skipped"),
+        "errors": sum(1 for row in all_rows if row.get("error")),
+    }
+
+
+def _print_apply_report(args: argparse.Namespace, key: str, base: str,
+                        base_source: str, worktree_rows: list[dict],
+                        branch_rows: list[dict], summary: dict[str, int],
+                        warnings: list[str]) -> None:
+    report = {
+        "dry_run": False,
+        "apply": True,
+        "repo_key": key,
+        "base": base,
+        "base_source": base_source,
+        "worktrees": worktree_rows,
+        "branches": branch_rows,
+        "summary": summary,
+        "warnings": warnings,
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    print(f"cleanup apply（非 force）  base={base}（{base_source}）")
+    for row in worktree_rows:
+        extra = f" 错误：{row['error']}" if row["error"] else ""
+        print(f"  - {row['branch']:24} [{row['reason']}] {row['result']}"
+              f" ws={row['workspace'] or '-'}  {row['path']}{extra}")
+    for row in branch_rows:
+        extra = f" 错误：{row['error']}" if row["error"] else ""
+        print(f"  - {row['branch']:24} [{row['reason']}] {row['result']}{extra}")
+    print(f"汇总: worktrees_removed={summary['worktrees_removed']}"
+          f" worktrees_pruned={summary['worktrees_pruned']}"
+          f" branches_deleted={summary['branches_deleted']}"
+          f" skipped={summary['skipped']} errors={summary['errors']}")
+    for warning in warnings:
+        print(f"warning: {warning}")
 
 
 def cleanup(args: argparse.Namespace) -> int:
-    if not args.dry_run:
-        print(
-            "拒绝：cleanup 只允许 --dry-run；实删须 Captain 授权并手工执行（未删除任何内容）",
-            file=sys.stderr,
-        )
+    if args.dry_run and args.apply:
+        print("拒绝：--dry-run 与 --apply 不能同时使用", file=sys.stderr)
+        return 2
+    if not args.dry_run and not args.apply:
+        print("拒绝：cleanup 需要 --dry-run（预览）或 --apply（执行）",
+              file=sys.stderr)
         return 2
 
     root = Path(rev_parse("--show-toplevel")).resolve()
@@ -988,11 +1318,15 @@ def cleanup(args: argparse.Namespace) -> int:
         print(refused, file=sys.stderr)
         return 1
     pruned = prune_sidecar_entries(root, side)
-    if pruned:
+    if pruned and args.apply:
         save_sidecar(sidecar_path(root), side)
         warnings.append(
             f"已清理悬空 sidecar 条目 {len(pruned)} 条（T110）：{', '.join(pruned[:5])}")
-    base = args.base
+    elif pruned:
+        warnings.append(
+            f"would prune 悬空 sidecar 条目 {len(pruned)} 条（dry-run 不写盘）："
+            f"{', '.join(pruned[:5])}")
+    base, base_source = resolve_cleanup_base(root, args.base, warnings)
     if not branch_exists(root, base):
         print(f"error: 基线分支不存在：{base}", file=sys.stderr)
         return 1
@@ -1000,13 +1334,28 @@ def cleanup(args: argparse.Namespace) -> int:
     abandoned = set(string_list(side, "abandoned"))
     squashed = string_list(side, "squashed")
     worktrees = parse_worktrees()
-    worktree_rows = _cleanup_worktree_rows(root, base, abandoned, squashed, worktrees)
+    main_branch = branch_name(worktrees[0]) if worktrees else ""
+    state = herdr_state(warnings, args.assume_no_herdr)
+    worktree_rows = _cleanup_worktree_rows(
+        root, base, abandoned, squashed, worktrees, state)
     branch_rows = _cleanup_branch_rows(root, base, abandoned, squashed, worktrees)
-    ignored = _cleanup_ignored(root)
-    backups, backup_hint = _cleanup_backups(root)
-    _print_cleanup_report(args, key, base, worktree_rows, branch_rows,
-                          ignored, backups, backup_hint, warnings)
-    return 0
+    if args.dry_run:
+        ignored = _cleanup_ignored(root)
+        backups, backup_hint = _cleanup_backups(root)
+        _print_cleanup_report(args, key, base, base_source, worktree_rows,
+                              branch_rows, ignored, backups, backup_hint,
+                              len(pruned), warnings)
+        return 0
+    _apply_worktree_rows(root, base, main_branch, worktree_rows, warnings)
+    _apply_branch_rows(root, branch_rows, warnings)
+    after = prune_sidecar_entries(root, side)
+    if after:
+        save_sidecar(sidecar_path(root), side)
+        warnings.append(f"已清理本次删除后的 sidecar 条目 {len(after)} 条")
+    summary = _cleanup_summary(worktree_rows, branch_rows)
+    _print_apply_report(args, key, base, base_source, worktree_rows,
+                        branch_rows, summary, warnings)
+    return 1 if summary["errors"] else 0
 
 
 # ---------- 默认：只读监控 ----------
@@ -1019,12 +1368,13 @@ def watch(args: argparse.Namespace) -> int:
     while True:
         rows: list[tuple[str, str, str]] = []
         alerts: list[str] = []
+        base = args.base or "master"
         for wt in parse_worktrees():
             path = Path(wt.get("worktree", ""))
             if not path or path.resolve() == root.resolve():
                 continue
             branch = branch_name(wt)
-            status, _, _ = inspect(path, branch, args.base)
+            status, _, _ = inspect(path, branch, base)
             rows.append((branch, status, str(path)))
             if status != "MERGED":
                 alerts.append(f"{branch} [{status}] {path}")
@@ -1059,7 +1409,10 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--interval", type=int, default=0, help="0=只跑一次；>0 循环秒数")
     parser.add_argument("--once", action="store_true", help="只跑一次（默认即一次）")
-    parser.add_argument("--base", default="master", help="合并目标分支（默认 master）")
+    parser.add_argument(
+        "--base",
+        help="合并目标分支（cleanup 缺省：配置 worktree.baseBranch > crew-v2 > master；"
+             "其他命令缺省 master）")
     parser.add_argument("--no-notify", action="store_true")
     parser.add_argument("--state-file", help="通知去重状态文件")
     parser.add_argument("--whereami", action="store_true", help="校验当前 cwd 归属（WT2）")
@@ -1076,8 +1429,14 @@ def main() -> int:
     )
     parser.add_argument("--abandon", metavar="BRANCH", help="核销未合并分支（只改状态）")
     parser.add_argument("--squash", metavar="COMMIT", help="核销已 squash 的 commit")
-    parser.add_argument("--cleanup", action="store_true", help="清理检查（必须配 --dry-run）")
-    parser.add_argument("--dry-run", action="store_true", help="cleanup 只列将删项")
+    parser.add_argument("--cleanup", action="store_true", help="清理（配 --dry-run 或 --apply）")
+    parser.add_argument("--dry-run", action="store_true", help="cleanup 只列将执行的动作")
+    parser.add_argument(
+        "--apply", action="store_true",
+        help="执行清理：先关空闲 herdr 工作区，再删已合入 worktree/分支（非 force）")
+    parser.add_argument(
+        "--assume-no-herdr", action="store_true",
+        help="确认无 herdr 工作区占用（herdr 未安装时允许继续删树；默认保守跳过）")
     parser.add_argument("--json", action="store_true", help="检查命令输出 JSON")
     args = parser.parse_args()
 

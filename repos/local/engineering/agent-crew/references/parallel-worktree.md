@@ -146,22 +146,23 @@ python3 scripts/worktree-watch.py --check-merge <源分支> --base <目标分支
 ### Step 4 清理与写回（WT5）
 
 ```bash
-# 1) 清理检查：只允许 dry-run；不带 --dry-run 会 rc=2 拒绝
+# 1) 预览：列出将关闭的工作区、将删的 worktree/分支与跳过原因（不删除）
 python3 scripts/worktree-watch.py --cleanup --dry-run --json
 
-# 2) 仅对 --check-merge 已通过的分支按 WT5 流程手工删除（无 --apply）
-git -C <主仓> worktree remove <worktree 路径>
-git -C <主仓> branch -d <源分支>
+# 2) 执行（非 force）：先关空闲 herdr 工作区，再删已合入 worktree 与分支
+python3 scripts/worktree-watch.py --cleanup --apply
 
 # 3) 复核
 git -C <主仓> worktree list
 git -C <主仓> branch --list
 ```
 
-- `cleanup` 没有 apply 模式：只做 dry-run 报告（worktrees/branches/ignored/backups + 备份提示），worktree/分支实删由总舵/大副按流程执行；未通过 WT4 的分支不得清理。
-- 未合并但决定放弃的分支走 `--abandon <branch>`（只核销状态，不删）；已 squash 的走 `--squash <commit>`；二者都只是核销标记，不等于删除。
-- 清理后释放占用、关闭工位、更新 plan（F3/F4/WT5）；sidecar 条目当前无自动删除命令（列入 T110，未排期），以 `git worktree list` 与实际路径为收口证据。
-- 写回内容：合并 commit、测试结果、`--cleanup --dry-run` 输出、手工删除命令与 `worktree list` 结果、plan 指针。
+- 基线解析：`--base` > 配置 `worktree.baseBranch` > `crew-v2` > `master` > 当前 HEAD。分支删除用 `git branch -d`（非 `-D`），因此须在基线分支的树内执行（HEAD 为合并目标）；HEAD 非基线时分支保留并报告原因。
+- 前置判定（全部满足才删）：分支已合入基线、worktree 干净（`git status --porcelain` 空）、无独有提交。未合入/脏树一律保留并给出原因；detached 已合入树允许删除（无分支可删）。
+- herdr 感知：按 workspace `worktree.checkout_path` 或 pane `cwd/foreground_cwd` 定位占用工作区；工作区内有 `working`/`blocked`（含 `unknown`）agent、herdr 状态读取失败或 herdr 未安装 → 跳过并报告；只有全部空闲才 `herdr workspace close` 后再 `git worktree remove`（非 force）。确认环境无 herdr 工作区时显式 `--assume-no-herdr` 才允许继续。当前树、基线分支、主工作树分支及 `master`/`main`/`backup/*` 受保护，不进入候选。
+- 未合并但决定放弃的分支走 `--abandon <branch>`（只核销状态，不删）；已 squash 的走 `--squash <commit>`；二者都只是核销标记，不等于删除（`--apply` 也不删）。
+- 清理后释放占用、关闭工位、更新 plan（F3/F4/WT5）；sidecar 悬空条目由 `--cleanup --apply` 与 `dispatch worktree create` 自动清理（T110），`--cleanup --dry-run` 只报 `would_prune`、不写盘（T157 返工 P1-1）；以 `git worktree list` 与实际路径为收口证据。
+- 写回内容：合并 commit、测试结果、`--cleanup --dry-run/--apply` 输出、`worktree list` 结果、plan 指针。
 
 ## 失败恢复
 
