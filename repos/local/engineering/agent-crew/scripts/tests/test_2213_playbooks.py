@@ -333,6 +333,19 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
         ):
             self.assertIn(phrase, chunk, f"Phase「项目升级与体检」缺少：{phrase}")
 
+    def test_project_cleanup_copy_check_in_upgrade_phase(self):
+        """T156：项目侧清理措辞随发布校验（清理免授权被做过头教训）。"""
+        chunk = phase_by_title(self.text, "项目升级与体检")
+        for phrase in (
+            "项目侧清理措辞校验",
+            "docs/crew/project-ext/role-ext.md",
+            "worktree/分支清理",
+            "删除/清理数据",
+            "Captain 授权",
+            "登记去向",
+        ):
+            self.assertIn(phrase, chunk, f"Phase「项目升级与体检」缺少：{phrase}")
+
     def test_maintenance_phase_precedes_receipt(self):
         maintenance = phase_index(self.text, "发布后维护循环（验证技能）")
         receipt = phase_index(self.text, "收口回执")

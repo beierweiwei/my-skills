@@ -9,7 +9,7 @@
 - **WT2 建树前硬校验**：创建前逐项核对仓库身份、主仓根、基线解析、基线 commit、分支未挂载、目标路径存在性；任一项不符即停，只允许「换正确 base 重建」，不得在错树继续开发。
 - **WT3 就绪与环境**：创建后、开工前按项目类型补齐依赖；能软链不复制、能装不搬、凭据不进仓库；就绪证据写回执。
 - **WT4 合并三验**：合并前查未合并分支与源树干净；合并后验目标分支包含全部 commit、目标分支测试复跑通过、主仓工作区干净；缺一不得报「合并完成」。
-- **WT5 清理与写回**：清理只做 dry-run 报告，实删须 Captain 授权并手工执行；未通过 WT4 的分支不得清理；清理后释放占用、关闭工位、更新 plan。
+- **WT5 清理与写回**：worktree/分支清理只做 dry-run 报告，实删由总舵/大副按流程执行；未通过 WT4 的分支不得清理；清理后释放占用、关闭工位、更新 plan。
 
 ## 并行依赖分析（派发门槛）
 
@@ -65,7 +65,7 @@ python3 scripts/dispatch.py --root <主仓根> worktree create \
 | 主仓根 | 同上 + `worktree-watch.py --whereami --json` | `is_linked=false`，toplevel＝主仓 | 停止；不得在 linked worktree 内再建树（WT1） |
 | 基线解析 | `dispatch.py worktree create` 的 `baseSource` 输出 | 解析顺序 `--base` > 配置 `worktree.baseBranch` > `symbolic-ref`；配置 `worktree.expectedBase`/`--expect-base` 存在时结果必须与之一致 | detached/多远程歧义/不符 → 停止；显式 `--base` |
 | 基线 commit | `git rev-parse <base>^{commit}` | dispatch 输出 `baseCommit`（完整 sha）并写入 sidecar/回执/agent-log | 取不到 → 停止 |
-| 分支未挂载 | `git worktree list` / dispatch 校验 | 同分支未挂第二棵树 | 停止；换分支或先清理（Captain 授权） |
+| 分支未挂载 | `git worktree list` / dispatch 校验 | 同分支未挂第二棵树 | 停止；换分支或先清理（按 WT5 流程） |
 | 目标路径 | dispatch 校验 | 路径不存在 | 停止，不覆盖 |
 
 证据写法：命令 + 关键输出 + `baseSource` + `baseCommit` + remote；失败恢复只允许「换正确 base 重建」。
@@ -141,7 +141,7 @@ git -C <主仓> merge --no-ff <源分支>          # 合并动作
 python3 scripts/worktree-watch.py --check-merge <源分支> --base <目标分支>
 ```
 
-`push` 与清理另需 Captain 授权（X2）；合并动作只由总舵/大副在主仓根执行（评审 PASS 后）。提交/合并用显式路径（FB-071），不夹带他人改动。
+`push` 另需 Captain 授权（X2）；worktree/分支清理由总舵/大副按流程执行；合并动作只由总舵/大副在主仓根执行（评审 PASS 后）。提交/合并用显式路径（FB-071），不夹带他人改动。
 
 ### Step 4 清理与写回（WT5）
 
@@ -149,7 +149,7 @@ python3 scripts/worktree-watch.py --check-merge <源分支> --base <目标分支
 # 1) 清理检查：只允许 dry-run；不带 --dry-run 会 rc=2 拒绝
 python3 scripts/worktree-watch.py --cleanup --dry-run --json
 
-# 2) Captain 授权后，仅对 --check-merge 已通过的分支手工删除（无 --apply）
+# 2) 仅对 --check-merge 已通过的分支按 WT5 流程手工删除（无 --apply）
 git -C <主仓> worktree remove <worktree 路径>
 git -C <主仓> branch -d <源分支>
 
@@ -158,7 +158,7 @@ git -C <主仓> worktree list
 git -C <主仓> branch --list
 ```
 
-- `cleanup` 没有 apply 模式：只做 dry-run 报告（worktrees/branches/ignored/backups + 备份提示），实删须 Captain 授权并手工执行；未通过 WT4 的分支不得清理。
+- `cleanup` 没有 apply 模式：只做 dry-run 报告（worktrees/branches/ignored/backups + 备份提示），worktree/分支实删由总舵/大副按流程执行；未通过 WT4 的分支不得清理。
 - 未合并但决定放弃的分支走 `--abandon <branch>`（只核销状态，不删）；已 squash 的走 `--squash <commit>`；二者都只是核销标记，不等于删除。
 - 清理后释放占用、关闭工位、更新 plan（F3/F4/WT5）；sidecar 条目当前无自动删除命令（列入 T110，未排期），以 `git worktree list` 与实际路径为收口证据。
 - 写回内容：合并 commit、测试结果、`--cleanup --dry-run` 输出、手工删除命令与 `worktree list` 结果、plan 指针。
@@ -167,7 +167,7 @@ git -C <主仓> branch --list
 
 | 事故 | 现场处置 | 恢复 |
 |---|---|---|
-| 建树拉错 base | 不开发；保留现场证据 | 删除刚建的空树（Captain 授权），用正确 `--base` 重建 |
+| 建树拉错 base | 不开发；保留现场证据 | 删除刚建的空树（按 WT5 流程），用正确 `--base` 重建 |
 | 建到错仓库 | 立即停 | 关闭工位；在原仓重新建树；不得跨仓搬代码 |
 | 合并到错主仓 | 停止，不 push；保留现场 | 由 Captain 决定 revert/reset；记录 blocked 与证据 |
 | 漏合 | `--check-merge` 红 | 补合并、复跑测试、再走 WT4；未合不得清理 |

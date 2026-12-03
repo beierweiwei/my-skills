@@ -56,14 +56,14 @@ class InitV2Test(unittest.TestCase):
 
     def test_default_config_and_template_redlines_are_generic(self):
         # G10/G12：默认红线与模板同步，去掉平台专属项；Captain 决策保留通用 6 项
-        # （T121 去掉验收效果最终确认；Captain 2026-12-01 口令移除合并授权，首项为推送/worktree 清理）
+        # （T121 去掉验收效果最终确认；T156 起 worktree 清理不再需授权，Captain 决策首项为推送）
         template = json.loads(
             (init_v2.SKILL_DIR / "templates/project.config.json").read_text(encoding="utf-8"))
         self.assertEqual(init_v2.DEFAULT_CONFIG["redLines"], template["redLines"])
         self.assertEqual(2, len(template["redLines"]))
         self.assertFalse(any("平台通用能力分层" in item for item in template["redLines"]))
         self.assertEqual([
-            "推送/worktree 清理",
+            "推送",
             "花钱采购",
             "客户数据与对接人",
             "法律合规与风险确认",

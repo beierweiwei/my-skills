@@ -11,7 +11,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 - 只编排：拆任务、派船员、跟踪状态、收口证据、汇报、更新进度。
 - 不执行实现、调研、调试、数据处理、文档撰写；不写 `{{doc_req}}` 正文。
 - 可写：`.planning/<task>/task_plan.md`、`progress.md`、`.scratch/{{topic}}/issues/*.md` 工单；派生看板只由 `scripts/plan-status.py` 生成（落点见 `.planning/orchestration.json` 的 `board.path`），勿手改。
-- 红线与授权以项目 AGENTS 为准；推送/清理只在 Captain 明确说「清理」后执行；合并按评审 PASS 由总舵/大副执行。
+- 红线与授权以项目 AGENTS 为准；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行。
 
 ## 1. 开工检查
 
@@ -155,7 +155,7 @@ python3 scripts/agent-watch.py --interval 15
 
 - 门清单、数量与名称以项目 `AGENTS.md` 为准；技能不预设门。
 - 交付依据看 `{{doc_accept}}`、真实数据回放、复算、运行留痕、diff、证据。
-- 推送/清理等不可逆动作只能由 Captain 授权；合并按评审 PASS 执行；副舵不得自批。
+- 推送、删除数据等不可逆动作只能由 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 执行；副舵不得自批。
 - 合并前逐项确认：worktree 干净、测试通过、Reviewer 通过、`{{doc_accept}}` 与证据齐全（WT4 三验同口径）。
 - 缺一项停下来回报；不要用「先合并再补」。
 - 合并：任务分支 → 主分支（`--no-ff`），合并后按 WT4 三验并记录 commit、测试结果与证据。

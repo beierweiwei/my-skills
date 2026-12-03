@@ -58,7 +58,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.55"
+SKILL_VERSION_FALLBACK = "2.2.56"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -181,7 +181,7 @@ DEFAULT_CONFIG: dict = {
     "backlog": {"captainPrefix": "C", "agentPrefix": "T", "captainBlocks": {}},
     "docNames": {"req": "需求.md", "reqPath": "", "accept": "验收.md", "context": "CONTEXT.md"},
     "captainDecisions": [
-        "推送/worktree 清理",
+        "推送",
         "花钱采购",
         "客户数据与对接人",
         "法律合规与风险确认",

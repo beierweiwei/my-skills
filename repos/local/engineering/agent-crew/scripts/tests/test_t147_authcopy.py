@@ -5,7 +5,7 @@
 ① 全部角色模板 frontmatter description 不得同句出现「合并」与授权语义
   （授权/Captain 授权/明确同意）；这是 T144 清理漏网的根因模式；
 ② firstmate（claude/qoder）description 改为新口径：
-  「合并按评审 PASS 执行；清理须 Captain 同意」；
+  「合并按评审 PASS 执行；worktree 清理由总舵/大副按流程执行」；
 ③ 清理 checklist 剧本存在，且显式覆盖 frontmatter description、生成物快照两类扫描面；
 ④ 剧本在 README 索引登记；
 ⑤ firstmate 共享正文含新合并口径（防正文回退）。
@@ -47,7 +47,7 @@ def agent_docs() -> list[Path]:
 def offending_clauses(path: Path) -> list[str]:
     """同一分句（；。; 换行）内同时出现「合并」与授权语义即违规。
 
-    正确口径「推送/清理须 Captain 授权；合并按评审 PASS 执行」分处不同分句，
+    正确口径「推送须 Captain 授权；清理由总舵/大副按流程执行；合并按评审 PASS 执行」分处不同分句，
     不会误报；旧口径「Captain 明确同意后合并」同分句，必须命中。
     """
     bad: list[str] = []
@@ -71,7 +71,7 @@ class AuthCopyDescriptionTest(unittest.TestCase):
             desc = frontmatter_description(path) or ""
             with self.subTest(runtime=runtime):
                 self.assertIn("合并按评审 PASS 执行", desc)
-                self.assertIn("worktree 清理须 Captain 同意", desc)
+                self.assertIn("worktree 清理由总舵/大副按流程执行", desc)
 
     def test_firstmate_body_states_merge_policy(self):
         text = (AGENTS / "_shared/firstmate.body.md").read_text(encoding="utf-8")

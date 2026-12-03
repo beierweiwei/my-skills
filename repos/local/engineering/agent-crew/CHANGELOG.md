@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.56 — 2026-12-03
+
+T156（worktree 清理不再需授权 + 评审返工，切片 `71afe4b` / 合并 `5189e5c` / 合并点修复 `3b11dfe`）；合并点全量 3050 tests OK / rc=0。
+
+- **T156 worktree 清理不再需授权**：按 Captain 2026-12-03 口令，全仓删除「worktree/分支清理须 Captain 授权/同意」类文案，改为「worktree/分支清理由总舵/大副按流程执行」；数据删除/清理（含客户数据）仍须 Captain 授权，泛化不可逆条款同步为「不可逆/对外动作（推送、删除数据、对外发布等）须 Captain 授权」；`captainDecisions` 默认清单移除「worktree 清理」；`auth-copy-cleanup` 剧本扩扫描面并加两态防回退断言。
+- **合并点全量**：3050 tests OK / rc=0（587s）；静态检查 lint/purity/links 与函数长度 OK。
+
 ## 2.2.55 — 2026-12-02
 
 T155（发布剧本固化项目验证技能版本行同步，切片 `8241e64` / 合并 `baedc4e`）；合并点全量 3043 tests OK / rc=0。

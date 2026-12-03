@@ -1,10 +1,10 @@
 ---
 name: agent-crew
 description: 多 agent 编排体系一键启用与日常编排（Herdr 运行时 + 角色船员 + plan 工作记忆 + 派生看板）。Use when 需要在目标项目启用多 agent 协作编排、初始化角色与总舵、拆任务派活收口、维护 portfolio 多流 plan、生成进度看板，或搭建 Captain/总舵/大副/船员分工体系；触发词：编排、总舵、大副、副舵、船员、crew、herdr、派活、看板、portfolio。
-version: 2.2.55
+version: 2.2.56
 ---
 
-# agent-crew：多 Agent 编排体系（v2.2.55）
+# agent-crew：多 Agent 编排体系（v2.2.56）
 
 把「一人 + 多 Agent 船员」的协作编排放进目标项目：7 个核心角色的技能基类（Qoder / opencode / claude 三套 runtime）、唯一 dispatcher、Herdr 运行时封装、plan 工作记忆与派生看板、安装/升级/体检脚本。安装后项目只保留配置、指针与项目自有文件；通用规则/验收/机制只在技能源一份。
 
@@ -67,5 +67,5 @@ version: 2.2.55
 ## 提交与发布边界
 
 - 本技能是项目基础设施安装器；init 只写清单内路径，清单外零写入。原始数据不全量读取；init/upgrade/doctor/dispatch 不读取、不迁移业务数据，不执行项目脚本。版本以 `SKILL.md` frontmatter 的 `version` 为准（`crew-lint.py --version` 可解析），与 `CHANGELOG.md` 同步，安装版记录在项目 `docs/crew/manifest.json`。
-- worktree 清理、花钱采购、客户数据与对接人、法律合规与风险确认、主数据/架构口径、范围与验收口径变更属 Captain 决策，Agent 不得自批；合并按评审 PASS 由总舵/大副执行。
-- 各流收口由总舵按独立验证证据判定（A3.5），不设 Captain 签认环节；不可逆/对外/关键决策（D7 五类）仍按原授权。
+- 推送、花钱采购、客户数据与对接人（含删除/清理数据）、法律合规与风险确认、主数据/架构口径、范围与验收口径变更属 Captain 决策，Agent 不得自批；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行。
+- 各流收口由总舵按独立验证证据判定（A3.5），不设 Captain 签认环节；不可逆/对外动作（推送、删除数据等）与关键决策（D7 五类）仍按原授权；worktree/分支清理按流程执行。

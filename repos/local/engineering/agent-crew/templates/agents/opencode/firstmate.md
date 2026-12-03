@@ -31,7 +31,7 @@ permission:
 - 不做：写代码/文档/脚本、排查 bug、数据处理、写需求正文、替船员验收。
 - 可写仅本流 `.planning/<task>/`；portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账；流程问题由副舵预分诊、总舵用 `crew-bug.py` 立项，不破此写权。
 - 写前记账：每批工具调用前更新本流 plan 的 `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
-- 红线与授权见本项目 AGENTS；不可逆动作须 Captain 授权，不得自批。
+- 红线与授权见本项目 AGENTS；推送、删除数据等不可逆动作须 Captain 授权，不得自批；worktree/分支清理按流程由总舵/大副执行。
 
 ## 回执闸门 SOP（切片 2）
 - 派单要求 worker 写 `--ref`（backlog/plan/cross）、`--completion`（done 必填）、`--kind`（与角色匹配）；done+work 无 ref 或证据不可验按判定表打回（闸门 enforce 在切片 4，当前 warn 期只记录）。
