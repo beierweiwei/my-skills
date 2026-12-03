@@ -28,6 +28,7 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 SCRIPTS = TESTS.parent
@@ -419,6 +420,33 @@ class ApplyTest(CleanupTestBase):
         self.assertNotIn("已归档 crew-runner-old", text)
         self.assertNotIn("registry=删除", text)
         self.assertTrue(queue.is_file())
+
+    def test_archive_failure_reports_real_error_not_lock_busy(self):
+        """P2-1：归档失败不得冒充「队列锁忙」，须报实际文件与原因且不丢数据。"""
+        queue = self.write_queue("crew-runner-old",
+                                 [{"message": "go", "task": "T-old",
+                                   "ts": iso(EXPIRED)}])
+        self.write_lock("crew-runner-old")
+        registry = {"crew-runner-old": self.registry_entry("wX:p9")}
+        self.write_registry(registry)
+        with mock.patch.object(
+                cleanup.os, "replace",
+                side_effect=OSError(28, "No space left on device")):
+            result = cleanup.run(self.crew, snapshot(), registry,
+                                 apply=True, now=NOW)
+        action = result["actions"][0]
+        self.assertEqual("failed", action["result"])
+        self.assertIn("归档", action["reason"])
+        self.assertIn("crew-runner-old.json", action["reason"])
+        self.assertNotIn("锁忙", action["reason"])
+        self.assertTrue(queue.is_file())  # 源文件仍在，数据不丢
+        registry_now = json.loads(
+            (self.crew / "dispatch-agents.json").read_text(encoding="utf-8"))
+        self.assertIn("crew-runner-old", registry_now)
+        text = cleanup.format_report(result)
+        self.assertIn("失败 crew-runner-old", text)
+        self.assertNotIn("锁忙", text)
+        self.assertNotIn("归档 crew-runner-old：", text)
 
 
 class CliTest(CleanupTestBase):

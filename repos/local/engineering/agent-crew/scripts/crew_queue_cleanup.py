@@ -286,20 +286,35 @@ def _unique_target(target: Path) -> Path:
         index += 1
 
 
-def _archive_files(files: list[Path], archive_dir: Path) -> list[str]:
-    moved: list[str] = []
+def _open_queue_lock(lock_path: Path):
+    """非阻塞取单个队列锁；锁忙抛 BlockingIOError，其它 I/O 错误照常抛 OSError。"""
+    handle = lock_path.open("a+", encoding="utf-8")
+    try:
+        crew_util.flock(handle, blocking=False)
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+def _archive_files(files: list[Path], archive_dir: Path,
+                   moved: list[str]) -> None:
+    """逐个归档；成功移动的文件追加到 moved（失败时调用方可上报已移动部分）。"""
     for path in files:
         if not path.is_file():
             continue
         archive_dir.mkdir(parents=True, exist_ok=True)
         target = _unique_target(archive_dir / path.name)
-        os.replace(path, target)
+        try:
+            os.replace(path, target)
+        except OSError as exc:
+            raise OSError(f"归档 {path.name} 失败：{exc}") from exc
         moved.append(target.name)
-    return moved
 
 
 def _apply_candidates(crew_dir: Path, candidates: list[dict],
                       archive_dir: Path) -> list[dict]:
+    """逐候选归档；锁忙与归档/删锁失败分型上报，后者不丢已移动文件。"""
     actions: list[dict] = []
     for item in candidates:
         agent = str(item["agent"])
@@ -308,14 +323,32 @@ def _apply_candidates(crew_dir: Path, candidates: list[dict],
         files = [Path(crew_dir) / QUEUE_SUBDIR / name
                  for name in item.get("files") or []]
         try:
-            with crew_util.file_lock(lock_path, blocking=False):
-                moved = _archive_files(files, archive_dir)
-                lock_path.unlink(missing_ok=True)
-        except OSError as exc:
+            handle = _open_queue_lock(lock_path)
+        except BlockingIOError as exc:
             actions.append({"agent": agent, "result": "skipped",
                             "reason": f"队列锁忙：{exc}", "files": [],
                             "registry": "kept"})
             continue
+        except OSError as exc:
+            actions.append({"agent": agent, "result": "failed",
+                            "reason": f"队列锁打开/加锁失败：{exc}", "files": [],
+                            "registry": "kept"})
+            continue
+        moved: list[str] = []
+        try:
+            _archive_files(files, archive_dir, moved)
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise OSError(f"删除锁文件 {lock_path.name} 失败：{exc}") from exc
+        except OSError as exc:
+            actions.append({"agent": agent, "result": "failed",
+                            "reason": f"归档/删除失败：{exc}", "files": moved,
+                            "registry": "kept"})
+            continue
+        finally:
+            crew_util.funlock(handle)
+            handle.close()
         actions.append({"agent": agent, "result": "archived",
                         "files": moved, "registry": "kept"})
     return actions
@@ -431,9 +464,14 @@ _REGISTRY_LABEL = {
 
 
 def _format_action(item: dict, action: dict) -> str:
-    if action.get("result") == "skipped":
+    result = action.get("result")
+    if result == "skipped":
         reason = action.get("reason") or "未执行"
         return f"- 跳过 {item['agent']}：{reason}"
+    if result == "failed":
+        reason = action.get("reason") or "未完成"
+        moved = "、".join(action.get("files") or []) or "无"
+        return f"- 失败 {item['agent']}：{reason}；已归档 {moved}"
     files = "、".join(action.get("files") or []) or "（仅失效登记）"
     registry = _REGISTRY_LABEL.get(
         str(action.get("registry") or ""), "保留")

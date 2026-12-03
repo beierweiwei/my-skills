@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.66 — 2026-12-04
+
+T167 crew-reaper 拆分 + T164 复审 P2 收尾（切片 `2466df1`，合并 `460d5b8`）；合并点全量见 `.planning/release-2266/evidence/10/11`。
+
+- **T167 reaper 拆分**：`crew-reaper.py` 由 1142 行按领域拆为入口 + `crew_reaper_common/sources/helm/reconcile/report/execute` 六个模块，全部 ≤1000 行、单函数 ≤80 行；CLI/JSON/退出码与拆分前一致，入口保留旧公共名兼容。
+- **T164 复审 P2 收尾**：队列清理归档/删锁失败与「队列锁忙」分型上报，失败时保留登记与已移动文件；`--help`、`herdr-cheatsheet` §6、`orchestration-core` W5 补「回执 ts 不早于消息 ts」。
+- **打包**：六个新模块登记 `SCRIPT_MANIFEST`；受管清单计数断言 49→55。
+- **测试**：新增 `test_t167_reaper_split` 12 例（行数/依赖方向/独立导入/入口再导出/CLI/文档/清单）；`test_t164_queue_cleanup` 增归档失败用例（32 例）。
+
 ## 2.2.65 — 2026-12-03
 
 T164 清理批（FB-066 + FB-105；切片 `ca5da84`/`77c0b46`，合并 `53c1586`，发布打包补登 `7e3766d`）；合并点全量见 `.planning/release-2265/evidence/10/11`。

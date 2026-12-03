@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""T167：crew-reaper 拆分结构与入口兼容护栏。
+
+验收断言（工单 T167）：
+① 拆分后 `crew-reaper.py` 与全部 `crew_reaper_*.py` 均 ≤1000 行；
+② 模块依赖方向无环（common ← sources/helm ← reconcile ← report/execute ← 入口）；
+③ 拆分后各模块可独立导入，入口保留旧公共名（测试 monkeypatch 兼容）；
+④ CLI `--help` 契约与退出码不变；P2-2 三处说明含「回执 ts 不早于消息 ts」；
+⑤ 新模块已在 `init.py` 的 SCRIPT_MANIFEST 登记。
+
+运行：`python3 scripts/tests/test_t167_reaper_split.py -v`
+"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import importlib.util
+import io
+import sys
+import unittest
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+SCRIPTS = TESTS.parent
+SKILL_ROOT = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(TESTS))
+
+REAPER = SCRIPTS / "crew-reaper.py"
+SPLIT_MODULES = (
+    "crew_reaper_common.py",
+    "crew_reaper_sources.py",
+    "crew_reaper_helm.py",
+    "crew_reaper_reconcile.py",
+    "crew_reaper_report.py",
+    "crew_reaper_execute.py",
+)
+MAX_LINES = 1000
+
+
+def _load(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+reaper = _load("crew_reaper_t167", "crew-reaper.py")
+init_mod = _load("init_t167_split", "init.py")
+
+
+def _imported_modules(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+class FileLengthTest(unittest.TestCase):
+    def test_all_reaper_files_under_1000_lines(self):
+        for filename in (REAPER.name, *SPLIT_MODULES):
+            with self.subTest(filename=filename):
+                lines = len((SCRIPTS / filename).read_text(
+                    encoding="utf-8").splitlines())
+                self.assertLessEqual(lines, MAX_LINES, filename)
+
+
+class DependencyDirectionTest(unittest.TestCase):
+    def test_common_depends_on_no_split_module(self):
+        imported = _imported_modules(SCRIPTS / "crew_reaper_common.py")
+        self.assertFalse(
+            {name for name in imported if name.startswith("crew_reaper_")},
+            imported,
+        )
+
+    def test_sources_and_helm_do_not_depend_upward(self):
+        for filename in ("crew_reaper_sources.py", "crew_reaper_helm.py"):
+            with self.subTest(filename=filename):
+                imported = _imported_modules(SCRIPTS / filename)
+                self.assertNotIn("crew_reaper_reconcile", imported)
+                self.assertNotIn("crew_reaper_report", imported)
+                self.assertNotIn("crew_reaper_execute", imported)
+
+    def test_reconcile_does_not_depend_on_outer_layers(self):
+        imported = _imported_modules(SCRIPTS / "crew_reaper_reconcile.py")
+        self.assertIn("crew_reaper_helm", imported)
+        for outer in ("crew_reaper_sources", "crew_reaper_report",
+                      "crew_reaper_execute"):
+            self.assertNotIn(outer, imported)
+
+    def test_report_and_execute_only_depend_on_reconcile(self):
+        for filename in ("crew_reaper_report.py", "crew_reaper_execute.py"):
+            with self.subTest(filename=filename):
+                imported = _imported_modules(SCRIPTS / filename)
+                self.assertIn("crew_reaper_reconcile", imported)
+                for other in ("crew_reaper_sources", "crew_reaper_helm",
+                              "crew_reaper_common"):
+                    self.assertNotIn(other, imported)
+
+
+class ImportCompatibilityTest(unittest.TestCase):
+    def test_modules_import_standalone(self):
+        for filename in SPLIT_MODULES:
+            with self.subTest(filename=filename):
+                module = _load(f"t167_standalone_{filename[:-3]}", filename)
+                self.assertTrue(module is not None)
+
+    def test_entry_reexports_old_public_names(self):
+        for name in (
+            "ReaperError", "pa", "CurrentHelm", "Report", "Action",
+            "HelmTabView", "OldHelmFinding", "DECISION_TEXT",
+            "resolve_current_helm", "stale_helm_names", "read_handoff",
+            "load_registry", "load_snapshot", "load_live_snapshot",
+            "reconcile", "report_payload", "print_report", "run_dispatch",
+            "execute_actions",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(hasattr(reaper, name), name)
+
+
+class CliContractTest(unittest.TestCase):
+    def test_help_keeps_contract_and_syncs_receipt_ts_rule(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                reaper.main(["--help"])
+        self.assertEqual(0, cm.exception.code)
+        text = out.getvalue()
+        for token in ("dry-run", "--apply", "--json", "handoff", "registry",
+                      "dispatch", "pane-audit", "working", "白名单",
+                      "无法判定", "guard", "--cleanup-queues"):
+            self.assertIn(token, text)
+        self.assertIn("回执 ts 不早于消息 ts", text)
+
+    def test_bad_argument_rc1(self):
+        self.assertEqual(1, reaper.main(["--bogus"]))
+
+
+class DocsSyncTest(unittest.TestCase):
+    PHRASE = "回执 ts 不早于消息 ts"
+
+    def test_cheatsheet_section6_mentions_receipt_ts_rule(self):
+        text = (SKILL_ROOT / "references" / "herdr-cheatsheet.md").read_text(
+            encoding="utf-8")
+        self.assertIn(self.PHRASE, text)
+
+    def test_orchestration_core_w5_mentions_receipt_ts_rule(self):
+        text = (SKILL_ROOT / "references" / "orchestration-core.md").read_text(
+            encoding="utf-8")
+        self.assertIn(self.PHRASE, text)
+
+
+class ManifestTest(unittest.TestCase):
+    def test_split_modules_registered_in_script_manifest(self):
+        for filename in SPLIT_MODULES:
+            with self.subTest(filename=filename):
+                self.assertIn(filename, init_mod.SCRIPT_MANIFEST)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

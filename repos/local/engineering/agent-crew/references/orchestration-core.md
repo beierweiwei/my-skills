@@ -72,7 +72,7 @@
 - **W1 建与复用**：同流任务复用已有工位；同类任务可共用专用组 tab 的分 pane；新建工位用独立 tab，核验 workspace 与 cwd 后再启动 agent。
 - **W2 容量与来源**：每 tab 最多 6 个 pane（含 root），超出另开组 tab；**worker 一律 `dispatch.py tab create` 建独立 tab（命名 `<流>·<角色>`），不得占用总舵 agent 所在 tab**——`dispatch.py start` 对与总舵 agent 同 tab 的目标 fail-closed（rc=2，仅 `--allow-helm-tab` 显式放行并留痕）；`dispatch.py pane split` 在总舵 tab 仅告警不阻断（临时操作，worker 仍须独立 tab）。迁移失败即关 pane，不留残位。总舵 tab 只保留总舵自身 1 个 pane，不得 split；总舵换舵另开新 tab，继任首报后关旧 pane/旧 tab。
 - **W3 标签**：工位标签必须含「需求·任务」，禁用角色泛称；一个 pane 只跑一个 agent。
-- **W5 巡检**：单 tab 超容、有 pane 无注册、有注册无 pane 均须告警；working 状态的 pane 不得关闭；白名单工位不自动清理。默认巡检 `pane-audit.py --apply` 只关非白名单、非 working 的明确空 pane/空 tab/完成流 tab，个人 tab 不动；总舵 tab 只允许 1 个 pane。**队列残留核销（T164/FB-105）**：工位关闭/消失后 `prompt-queue/<agent>.json(.lock/.inflight-*)` 会残留并被 `crew-workers` 计在途、guard 反复按目标不可达重试；核销入口 `crew-reaper.py --cleanup-queues`（默认 dry-run，`--apply` 才动作）——仅当 agent 与 registry pane 均不可达、role≠helm、inflight 无存活 owner、且队列消息全部过期或已有同工位回执时，才归档队列文件到 `_stale-queue-<日期>/`、删除失效 dispatch 登记并追写 `queue-cleanup.log.jsonl`；不关闭 pane/tab、不碰 git、不动业务数据。
+- **W5 巡检**：单 tab 超容、有 pane 无注册、有注册无 pane 均须告警；working 状态的 pane 不得关闭；白名单工位不自动清理。默认巡检 `pane-audit.py --apply` 只关非白名单、非 working 的明确空 pane/空 tab/完成流 tab，个人 tab 不动；总舵 tab 只允许 1 个 pane。**队列残留核销（T164/FB-105）**：工位关闭/消失后 `prompt-queue/<agent>.json(.lock/.inflight-*)` 会残留并被 `crew-workers` 计在途、guard 反复按目标不可达重试；核销入口 `crew-reaper.py --cleanup-queues`（默认 dry-run，`--apply` 才动作）——仅当 agent 与 registry pane 均不可达、role≠helm、inflight 无存活 owner、且队列消息全部过期或已有同工位、且回执 ts 不早于消息 ts 的回执时，才归档队列文件到 `_stale-queue-<日期>/`、删除失效 dispatch 登记并追写 `queue-cleanup.log.jsonl`；不关闭 pane/tab、不碰 git、不动业务数据。
 
 ## 上下文与自主推进（F11–F12）
 
