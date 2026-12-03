@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.59 — 2026-12-03
+
+T158 worktree-watch 按职责拆分（切片 `217bd72` / `922b141` / `03090c8`，合并 `c15dd55`）；合并点全量 3085 tests OK / rc=0。
+
+- **T158 worktree-watch 按职责拆分**：1471 行单文件按领域拆为 `worktree_common.py`（git/sidecar 原语）、`worktree_herdr.py`（herdr 现场感知）、`worktree_status.py`（只读检查/状态/监控）、`worktree_cleanup.py`（核销与清理执行）；`worktree-watch.py` 退化为 CLI 薄壳并保留 sidecar 兼容再导出。CLI 参数、输出字段、退出码与 sidecar 语义零变化（7 个只读命令真实仓新旧输出逐字一致，`--help` sha256 一致）。4 个新模块同步登记 `SCRIPT_MANIFEST`，新增安装模拟回归（按清单复制到临时目录后 `--help`/`--status`/dispatch 路径加载均可用）与受管脚本本地 import 全量扫描。
+
 ## 2.2.58 — 2026-12-03
 
 T157 分支删除缺陷修复（切片 `b8202bb` / 合并 `85faa99`）；合并点全量 3075 tests OK / rc=0。

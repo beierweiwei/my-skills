@@ -437,8 +437,11 @@ class GuardHookContractTest(unittest.TestCase):
         init_text = (_SCRIPTS / "init.py").read_text(encoding="utf-8")
         match = re.search(r"SCRIPT_MANIFEST = \[(.*?)\]", init_text, re.DOTALL)
         names = re.findall(r'"([^"]+)"', match.group(1))
-        self.assertEqual(44, len(names), f"受管清单应 44 项（2.2.33 的 37 项 + 2.2.35/W1 backlog_doc/crew_identity + W3 receipt_gate + T83 crew-bug + T130 crew_workers/crew-workers + T135 crew-report），实际 {len(names)}")
+        self.assertEqual(48, len(names), f"受管清单应 48 项（2.2.33 的 37 项 + 2.2.35/W1 backlog_doc/crew_identity + W3 receipt_gate + T83 crew-bug + T130 crew_workers/crew-workers + T135 crew-report + T158 worktree 拆分 4 模块），实际 {len(names)}")
         self.assertIn("crew_gitops.py", names)
+        for name in ("worktree_common.py", "worktree_herdr.py",
+                     "worktree_status.py", "worktree_cleanup.py"):
+            self.assertIn(name, names)
         self.assertIn("backlog_doc.py", names)
         self.assertIn("crew_identity.py", names)
         self.assertIn("receipt_gate.py", names)

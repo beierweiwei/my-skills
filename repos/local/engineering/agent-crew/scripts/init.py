@@ -58,7 +58,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.58"
+SKILL_VERSION_FALLBACK = "2.2.59"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -123,6 +123,10 @@ SCRIPT_MANIFEST = [
     "start-helm.sh",
     "helm_agent_name.py",
     "agent-watch.py",
+    "worktree_common.py",  # T158：worktree-watch 拆分公共层（git/sidecar 原语）
+    "worktree_herdr.py",   # T158：herdr 工作区/agent 现场定位
+    "worktree_status.py",  # T158：worktree-watch 只读检查/状态/监控
+    "worktree_cleanup.py",  # T158：worktree-watch 核销与清理执行
     "worktree-watch.py",
     "plan-status.py",
     "crew-state.py",
