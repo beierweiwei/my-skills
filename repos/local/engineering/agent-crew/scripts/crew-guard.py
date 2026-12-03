@@ -27,6 +27,8 @@ guard.wake 首行 `generated_at: <ISO8601 Z>`（兼容旧格式裸 ISO 首行）
   仅 todo 进待办；paused/blocked/review/done 等不叫醒（映射见 `_parse_backlog`）；
 - T104：词表含 🔁（返工/并入）、❌/🔴（失败/阻塞）、待排期；未知形态同一状态
   只告警一次；状态变化增量补发前与当前快照对齐，已完成/旧状态不重复带出；
+- T161：口语排队词 等排期/等窗口/等批 与 待排期/下批/待窗口 同义（唯一词表在
+  backlog_doc）；等批准/等批示/等批复 仍归 Captain 侧，不按排队吞掉；
 - 已完成 Phase 的残留 `[ ]` 只记日志，不叫醒。
 在跑口径（T130 起三源同刻，唯一实现在 `crew_workers.py`）：Herdr
 agent_status == working + `<crew-dir>/runs/` 存活注册 + 非 working 在途工位
@@ -95,9 +97,10 @@ YYYY-MM-DD 且今天 ≥ 到期日视为变化（一次性叫醒）。`idleWakeR
 安静期连续 N 轮报平安 + Backlog 全量清单（不含已完成；可派/⏸ 排队/⏸ 待外部/⛔
 阻塞全列），受全局冷却去重、触发后计数清零，总舵 working/blocked/缺失不累计。
 Backlog ⏸ 两态（AMEND）：含外部条件语义
-（待 Captain/待 C/留 Captain/待拍板/待评审/待授权/待窗口）→ 暂停桶「⏸ 待外部」
-不计待办；其余 ⏸（下批/batch/评估中等排队语义）→ 暂停桶「⏸ 排队」（文本带阻塞列
-全文），计入待办数据但不触发即时叫醒。
+（待 Captain/待 C/留 Captain/待拍板/待评审/待授权/待批/待定/等批准）→ 暂停桶
+「⏸ 待外部」不计待办；其余 ⏸（排队/定时语义：待排期/下批/待窗口/等排期/等窗口/
+等批/评估中/攒批/排队）→ 暂停桶「⏸ 排队」（文本带阻塞列全文），计入待办数据但不
+触发即时叫醒。
 自动交接：每轮读总舵 pane 的 `ctx Nk/1M`（T119：先读 statusline 原子写的
 <crew-dir>/ctx/<session>.json，未命中再走多源长窗口：recent×3 → visible →
 detection → recent，总延迟 ≥4s，失败落 <crew-dir>/guard.ctxfail-<pane>.txt 快照；
@@ -6022,8 +6025,9 @@ wake-receipt / wake-receipt-skip / wake-receipt-clear；
 pending/在跑/blocked/审批变化打断安静期、由既有通道承载（不进指纹）。idleWakeRounds>0
 恢复旧口径：安静期连续 N 轮报平安 + Backlog 清单（不含已完成；可派/⏸/⛔ 全列）；
 Backlog ⏸ 两态：含外部条件语义（待 Captain/待 C/留 Captain/待拍板/待评审/待授权/
-待窗口）→「⏸ 待外部」不计待办；其余 ⏸（排队语义）→「⏸ 排队」计入待办数据但不
-触发即时叫醒（文本带阻塞列全文，供到期解析）；
+待批/待定/等批准）→「⏸ 待外部」不计待办；其余 ⏸（排队/定时语义：待排期/下批/
+待窗口/等排期/等窗口/等批 等）→「⏸ 排队」计入待办数据但不触发即时叫醒
+（文本带阻塞列全文，供到期解析）；
 在跑 worker = Herdr agent_status == working + `<crew-dir>/runs/` 存活注册 +
 非 working 在途工位（后台 shell 在跑 / 未消费回执 / prompt-queue 在途；唯一实现
 `crew_workers.py`，CLI `crew-workers.py --active`；读不到标 unknown 不默认 idle）

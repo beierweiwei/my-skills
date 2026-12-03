@@ -117,8 +117,7 @@ def _render_tail(portfolio: Plan, out: list[str], cfg: dict, pdir: str) -> None:
     else:
         out.append("—")
     backlog = _tables(portfolio.sections.get("Backlog", []))
-    todo = [row for row in backlog if len(row) >= 5
-            and not row[0].startswith(cap_prefix) and not _row_has_pause(row)]
+    todo = _agent_todo_rows(backlog, cap_prefix)
     blocked = sum(1 for row in todo if row[0] in blocks)
     out += ["", "## Backlog（agent 可执行）"]
     if todo:

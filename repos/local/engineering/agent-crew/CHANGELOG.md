@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.62 — 2026-12-03
+
+T161 看板「agent 待办」计数 canonical 化 + 排队词表统一（切片 `6636a6c` / `1baf7aa` / `fc026f0`，合并 `88a8c74`）；合并点全量 3113 tests OK / rc=0。
+
+- **T161 agent 待办计数 canonical 化（FB-103）**：`plan_board` 与 `plan-status --selftest` 共用 `_agent_todo_rows`，经 `backlog_doc.classify_status` + 新增 `bucket_of` 只计 pending/queued 桶；done/accepted 优先、描述列 ⏸ 不参与。未知 ⏸（`paused(scheduled)` 且 `is_queued_or_scheduled=False`，如「⏸ 视情况」）归待 Captain 单侧、不双计。真实仓 agent 待办 150→1。
+- **排队词表统一（T160 r3 P2-1）**：`SCHEDULED_MARKS` 补口语变体 `等排期/等窗口/等批`；`is_queued_or_scheduled` 与 guard `_pause_subclass` 对齐（外部/Captain 措辞优先），`等批准/等批示/等批复` 归 Captain 侧，不被「等批」前缀吞掉。
+- **测试与文档**：新增 `test_t161_agent_todo_count`（10 例）；guard/plan-status 词表注释与 `references/orchestration-core.md` G3 同步。
+
 ## 2.2.61 — 2026-12-03
 
 T160 plan-status「待 Captain」汇总误匹配修复（切片 `aa143ac` / `4f1b7c4` / `b9bfee4`，合并 `9176aab`）；合并点全量 3103 tests OK / rc=0。

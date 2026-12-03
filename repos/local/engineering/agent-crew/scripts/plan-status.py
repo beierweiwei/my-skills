@@ -72,7 +72,8 @@
 portfolioMatch（portfolio 目录识别 glob）/ backlog.captainPrefix、agentPrefix（T/C 前缀分流，
 T160 起待 Captain 只看状态列（末列）：done/accepted 优先（描述里的 ⏸ 不算）；
 仅「状态列含 ⏸ 且非排队/定时」或「C 前缀未完成行」入选，待评审/待授权/⛔ 阻塞不入；
-其余 T/N 等非 ⏸ → Backlog）/
+其余 T/N 等非 ⏸ → Backlog；T161 起看板「agent 待办」计数同走 backlog_doc.classify_status
+（只计 pending/queued 桶，描述列 ⏸ 不参与；口语等排期/等窗口/等批 归排队））/
 backlog.captainBlocks（T→C 阻塞映射）。
 **兼容性**：配置文件不存在时全部取内置默认值；ROOT 解析顺序 = --root 参数
 > 从 cwd 向上找含 .planning 的目录 > 脚本所在目录的上一级。
@@ -389,10 +390,27 @@ def _row_resolved(row: list[str]) -> bool:
     return any(RESOLVED_MARK in c for c in row)
 
 
-def _row_has_pause(row: list[str]) -> bool:
-    """Backlog 行内含 ⏸ 标记（[⏸] / [ ] ⏸ / 裸 ⏸ 均算）→ 不进 agent 待办（S8-hotfix）。
-    仅用于 Backlog 路由；待 Captain 判定用 _row_is_captain（T160：只看状态列）。"""
-    return "⏸" in " ".join(row)
+def _agent_todo_rows(rows: list[list[str]],
+                     cap_prefix: str | None) -> list[list[str]]:
+    """agent 可执行待办行（T161/FB-103）：状态列 canonical 分类，只计 pending/queued 桶。
+
+    描述列的 ⏸ 不参与判定；done/accepted 优先排除，external/blocked/review 不计；
+    C 前缀行归 Captain 不计数。plan_board 计数与 selftest 共用（禁止另写一套）。
+    未知 ⏸（classify→paused(scheduled) 但 is_queued_or_scheduled=False，如「⏸ 视情况」）
+    归待 Captain 单侧，不计数——与 _row_is_captain 互斥，避免同一行双计。
+    """
+    out: list[list[str]] = []
+    for row in rows:
+        if len(row) < 5 or (cap_prefix and row[0].startswith(cap_prefix)):
+            continue
+        status = backlog_doc.classify_status(row[-1])
+        if (status == backlog_doc.PAUSED_SCHEDULED
+                and not backlog_doc.is_queued_or_scheduled(row[-1])):
+            continue
+        bucket = backlog_doc.bucket_of(status)
+        if bucket in (backlog_doc.BUCKET_PENDING, backlog_doc.BUCKET_QUEUE):
+            out.append(row)
+    return out
 
 
 def _row_is_captain(row: list[str], cap_prefix: str | None = None) -> bool:
@@ -2933,11 +2951,11 @@ def selftest(plans: list[Plan], cfg: dict) -> None:
                      if l.startswith("- ") and not l.startswith("- [ ] ⏸")]
     assert not captain_stray, "待 Captain 节混入非 ⏸ 条目行"
     # S4（2.2.19 B）：看板只输出 Backlog 计数、不再输出明细行，分流断言直接对
-    # portfolio 解析结果——①C 前缀行与任意前缀 ⏸ 行不进 agent 待办（看板计数须与
-    # 解析一致）；②它们必须进待 Captain 汇总；③渲染条目仍是标准 `- [ ] ⏸` 语法。
+    # portfolio 解析结果——①C 前缀行、待 Captain 的 ⏸（含「⏸ 视情况」等未知 ⏸）
+    # 不进 agent 待办，只有已知排队/定时 ⏸ 计数（看板计数须与解析一致）；②待 Captain
+    # 行必须进汇总；③渲染条目仍是标准 `- [ ] ⏸` 语法。
     rows = _tables(portfolio.sections.get("Backlog", []))
-    todo_rows = [r for r in rows
-                 if len(r) >= 5 and not r[0].startswith(cap) and not _row_has_pause(r)]
+    todo_rows = _agent_todo_rows(rows, cap)
     blocks = cfg["backlog"].get("captainBlocks") or {}
     count = re.search(r"- agent 待办 (\d+) 条（待 .+? 阻塞 (\d+) 条）", backlog)
     if todo_rows:

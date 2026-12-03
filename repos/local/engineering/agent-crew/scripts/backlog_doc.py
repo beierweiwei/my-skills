@@ -8,10 +8,15 @@
 - paused 子类另按全状态列（含括号）外部条件词判定，external 优先于
   scheduled/queued；命中「待 Captain/待 C/留 Captain」且元数据
   `requiresCaptain=true` → paused(captain)。T160 r3：等 Captain/等拍板/待定/
-  待审批/待决策/待确认 属 Captain 侧，不得落 scheduled；排队/定时由
-  SCHEDULED_MARKS 明确命中（待排期/下批/进行中/定时/待窗口/评估中/攒批/排队），
-  其余 ⏸ 沿用 scheduled（guard 到期排队依赖）；plan-status 待 Captain 展示用
-  `is_queued_or_scheduled`，未知 ⏸ 默认 Captain 侧可见。
+  待审批/待决策/待确认/等批准 属 Captain 侧，不得落 scheduled；排队/定时由
+  SCHEDULED_MARKS 明确命中（待排期/下批/进行中/定时/待窗口/评估中/攒批/排队
+  + T161 口语变体 等排期/等窗口/等批），其余 ⏸ 沿用 scheduled（guard 到期排队
+  依赖）；plan-status 待 Captain 展示用 `is_queued_or_scheduled`（外部/Captain
+  措辞优先，未知 ⏸ 仍默认 Captain 侧可见）。
+- agent 待办计数（T161/FB-103）复用 `classify_status` + `bucket_of`：只算
+  pending/queued 桶，描述列 ⏸ 不参与；done/accepted 优先。未知 ⏸
+  （paused(scheduled) 且 is_queued_or_scheduled=False，如「⏸ 视情况」）归待
+  Captain 单侧，不计 agent 待办（评审 r2 P2）。
 - `✅ 已并入` 固定 archived(duplicate)（并入他项，不独立验收）；
   `🗄`=archived、`↗`=handed、`🟡`/「进行中」=paused(queued)。
 - 无首标记且无暂停/阻塞词 → todo + 告警（不静默）；整表不可读 →
@@ -71,6 +76,22 @@ BUCKET_BLOCKED = "paused-blocked"
 BUCKET_REVIEW = "review"
 BUCKET_EXCLUDED = "excluded"
 
+
+def bucket_of(status: str) -> str:
+    """canonical 状态 → guard 桶（唯一实现；BacklogItem 与派生计数共用）。"""
+    if status == TODO:
+        return BUCKET_PENDING
+    if status == BLOCKED:
+        return BUCKET_BLOCKED
+    if status == REVIEW:
+        return BUCKET_REVIEW
+    if status in TERMINAL:
+        return BUCKET_EXCLUDED
+    if status in (DOING, PAUSED_QUEUED, PAUSED_SCHEDULED):
+        return BUCKET_QUEUE
+    return BUCKET_EXTERNAL  # external / captain：不叫醒
+
+
 META_BEGIN = "<!-- backlog-meta:begin -->"
 META_END = "<!-- backlog-meta:end -->"
 
@@ -86,10 +107,15 @@ TERMINAL_WORDS = (
 EXTERNAL_MARKS = ("待 Captain", "待 C", "留 Captain", "待拍板", "待评审",
                   "待授权", "待外部", "待批")
 # T160 r3：Captain 侧措辞（不得按排队吞掉；未单列的 ⏸ 也默认 Captain 侧）。
-CAPTAIN_HINTS = ("等 Captain", "等拍板", "待定", "待审批", "待决策", "待确认")
-# 明确排队/定时词：只有这些归 queued/scheduled；其余 ⏸ 默认 external。
-SCHEDULED_MARKS = ("待排期", "下批", "进行中", "定时", "待窗口", "评估中",
-                   "攒批", "排队")
+# T161：等批准/等批示/等批复 与口语排队词「等批」同前缀，Captain 侧优先。
+CAPTAIN_HINTS = ("等 Captain", "等拍板", "待定", "待审批", "待决策", "待确认",
+                 "等批准", "等批示", "等批复")
+# 排队/定时词分组（T161：唯一来源；`_classify` 裸词识别与 is_queued_or_scheduled 共用）。
+QUEUED_WORDS = ("进行中", "评估中", "攒批", "排队")
+SCHEDULED_WORDS = ("待排期", "下批", "定时", "待窗口")
+# 口语变体只参与「⏸ 是否排队」判别，不作无标记裸词识别（避免「等批准」误吞）。
+SCHEDULED_COLLOQUIAL = ("等排期", "等窗口", "等批")
+SCHEDULED_MARKS = QUEUED_WORDS + SCHEDULED_WORDS + SCHEDULED_COLLOQUIAL
 CAPTAIN_MARKS = ("待 Captain", "待 C", "留 Captain")
 # 首标记（按设计列出的全部标记；✅ 的子类由紧随文字决定）
 # T104：🔁（返工/部分失效，紧跟「并入」时按 duplicate 归档）、❌/🔴（失败/阻塞）
@@ -133,18 +159,7 @@ class BacklogItem:
 
     @property
     def bucket(self) -> str:
-        status = self.status
-        if status == TODO:
-            return BUCKET_PENDING
-        if status == BLOCKED:
-            return BUCKET_BLOCKED
-        if status == REVIEW:
-            return BUCKET_REVIEW
-        if status in TERMINAL:
-            return BUCKET_EXCLUDED
-        if status in (DOING, PAUSED_QUEUED, PAUSED_SCHEDULED):
-            return BUCKET_QUEUE
-        return BUCKET_EXTERNAL  # external / captain：不叫醒
+        return bucket_of(self.status)
 
     @property
     def coarse(self) -> str:
@@ -213,6 +228,7 @@ def _pause_subclass(cell: str, requires_captain: bool) -> str:
     """paused 子类：外部/Captain 侧优先于排队语义。
 
     T160 r3：等 Captain/等拍板/待定/待审批/待决策/待确认 等措辞不得落 queued/scheduled。
+    T161：等批 是口语排队词，但等批准/等批示/等批复 由 CAPTAIN_HINTS 优先判外部。
     未命中任何词的 ⏸ 仍归 scheduled（guard 到期排队依赖该桶）；plan-status 的待 Captain
     展示口径由 is_queued_or_scheduled 判定（未知 ⏸ 默认 Captain 侧）。
     """
@@ -225,8 +241,14 @@ def _pause_subclass(cell: str, requires_captain: bool) -> str:
 
 
 def is_queued_or_scheduled(status_cell: str) -> bool:
-    """状态列是否明确命中排队/定时词（T160 r3：待 Captain 只排除这些，其余 ⏸ 默认入选）。"""
+    """状态列是否明确命中排队/定时词（T161：口语变体同义，外部/Captain 措辞优先）。
+
+    plan-status 待 Captain 只排除这些，其余 ⏸ 默认入选。与 guard 的
+    `_pause_subclass` 对齐：同一格同时含外部/Captain 措辞时按外部处理。
+    """
     cell = status_cell.replace("**", "")
+    if any(mark in cell for mark in EXTERNAL_MARKS + CAPTAIN_HINTS):
+        return False
     return any(mark in cell for mark in SCHEDULED_MARKS)
 
 
@@ -252,15 +274,10 @@ def _classify(status_cell: str, *, requires_captain: bool
         pos = coarse.find(word)
         if pos >= 0:
             candidates.append((pos, word, status))
-    for word, status in (("进行中", PAUSED_QUEUED),
-                         ("评估中", PAUSED_QUEUED),
-                         ("攒批", PAUSED_QUEUED),
-                         ("排队", PAUSED_QUEUED),
-                         ("待排期", PAUSED_SCHEDULED),
-                         ("下批", PAUSED_SCHEDULED),
-                         ("定时", PAUSED_SCHEDULED),
-                         ("待窗口", PAUSED_SCHEDULED),
-                         ("blocked", BLOCKED), ("review", REVIEW)):
+    words = [(word, PAUSED_QUEUED) for word in QUEUED_WORDS]
+    words += [(word, PAUSED_SCHEDULED) for word in SCHEDULED_WORDS]
+    words += [("blocked", BLOCKED), ("review", REVIEW)]
+    for word, status in words:
         pos = lowered.find(word.lower())
         if pos >= 0:
             candidates.append((pos, word, status))
