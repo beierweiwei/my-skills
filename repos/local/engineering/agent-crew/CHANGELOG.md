@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.61 — 2026-12-03
+
+T160 plan-status「待 Captain」汇总误匹配修复（切片 `aa143ac` / `4f1b7c4` / `b9bfee4`，合并 `9176aab`）；合并点全量 3103 tests OK / rc=0。
+
+- **T160 待 Captain 判定收敛**：`plan-status.py` 待 Captain 汇总只看状态列（末列），done/accepted 优先，描述文本里的 ⏸ 不再误报（T44/T63 实况）；C 前缀非终态、状态列含 ⏸ 且非排队/定时入选。`backlog_doc.py` 新增 `classify_status` / `is_queued_or_scheduled`，`等 Captain/等拍板/待定/待审批/待决策/待确认` 归 Captain 侧，排队/定时由 `SCHEDULED_MARKS` 明确命中；guard 桶语义不变（上述 hint 行 scheduled→external，均不计 pending、不触发即时叫醒）。
+- **测试与文档**：新增 `test_t160_captain_match`（15 例）；`test_plan_status_chain` / `test_2216_t44_brief_lint` 夹具按状态列口径校正；`test_2235_w1_backlog_doc` 词表用例同步。
+
 ## 2.2.60 — 2026-12-03
 
 T159 清理工具 pane-cwd 回退加固（切片 `16a3ed4` / `537501c` / `b9d261f`，合并 `49fd442`）；合并点全量 3088 tests OK / rc=0。

@@ -224,10 +224,11 @@ class CaptainSummaryTest(_TmpRepoTest):
         self.assertNotIn("**节点一**", captain)  # 非 captain 节点不进汇总
 
     def test_backlog_captain_row_summarized(self):
+        # T160：⏸ 需在状态列（描述列的 ⏸ 不参与判定）。
         board = self._render({"x-portfolio": portfolio_body(
-            ["| T9 | [⏸] 真实放行任务 | P1 | — | 待 C4 |"])})
+            ["| T9 | [⏸] 真实放行任务 | P1 | — | ⏸ 待 C4 |"])})
         captain = self._captain(board)
-        self.assertIn("- [ ] ⏸ **T9**（测试项目组合 plan）⏸ 真实放行任务 — 待 C4", captain)
+        self.assertIn("- [ ] ⏸ **T9**（测试项目组合 plan）⏸ 真实放行任务 — ⏸ 待 C4", captain)
 
     def test_portfolio_c_rows_still_listed(self):
         board = self._render({"x-portfolio": portfolio_body(["| C1 | 决策一 | P0 | — | 待定 |"])})
@@ -265,9 +266,10 @@ class CaptainSummaryTest(_TmpRepoTest):
         self.assertIn("- [ ] ⏸ **C1** 决策一 — 待定（待 Captain）", self._captain(board))
 
     def test_t_prefix_pause_row_exits_backlog(self):
-        # S8-hotfix 互斥语义：T+⏸ 进待 Captain（既有）且退出 Backlog 表格（新增口径）
+        # S8-hotfix 互斥语义：状态列 ⏸ 的 T 行进待 Captain 且退出 Backlog 表格（T160 起
+        # 描述列的 ⏸ 不再参与判定，夹具改为状态列 ⏸）。
         board = self._render({"x-portfolio": portfolio_body(
-            ["| T9 | [⏸] 真实放行任务 | P1 | — | 待 C4 |"])})
+            ["| T9 | [⏸] 真实放行任务 | P1 | — | ⏸ 待 C4 |"])})
         self.assertIn("- [ ] ⏸ **T9**（测试项目组合 plan）", self._captain(board))
         self.assertNotIn("| T9 |", board.split("## Backlog", 1)[1])
 

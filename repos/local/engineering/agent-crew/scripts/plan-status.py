@@ -70,7 +70,8 @@
 配置：`<仓根>/.planning/orchestration.json`（单一参数载体，键见 templates/project.config.json）。
 可配置项：board.path / board.title / board.archive（空=不写归档链接行）/
 portfolioMatch（portfolio 目录识别 glob）/ backlog.captainPrefix、agentPrefix（T/C 前缀分流，
-S8-hotfix 起分流互斥口径：C 前缀 OR 行内含 ⏸ 标记 → 待 Captain 汇总（⏸ 语义优先于前缀），
+T160 起待 Captain 只看状态列（末列）：done/accepted 优先（描述里的 ⏸ 不算）；
+仅「状态列含 ⏸ 且非排队/定时」或「C 前缀未完成行」入选，待评审/待授权/⛔ 阻塞不入；
 其余 T/N 等非 ⏸ → Backlog）/
 backlog.captainBlocks（T→C 阻塞映射）。
 **兼容性**：配置文件不存在时全部取内置默认值；ROOT 解析顺序 = --root 参数
@@ -389,10 +390,30 @@ def _row_resolved(row: list[str]) -> bool:
 
 
 def _row_has_pause(row: list[str]) -> bool:
-    """Backlog 行内含 ⏸ 标记（[⏸] / [ ] ⏸ / 裸 ⏸ 均算）→ 待 Captain 语义（S8-hotfix）。
-    ⏸ 语义优先于前缀：C+⏸ 仍 captain、T/N+⏸ 也 captain；分流互斥（⏸ 行不留在 Backlog 表），
-    其余（T/N 等非 ⏸）→ Backlog。"""
+    """Backlog 行内含 ⏸ 标记（[⏸] / [ ] ⏸ / 裸 ⏸ 均算）→ 不进 agent 待办（S8-hotfix）。
+    仅用于 Backlog 路由；待 Captain 判定用 _row_is_captain（T160：只看状态列）。"""
     return "⏸" in " ".join(row)
+
+
+def _row_is_captain(row: list[str], cap_prefix: str | None = None) -> bool:
+    """待 Captain 判定（T160/FB-102）：只看状态列（末列），done/accepted 优先。
+
+    - 终态（✅/已完成/已验收/已归档等）一律不入选，即使描述含 ⏸ 或 ID 带 C 前缀；
+    - cap_prefix 给定时（portfolio Backlog），该前缀未完成行视为待 Captain；
+    - 其余仅当状态列含 ⏸ 且未命中排队/定时词才入选（未知 ⏸ 默认 Captain 侧）。
+      待评审/待授权/待 Captain 批、⛔ 阻塞均不入选（blocked 有独立桶）。"""
+    if len(row) < 2:
+        return False
+    status_cell = row[-1]
+    text = status_cell.replace("**", "").strip()
+    canonical = backlog_doc.classify_status(status_cell)
+    if canonical in backlog_doc.TERMINAL:
+        return False
+    if cap_prefix and row[0].startswith(cap_prefix):
+        return True
+    if "⏸" not in text:
+        return False
+    return not backlog_doc.is_queued_or_scheduled(status_cell)
 
 
 def _todo_mark(text: str) -> str:
@@ -487,12 +508,13 @@ def _captain_lines(plans: list[Plan], portfolio: Plan, cap_prefix: str,
     流标注=流名优先（stream_names：plan 相对路径→portfolio 流名），plan title 兜底。"""
     lines = []
     for row in _tables(portfolio.sections.get("Backlog", [])):
-        if len(row) >= 5 and row[0].startswith(cap_prefix):
+        if (len(row) >= 5 and row[0].startswith(cap_prefix)
+                and _row_is_captain(row, cap_prefix)):
             lines.append(f"- [ ] ⏸ **{row[0]}** {row[1]} — {row[4]}{_cap_suffix(row[4])}")
     for p in plans:
         label = stream_names.get(p.rel) or p.title
         for row in _tables(p.sections.get("Backlog", [])):
-            if len(row) < 2 or not _row_has_pause(row):
+            if not _row_is_captain(row):
                 continue
             if p is portfolio and len(row) >= 5 and row[0].startswith(cap_prefix):
                 continue  # 已在上面 C 汇总，不重复
@@ -1861,9 +1883,9 @@ _clip = plan_doc.clip
 
 
 def _stream_captain_count(plan: Plan) -> int:
-    """该流自身待 Captain 条目数：Backlog 含 ⏸ 行 + 业务链状态列 ⏸ 节点。"""
+    """该流自身待 Captain 条目数：Backlog 状态列命中行 + 业务链状态列 ⏸ 节点。"""
     count = sum(1 for row in _tables(plan.sections.get("Backlog", []))
-                if len(row) >= 2 and _row_has_pause(row))
+                if _row_is_captain(row))
     return count + sum(1 for _, mark, _ in plan.chain if mark == "captain")
 
 
@@ -2928,7 +2950,7 @@ def selftest(plans: list[Plan], cfg: dict) -> None:
         assert count is None, "agent 待办为空时看板不应输出计数行"
     captain_all = "\n".join(_captain_lines(plans, portfolio, cap, {}))
     for row in rows:
-        if len(row) >= 5 and (row[0].startswith(cap) or _row_has_pause(row)):
+        if len(row) >= 5 and _row_is_captain(row, cap):
             assert row[0] in captain_all, f"{row[0]} 未进待 Captain 汇总（C 前缀/⏸ 分流）"
     print(f"selftest ok: {len(plans)} plans, {sum(p.total for p in plans)} phases")
 

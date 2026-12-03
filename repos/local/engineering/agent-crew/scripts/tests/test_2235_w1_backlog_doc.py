@@ -228,14 +228,17 @@ class GT38RealRowTest(unittest.TestCase):
         self.assertEqual(item.status, backlog_doc.PAUSED_EXTERNAL)
 
     def test_pause_subclass_positive(self):
+        # T160 r3：待定/等 Captain/等拍板/待审批 是 Captain 侧语义，不得按排队吞掉。
         for status in ("⏸ 攒批（待授权）", "⏸ 攒批（待 Captain 批）",
-                       "⏸ 攒批（待拍板）"):
+                       "⏸ 攒批（待拍板）", "⏸ 攒批（待定）", "⏸ 等 Captain",
+                       "⏸ 等拍板", "⏸ 待审批"):
             with self.subTest(status=status):
                 item = self.parse_one(status)
                 self.assertEqual(item.status, backlog_doc.PAUSED_EXTERNAL)
 
     def test_pause_subclass_negative(self):
-        for status in ("⏸ 攒批（待定）", "⏸ 攒批", "⏸ 待排期"):
+        # 仅明确排队/定时词归 queued/scheduled。
+        for status in ("⏸ 攒批", "⏸ 待排期", "⏸ 下批", "⏸ 待窗口"):
             with self.subTest(status=status):
                 item = self.parse_one(status)
                 self.assertEqual(item.status, backlog_doc.PAUSED_SCHEDULED)

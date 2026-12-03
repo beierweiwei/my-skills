@@ -7,7 +7,11 @@
   不改变类别**——T65 的 `🟡 …（survey 已完成）` 归 queued，不得判 done。
 - paused 子类另按全状态列（含括号）外部条件词判定，external 优先于
   scheduled/queued；命中「待 Captain/待 C/留 Captain」且元数据
-  `requiresCaptain=true` → paused(captain)。
+  `requiresCaptain=true` → paused(captain)。T160 r3：等 Captain/等拍板/待定/
+  待审批/待决策/待确认 属 Captain 侧，不得落 scheduled；排队/定时由
+  SCHEDULED_MARKS 明确命中（待排期/下批/进行中/定时/待窗口/评估中/攒批/排队），
+  其余 ⏸ 沿用 scheduled（guard 到期排队依赖）；plan-status 待 Captain 展示用
+  `is_queued_or_scheduled`，未知 ⏸ 默认 Captain 侧可见。
 - `✅ 已并入` 固定 archived(duplicate)（并入他项，不独立验收）；
   `🗄`=archived、`↗`=handed、`🟡`/「进行中」=paused(queued)。
 - 无首标记且无暂停/阻塞词 → todo + 告警（不静默）；整表不可读 →
@@ -80,7 +84,12 @@ TERMINAL_WORDS = (
 )
 # paused 子类外部条件词表（含括号内也命中；design §7.1）
 EXTERNAL_MARKS = ("待 Captain", "待 C", "留 Captain", "待拍板", "待评审",
-                  "待授权", "待窗口", "待外部", "待批")
+                  "待授权", "待外部", "待批")
+# T160 r3：Captain 侧措辞（不得按排队吞掉；未单列的 ⏸ 也默认 Captain 侧）。
+CAPTAIN_HINTS = ("等 Captain", "等拍板", "待定", "待审批", "待决策", "待确认")
+# 明确排队/定时词：只有这些归 queued/scheduled；其余 ⏸ 默认 external。
+SCHEDULED_MARKS = ("待排期", "下批", "进行中", "定时", "待窗口", "评估中",
+                   "攒批", "排队")
 CAPTAIN_MARKS = ("待 Captain", "待 C", "留 Captain")
 # 首标记（按设计列出的全部标记；✅ 的子类由紧随文字决定）
 # T104：🔁（返工/部分失效，紧跟「并入」时按 duplicate 归档）、❌/🔴（失败/阻塞）
@@ -201,12 +210,24 @@ def _strip_parens(text: str) -> str:
 
 
 def _pause_subclass(cell: str, requires_captain: bool) -> str:
-    """paused 子类：全状态列（含括号）外部词优先于排队语义。"""
+    """paused 子类：外部/Captain 侧优先于排队语义。
+
+    T160 r3：等 Captain/等拍板/待定/待审批/待决策/待确认 等措辞不得落 queued/scheduled。
+    未命中任何词的 ⏸ 仍归 scheduled（guard 到期排队依赖该桶）；plan-status 的待 Captain
+    展示口径由 is_queued_or_scheduled 判定（未知 ⏸ 默认 Captain 侧）。
+    """
     if requires_captain and any(mark in cell for mark in CAPTAIN_MARKS):
         return PAUSED_CAPTAIN
-    if any(mark in cell for mark in EXTERNAL_MARKS):
+    if (any(mark in cell for mark in EXTERNAL_MARKS)
+            or any(mark in cell for mark in CAPTAIN_HINTS)):
         return PAUSED_EXTERNAL
     return PAUSED_SCHEDULED
+
+
+def is_queued_or_scheduled(status_cell: str) -> bool:
+    """状态列是否明确命中排队/定时词（T160 r3：待 Captain 只排除这些，其余 ⏸ 默认入选）。"""
+    cell = status_cell.replace("**", "")
+    return any(mark in cell for mark in SCHEDULED_MARKS)
 
 
 def _classify(status_cell: str, *, requires_captain: bool
@@ -232,7 +253,13 @@ def _classify(status_cell: str, *, requires_captain: bool
         if pos >= 0:
             candidates.append((pos, word, status))
     for word, status in (("进行中", PAUSED_QUEUED),
+                         ("评估中", PAUSED_QUEUED),
+                         ("攒批", PAUSED_QUEUED),
+                         ("排队", PAUSED_QUEUED),
                          ("待排期", PAUSED_SCHEDULED),
+                         ("下批", PAUSED_SCHEDULED),
+                         ("定时", PAUSED_SCHEDULED),
+                         ("待窗口", PAUSED_SCHEDULED),
                          ("blocked", BLOCKED), ("review", REVIEW)):
         pos = lowered.find(word.lower())
         if pos >= 0:
@@ -273,6 +300,11 @@ def _classify(status_cell: str, *, requires_captain: bool
             return PAUSED_CAPTAIN, None
         return PAUSED_EXTERNAL, None
     return mapped, None
+
+
+def classify_status(status_cell: str, *, requires_captain: bool = False) -> str:
+    """状态列 → canonical 状态（公开包装；派生视图复用，禁止另写一套）。"""
+    return _classify(status_cell, requires_captain=requires_captain)[0]
 
 
 def _is_live(ident: str, live_ids) -> bool:
