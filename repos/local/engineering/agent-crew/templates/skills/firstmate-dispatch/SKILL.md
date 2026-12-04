@@ -33,6 +33,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
   - 验收点与按改动类型的验证证据（见 `{{skill_root}}/references/verification-redlines.md` VR5）
   - 依赖（blocked by）
   - 停手条件（时间/ctx 上限、缺固定输入/blocked、测试失败）
+  - 复核/复评类：固定评审对象 commit + 定向检查范围，不写「复跑全量 gate」；需验证 gate 本身时改标分析类并给 timebox（`{{skill_root}}/references/review.md` 阶段口径）
   - 分支 / worktree
 - 不把需求正文复制进工单或 prompt，只给路径。
 - 同一任务流/相关任务复用同一船员与 tab；任务无关或 Captain 指定才新开。
