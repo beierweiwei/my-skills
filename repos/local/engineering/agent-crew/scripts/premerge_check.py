@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""合并点前秒级静态门：长度 / 规则索引同步 / 受影响测试 / lint 三模式（T174）。
+
+设计（四项）：
+- 架构分层：CLI（main）→ 变更收集（git）→ 四个独立 gate 函数 → 聚合 rc；
+  不直连 dispatch/guard，只读技能仓。
+- 流程设计：`--base <commit>`（默认 master）对比工作区（含未跟踪文件）得到变更清单，
+  逐门检查并输出 pass/fail 清单；任何门红即 rc=1，环境/参数不可用 rc=2。
+- 模块划分：gate_length（复用 crew-lint 预算 + AST 函数长度）、gate_rule_sync
+  （crew-lint 的 rule-ref/index/rule-id/ticket.slim 结果）、gate_affected_tests
+  （变更文件 → 测试命名启发式 → 定向跑）、gate_lint_modes（三模式全绿）。
+- 编码原则：单门单一职责、依赖注入（lint_runner/test_runner）便于单测；
+  只读不写文件；外部命令失败显式报「无法运行」，不静默吞错。
+
+输出：每门一行 `<pass|fail> <门> <说明>`；`--json` 输出结构化结果且不写文件。
+退出码：0 全绿；1 有红；2 无法运行（非 git 仓 / base 无效 / 技能根缺失）。
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from crew_lint_core import BUDGETS  # noqa: E402  复用 crew-lint 行数预算
+
+SCRIPT_ROOT = Path(__file__).resolve().parent.parent
+FUNC_LIMIT = 80          # 与 test_s12d_function_lengths 同口径
+FILE_LIMIT = 1000        # 项目红线：单文件 >1000 行必须拆分
+RULE_SYNC_RULES = ("rule-ref", "index", "rule-id", "ticket.slim")
+LINT_LINE = re.compile(r"^(?P<rel>[^:]+):(?P<line>\d+): (?P<rule>[^:(]+): (?P<msg>.*)$")
+
+
+class CannotRun(RuntimeError):
+    """环境或参数不可用，对应 rc=2。"""
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True,
+    )
+
+
+def repo_root_of(start: Path) -> Path:
+    proc = _git(start, "rev-parse", "--show-toplevel")
+    if proc.returncode != 0:
+        raise CannotRun(f"不是 git 仓库：{start}（{proc.stderr.strip()}）")
+    return Path(proc.stdout.strip())
+
+
+def collect_changed(repo: Path, base: str) -> list[str]:
+    """相对 base 的变更（已提交 + 工作区）并补未跟踪文件；repo 相对路径。"""
+    diff = _git(repo, "diff", "--name-only", base)
+    if diff.returncode != 0:
+        raise CannotRun(f"base 无效或 git diff 失败：{base}（{diff.stderr.strip()}）")
+    untracked = _git(repo, "ls-files", "--others", "--exclude-standard")
+    if untracked.returncode != 0:
+        raise CannotRun(f"git ls-files 失败：{untracked.stderr.strip()}")
+    names = diff.stdout.splitlines() + untracked.stdout.splitlines()
+    return sorted({name for name in names if name})
+
+
+def gate_length(repo: Path, skill_root: Path, changed: list[str]) -> list[str]:
+    """变更文件：模板行数预算（crew-lint BUDGETS）+ Python 函数/文件长度。"""
+    failures: list[str] = []
+    budgets = dict(BUDGETS)
+    for rel in changed:
+        path = repo / rel
+        if not path.is_file():
+            continue
+        try:
+            skill_rel = path.relative_to(skill_root).as_posix()
+        except ValueError:
+            skill_rel = ""
+        if skill_rel in budgets:
+            lines = len(path.read_text(encoding="utf-8", errors="replace").splitlines())
+            if lines > budgets[skill_rel]:
+                failures.append(f"{skill_rel} 行数 {lines} 超预算 {budgets[skill_rel]}")
+        if path.suffix != ".py":
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if len(text.splitlines()) > FILE_LIMIT:
+            failures.append(f"{rel} 文件 {len(text.splitlines())} 行 > {FILE_LIMIT}")
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as exc:
+            failures.append(f"{rel} 语法错误：{exc}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                length = node.end_lineno - node.lineno + 1
+                if length > FUNC_LIMIT:
+                    failures.append(f"{rel}:{node.name} 函数 {length} 行 > {FUNC_LIMIT}")
+    return failures
+
+
+def default_lint_runner(skill_root: Path, args: list[str]) -> tuple[int, str]:
+    proc = subprocess.run(
+        [sys.executable, str(skill_root / "scripts" / "crew-lint.py"), "--root", str(skill_root), *args],
+        capture_output=True, text=True,
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def gate_rule_sync(skill_root: Path, lint_runner=default_lint_runner) -> list[str]:
+    """规则编号/索引/工单预算相关失败（crew-lint 子集）。"""
+    rc, output = lint_runner(skill_root, [])
+    if rc == 3:
+        return [f"crew-lint 无法运行：{output.strip()[-300:]}"]
+    hits: list[str] = []
+    for line in output.splitlines():
+        match = LINT_LINE.match(line.strip())
+        if match and match.group("rule").strip() in RULE_SYNC_RULES:
+            hits.append(line.strip())
+    return hits if rc != 0 else []
+
+
+def _token(rel: str) -> str:
+    stem = Path(rel).stem.lower()
+    stem = re.sub(r"^crew[-_]", "", stem)
+    return re.sub(r"[^a-z0-9]", "", stem)
+
+
+def map_tests(skill_root: Path, changed: list[str]) -> dict[str, list[str]]:
+    """变更文件 → 名称含同一 token 的测试文件（简单命名启发式）。"""
+    tests = sorted((skill_root / "scripts" / "tests").glob("test_*.py"))
+    indexed = [(test.name, _token(test.name)) for test in tests]
+    mapping: dict[str, list[str]] = {}
+    for rel in changed:
+        token = _token(rel)
+        if len(token) < 4:
+            continue
+        matched = [name for name, test_token in indexed if token in test_token]
+        if matched:
+            mapping[rel] = matched
+    return mapping
+
+
+def default_test_runner(skill_root: Path, test_names: list[str]) -> tuple[int, str]:
+    scripts = skill_root / "scripts"
+    outputs: list[str] = []
+    for name in test_names:
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "tests", "-p", name],
+            cwd=scripts, capture_output=True, text=True,
+        )
+        outputs.append(f"$ {name}\n{proc.stdout}{proc.stderr}")
+        if proc.returncode != 0:
+            return proc.returncode, "\n".join(outputs)
+    return 0, "\n".join(outputs)
+
+
+def gate_affected_tests(skill_root: Path, changed: list[str], test_runner=default_test_runner) -> tuple[list[str], list[str]]:
+    mapping = map_tests(skill_root, changed)
+    if not mapping:
+        return [], ["无变更文件可映射到测试（仅文档/无同名词测试）"]
+    unique = sorted({name for names in mapping.values() for name in names})
+    rc, output = test_runner(skill_root, unique)
+    notes = [f"{rel} → {', '.join(names)}" for rel, names in sorted(mapping.items())]
+    if rc != 0:
+        tail = "\n".join(output.strip().splitlines()[-8:])
+        return [f"定向测试失败：{tail}"], notes
+    return [], notes
+
+
+def gate_lint_modes(skill_root: Path, lint_runner=default_lint_runner) -> list[str]:
+    failures: list[str] = []
+    for label, args in (("crew-lint", []), ("purity", ["--purity"]), ("strict-links", ["--strict-links"])):
+        rc, output = lint_runner(skill_root, args)
+        if rc != 0:
+            tail = "\n".join(output.strip().splitlines()[-5:])
+            failures.append(f"{label} rc={rc}：{tail}")
+    return failures
+
+
+def run_gates(root: Path, base: str, lint_runner=default_lint_runner, test_runner=default_test_runner) -> dict:
+    repo = repo_root_of(root)
+    changed = collect_changed(repo, base)
+    gates: list[dict] = []
+
+    failures = gate_length(repo, root, changed)
+    gates.append({"name": "length", "status": "fail" if failures else "pass", "details": failures})
+
+    failures = gate_rule_sync(root, lint_runner)
+    gates.append({"name": "rule-sync", "status": "fail" if failures else "pass", "details": failures})
+
+    failures, notes = gate_affected_tests(root, changed, test_runner)
+    status = "fail" if failures else ("pass" if map_tests(root, changed) else "skip")
+    gates.append({"name": "affected-tests", "status": status, "details": failures + notes})
+
+    failures = gate_lint_modes(root, lint_runner)
+    gates.append({"name": "lint-modes", "status": "fail" if failures else "pass", "details": failures})
+
+    ok = all(gate["status"] != "fail" for gate in gates)
+    return {"ok": ok, "rc": 0 if ok else 1, "base": base, "skill_root": str(root),
+            "repo": str(repo), "changed_files": changed, "gates": gates}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="合并点前秒级静态门（长度/规则索引/受影响测试/lint 三模式）")
+    parser.add_argument("--base", default="master", help="对比基线 commit/分支（默认 master）")
+    parser.add_argument("--root", help="技能根；默认脚本所在目录的上一级")
+    parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    root = Path(args.root).expanduser().resolve() if args.root else SCRIPT_ROOT
+    try:
+        if not (root / "scripts" / "crew-lint.py").is_file():
+            raise CannotRun(f"技能根缺少 scripts/crew-lint.py：{root}")
+        report = run_gates(root, args.base)
+    except CannotRun as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "rc": 2, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"premerge_check: 无法运行：{exc}")
+        return 2
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        for gate in report["gates"]:
+            detail = gate["details"][0] if gate["details"] else ""
+            print(f"{gate['status']:5} {gate['name']}: {detail}")
+            for extra in gate["details"][1:]:
+                print(f"      {extra}")
+        print(f"premerge_check: {'ok' if report['ok'] else 'fail'}（base={args.base}，{len(report['changed_files'])} 个变更文件）")
+    return report["rc"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
