@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.70 — 2026-12-04
+
+T170 B1 + T173 + T174（合并 `3d30223`、`9c92075`）；合并点全量见 `/tmp/2269_2270_final_full.log`（Ran 3270 tests，OK）。
+
+- **T170 B1 任务范围预检**：`crew-preflight.py --ticket` 新增第 12 项 `task_scope`（任务类型/固定输入/停手；执行类缺项、复核类缺评审 commit、非法类型不通过；默认 warn，`preflight.taskScope.mode=enforce` 时 rc=1；旧工单缺类型只告警；默认文本可见修复提示；`--json` 加 `task_scope`）；helm/firstmate 动作清单、dispatch D10、parallel-worktree、两层 dispatch-preflight Phase 2 接线——所有执行类工单派前跑，rc≠0 不派。
+- **T173 复评口径**：review.md 阶段口径、D10、ticket 模板、firstmate-dispatch §2、两层 preflight Phase 2 补「复评/复审只做定向检查、不跑全量；验证 gate 本身改标分析类并给 timebox」。
+- **T174 premerge 静态门**：新增 `scripts/premerge_check.py` 四门（切片长度、规则索引同步含 ticket.slim、受影响测试、lint 三模式；rc 0/1/2、`--json`）+ 测试 + parallel-worktree 一行。
+
 ## 2.2.69 — 2026-12-04
 
 T170 A 档 + T171 + T172（合并 `f68a23c`、`9f2a86d`）；合并点全量见 `.planning/release-2269/`。
