@@ -64,6 +64,8 @@ DEFAULT_CONFIG: dict = {
         "helmMissingRounds": HELM_MISSING_ROUNDS,
     },
     "capacity": {"warn": CAPACITY_WARN_DEFAULT, "hard": CAPACITY_HARD_DEFAULT},
+    # T170 B1：preflight --ticket 任务范围校验模式（warn 只告警 / enforce 拒派）。
+    "preflight": {"taskScope": {"mode": "warn"}},
     "agents": {},
 }
 

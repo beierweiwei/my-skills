@@ -158,6 +158,87 @@ class ValidateSectionTest(unittest.TestCase):
         self.assertTrue(any("依据" in item for item in errors), errors)
 
 
+EXEC_COMPLETE = """# 工单：示例
+## 目标
+生成报告。
+## 边界
+任务类型：执行；固定输入：/data/in.csv 与期望输出 OK；停手：30 分钟，ctx 引用 helm.ctxWarn；能改：scripts/a.py；不能改：其它
+## 验收断言
+通过。
+"""
+
+EXEC_NO_INPUT = EXEC_COMPLETE.replace(
+    "固定输入：/data/in.csv 与期望输出 OK", "固定输入：")
+EXEC_NO_STOP = EXEC_COMPLETE.replace("停手：30 分钟，ctx 引用 helm.ctxWarn", "停手：")
+EXEC_BAD_TYPE = EXEC_COMPLETE.replace("任务类型：执行", "任务类型：跑腿")
+ANALYSIS = EXEC_COMPLETE.replace("任务类型：执行", "任务类型：分析").replace(
+    "固定输入：/data/in.csv 与期望输出 OK", "固定输入：不适用（外部取证）")
+DECISION = """# 工单：示例
+## 边界
+任务类型：决策；能改：无；不能改：代码
+"""
+REVIEW = """# 工单：示例
+## 边界
+任务类型：复核；固定输入：评审对象 commit 337ce4f；能改：无；不能改：代码
+"""
+REVIEW_NO_COMMIT = REVIEW.replace("固定输入：评审对象 commit 337ce4f", "固定输入：")
+
+
+class ValidateTaskScopeTest(unittest.TestCase):
+    def test_exec_complete_passes(self):
+        errors, values, _hints = pf.validate_task_scope(EXEC_COMPLETE)
+        self.assertEqual([], errors)
+        self.assertEqual("执行", values["task_type"])
+        self.assertTrue(values["applicable"])
+
+    def test_exec_missing_fixed_input_rejected(self):
+        errors, values, hints = pf.validate_task_scope(EXEC_NO_INPUT)
+        self.assertTrue(any("固定输入" in item for item in errors), errors)
+        self.assertTrue(hints)
+        self.assertTrue(any("分析" in item for item in hints), hints)
+
+    def test_exec_missing_stop_rejected(self):
+        errors, _values, hints = pf.validate_task_scope(EXEC_NO_STOP)
+        self.assertTrue(any("停手" in item for item in errors), errors)
+        self.assertTrue(any("ctx" in item or "时间" in item for item in hints), hints)
+
+    def test_exec_placeholder_fixed_input_rejected(self):
+        text = EXEC_COMPLETE.replace(
+            "固定输入：/data/in.csv 与期望输出 OK",
+            "固定输入：<名单/ID/路径/字段/命令/期望值>")
+        errors, _values, _hints = pf.validate_task_scope(text)
+        self.assertTrue(any("固定输入" in item for item in errors), errors)
+
+    def test_analysis_not_required_fixed_input(self):
+        errors, values, hints = pf.validate_task_scope(ANALYSIS)
+        self.assertEqual([], errors)
+        self.assertEqual("分析", values["task_type"])
+        self.assertTrue(any("Scout" in item or "调查" in item for item in hints), hints)
+
+    def test_decision_passes_with_routing_hint(self):
+        errors, _values, hints = pf.validate_task_scope(DECISION)
+        self.assertEqual([], errors)
+        self.assertTrue(any("helm" in item or "planner" in item for item in hints), hints)
+
+    def test_review_requires_commit(self):
+        errors, _values, _hints = pf.validate_task_scope(REVIEW_NO_COMMIT)
+        self.assertTrue(any("commit" in item for item in errors), errors)
+        ok_errors, _values, _hints = pf.validate_task_scope(REVIEW)
+        self.assertEqual([], ok_errors)
+
+    def test_missing_or_unknown_type_rejected(self):
+        for text in (BASE, EXEC_BAD_TYPE):
+            with self.subTest(text=text):
+                errors, values, _hints = pf.validate_task_scope(text)
+                self.assertTrue(any("任务类型" in item for item in errors), errors)
+                self.assertEqual("", values["task_type"])
+
+    def test_legacy_ticket_warns_not_crash(self):
+        errors, values, _hints = pf.validate_task_scope(BASE)
+        self.assertIsInstance(errors, list)
+        self.assertFalse(values["applicable"])
+
+
 class CliExitCodeTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
