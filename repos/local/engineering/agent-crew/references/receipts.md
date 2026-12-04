@@ -35,6 +35,7 @@
 | 完成度 | `completion`（`complete\|partial\|none`）、`remaining[]`（partial 必填） |
 | 类型 | `kind`（`work\|investigation\|ops\|design\|review\|scout\|audit`，默认 work） |
 | 评审对象 | `review_commit`（kind=review 必填，缺省回退 `commit`；闸门跨仓校验只记录） |
+| 改动与证据类型（T171） | `change_type`（新功能/Bug/重构/删功能/配置运维/UI/探索/文档规则/数据迁移/安全修复/其他）、`evidence_type`、`evidence_level`（模拟/单点/全量用户路径）；仅 kind=work 必填，默认 warn，`receiptGate.workFields.mode=enforce` 打回 |
 | 派生 | `decisions_needed[]`、`phase`、`to`、`handoff_read_bytes` |
 | 闸门结果 | `gate`（写入时附加，只观测，不改变 rc） |
 

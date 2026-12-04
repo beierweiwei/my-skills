@@ -82,7 +82,7 @@ python3 scripts/dispatch.py --root . pane close --pane <pane_id>
 
 ## 7. 工位与技能配合（可选）
 
-工位常配（可选，需另装对应上游技能）：主控 Captain+副舵（firstmate-dispatch/拆单类）、需求探讨 Captain+Planner（盘问/规格类）、Builder（实现+TDD 类）、Reviewer（评审类）、Scout（调研类）、杂活 Runner。派活时只给路径和验收点，不贴正文；每个 Agent 写完把回执交给副舵记入 plan 的 `progress.md`。完整流程见 [dispatch.md](dispatch.md) 与 [orchestration-core.md](orchestration-core.md)。
+工位常配（可选，需另装对应上游技能）：主控 Captain+副舵（firstmate-dispatch/拆单类）、需求探讨 Captain+Planner（盘问/规格类）、Builder（实现+按改动类型验证类）、Reviewer（评审类）、Scout（调研类）、杂活 Runner。派活时只给路径、验收点、任务类型、固定输入与停手条件，不贴正文；每个 Agent 写完把回执交给副舵记入 plan 的 `progress.md`。完整流程见 [dispatch.md](dispatch.md) 与 [orchestration-core.md](orchestration-core.md)。
 
 ## 8. 常见问题
 

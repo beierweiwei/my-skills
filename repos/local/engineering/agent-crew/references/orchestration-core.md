@@ -49,7 +49,7 @@
 | 总舵 Helm | portfolio 与各流 plan | 拆解、派发副舵、聚合汇报 | 只编排，不执行；深读即派；先定性（核心派审/编排代决/实施转派） |
 | 大副 First Mate | portfolio/流 plan、工单 | 工单、派活、进度汇报 | 只编排，不执行；不写正文 |
 | Planner | 需求材料、`{{doc_context}}` | `{{doc_req}}`（含『落地要点』）、ADR、术语 | 必须与 Captain 实时对话 |
-| Builder | 需求文档『落地要点』、工单 | worktree 分支、测试 | 测试红绿、类型检查 |
+| Builder | 需求文档『落地要点』、工单 | worktree 分支、测试 | 按改动类型给验证证据（VR5）、类型检查 |
 | Reviewer | diff、`{{doc_req}}` | 两轴评审结论 | 独立于 Builder；人审 |
 | Scout / Runner（可选/杂活） | 调研问题 / First Mate 临时小任务 | 带来源报告 / 小改动与检查结果 | 不写需求正文；Runner 不合并 |
 

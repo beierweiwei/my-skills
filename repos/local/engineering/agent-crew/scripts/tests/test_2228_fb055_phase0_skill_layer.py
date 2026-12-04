@@ -47,8 +47,8 @@ class Fb055Phase0SkillLayerTest(unittest.TestCase):
         d9 = rules.split("**D9 ", 1)[1].split("\n- ", 1)[0]
         self.assertIn("行为参数", d9)
         self.assertIn("原设计", d9)
-        self.assertIn("| D1–D2、D8–D9 | `dispatch.md` |", read("references/crew-rules.md"),
-                      "规则索引表须同步 D1–D2/D8–D9")
+        self.assertIn("| D1–D2、D8–D10 | `dispatch.md` |", read("references/crew-rules.md"),
+                      "规则索引表须同步 D1–D2/D8–D10")
 
     def test_playbook_readme_registers_dispatch_preflight(self):
         readme = read(README)

@@ -1,6 +1,6 @@
 ---
 name: builder
-description: 编排体系中的 Builder（crew）：按工单与需求文档（含『落地要点』）实现，遵循 TDD，只改工单范围。
+description: 编排体系中的 Builder（crew）：按工单与需求文档（含『落地要点』）实现，按改动类型选择验证证据，只改工单范围。
 disallowedTools: [SendMessage]
 ---
 <!-- crew-role

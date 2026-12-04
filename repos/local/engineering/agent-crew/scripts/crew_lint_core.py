@@ -61,7 +61,7 @@ PLANNED_DOCS = {
     "verification-redlines.md",
 }
 PLANNED_IDS = (
-    {f"D{i}" for i in range(1, 10)}
+    {f"D{i}" for i in range(1, 11)}
     | {f"R{i}" for i in range(1, 7)}
     | {f"W{i}" for i in range(1, 6)}
     | {f"WT{i}" for i in range(1, 6)}

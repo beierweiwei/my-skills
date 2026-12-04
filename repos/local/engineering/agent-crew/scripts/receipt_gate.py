@@ -37,6 +37,15 @@ GATE_MODES = ("off", "warn", "enforce")
 COMPLETIONS = ("complete", "partial", "none")
 KINDS = ("work", "investigation", "ops", "design", "review", "scout", "audit")
 EXEMPT_KINDS = frozenset(KINDS) - {"work"}
+# T171：kind=work 回执的改动类型/证据类型/证据层级（唯一枚举真源）。
+CHANGE_TYPES = ("feature", "bugfix", "refactor", "removal", "config-ops",
+                "ui", "exploration", "docs-rules", "data-migration",
+                "security", "other")
+EVIDENCE_TYPES = ("unit", "integration", "e2e", "repro", "regression",
+                  "gate", "dry-run", "screenshot", "real-run", "review", "n/a")
+EVIDENCE_LEVELS = ("模拟", "单点", "全量用户路径")
+WORK_FIELD_NAMES = ("change_type", "evidence_type", "evidence_level")
+WORK_FIELDS_MODES = ("warn", "enforce")
 WRITEBACK_TEXT = "✅ 已完成（待总舵验收）"
 # 证据文件结论头（与 doctor evidence.format 同口径；本模块为唯一实现）
 EVIDENCE_FORMAT_KEYS = ("任务", "改了什么", "验证", "风险")
@@ -338,8 +347,14 @@ def load_gate_config(root: Path | None) -> dict:
             data = {}
     gate = data.get("receiptGate")
     gate = dict(gate) if isinstance(gate, dict) else {}
+    work_fields = gate.get("workFields")
+    work_fields = work_fields if isinstance(work_fields, dict) else {}
+    work_fields_mode = str(work_fields.get("mode") or "warn")
+    if work_fields_mode not in WORK_FIELDS_MODES:
+        work_fields_mode = "warn"
     config = {
         "mode": str(gate.get("mode") or "off"),
+        "workFieldsMode": work_fields_mode,
         "templateVersion": gate.get("templateVersion") or "",
         "warnStartedAt": gate.get("warnStartedAt") or "",
         "warnUntil": gate.get("warnUntil") or "",
@@ -759,6 +774,37 @@ def _check_review(root: Path, receipt: dict, task: str,
             outcome.reasons.append(f"评审报告不存在或越界（仅记录）：{payload}")
 
 
+def _check_work_fields(receipt: dict, config: dict, outcome: GateOutcome,
+                       reject: list[str]) -> None:
+    """T171：kind=work 回执必须有改动类型/证据类型/证据层级；默认 warn。"""
+    if str(receipt.get("kind") or "") != "work":
+        return
+    missing = [name for name in WORK_FIELD_NAMES
+               if not str(receipt.get(name) or "").strip()]
+    invalid: list[str] = []
+    for name, allowed in (("change_type", CHANGE_TYPES),
+                          ("evidence_type", EVIDENCE_TYPES),
+                          ("evidence_level", EVIDENCE_LEVELS)):
+        value = str(receipt.get(name) or "").strip()
+        if value and value not in allowed:
+            invalid.append(f"{name}={value}")
+    if not missing and not invalid:
+        outcome.checks.append("work-fields:ok")
+        return
+    parts: list[str] = []
+    if missing:
+        outcome.checks.append("work-fields:missing=" + ",".join(missing))
+        parts.append("缺 " + "/".join(missing))
+    if invalid:
+        outcome.checks.append("work-fields:invalid=" + ",".join(invalid))
+        parts.append("非法 " + ", ".join(invalid))
+    message = "kind=work 回执 " + "；".join(parts)
+    if config.get("workFieldsMode") == "enforce":
+        reject.append(message)
+    else:
+        outcome.reasons.append(message + "（warn）")
+
+
 def _eval_done(root: Path, config: dict, receipt: dict, outcome: GateOutcome,
                kind: str, completion, remaining: list, refs: list[dict],
                crew_dir: Path | None, unchecked: list[str],
@@ -766,6 +812,7 @@ def _eval_done(root: Path, config: dict, receipt: dict, outcome: GateOutcome,
     reject: list[str] = []
     would: list[dict] = []
     task = str(receipt.get("task") or "")
+    _check_work_fields(receipt, config, outcome, reject)
     if kind == "review":
         _check_review(root, receipt, task, repos, outcome)
     _check_receipt_commit(root, receipt, task, repos, outcome)

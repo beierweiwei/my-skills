@@ -5,11 +5,12 @@
 
 ## D 派单
 
-- **D1 工单五段**：每张工单写齐目标（业务状态一句话）、现状（路径引用 + 根因；返工/修复/升级必填，首版写「无（首版）」）、边界（能改/不能改；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行）、验收断言（可现场复现）、证据落点（回执 evidence 指向哪里）+ 一行「按你的角色回执规范回执」指针；不抄回执字段、角色职责、常用命令。缺段或缺根因不得派出（无根因不派活）。
-- **D2 只给边界不给做法**：工单不写文件白名单、行数预算、实现步骤与字段级设计；根因属上下文，不属实现步骤；实现方式由 worker 现场决定并回写证据。
+- **D1 工单五段**：每张工单写齐目标（业务状态一句话）、现状（路径引用 + 根因；返工/修复/升级必填，首版写「无（首版）」）、边界（能改/不能改；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行）、验收断言（可现场复现；按改动类型给证据类型/层级，见 `verification-redlines.md` VR5）、证据落点（回执 evidence 指向哪里）+ 一行「按你的角色回执规范回执」指针；不抄回执字段、角色职责、常用命令。缺段或缺根因不得派出（无根因不派活）。执行类另按 D10 写任务类型、固定输入与停手条件。
+- **D2 只给边界不给做法**：工单不写实现步骤、行数预算与字段级设计；边界写可改/不可改范围（文件/目录/精确路径），用于越界判定（F5）与占用核对，不是实现步骤白名单，也不是固定输入；根因属上下文，不属实现步骤；实现方式由 worker 现场决定并回写证据。
 - **D3–D6（worker 面）**：单写者入界、最小改动、扩围先 AMEND、发现清单——正文见 [receipts.md](receipts.md)「worker 交付纪律」；本文件不重复。
 - **D8 YOLO 派单**：`dispatch.py start` 不手传 `--permission-mode`（手传被拒）；qoder/claude 的权限模式由配置 `agents.permissionMode` 自动补传并记录来源；opencode 由角色模板 frontmatter `permission:` 块承担。所有角色无例外；派单记录与回执写明 permissionMode 及来源；只在工单边界内免确认，推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行；数据安全红线不放宽。权限缺失由 pane-audit 的 `yolo-missing` 巡检告警。
 - **D9 派单前置纪律**：行为参数（阈值/频率/默认值）必须给依据（口径来源/对标/数据），拍脑袋数值禁止进工单；改动既有机制/规则/参数前先答原设计意图——原设计的合理内核是什么、新方案是否破坏、使用者视角体验（频率/打扰/噪音）如何；审查不过不派单（流程骨架见 `templates/playbooks/dispatch-preflight.md` Phase 0，项目层同名剧本可扩展）。
+- **D10 派单前任务分类与执行类固定输入（T170）**：每张工单先标任务类型并给去向——决策类→helm/planner 拍板（不派执行位）；分析类（取证/调研）→Scout 或调查剧本；执行类→builder/runner，且必须写固定输入（名单/ID/路径/字段/命令/期望值，不含实现做法）、时间/ctx 上限与停手条件（超限或缺输入→blocked 回执，不硬跑）；复核类→reviewer，评审 commit 即固定输入，只做定向检查。判据是「固定输入能否列全」：列不出名单/ID/路径/命令/期望值就不是执行类，不得硬标执行绕过分类。固定输入按项目数据安全红线脱敏/最小化，客户名单/凭据不得写原值进工单/prompt/日志，用引用路径或哈希；凭据只放 `.scratch/` 或平台 env。ctx 上限引用既有 `helm.ctxWarn`/`helm.ctxHandoff` 与 dispatch 硬门，不另设数字；时间上限才写新字段。分析类误派执行位、缺固定输入/停手条件由派单前置检查拦截（`templates/playbooks/dispatch-preflight.md` Phase 2），缺项不派。
 - **prompt 随发 claim 提示（T98/FB-076）**：`dispatch.py prompt` 对会写项目文件的切片角色（helm/firstmate/reviewer/scout 除外）在消息尾部、回执行之前追加 O1 占用提示（写前 `crew-ticket.py claim`、写完 `release`，已含则不重复）；已启动工位重载/派单同样生效。
 - **prompt ctx 安全门（T69/T144/T169）**：`dispatch.py prompt` 对切片 worker 强制 ctx 门（>40% 拒派新切片、≥60% 拒派关闭重建、解析不出 fail-closed 拒派 + `--allow-unknown-ctx` 逃生门）；compact 补救用 `prompt --compact` 投递——>40% 放行并落 agent-log `compact=1`，≥60% 不豁免；compact 语义随队列项落盘（`--flush` 不接受整批 `--compact`）。firstmate 同样走本门，阈值读 `helm.ctxWarn/helm.ctxHandoff`（`>=` 预警线拒派新切片、`>=` 交接线要求交接/换副舵；ctx 未知放行并落 agent-log）；helm 自身交接机制不在本门。派前口径与流程见 `templates/playbooks/dispatch-preflight.md` Phase 2。
 
