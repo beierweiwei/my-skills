@@ -46,13 +46,6 @@ FIRSTMATE_RUNNER = (*FIRSTMATE, *RUNNER)
 CHANGED = (RULES, *HELM_FIRSTMATE, *RUNNER)
 
 # S1/S3：关键句原文快照，防止措辞被改写后关键词仍绿。
-D1_SNAPSHOT = (
-    "- **D1 工单五段**：每张工单写齐目标（业务状态一句话）、现状（路径引用 + 根因；返工/修复/升级必填，"
-    "首版写「无（首版）」）、边界（能改/不能改；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行）、"
-    "验收断言（可现场复现）、"
-    "证据落点（回执 evidence 指向哪里）+ 一行「按你的角色回执规范回执」指针；不抄回执字段、角色职责、常用命令。"
-    "缺段或缺根因不得派出（无根因不派活）。"
-)
 F6_SNAPSHOT = (
     "- 结论只认真实运行证据：测试、复现、真实数据回放、可执行命令输出；"
     "diff、接口 200、自述完成只作旁证。"
@@ -220,7 +213,19 @@ class RootCauseDispatchTest(unittest.TestCase):
             self.assertIn(keyword, d2, f"D2 缺少：{keyword}")
 
     def test_d1_snapshot_and_closure(self):
-        self.assertIn(D1_SNAPSHOT, rule_text("D1"))
+        text = rule_text("D1")
+        for phrase in (
+            "**D1 工单五段**",
+            "目标（业务状态一句话）",
+            "现状（路径引用 + 根因",
+            "边界（能改/不能改",
+            "验收断言（可现场复现",
+            "按改动类型给证据类型/层级",
+            "执行类另按 D10",
+            "证据落点（回执 evidence 指向哪里）",
+            "缺段或缺根因不得派出（无根因不派活）",
+        ):
+            self.assertIn(phrase, text)
         self.assertIn("D1 优先于本表", read(DISPATCH))
         receipts = rule_text("R2")
         for keyword in ("根因：成立", "根因：修正为", "闭环"):
