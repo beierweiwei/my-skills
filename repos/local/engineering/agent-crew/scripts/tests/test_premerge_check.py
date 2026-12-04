@@ -83,6 +83,31 @@ class RuleSyncGateTest(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("index", failures[0])
 
+    def test_ticket_slim_warning_fails_with_real_format(self) -> None:
+        """真实 crew-lint warn(ticket.slim) 格式：工单全文 20>19 应红（P1-1）。"""
+        from crew_lint_roles import check_ticket_slim
+
+        tmp = Path(tempfile.mkdtemp(prefix="t174-ticket-"))
+        (tmp / "templates" / "_templates").mkdir(parents=True)
+        lines = [f"base {i}" for i in range(15)] + ["## 并行依赖分析"] + ["x"] * 4
+        (tmp / "templates" / "_templates" / "ticket.md").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8")
+        issues: list[tuple[str, int, str, str]] = []
+        warnings: list[tuple[str, int, str, str]] = []
+        check_ticket_slim(tmp, issues, warnings)
+        self.assertEqual(issues, [])
+        self.assertEqual([rule for _, _, rule, _ in warnings], ["ticket.slim"])
+        output = "\n".join(
+            f"{rel}:{lineno}: warn({rule}): {msg}" for rel, lineno, rule, msg in warnings)
+        failures = pc.gate_rule_sync(tmp, lambda root, args: (0, output))
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("ticket.slim", failures[0])
+
+    def test_other_warn_rules_do_not_fail(self) -> None:
+        def lint(root, args):
+            return 0, "templates/agents/helm.md:3: warn(role.landing-pointer): 落点细节\n"
+        self.assertEqual(pc.gate_rule_sync(Path("/tmp"), lint), [])
+
 
 class AffectedTestsGateTest(unittest.TestCase):
     def test_mapping_positive(self) -> None:

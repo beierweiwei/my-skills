@@ -34,6 +34,7 @@ FUNC_LIMIT = 80          # 与 test_s12d_function_lengths 同口径
 FILE_LIMIT = 1000        # 项目红线：单文件 >1000 行必须拆分
 RULE_SYNC_RULES = ("rule-ref", "index", "rule-id", "ticket.slim")
 LINT_LINE = re.compile(r"^(?P<rel>[^:]+):(?P<line>\d+): (?P<rule>[^:(]+): (?P<msg>.*)$")
+LINT_WARN_LINE = re.compile(r"^(?P<rel>[^:]+):(?P<line>\d+): warn\((?P<rule>[^)]+)\): (?P<msg>.*)$")
 
 
 class CannotRun(RuntimeError):
@@ -109,16 +110,21 @@ def default_lint_runner(skill_root: Path, args: list[str]) -> tuple[int, str]:
 
 
 def gate_rule_sync(skill_root: Path, lint_runner=default_lint_runner) -> list[str]:
-    """规则编号/索引/工单预算相关失败（crew-lint 子集）。"""
+    """规则编号/索引/工单预算相关失败（crew-lint 子集）。
+
+    crew-lint 有两类输出：错误 `<rel>:<line>: <rule>: <msg>` 与告警
+    `<rel>:<line>: warn(<rule>): <msg>`；告警里的 ticket.slim 同样计失败
+    （工单超行不阻断 crew-lint，但合并门必须拦）。
+    """
     rc, output = lint_runner(skill_root, [])
     if rc == 3:
         return [f"crew-lint 无法运行：{output.strip()[-300:]}"]
     hits: list[str] = []
     for line in output.splitlines():
-        match = LINT_LINE.match(line.strip())
+        match = LINT_WARN_LINE.match(line.strip()) or LINT_LINE.match(line.strip())
         if match and match.group("rule").strip() in RULE_SYNC_RULES:
             hits.append(line.strip())
-    return hits if rc != 0 else []
+    return hits
 
 
 def _token(rel: str) -> str:
