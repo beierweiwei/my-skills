@@ -313,10 +313,9 @@ APPROVAL_RESIDUAL_MINUTES = 30
 # 紧跟数字（call_01 / call_00_<随机> 均合法，call_x 为日志侧产物）。
 CALL_ID_NORMAL_RE = re.compile(r"call_\d")
 # T69②（2.2.28 Captain 口径，与 dispatch.py 同值同清单）：worker ctx 扫描阈值——
-# >40% 告警附 compact 指令；≥60% 附关闭重建建议。helm 由 _excluded 排除；
-# firstmate 按 dispatch registry role 排除（4c③：编排角色非切片 worker，其 ctx
-# 归角色纪律与总舵监督，不适用 40/60 worker 口径；helm 的 30/50 交接阈值是
-# 另一机制 helm.ctxWarn/helm.ctxHandoff，只作用 helm）。
+# >40% 收进 reason（唤醒只留原因，动作见 ctxalert/派单门）。helm 由 _excluded
+# 排除；firstmate 纳入扫描（T169/FB-106），阈值读 helm.ctxWarn/helm.ctxHandoff
+# （默认 0.40/0.60，`>=` 语义、等值先判 handoff），告警写独立 kind=firstmate_ctx。
 WORKER_CTX_COMPACT = 0.40
 WORKER_CTX_REBUILD = 0.60
 # T114（FB-084）：ctx 读取失败告警——多源长窗口读取在 crew_util.read_ctx_k；
@@ -2842,22 +2841,26 @@ class Guard:
                      f"{type(exc).__name__}: {exc}")
 
     def _record_ctx_success(self, pane: str, ctx_k: float,
-                            *, threshold: float | None = None) -> None:
+                            *, threshold: float | None = None,
+                            kinds: set[str] | None = None) -> None:
         """成功读取：记录最后已知 ctx；失败过的 pane 计数复位（告警去重窗保留）。
 
         T114 round-2：无失败历史时，若已到阈值线也建一条 consecutive=0 条目并
         持久化——否则重启后首轮失败会丢失「最后已知 ctx」，临近阈值告警失效。
         T117：成功读只清「不可观测」类告警；交接预警按自身生命周期（ctx 降到
         预警线以下才清，仍在线上则刷新时间戳保持新鲜），不被普通成功读清掉。
+        T169：`kinds` 指定阈值告警类型（默认 warn 给 helm/worker；firstmate 传
+        firstmate_ctx），降低到阈值下必须清除，防止告警滞留到 TTL。
         """
         self._ensure_ctx_read_restored()
         self.ctx_last_known[pane] = ctx_k
         self._clear_ctx_alert(pane, kinds={"alert"})
+        warn_kinds = {"warn"} if kinds is None else set(kinds)
         ratio = ctx_k / 1000.0
         if threshold is not None and ratio < threshold:
-            self._clear_ctx_alert(pane, kinds={"warn"})
+            self._clear_ctx_alert(pane, kinds=warn_kinds)
         else:
-            self._refresh_ctx_alert(pane, kinds={"warn"})
+            self._refresh_ctx_alert(pane, kinds=warn_kinds)
         entry = self.ctx_read_state.get(pane)
         if entry is None:
             if threshold is None or ratio < threshold:
@@ -4280,26 +4283,29 @@ class Guard:
             return None
 
     def _scan_worker_ctx(self, workers: list[dict], now: float) -> list[dict]:
-        """T69②：逐非编排角色 worker 扫 ctx（>40%/≥60% 收集）；失败可见不静默。
+        """T69②/T169：逐 worker/firstmate 扫 ctx；失败可见不静默。
 
-        firstmate/helm 按 dispatch registry role 排除（4c③：编排角色非切片
-        worker，其 ctx 归角色纪律与总舵监督，40/60 worker 口径不适用）。
+        helm 按 dispatch registry role 排除（交接机制另走 `_ctx_for_helm`）。
+        firstmate 纳入扫描（T169/FB-106）：阈值读 helm.ctxWarn/ctxHandoff
+        （默认 0.40/0.60，`>=` 语义、等值先判 handoff），>预警线写独立
+        kind=firstmate_ctx 告警（不混用 helm 的 warn）；降到阈值下由
+        `_record_ctx_success` 清除。worker 保持 >40% 收进 reason 的既有口径。
         发布门修复（2026-11-14 guard.log 17:19 事故）：helm 工位名带代号漂移
         （如 crew-orchestrator-helm-10 ≠ 配置名）时 workers 名单按配置名排除
         失效——这里统一以 registry 最新 role 记录为准，漂移名同样命中
         role=helm 排除，不止比配置名。探针 agent 不扫（无编排意义）。
         pane 缺失或 ctx 解析不出：不误报，但**必须可见**（4c②）——按 agent
-        去重记一行日志；T114/P2-3（代决保留）：读取失败沿用统一告警语义
-        （连续 3 轮 / 近 10 轮 ≥3 次 / 最后已知 ctx ≥ WORKER_CTX_COMPACT），
-        30 分钟去重、guard.ctxalert 留痕、恢复后复位——与 helm 同一套规则，
-        不视为误报。返回 [{name, ratio}]，ratio ∈ (0.40, 1]。
+        去重记一行日志；读取失败沿用统一告警语义（连续 3 轮 / 近 10 轮 ≥3 次 /
+        最后已知 ctx ≥ 对应角色预警线），30 分钟去重、guard.ctxalert 留痕、
+        恢复后复位。返回 [{name, pane, ratio, role[, action]}]。
         """
         try:
             registry = self._dispatch_registry()
         except Exception:  # noqa: BLE001 - registry 不可读不阻断扫描
             registry = {}
         alerts: list[dict] = []
-        unresolved: list[str] = []
+        unresolved: dict[str, list[str]] = {"worker": [], "firstmate": []}
+        fm_warn = fm_handoff = None
         for agent in workers:
             if is_probe_agent(agent):
                 continue
@@ -4307,32 +4313,61 @@ class Guard:
             info = registry.get(name) if isinstance(registry, dict) else None
             role = (str(info.get("role")) if isinstance(info, dict)
                     else "").strip().lower()
-            if role in ("helm", "firstmate"):
+            if role == "helm":
                 continue
+            is_firstmate = role == "firstmate"
+            if is_firstmate and fm_warn is None:
+                cfg_helm = load_config(self.root)["helm"]
+                fm_warn = float(cfg_helm["ctxWarn"])
+                fm_handoff = float(cfg_helm["ctxHandoff"])
+            threshold = fm_warn if is_firstmate else WORKER_CTX_COMPACT
+            role_key = "firstmate" if is_firstmate else "worker"
             pane = self._agent_pane(agent)
             if not pane:
-                unresolved.append(f"{name}（缺 pane_id）")
+                unresolved[role_key].append(f"{name}（缺 pane_id）")
                 continue
             ctx_k, reason = self._read_ctx_retry(
                 pane, cwd=self._agent_cwd(agent),
                 session=self._agent_session(agent))
             if ctx_k is None:
-                unresolved.append(f"{name}（pane {pane}）")
+                unresolved[role_key].append(f"{name}（pane {pane}）")
                 self._track_ctx_read(pane, reason,
-                                     threshold=WORKER_CTX_COMPACT, name=name)
+                                     threshold=threshold, name=name)
                 continue
-            self._record_ctx_success(pane, ctx_k,
-                                     threshold=WORKER_CTX_COMPACT)
+            self._record_ctx_success(
+                pane, ctx_k, threshold=threshold,
+                kinds={"firstmate_ctx"} if is_firstmate else None)
             self.ctx_unresolved_logged.discard(name)
             ratio = ctx_k / 1000.0
-            if ratio > WORKER_CTX_COMPACT:
-                alerts.append({"name": name, "pane": pane, "ratio": ratio})
-        fresh = [item for item in unresolved
-                 if item.split("（")[0] not in self.ctx_unresolved_logged]
-        if fresh:
+            if is_firstmate:
+                if ratio >= fm_handoff:
+                    action = "handoff"
+                    line = (f"guard firstmate ctx 告警：{name} ctx {ratio:.0%}"
+                            f"（≥交接线 {fm_handoff:.0%}）：停止接新切片，"
+                            "完成当前切片后交接/换副舵")
+                elif ratio >= fm_warn:
+                    action = "warn"
+                    line = (f"guard firstmate ctx 告警：{name} ctx {ratio:.0%}"
+                            f"（≥预警线 {fm_warn:.0%}）：停止接新切片，"
+                            "准备 compact 或交接")
+                else:
+                    action = ""
+                if action:
+                    self._update_ctx_alert(
+                        pane, kind="firstmate_ctx", line=line, name=name)
+                    alerts.append({"name": name, "pane": pane, "ratio": ratio,
+                                   "role": "firstmate", "action": action})
+            elif ratio > WORKER_CTX_COMPACT:
+                alerts.append({"name": name, "pane": pane, "ratio": ratio,
+                               "role": "worker"})
+        for role_key, items in unresolved.items():
+            fresh = [item for item in items
+                     if item.split("（")[0] not in self.ctx_unresolved_logged]
+            if not fresh:
+                continue
             for item in fresh:
                 self.ctx_unresolved_logged.add(item.split("（")[0])
-            self.log("worker ctx 解析失败（不误报、本轮不可见，恢复后复位）："
+            self.log(f"{role_key} ctx 解析失败（不误报、本轮不可见，恢复后复位）："
                      + "；".join(sorted(fresh)))
         return alerts
 
@@ -5945,9 +5980,13 @@ class Guard:
                 f"{self._edge_names(due_edges)}")
         ctx_alerts = self._scan_worker_ctx(ctx["workers"], now)
         if ctx_alerts:
-            parts = [f"{item['name']} {item['ratio']:.0%}"
-                     for item in ctx_alerts]
-            reason_parts.append("worker ctx 超阈值：" + "；".join(parts))
+            for role_key, label in (("firstmate", "firstmate ctx 超阈值"),
+                                    ("worker", "worker ctx 超阈值")):
+                parts = [f"{item['name']} {item['ratio']:.0%}"
+                         for item in ctx_alerts
+                         if item.get("role") == role_key]
+                if parts:
+                    reason_parts.append(label + "：" + "；".join(parts))
         return "；".join(reason_parts), ctx_alerts
 
     def _build_result(self, ctx: dict, reason: str, rework: list,

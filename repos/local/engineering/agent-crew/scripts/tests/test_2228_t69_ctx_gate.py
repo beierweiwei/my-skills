@@ -4,7 +4,9 @@
 Captain 口径（2026-11-13，流 plan Decisions，不得改数）：
 - worker ctx >40% 拒派新切片（rc=1 + compact 指令）；≥60% 拒派并要求关闭重建；
 - ctx 解析不出 fail-closed 拒派（rc=1 + warning），逃生门 --allow-unknown-ctx；
-- helm/firstmate 自身豁免（交接阈值 30% warn/50% 交接由 guard 管理）；
+- helm 自身豁免（交接阈值由 guard 管理）；firstmate 纳入 guard 扫描与 dispatch
+  门，阈值读 helm.ctxWarn/ctxHandoff（T169/FB-106，A 案），`>=` 语义、等值先判
+  handoff；firstmate ctx 未知时放行+留痕（worker 保持 fail-closed）；
 - agent-log prompt 行补 sender/task（「谁派的活无法归因」缺口，case-ctx-audit）。
 """
 
@@ -55,6 +57,7 @@ class CtxGateHarness(unittest.TestCase):
         registry.write_text(json.dumps({
             "t69-builder": {"role": "builder", "runtime": "claude"},
             "t69-helm": {"role": "helm", "runtime": "qoder"},
+            "t69-fm": {"role": "firstmate", "runtime": "qoder"},
         }), encoding="utf-8")
         self.calls: list[list[str]] = []
         self.pane_text = CTX_TEXT
@@ -152,7 +155,7 @@ class CtxGateTest(CtxGateHarness):
         self.assertIn("放行", row["ctx"])
 
     def test_helm_target_exempt_from_worker_gate(self):
-        """helm/firstmate 自身走 guard 交接机制，不适用 40/60 worker 门。"""
+        """helm 自身走 guard 交接机制，不适用 40/60 worker 门。"""
         self.pane_text = "ctx 950k/1M（helm 满载也不由本门拦截）"
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-helm", "--message-file", self._write_msg("hi"), "--json")
@@ -198,21 +201,57 @@ class CtxGateTest(CtxGateHarness):
                     "--allow-unknown-ctx", "--json"])
         self.assertEqual(0, code, err)
 
-    def test_firstmate_role_exempt_from_worker_gate(self):
-        """4c③：firstmate 编排角色豁免（此前只测 helm）。"""
-        registry = dispatch_mod.registry_path(self.root)
-        registry.write_text(json.dumps({
-            "t69-fm": {"role": "firstmate", "runtime": "qoder"},
-            "t69-builder": {"role": "builder", "runtime": "claude"},
-        }), encoding="utf-8")
-        self.pane_text = "ctx 900k/1M"
+    def _write_ctx_config(self, warn: float, handoff: float) -> None:
+        path = self.root / ".planning" / "orchestration.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"helm": {
+            "ctxWarn": warn, "ctxHandoff": handoff}}), encoding="utf-8")
+
+    def test_firstmate_over_warn_rejected_with_handoff_directive(self):
+        """T169：firstmate 超 warn（默认 0.4）拒派新切片，文案为交接语义。"""
+        self.pane_text = "ctx 450k/1M"
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-fm", "--message-file", self._write_msg("hi"))
+        self.assertEqual(1, code)
+        self.assertIn("停止接新切片", err)
+        self.assertIn("交接", err)
+        self.assertIn("crew-msg", err)
+        self.assertNotIn("/compact", err, "firstmate 拒派不得给 worker 的 compact 语义")
+        self.assertNotIn("关闭重建", err)
+
+    def test_firstmate_at_handoff_rejected(self):
+        """>= 语义：达 ctxHandoff（默认 0.6）拒派并要求交接/换副舵。"""
+        self.pane_text = "ctx 600k/1M"
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-fm", "--message-file", self._write_msg("hi"))
+        self.assertEqual(1, code)
+        self.assertIn("交接线", err)
+        self.assertIn("换副舵", err)
+        self.assertNotIn("/compact", err)
+
+    def test_firstmate_thresholds_follow_helm_config(self):
+        """A 案：firstmate 阈值读 helm.ctxWarn/ctxHandoff（0.55/0.55 等值）。"""
+        self._write_ctx_config(0.55, 0.55)
+        self.pane_text = "ctx 500k/1M"
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-fm", "--message-file", self._write_msg("hi"), "--json")
+        self.assertEqual(0, code, err)
+        self.pane_text = "ctx 560k/1M"
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-fm", "--message-file", self._write_msg("hi2"))
+        self.assertEqual(1, code)
+        self.assertIn("交接线", err, "0.55/0.55 等值必须先判 handoff")
+
+    def test_firstmate_unknown_ctx_passes_with_log(self):
+        """firstmate ctx 未知：放行 + agent-log 留痕（worker 仍 fail-closed）。"""
+        self.pane_text = "无 ctx 字样"
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-fm", "--message-file", self._write_msg("hi"), "--json")
         self.assertEqual(0, code, err)
         row = self.agent_log()[-1]
-        self.assertIn("跳过 worker 门", row["ctx"])
-        self.assertNotIn("由 guard 交接机制管理", row["ctx"],
-                         "4c③：不实表述必须移除")
+        self.assertIn("ctx 未知", row["ctx"])
+        self.assertIn("放行", row["ctx"])
+        self.assertIn("firstmate", row["ctx"])
 
     def test_reject_logged_as_refused_ctx(self):
         """S-4：ctx 拒派必须落 agent-log（result=refused-ctx），可事后排障。"""
@@ -644,17 +683,75 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         prompts = [name for name, _ in self.prompt_calls]
         self.assertEqual(["helm-1"], prompts, "只允许 helm 被注入")
 
-    def test_firstmate_agent_not_scanned(self):
-        """4c③：firstmate（dispatch registry role）不进 worker ctx 扫描。"""
+    def _ctx_alerts(self) -> dict:
+        path = self.crew / "guard.ctxalert.json"
+        if not path.exists():
+            return {}
+        return json.loads(path.read_text(encoding="utf-8")).get("alerts") or {}
+
+    def test_firstmate_over_warn_alerted_and_written_to_ctxalert(self):
+        """T169：firstmate 纳入扫描，>warn 写独立 kind=firstmate_ctx 并进 reason。"""
         self._write(self.crew / "dispatch-agents.json", json.dumps(
             {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
         self.agents = [{"name": "fm-1", "agent_status": "idle"}]
-        self.pane_text = "ctx 900k/1M"
+        self.pane_text = "ctx 450k/1M"
         guard = self.make_guard()
         result = guard.run_once()
-        self.assertNotIn("worker ctx 超阈值", result["reason"])
-        self.assertEqual([], [p for p in self.reads if p == "pane-fm-1"],
-                         "firstmate 编排角色不得被 worker ctx 扫描")
+        self.assertIn("firstmate ctx 超阈值", result["reason"])
+        self.assertIn("fm-1 45%", result["reason"])
+        entry = self._ctx_alerts()["pane-fm-1"]["firstmate_ctx"]
+        self.assertIn("停止接新切片", entry["line"])
+        self.assertIn("compact 或交接", entry["line"])
+        message = self.prompt_calls[0][1]
+        self.assertEqual("guard 叫醒：firstmate ctx 超阈值：fm-1 45%", message)
+        self.assertNotIn("/compact", message)
+
+    def test_firstmate_at_handoff_action_is_handoff(self):
+        """>= ctxHandoff（默认 0.6）：告警动作是交接/换副舵，不是 worker 重建。"""
+        self._write(self.crew / "dispatch-agents.json", json.dumps(
+            {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
+        self.agents = [{"name": "fm-1", "agent_status": "idle"}]
+        self.pane_text = "ctx 650k/1M"
+        guard = self.make_guard()
+        result = guard.run_once()
+        self.assertIn("fm-1 65%", result["reason"])
+        line = self._ctx_alerts()["pane-fm-1"]["firstmate_ctx"]["line"]
+        self.assertIn("交接/换副舵", line)
+        self.assertNotIn("/compact", line)
+
+    def test_firstmate_thresholds_follow_helm_config(self):
+        """A 案：guard 读 helm.ctxWarn/ctxHandoff（0.55/0.55 等值先判 handoff）。"""
+        self._write(self.crew / "dispatch-agents.json", json.dumps(
+            {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
+        self._write(self.root / ".planning" / "orchestration.json", json.dumps({
+            "helm": {"ctxWarn": 0.55, "ctxHandoff": 0.55},
+            "guard": {"wakeMode": "interrupt"}}))
+        self.agents = [{"name": "fm-1", "agent_status": "idle"}]
+        self.pane_text = "ctx 500k/1M"
+        guard = self.make_guard()
+        result = guard.run_once()
+        self.assertNotIn("firstmate ctx 超阈值", result["reason"])
+        self.pane_text = "ctx 560k/1M"
+        result = guard.run_once()
+        self.assertIn("fm-1 56%", result["reason"])
+        line = self._ctx_alerts()["pane-fm-1"]["firstmate_ctx"]["line"]
+        self.assertIn("交接/换副舵", line, "0.55/0.55 等值必须先判 handoff")
+
+    def test_firstmate_ctxalert_cleared_below_threshold(self):
+        """P1-B：firstmate 降到 ctxWarn 以下必须清除 firstmate_ctx 告警。"""
+        self._write(self.crew / "dispatch-agents.json", json.dumps(
+            {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
+        self.agents = [{"name": "fm-1", "agent_status": "idle"}]
+        self.pane_text = "ctx 450k/1M"
+        guard = self.make_guard()
+        guard.run_once()
+        self.assertIn("firstmate_ctx", self._ctx_alerts()["pane-fm-1"])
+        self.pane_text = "ctx 300k/1M"
+        result = guard.run_once()
+        self.assertNotIn("firstmate ctx 超阈值", result["reason"])
+        self.assertNotIn("firstmate_ctx",
+                         self._ctx_alerts().get("pane-fm-1", {}),
+                         "低于阈值后 @firstmate_ctx 不得滞留")
 
     def test_helm_drifted_name_excluded_by_registry_role(self):
         """发布门修复：helm 名漂移（registry 名≠配置名）按 registry role=helm 排除。
@@ -678,17 +775,16 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
             body for _, body in self.prompt_calls),
             "helm 不适用 40/60 worker 口径（compact 指令不得下发）")
 
-    def test_helm_drifted_firstmate_role_not_scanned(self):
-        """漂移名 + registry role=firstmate 同样排除（role 判定统一，不看名字）。"""
+    def test_firstmate_drifted_role_scanned(self):
+        """漂移名 + registry role=firstmate 同样纳入扫描（role 判定统一，不看名字）。"""
         self._write(self.crew / "dispatch-agents.json", json.dumps(
             {"fm-drifted-2": {"role": "firstmate", "runtime": "qoder"}}))
         self.agents = [{"name": "fm-drifted-2", "agent_status": "idle"}]
-        self.pane_text = "ctx 420k/1M"
+        self.pane_text = "ctx 450k/1M"
         guard = self.make_guard(helm_name="fm-drifted-1")
         result = guard.run_once()
-        self.assertNotIn("worker ctx 超阈值", result["reason"])
-        self.assertEqual([], [p for p in self.reads if p == "pane-fm-drifted-2"],
-                         "firstmate 漂移名不得被 worker ctx 扫描")
+        self.assertIn("firstmate ctx 超阈值", result["reason"])
+        self.assertIn("fm-drifted-2 45%", result["reason"])
 
     def test_unresolved_ctx_logged_and_deduped(self):
         """4c②：ctx 解析不出必须可见（按 agent 去重记日志），恢复后复位。"""
@@ -822,6 +918,21 @@ class CtxGateTextTest(unittest.TestCase):
         self.assertIn("helm.ctxHandoff", text)
         for key in self.CHECKLIST_KEYS:
             self.assertIn(key, text, f"剧本保真清单缺要素：{key}")
+
+    def test_firstmate_automation_coverage_documented(self):
+        """T169：firstmate 自身条款写明 guard 扫描 + dispatch 门 + 交接通道。"""
+        for rel in ("templates/agents/_shared/firstmate.body.md",
+                    "templates/agents/opencode/firstmate.md"):
+            with self.subTest(rel=rel):
+                text = self.read(rel)
+                self.assertIn("guard", text)
+                self.assertIn("dispatch", text)
+                self.assertIn("--via herdr", text)
+        doc = self.read("references/dispatch.md")
+        self.assertIn("firstmate", doc)
+        self.assertIn("helm.ctxWarn", doc)
+        playbook = self.read("templates/playbooks/dispatch-preflight.md")
+        self.assertIn("firstmate", playbook)
 
     def test_worker_30pct_legacy_wipes_in_prod_docs(self):
         """B-1（S7 阻断）：worker 侧 ≥30% 旧口径在生产文档清零（防回退）。
