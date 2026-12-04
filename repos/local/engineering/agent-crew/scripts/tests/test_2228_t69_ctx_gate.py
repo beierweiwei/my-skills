@@ -253,6 +253,35 @@ class CtxGateTest(CtxGateHarness):
         self.assertIn("放行", row["ctx"])
         self.assertIn("firstmate", row["ctx"])
 
+    def test_check_worker_ctx_firstmate_reads_thresholds_when_omitted(self):
+        """P2-2：未传阈值时函内按 root 读配置（A 案），不静默回落 worker 40/60。"""
+        with mock.patch.object(dispatch_mod, "worker_ctx_ratio",
+                               return_value=(0.35, "pane wX:p9")):
+            ratio, _ = dispatch_mod.check_worker_ctx(
+                "t69-fm", "firstmate", False, root=self.root)
+            self.assertEqual(0.35, ratio)
+        with mock.patch.object(dispatch_mod, "worker_ctx_ratio",
+                               return_value=(0.45, "pane wX:p9")):
+            with self.assertRaises(dispatch_mod.DispatchError) as ctx:
+                dispatch_mod.check_worker_ctx(
+                    "t69-fm", "firstmate", False, root=self.root)
+            self.assertIn("预警线", str(ctx.exception))
+        self._write_ctx_config(0.55, 0.55)
+        with mock.patch.object(dispatch_mod, "worker_ctx_ratio",
+                               return_value=(0.50, "pane wX:p9")):
+            ratio, _ = dispatch_mod.check_worker_ctx(
+                "t69-fm", "firstmate", False, root=self.root)
+            self.assertEqual(0.50, ratio, "配置 0.55 时 0.50 应放行，不得回落 0.4")
+        with mock.patch.object(dispatch_mod, "worker_ctx_ratio",
+                               return_value=(0.56, "pane wX:p9")):
+            with self.assertRaises(dispatch_mod.DispatchError) as ctx:
+                dispatch_mod.check_worker_ctx(
+                    "t69-fm", "firstmate", False, root=self.root)
+            self.assertIn("交接线", str(ctx.exception))
+        with self.assertRaises(dispatch_mod.DispatchError) as ctx:
+            dispatch_mod.check_worker_ctx("t69-fm", "firstmate", False)
+        self.assertIn("root", str(ctx.exception), "缺阈值且缺 root 必须显式拒绝")
+
     def test_reject_logged_as_refused_ctx(self):
         """S-4：ctx 拒派必须落 agent-log（result=refused-ctx），可事后排障。"""
         self.pane_text = "ctx 450k/1M"
@@ -753,6 +782,36 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
                          self._ctx_alerts().get("pane-fm-1", {}),
                          "低于阈值后 @firstmate_ctx 不得滞留")
 
+    def test_firstmate_read_failure_last_known_over_threshold_alerts(self):
+        """P2-4：读取失败且最后已知 ctx 跨预警线 → 不可观测告警留痕。"""
+        self._write(self.crew / "dispatch-agents.json", json.dumps(
+            {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
+        self.agents = [{"name": "fm-1", "agent_status": "idle"}]
+        self.pane_text = "ctx 500k/1M"
+        guard = self.make_guard()
+        guard.run_once()
+        self.pane_text = "无 ctx 字样"
+        guard.run_once()
+        alerts = self._ctx_alerts().get("pane-fm-1", {})
+        self.assertIn("alert", alerts)
+        self.assertIn("最后已知 ctx 500k/1M ≥ 40%", alerts["alert"]["line"])
+
+    def test_firstmate_read_failure_last_known_below_threshold_silent(self):
+        """P2-4：最后已知 ctx 未跨线且未达连续阈值 → 不告警。"""
+        self._write(self.crew / "dispatch-agents.json", json.dumps(
+            {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
+        self._write(self.root / ".planning" / "orchestration.json", json.dumps({
+            "helm": {"ctxWarn": 0.55, "ctxHandoff": 0.55},
+            "guard": {"wakeMode": "interrupt"}}))
+        self.agents = [{"name": "fm-1", "agent_status": "idle"}]
+        self.pane_text = "ctx 500k/1M"
+        guard = self.make_guard()
+        guard.run_once()
+        self.pane_text = "无 ctx 字样"
+        result = guard.run_once()
+        self.assertNotIn("alert", self._ctx_alerts().get("pane-fm-1", {}))
+        self.assertNotIn("ctx 超阈值", result["reason"])
+
     def test_helm_drifted_name_excluded_by_registry_role(self):
         """发布门修复：helm 名漂移（registry 名≠配置名）按 registry role=helm 排除。
 
@@ -900,7 +959,7 @@ class CtxGateTextTest(unittest.TestCase):
                     self.assertIn(key, text, f"{rel} 保真清单缺要素：{key}")
 
     def test_self_clauses_of_helm_firstmate_unchanged(self):
-        """helm 自身交接阈值 40/60（2.2.34 工单 05 起）；副舵自身 30% 不动。"""
+        """helm 与副舵自身交接阈值均为 `helm.ctxWarn/ctxHandoff`（默认 0.4/0.6）。"""
         for rel, needle in (
             ("templates/agents/qoder/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活"),
             ("templates/agents/claude/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活"),

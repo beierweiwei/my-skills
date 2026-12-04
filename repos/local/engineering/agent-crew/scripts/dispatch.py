@@ -1435,7 +1435,8 @@ def _firstmate_ctx_thresholds(root: Path) -> tuple[float, float]:
 
 def check_worker_ctx(name: str, role: str | None,
                      allow_unknown: bool, compact: bool = False,
-                     *, warn_threshold: float | None = None,
+                     *, root: Path | None = None,
+                     warn_threshold: float | None = None,
                      handoff_threshold: float | None = None
                      ) -> tuple[float | None, str]:
     """T69① worker ctx 硬性限制；超阈/未知时抛 DispatchError（rc=1）。
@@ -1443,7 +1444,8 @@ def check_worker_ctx(name: str, role: str | None,
     helm 自身不进本门（交接阈值由 guard 管理）。firstmate 走本门，
     阈值读 helm.ctxWarn/helm.ctxHandoff（T169/FB-106，A 案）：`>=` 预警线拒派
     新切片、`>=` 交接线要求交接/换副舵；ctx 解析不出时放行+留痕（编排角色
-    整条流不能因读数失败停摆），worker 保持 fail-closed。通过时返回
+    整条流不能因读数失败停摆），worker 保持 fail-closed。firstmate 阈值未显式
+    传入时按 `root` 直读配置（A 案），不静默回落 worker 40/60。通过时返回
     (ratio, reason) 供 log 记录。T144/FB-092：compact=True 表示这次投递的内容
     就是 /compact 补救本身——超过预警线放行（否则硬性限制连补救命令也拒，
     压缩无入口），达交接线不豁免、仍拒派。
@@ -1454,8 +1456,14 @@ def check_worker_ctx(name: str, role: str | None,
                       "跳过 worker 门")
     ratio, reason = worker_ctx_ratio(name)
     if role_l == "firstmate":
-        warn = WORKER_CTX_COMPACT if warn_threshold is None else warn_threshold
-        handoff = WORKER_CTX_REBUILD if handoff_threshold is None else handoff_threshold
+        if warn_threshold is None or handoff_threshold is None:
+            if root is None:
+                raise DispatchError(
+                    "firstmate ctx 阈值缺失且未提供 root：拒绝静默回落 worker "
+                    "40/60（传 root 读 helm.ctxWarn/ctxHandoff）", 1)
+            warn_threshold, handoff_threshold = _firstmate_ctx_thresholds(root)
+        warn = float(warn_threshold)
+        handoff = float(handoff_threshold)
         if ratio is None:
             return None, (f"ctx 未知（{reason}）——firstmate 编排角色放行+告警"
                           "（agent-log 留痕，请人工确认目标状态）")
@@ -3469,15 +3477,11 @@ def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path,
     if task is None:
         task = getattr(args, "task", None)
     role_l = str(info.get("role") or "").strip().lower()
-    warn_threshold = handoff_threshold = None
-    if role_l == "firstmate":
-        warn_threshold, handoff_threshold = _firstmate_ctx_thresholds(root)
     try:
         _ctx_ratio, ctx_note = check_worker_ctx(
             args.agent, info.get("role"),
             getattr(args, "allow_unknown_ctx", False), compact=compact,
-            warn_threshold=warn_threshold,
-            handoff_threshold=handoff_threshold)
+            root=root)
         if role_l == "firstmate" and "ctx 未知" in ctx_note:
             print(f"dispatch: warning: {args.agent} {ctx_note}", file=sys.stderr)
     except DispatchError as exc:
