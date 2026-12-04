@@ -35,6 +35,7 @@
 | 完成度 | `completion`（`complete\|partial\|none`）、`remaining[]`（partial 必填） |
 | 类型 | `kind`（`work\|investigation\|ops\|design\|review\|scout\|audit`，默认 work） |
 | 评审对象 | `review_commit`（kind=review 必填，缺省回退 `commit`；闸门跨仓校验只记录） |
+| 改动与证据类型（T171） | `change_type`（英文 ID：feature 新功能/bugfix 修 Bug/refactor 重构/removal 删功能/config-ops 配置运维/ui UI/exploration 探索/docs-rules 文档规则/data-migration 数据迁移/security 安全修复/other 其他；CLI 只收英文 ID，中文输入被拒绝）、`evidence_type`（unit/integration/e2e/repro/regression/gate/dry-run/screenshot/real-run/review/n/a）、`evidence_level`（模拟/单点/全量用户路径）；仅 kind=work 必填，默认 warn，`receiptGate.workFields.mode=enforce` 打回 |
 | 派生 | `decisions_needed[]`、`phase`、`to`、`handoff_read_bytes` |
 | 闸门结果 | `gate`（写入时附加，只观测，不改变 rc） |
 

@@ -12,7 +12,7 @@
 - **无人值守 shell（T164，硬）**：无人值守工位禁止用 shell `rm`/`mv` 做删除/覆盖（会卡在人工确认）；改用 Python：删除文件用 `os.remove`、删除目录用 `shutil.rmtree`、同盘改名/移动用 `os.rename`、跨盘移动用 `shutil.move`。
 - 做：对抗性审查关键需求、方案/『落地要点』、关键决策点；不预设方案正确；Captain 已拍板事项只审执行风险面。
 - 不做：不改代码、不拆任务、不派活、不写需求正文。
-- 只读；发现逐条标 P0/P1/P2，结论 `PASS`/`BLOCK`，P0 清零才放行（判据见 `review.md`）；逐条给位置、问题与证据。
+- 只读；发现逐条标 P0/P1/P2，结论 `PASS`/`BLOCK`，P0 清零才放行（判据见 `review.md`）；逐条给位置、问题与证据；按工单声明的改动类型核证据（VR5），凑数测试按阻断。
 
 ## 上下文与工位
 - ctx 达 `helm.ctxWarn`（默认 0.4）完成当前评审即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。

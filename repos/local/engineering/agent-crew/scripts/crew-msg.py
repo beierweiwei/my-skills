@@ -113,6 +113,10 @@ VIA_MODES = ("auto", "herdr", "sendmessage")
 QODER_APPROVAL_WARNING = "需接收方人工确认（Qoder 跨会话审批），inbox 为真源"
 HERDR_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 STATUSES = ("done", "blocked", "captain")
+# T171：kind=work 回执的改动类型/证据类型/证据层级；枚举真源在 receipt_gate。
+CHANGE_TYPES = getattr(receipt_gate, "CHANGE_TYPES", ())
+EVIDENCE_TYPES = getattr(receipt_gate, "EVIDENCE_TYPES", ())
+EVIDENCE_LEVELS = getattr(receipt_gate, "EVIDENCE_LEVELS", ())
 CURSOR_FILENAME = "inbox-read-cursor.json"
 CURSOR_LOCK_FILENAME = "inbox-read-cursor.lock"
 CURSOR_VERSION = 1
@@ -230,6 +234,9 @@ def build_receipt(
     remaining: list[str] | None = None,
     kind: str | None = None,
     review_commit: str = "",
+    change_type: str = "",
+    evidence_type: str = "",
+    evidence_level: str = "",
 ) -> dict:
     if runtime not in SENDER_RUNTIMES:
         raise CrewMsgError(f"未知 runtime: {runtime!r}（可选: {', '.join(SENDER_RUNTIMES)}）")
@@ -279,12 +286,14 @@ def build_receipt(
     # T135：评审对象固定 commit（kind=review 可选；缺失由闸门记录）。
     if isinstance(review_commit, str) and review_commit.strip():
         receipt["review_commit"] = review_commit.strip()
-    _attach_gate_fields(receipt, task_refs, completion, remaining, kind)
+    _attach_gate_fields(receipt, task_refs, completion, remaining, kind,
+                        change_type, evidence_type, evidence_level)
     return receipt
 
 
 def _attach_gate_fields(receipt: dict, task_refs, completion, remaining,
-                        kind) -> None:
+                        kind, change_type="", evidence_type="",
+                        evidence_level="") -> None:
     """闸门新字段（W3：只解析留存，校验结果由 receipt_gate 记录；旧回执可不带）。"""
     if task_refs is not None:
         receipt["task_refs"] = (
@@ -296,6 +305,12 @@ def _attach_gate_fields(receipt: dict, task_refs, completion, remaining,
         receipt["remaining"] = list(remaining)
     if kind is not None:
         receipt["kind"] = kind
+    # T171：kind=work 的改动类型/证据类型/证据层级（缺省不写 = legacy）。
+    for name, value in (("change_type", change_type),
+                        ("evidence_type", evidence_type),
+                        ("evidence_level", evidence_level)):
+        if isinstance(value, str) and value.strip():
+            receipt[name] = value.strip()
 
 
 def validate_receipt(receipt: dict) -> None:
@@ -1472,6 +1487,9 @@ def _cmd_write(args, crew_dir: Path) -> int:
         remaining=args.remaining,
         kind=args.kind,
         review_commit=getattr(args, "review_commit", ""),
+        change_type=getattr(args, "change_type", ""),
+        evidence_type=getattr(args, "evidence_type", ""),
+        evidence_level=getattr(args, "evidence_level", ""),
     )
     try:
         result = write_receipt(
@@ -1686,6 +1704,19 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
 """
 
 
+def _add_work_fields_args(write) -> None:
+    """T171：kind=work 的改动类型/证据类型/证据层级参数（枚举真源 receipt_gate）。"""
+    write.add_argument(
+        "--change-type", default="", choices=CHANGE_TYPES or None,
+        help="T171：改动类型（kind=work 必填；warn→enforce 见 receiptGate.workFields）")
+    write.add_argument(
+        "--evidence-type", default="", choices=EVIDENCE_TYPES or None,
+        help="T171：证据类型（kind=work 必填）")
+    write.add_argument(
+        "--evidence-level", default="", choices=EVIDENCE_LEVELS or None,
+        help="T171：证据层级（VR1 三档：模拟/单点/全量用户路径；kind=work 必填）")
+
+
 def _add_write_parser(subparsers, common) -> None:
     write = subparsers.add_parser(
         "write", parents=[common], help="原子写回执，并按需推送（同 id 幂等）"
@@ -1746,6 +1777,7 @@ def _add_write_parser(subparsers, common) -> None:
     write.add_argument(
         "--review-commit", default="",
         help="可选：评审对象固定 commit（kind=review 用；缺失由闸门只记录）")
+    _add_work_fields_args(write)
     write.add_argument("--to", help="推送目标 peer；不填只落文件")
     write.add_argument(
         "--target-runtime",

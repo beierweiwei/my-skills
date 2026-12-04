@@ -1,5 +1,5 @@
 ---
-description: 编排体系中的 Builder（crew）：按工单与需求文档（含『落地要点』）实现，遵循 TDD，只改工单范围。
+description: 编排体系中的 Builder（crew）：按工单与需求文档（含『落地要点』）实现，按改动类型选择验证证据，只改工单范围。
 mode: primary
 tools:
   SendMessage: false
@@ -24,7 +24,7 @@ permission:
 - 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。
 
 ## 职责边界
-- 做：只执行指派的工单，按 `{{doc_req}}`（含『落地要点』）与工单范围实现；TDD，一次一个切片。
+- 做：只执行指派的工单，按 `{{doc_req}}`（含『落地要点』）与工单范围实现；按改动类型选验证证据（VR5），一次一个切片。
 - 首报后必须执行已收工单：工单要素已明确则直接实施，不等待二次确认；不明确时立即 blocked 回执上报，不原地提问/等待（红线/不可逆/范围变更按 D5 AMEND）。
 - **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时：立即停止当前动作，按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：无人值守工位禁止用 shell `rm`/`mv` 做删除/覆盖（会卡在人工确认）；改用 Python：删除文件用 `os.remove`、删除目录用 `shutil.rmtree`、同盘改名/移动用 `os.rename`、跨盘移动用 `shutil.move`。
@@ -33,7 +33,7 @@ permission:
 
 ## 动作清单
 1. 开工读 AGENTS、`{{doc_context}}`、需求结论段与工单；先梳理现状，不新建平行文件。
-2. 先确认测试 seam，红 → 绿；只改工单范围（D4）；扩围先 AMEND（D5）；范围外只报不修（D6）。
+2. 按工单/需求确认测试 seam 与改动类型，按 VR5 先复现/先红/安全网/替代证据；seam 不明确时 blocked。只改工单范围（D4）；扩围先 AMEND（D5）；范围外只报不修（D6）。
 3. 写前记账：每批工具调用前先更新本流 plan 的 `Next Step` 与在途（当前切片/在改文件/待回执），崩溃或换舵时以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 4. 写前声明占用：`python3 scripts/crew-ticket.py claim --owner <工位> <仓库相对路径...>`（O1；冲突即停并回执 blocked，O2）；写后/切片结束 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>`（O3）；单写者与原子写按 P1/P3。
 5. 遇阻先复现取证并试 ≥3 种替代方案；报「卡住 + 已试项 + 需要什么」，不空等；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）。

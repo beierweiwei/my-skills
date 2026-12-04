@@ -23,8 +23,11 @@
 - [ ] 派前查目标 worker ctx 并记录读数（T69）：达 `helm.ctxWarn`（默认 0.4）先 `/compact`（投递用 `--compact`，见下），达 `helm.ctxHandoff`（默认 0.6）关闭重建；firstmate（T169）由 guard 扫描与 dispatch 门自动覆盖，阈值同按 `helm.ctxWarn`/`helm.ctxHandoff`（`>=` 语义、等值先判 handoff），达线时停止接新切片并按交接通道移交，ctx 未知放行并落 agent-log；helm 自身交接机制不走该门。`dispatch.py prompt` 已内置 ctx 硬性限制（worker ctx 解析不出 fail-closed 拒派，人工确认后 `--allow-unknown-ctx` 放行）
 - [ ] **compact 保真清单（Captain 硬要求，compact 前确保 plan/progress/findings 写全）**：目标、当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/待核收、不可复跑现场入口（如有）、占用/工位、验收断言；compact 后先读回 plan/progress/findings 再继续
 - [ ] **compact 操作口径**：worker 不能自 compact（CLI 命令需外部注入）——由 firstmate/helm 经 `dispatch.py prompt --agent <worker> --compact` 注入（T144/FB-092：实测 worker ctx 超过 `helm.ctxWarn` 时 ctx 门连 `/compact` 投递也拒，补救无入口；现 `--compact` 在超过 `helm.ctxWarn` 时豁免 ctx 门并落 agent-log `compact=1`，达 `helm.ctxHandoff` 不豁免、仍关闭重建；投递内容固定为裸 `/compact`，不追加回执行、不产生 R1 回执、不接受 `--message/--message-file`）；流程=compact 前 handoff/plan 保真落盘 → 注入 → 复核 ctx 读数（pane 读 + agent-log `compact=1` 行）确认压缩生效（仍超 `helm.ctxWarn`/达 `helm.ctxHandoff` 则关闭重建）→ 读回 handoff/plan → 再派下一片
-- [ ] 工单要素完整：目标/现状根因/边界/验收断言/**回执要求（R1 文件回执段必写——dispatch prompt 自动附加回执行（2.2.28 FB-057②），`--no-require-receipt` 可显式关闭）**/证据要求
-- [ ] 证据要求可执行：可复跑写「命令 → 结果」；工单确需证据文件时写明按 `templates/evidence-template.md`（结论先行 + 原始输出附录），不得只写「原样证据」
+- [ ] 工单要素完整：目标/现状根因/边界/验收断言（含改动类型与对应证据类型/层级）/**回执要求（R1 文件回执段必写——dispatch prompt 自动附加回执行（2.2.28 FB-057②），`--no-require-receipt` 可显式关闭）**/证据要求
+- [ ] 任务类型已标（决策/分析/执行/复核）且去向正确：决策→helm/planner、分析→Scout/调查剧本、执行→builder/runner、复核→reviewer；分析类误派执行位不派
+- [ ] 执行类固定输入列全（名单/ID/路径/字段/命令/期望值，不含敏感原值）；列不出即非执行类，不得硬标执行
+- [ ] 执行类写时间/ctx 上限与停手条件（ctx 引用 `helm.ctxWarn`/`helm.ctxHandoff`）；缺固定输入或停手条件不派
+- [ ] 证据要求可执行：可复跑写「命令 → 结果」；工单确需证据文件时写明按 `templates/evidence-template.md`（结论先行 + 原始输出附录），不得只写「原样证据」；改动类型对应的证据类型/层级按 `verification-redlines.md` VR5
 - [ ] 不能全自动时：把「提前需要什么决策、找谁、什么时候要」在派单前告知 Captain，且标为最紧急事项上抛；不派了再等
 - **Status:** pending
 

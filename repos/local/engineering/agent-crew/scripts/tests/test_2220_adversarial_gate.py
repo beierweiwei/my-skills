@@ -215,7 +215,8 @@ class RulesGateTest(unittest.TestCase):
 
     def test_d7_defined_and_indexed(self):
         rules = read(RULES)
-        self.assertIn("| D1–D2、D8–D9 | `dispatch.md` |", rules)
+        self.assertIn("| D1–D2、D8–D10 | `dispatch.md` |", rules)
+        self.assertIn("任务分类与固定输入", rules)
         self.assertIn("| D7 | `review.md` |", rules)
         line = rule_text("D7")
         for phrase in (
