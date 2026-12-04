@@ -59,14 +59,8 @@
 
 ### 工具与环境
 
-#### 搜索与网页
-
-- 如果自带的联网搜索不可用则走走 exa MCP。
-- 如果自带的WebFetch服务不可用，则使用哦 playwright-cli抓取
 
 #### 网络
-
-- 境外网站/资源统一走本机代理 `http://127.0.0.1:7890`（本机没起代理服务时，按机器环境走局域网代理，地址记在各机器自己的说明里，不进本通用文件,如果本地无代理尝试连接 192.168.6.51:7890或10.8.0.2:7890），用法：
 
   ```bash
   export http_proxy=http://127.0.0.1:7890
@@ -77,13 +71,4 @@
 - GitHub API 匿名请求可能被限流，取版本信息失败时可改为直接下载 release 资产。
 - Linux 软件源、DockerHub 等优先用国内镜像（清华、阿里云）。
 
-<!-- 带入客户交付仓时删除本节：含个人记忆路径 -->
 
-### 统一记忆(inone)
-
-- 我的跨 agent 统一记忆(偏好/事实/经验教训/纠错/项目上下文)单向生成在
-  `~/inone-memory-dist/`(只读;由 inone 管道重生成,永不手编);
-- 开始任务前或需要个人背景时，读 `~/inone-memory-dist/MEMORY-CORE.md`(≤150 行摘要);
-- 需要某类型完整记忆时，读 `~/inone-memory-dist/topics/<kind>.md`(kind ∈ semantic|episodic|procedural，scope ∈ user|project:<名>);
-- 我说「记住 X」，或会话中出现值得跨会话保留的内容(我的偏好/纠错、你亲历的坑与解法、代码推不出的项目决策)时，使用 inone-memory 技能推送(直接入库即时生效,不当记忆我在溯源页审核工作台删除);
-- 永不编辑 `~/inone-memory-dist` 内的文件，永不把内容写回任何 agent 的 auto-memory 目录(各家 agent 的 memory 目录均为只读参考)。
