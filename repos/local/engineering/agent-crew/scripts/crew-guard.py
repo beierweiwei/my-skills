@@ -4340,26 +4340,37 @@ class Guard:
             self.ctx_unresolved_logged.discard(name)
             ratio = ctx_k / 1000.0
             if is_firstmate:
-                if ratio >= fm_handoff:
-                    action = "handoff"
-                    line = (f"guard firstmate ctx 告警：{name} ctx {ratio:.0%}"
-                            f"（≥交接线 {fm_handoff:.0%}）：停止接新切片，"
-                            "完成当前切片后交接/换副舵")
-                elif ratio >= fm_warn:
-                    action = "warn"
-                    line = (f"guard firstmate ctx 告警：{name} ctx {ratio:.0%}"
-                            f"（≥预警线 {fm_warn:.0%}）：停止接新切片，"
-                            "准备 compact 或交接")
-                else:
-                    action = ""
-                if action:
-                    self._update_ctx_alert(
-                        pane, kind="firstmate_ctx", line=line, name=name)
-                    alerts.append({"name": name, "pane": pane, "ratio": ratio,
-                                   "role": "firstmate", "action": action})
+                alert = self._firstmate_ctx_alert(
+                    name, pane, ratio, fm_warn, fm_handoff)
+                if alert:
+                    alerts.append(alert)
             elif ratio > WORKER_CTX_COMPACT:
                 alerts.append({"name": name, "pane": pane, "ratio": ratio,
                                "role": "worker"})
+        self._report_ctx_unresolved(unresolved)
+        return alerts
+
+    def _firstmate_ctx_alert(self, name: str, pane: str, ratio: float,
+                             warn: float, handoff: float) -> dict | None:
+        """T169：firstmate 超线写独立 ctxalert 并返回 reason 条目；未超线 None。"""
+        if ratio >= handoff:
+            action = "handoff"
+            line = (f"guard firstmate ctx 告警：{name} ctx {ratio:.0%}"
+                    f"（≥交接线 {handoff:.0%}）：停止接新切片，"
+                    "完成当前切片后交接/换副舵")
+        elif ratio >= warn:
+            action = "warn"
+            line = (f"guard firstmate ctx 告警：{name} ctx {ratio:.0%}"
+                    f"（≥预警线 {warn:.0%}）：停止接新切片，"
+                    "准备 compact 或交接")
+        else:
+            return None
+        self._update_ctx_alert(pane, kind="firstmate_ctx", line=line, name=name)
+        return {"name": name, "pane": pane, "ratio": ratio,
+                "role": "firstmate", "action": action}
+
+    def _report_ctx_unresolved(self, unresolved: dict[str, list[str]]) -> None:
+        """ctx 解析失败按角色去重记日志（不误报，但必须可见，恢复后复位）。"""
         for role_key, items in unresolved.items():
             fresh = [item for item in items
                      if item.split("（")[0] not in self.ctx_unresolved_logged]
@@ -4369,7 +4380,6 @@ class Guard:
                 self.ctx_unresolved_logged.add(item.split("（")[0])
             self.log(f"{role_key} ctx 解析失败（不误报、本轮不可见，恢复后复位）："
                      + "；".join(sorted(fresh)))
-        return alerts
 
     def _working_keys(self, running: list[dict], claude_runs: list[dict]) -> set[str]:
         """FB-057①：working 名单集合（herdr `_blocked_key` + claude runs pid）。
