@@ -2043,8 +2043,9 @@ class Guard:
         文件写进证据目录）。首报之后的回执按收紧判据（`_is_work_receipt`，含
         报告类 evidence），仅当与窗口首报内容一致（同 task/summary/evidence）
         时才按重复投递排除（`_is_duplicate_first_report`，report-kind 完工
-        回执即使 summary 含「首报」也按交付）；无标记的旧派单（qoder/opencode）
-        沿用证据优先。P2-3：最近一条回执（本任务起点后）为
+        回执即使 summary 含「首报」也按交付）；报告类完工回执（显式
+        completion=complete）即使位于首报位也按工作回执认报告交付（T172）；
+        无标记的旧派单（qoder/opencode）沿用证据优先。P2-3：最近一条回执（本任务起点后）为
         blocked/captain 的工位不再收停滞催办。
         """
         if since is None:
@@ -2087,7 +2088,14 @@ class Guard:
                 matched = self._is_legacy_work_receipt(data)
             elif (first_report_rid
                     and str(data.get("receipt_id") or "") == first_report_rid):
-                matched = self._is_first_report_delivery(data)
+                # T172/FB-109：报告类完工回执（显式 completion=complete）
+                # 即使落在任务窗口首条，也按工作回执认报告交付；无 completion
+                # 的首条仍按首报，避免改变真首报语义。
+                if (str(data.get("kind") or "") in self.REPORT_RECEIPT_KINDS
+                        and str(data.get("completion") or "") == "complete"):
+                    matched = self._is_work_receipt(data, cwd)
+                else:
+                    matched = self._is_first_report_delivery(data)
             else:
                 matched = self._is_work_receipt(data, cwd)
                 if matched and self._is_duplicate_first_report(

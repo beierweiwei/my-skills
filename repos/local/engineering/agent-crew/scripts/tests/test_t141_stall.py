@@ -456,6 +456,27 @@ class StallWatchTest(GuardBase):
         self.assertGreaterEqual(
             len(self.prompts), 1, "复用工位新任务首报带证据仍不算交付，停摆要催")
 
+    def test_task_marked_first_review_completion_counts_as_work(self):
+        """T172/FB-109：任务标记后首条 review 完工回执算工作回执，不 stall。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 100, task="T172")
+        self.write_task_inject(self.NAME, self.start + 100, "T172")
+        report = ".planning/portfolio/evidence/20261204-t172-review.md"
+        self._write_file(report)
+        self.write_receipt(
+            self.NAME, self.start + 130, rid="r-review", task="T172",
+            kind="review", summary="评审完成：PASS", completion="complete",
+            changed_files=[report], evidence=[f"report:{report}"])
+        registry = self.write_registry(self.NAME, role="reviewer")
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(
+            self.prompts, [],
+            "任务标记后首条 review 完工回执应算工作回执，不得误判 stall")
+
     def test_duplicate_first_report_within_task_not_delivery(self):
         """T145：同一任务内重复投递的首报同样不计交付。"""
         self.write_start(self.NAME, self.start)
