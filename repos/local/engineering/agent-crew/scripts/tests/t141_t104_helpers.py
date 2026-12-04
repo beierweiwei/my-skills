@@ -110,7 +110,8 @@ class GuardBase(unittest.TestCase):
                       evidence: list[str] | None = None,
                       kind: str | None = None, commit: str = "",
                       status: str = "done",
-                      completion: str | None = None) -> None:
+                      completion: str | None = None,
+                      review_commit: str = "") -> None:
         receipt = {"receipt_id": rid, "from": name, "runtime": "claude",
                    "task": task, "status": status, "ts": iso(ts),
                    "commit": commit,
@@ -121,6 +122,8 @@ class GuardBase(unittest.TestCase):
             receipt["kind"] = kind
         if completion:
             receipt["completion"] = completion
+        if review_commit:
+            receipt["review_commit"] = review_commit
         (self.crew / "inbox" / f"{rid}.json").write_text(
             json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
 
