@@ -26,10 +26,14 @@
      工单固定节 `## 并行依赖分析` 的六字段、
      判定枚举与并行上限 ≤4；parallel 可写「无」（无共享文件），仅冲突点缺失/空/
      未填占位符拒绝。单切片工单可省略该节（不适用跳过）；多切片（切片条目 ≥2）或声明并行缺失 → rc=1。
+  第 12 项任务范围（T170 B1）：校验「任务类型/固定输入/停手」；执行类缺固定输入
+     或停手、复核类缺评审 commit、任务类型缺失/非法即不通过。默认 warn 只告警；
+     配置 `preflight.taskScope.mode=enforce` 时 rc=1。旧工单缺字段只告警不崩。
 
 每项输出「值 / 来源 / 是否可用」；`--json` 输出同一结构。
 退出码：0 检查完成（默认检查器语义）；`--strict` 时任一检查不可用或不健康 → 1
-（⑧⑨⑩⑪ 为附项/warn 项，不改变退出码语义；并行依赖分析不合法恒为 1）。
+（⑧⑨⑩⑪ 与任务范围为附项/warn 项，不改变退出码语义；并行依赖分析不合法恒为 1，
+任务范围 enforce 模式不通过 → 1）。
 
 用法：
   python3 scripts/crew-preflight.py [--root <仓根>] [--json] [--strict] \\
@@ -88,14 +92,24 @@ TITLES = {
     "claim": "占用声明（O1，T98）",
     "helmname": "helm 名一致性（附项）",
     "parallel": "并行依赖分析",
+    "task_scope": "任务类型与固定输入（T170）",
 }
 
 PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)
 PARALLEL_FIELDS = ("切片与输入输出", "依赖", "判定", "并行上限", "冲突点", "依据")
 PARALLEL_VERDICTS = ("parallel", "serial", "interface-first")
 PARALLEL_HINT_RE = re.compile(r"多切片|多个切片|多工位|并行工单|并行切片|并行执行|片并行")
-# T103：未填占位符不是合法冲突点（「无」合法，见 validate_parallel_section）。
-CONFLICT_PLACEHOLDER_RE = re.compile(r"^(?:tbd|todo|待填|x+)$", re.IGNORECASE)
+# T103/T170：未填占位符唯一实现（冲突点与固定输入共用；「无」对冲突点合法，
+# 对执行类固定输入仍视为未填）。
+PLACEHOLDER_RE = re.compile(r"^(?:tbd|todo|待填|x+)$", re.IGNORECASE)
+
+# T170 B1：任务范围字段（与 2.2.69 ticket.md / dispatch.md D10 同名）。
+SLICE_HEADING_RE = re.compile(r"^##\s+切片\b.*$", re.MULTILINE)
+TASK_SCOPE_HEADING_RE = re.compile(r"^##\s+边界\b.*$", re.MULTILINE)
+TASK_TYPES = ("决策", "分析", "执行", "复核", "其他")
+TASK_SCOPE_MODES = ("warn", "enforce")
+STOP_FIELD_ALIASES = ("停手条件", "停手")
+COMMIT_REF_RE = re.compile(r"(?<![0-9a-zA-Z])[0-9a-fA-F]{7,40}(?![0-9a-zA-Z])")
 
 SESSION_BUDGET_BYTES = 64 * 1024      # 累计 tool_result 读量 warn 线
 FIRST_REPORT_MAX_COMMANDS = 4         # 首报前 Bash 命令数 warn 线
@@ -944,15 +958,20 @@ def check_claim(root: Path, crew: Path | None,
                   source=source, detail=detail)
 
 
-def _parallel_section(text: str) -> str | None:
-    """取 `## 并行依赖分析` 节正文；缺失返回 None。"""
-    heading = PARALLEL_HEADING_RE.search(text)
+def _md_section(text: str, heading_re: re.Pattern) -> str | None:
+    """按二级标题正则取节正文（至下一个 `## `）；缺失返回 None。"""
+    heading = heading_re.search(text)
     if heading is None:
         return None
     start = heading.end()
     following = re.search(r"^##\s", text[start:], re.MULTILINE)
     end = start + following.start() if following else len(text)
     return text[start:end]
+
+
+def _parallel_section(text: str) -> str | None:
+    """取 `## 并行依赖分析` 节正文；缺失返回 None。"""
+    return _md_section(text, PARALLEL_HEADING_RE)
 
 
 def _field_value(section: str, field: str) -> str:
@@ -962,13 +981,7 @@ def _field_value(section: str, field: str) -> str:
 
 
 def _slice_section(text: str) -> str | None:
-    heading = re.search(r"^##\s+切片\b.*$", text, re.MULTILINE)
-    if heading is None:
-        return None
-    start = heading.end()
-    following = re.search(r"^##\s", text[start:], re.MULTILINE)
-    end = start + following.start() if following else len(text)
-    return text[start:end]
+    return _md_section(text, SLICE_HEADING_RE)
 
 
 def ticket_needs_parallel_analysis(text: str) -> bool:
@@ -1038,7 +1051,7 @@ def validate_parallel_section(text: str) -> tuple[list[str], dict]:
     values["冲突点"] = conflict
     # parallel 且无共享文件时写「无」合法；T103：TBD/TODO/待填/xxx 仍是未填占位符。
     if conflict_raw and (conflict in ("具体文件/安装根",)
-                         or CONFLICT_PLACEHOLDER_RE.fullmatch(conflict)
+                         or PLACEHOLDER_RE.fullmatch(conflict)
                          or any(ch in conflict_raw for ch in "<>｜|")):
         errors.append(f"冲突点格式非法（未填写完整）：{conflict_raw}")
     return errors, values
@@ -1066,6 +1079,155 @@ def check_parallel_analysis(ticket: Path) -> dict:
                f"并行上限={values.get('并行上限')}；"
                f"冲突点={values.get('冲突点')}）"),
         source=source)
+
+
+# --- T170 B1：任务类型与固定输入（--ticket 第 12 项） ---
+
+
+def _task_scope_section(text: str) -> str:
+    """优先取 `## 边界` 节；无该节时退化为全文（兼容旧/自由格式工单）。"""
+    return _md_section(text, TASK_SCOPE_HEADING_RE) or text
+
+
+def _stop_value(section: str) -> str:
+    for field in STOP_FIELD_ALIASES:
+        value = _field_value(section, field)
+        if value:
+            return value
+    return ""
+
+
+def _clean_task_type(raw: str) -> str:
+    value = _clean_verdict(raw)
+    if value.endswith("类"):
+        value = value[:-1]
+    return value if value in TASK_TYPES else ""
+
+
+def _is_placeholder(value: str) -> bool:
+    """空值、尖括号占位、TBD/TODO/待填/x 一律视为未填。"""
+    raw = (value or "").strip()
+    if not raw:
+        return True
+    if "<" in raw or ">" in raw:
+        return True
+    return bool(PLACEHOLDER_RE.fullmatch(raw.strip("`*[]｜| ")))
+
+
+def _has_commit_ref(value: str) -> bool:
+    """复核类固定输入须为评审对象 commit：含 commit 字样或 7-40 位 sha。"""
+    raw = (value or "").strip()
+    if not raw or _is_placeholder(raw):
+        return False
+    if "commit" in raw.lower():
+        return True
+    return bool(COMMIT_REF_RE.search(raw))
+
+
+def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
+    """校验任务类型/固定输入/停手；返回 (错误清单, 解析结果, 修复提示)。
+
+    只做机械判定，不判断派给谁，也不回显固定输入原值（数据安全）。
+    `enforce_block` 区分拒派项与迁移告警：缺失任务类型（旧工单）只告警，
+    非法类型/执行类缺项/复核缺 commit 才在 enforce 下拒派。
+    """
+    section = _task_scope_section(text)
+    raw_type = _field_value(section, "任务类型")
+    task_type = _clean_task_type(raw_type)
+    fixed = _field_value(section, "固定输入")
+    stop = _stop_value(section)
+    errors: list[str] = []
+    hints: list[str] = []
+    enforce_block = False
+    if not raw_type.strip():
+        errors.append(
+            "缺「任务类型」（旧工单迁移：按 D10 补 决策/分析/执行/复核/其他；"
+            "缺失只告警，不拒派）")
+    elif not task_type:
+        errors.append("「任务类型」非法（须为 决策/分析/执行/复核/其他）")
+        enforce_block = True
+    elif task_type == "执行":
+        if _is_placeholder(fixed):
+            errors.append(
+                "执行类缺固定输入（名单/ID/路径/字段/命令/期望值）或仍是未填占位符")
+            hints.append(
+                "先列全外部事实；列不全则改标分析类并路由 Scout/调查或 "
+                "helm/planner，不得硬标执行")
+            enforce_block = True
+        if _is_placeholder(stop):
+            errors.append(
+                "执行类缺停手条件（时间上限；ctx 引用 "
+                "helm.ctxWarn/helm.ctxHandoff）")
+            hints.append("补时间上限与 ctx 引用，超限按 blocked 回执，不硬跑")
+            enforce_block = True
+    elif task_type == "分析":
+        hints.append(
+            "分析类（取证/调研）→ Scout 或调查剧本；内部业务判断 → "
+            "helm/planner，不派执行位")
+    elif task_type == "决策":
+        hints.append("决策类 → helm/planner 拍板，不派执行位")
+    elif task_type == "复核":
+        if not _has_commit_ref(fixed):
+            errors.append(
+                "复核类固定输入须为评审对象 commit（7-40 位 sha 或含 commit "
+                "字样，不能为空/占位/「无」）")
+            enforce_block = True
+        hints.append("复核类固定评审对象 commit，只做定向检查")
+    else:  # 其他
+        hints.append("按验收断言给证据类型，不硬性要求固定输入")
+    values = {
+        "task_type": task_type,
+        "applicable": bool(task_type),
+        "has_fixed_input": not _is_placeholder(fixed),
+        "has_stop": not _is_placeholder(stop),
+        "enforce_block": enforce_block,
+    }
+    return errors, values, hints
+
+
+def _task_scope_mode(root: Path) -> str:
+    """`preflight.taskScope.mode`（warn|enforce）；缺失/非法回落 warn。"""
+    try:
+        preflight = crew_config.load_config(root).get("preflight")
+        scope = preflight.get("taskScope") if isinstance(preflight, dict) else None
+        mode = str(scope.get("mode") or "warn") if isinstance(scope, dict) else "warn"
+    except (OSError, TypeError, ValueError):
+        return "warn"
+    return mode if mode in TASK_SCOPE_MODES else "warn"
+
+
+def check_task_scope(ticket: Path, mode: str = "warn") -> dict:
+    """⑫ 任务类型/固定输入/停手校验（仅 --ticket；warn 只告警，enforce 拒派）。"""
+    source = str(ticket)
+    try:
+        text = ticket.read_text(encoding="utf-8")
+    except OSError as exc:
+        return _unavailable("task_scope", f"工单不可读：{exc}", source)
+    errors, values, hints = validate_task_scope(text)
+    ok = not errors
+    if ok:
+        value = f"通过（任务类型={values['task_type']}）"
+        if hints:
+            value += "；" + "；".join(hints)
+        detail = "\n".join(hints)
+    else:
+        prefix = "warn 模式只告警" if mode == "warn" else "enforce 模式拒绝派出"
+        value = f"{prefix}（{len(errors)} 项）：" + "；".join(errors)
+        # P2-1：默认（不带 --json）也要看得到修复提示，并入 value 一行。
+        if hints:
+            value += "；修复：" + "；".join(hints)
+        detail = "\n".join([*errors, *hints])
+    item = _check("task_scope", available=True, ok=ok, value=value,
+                  source=source, detail=detail)
+    item.update({
+        "mode": mode,
+        "applicable": values["applicable"],
+        "enforce_block": values["enforce_block"],
+        "errors": errors,
+        "hint": hints,
+        "task_type": values["task_type"],
+    })
+    return item
 
 
 def collect_checks(root: Path, wake_ttl: int,
@@ -1099,9 +1261,10 @@ def collect_checks(root: Path, wake_ttl: int,
     # T98/O1：占用声明覆盖（warn 附项，与 doctor claim.coverage 同口径）
     claim_check = check_claim(root, crew, crew_error)
     items = [*checks, capacity_check, session_check, claim_check]
-    if ticket is not None:  # S3：⑪ 并行依赖分析（仅 --ticket 模式）
+    if ticket is not None:  # S3：⑪ 并行依赖分析；T170 B1：⑫ 任务范围
         items.append(check_parallel_analysis(ticket))
-    # T102：⑪ helm 名一致性（warn 附项；--ticket 时顺延为第 12 个）
+        items.append(check_task_scope(ticket, _task_scope_mode(root)))
+    # T102：⑪ helm 名一致性（warn 附项；--ticket 时顺延为第 13 个）
     items.append(check_helm_name(root, crew, crew_error))
     return items, crew, crew_error
 
@@ -1199,7 +1362,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="crew-preflight.py",
         description="轮次预检：一次输出 guard.wake/guard.ctxalert/未读回执/agent+ctx/"
                     "总舵 tab 工位/看板新鲜度/guard pid/容量/会话读量/占用声明/"
-                    "helm 名一致性十一项。",
+                    "helm 名一致性（默认十一项）；--ticket 追加并行依赖分析"
+                    "与任务范围校验（至十三项）。",
     )
     parser.add_argument(
         "--root", help="目标仓根（默认脚本所在仓，即 scripts/ 的上一级）")
@@ -1215,7 +1379,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="展开 inbox 未读全量明细（默认只展示前 3 条并折叠计数）")
     parser.add_argument(
         "--ticket", metavar="工单",
-        help="派单前置检查：校验工单 `## 并行依赖分析`（不合法 rc=1）")
+        help="派单前置检查：校验 `## 并行依赖分析` 与任务类型/固定输入/"
+             "停手（并行不合法恒 rc=1；任务范围默认 warn，可切 enforce）")
     return parser
 
 
@@ -1227,11 +1392,19 @@ def main(argv: list[str] | None = None) -> int:
         root, args.wake_ttl, full=args.full, ticket=ticket)
     # 附项（capacity/session/claim/helmname）只展示，不改变退出码语义
     # （07B / T96 / T98 / T102 warn 不阻断）
-    healthy = all(item["available"] and item["ok"] for item in checks
-                 if item.get("id") not in ("capacity", "session", "claim",
-                                           "helmname"))
+    # task_scope：warn 只告警；enforce 下只有拒派项（enforce_block）才让
+    # 顶层 ok=False / --strict / --ticket rc 生效（旧工单缺失类型不拒派）。
+    scope_item = next((item for item in checks
+                       if item.get("id") == "task_scope"), None)
+    scope_blocked = bool(scope_item is not None
+                         and scope_item.get("mode") == "enforce"
+                         and scope_item.get("enforce_block"))
+    healthy = (all(item["available"] and item["ok"] for item in checks
+                   if item.get("id") not in ("capacity", "session", "claim",
+                                             "helmname", "task_scope"))
+               and not scope_blocked)
     if args.json:
-        print(json.dumps({
+        payload = {
             "generated_at": utc_now(),
             "root": str(root),
             "crew_dir": str(crew) if crew is not None else None,
@@ -1239,7 +1412,12 @@ def main(argv: list[str] | None = None) -> int:
             "strict": args.strict,
             "ok": healthy,
             "checks": checks,
-        }, ensure_ascii=False, indent=2))
+            "task_scope": ({key: scope_item.get(key) for key in (
+                "mode", "ok", "applicable", "enforce_block", "errors",
+                "hint", "task_type")}
+                if scope_item is not None else None),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         sys.stdout.write(render_text(root, crew, crew_error, checks))
     if args.strict and not healthy:
@@ -1247,6 +1425,9 @@ def main(argv: list[str] | None = None) -> int:
     if ticket is not None:
         parallel = next(item for item in checks if item.get("id") == "parallel")
         if not parallel["ok"]:
+            return 1
+        scope = next(item for item in checks if item.get("id") == "task_scope")
+        if scope.get("mode") == "enforce" and scope.get("enforce_block"):
             return 1
     return 0
 
