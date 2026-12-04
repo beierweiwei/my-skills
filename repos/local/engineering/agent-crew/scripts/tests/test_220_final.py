@@ -181,10 +181,10 @@ class BugRegressionTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version_matches_in_three_places(self):
-        self.assertIn("version: 2.2.68", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.68"', read(INIT))
+        self.assertIn("version: 2.2.69", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.69"', read(INIT))
         self.assertIn("## 2.2.32", read(CHANGELOG))
-        self.assertIn('"2.2.68"', read(TEST_CREW_LINT))
+        self.assertIn('"2.2.69"', read(TEST_CREW_LINT))
         self.assertIn("## 2.2.17", read(CHANGELOG))
 
 

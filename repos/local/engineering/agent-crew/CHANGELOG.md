@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.69 — 2026-12-04
+
+T170 A 档 + T171 + T172（合并 `f68a23c`、`9f2a86d`）；合并点全量见 `.planning/release-2269/`。
+
+- **T170 A 档派单分类**：新增 D10（决策/分析/执行/复核去向、执行类固定输入与停手条件、数据安全脱敏）；D2 统一「可改范围」；preflight Phase 2 勾选；ticket 逐行嵌入任务类型/固定输入/证据字段；runner/helm/firstmate/reviewer 与 firstmate-dispatch/herdr-cheatsheet 同步。
+- **T171 按改动类型验证证据**：VR5 子节（场景→证据映射、VR1 三档层级、反凑数锚 F8）；三栈 builder 去无条件 TDD；reviewer 按类型核证据；`crew-msg.py` 新增 `--change-type/--evidence-type/--evidence-level`，`receipt_gate.py` 新增 `receiptGate.workFields.mode`（默认 warn，可 enforce）；`ticket.md`/`receipts.md` 文档化英文 ID + 中文映射。
+- **T172 guard 假阳性**：`_worker_receipt_state` 首条回执仅对「review + completion=complete + 评审 commit」走工作回执判据，其余报告类/无 commit 首报维持首报语义。
+
 ## 2.2.68 — 2026-12-04
 
 T169 / FB-106 firstmate ctx 覆盖（切片 `587e1f8`，合并 `596a3c1`）；合并点全量见 `.planning/release-2268/`。
