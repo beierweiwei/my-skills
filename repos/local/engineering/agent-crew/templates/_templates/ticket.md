@@ -6,7 +6,7 @@
 ## 边界
 任务类型：<决策/分析/执行/复核>；固定输入：<名单/ID/路径/字段/命令/期望值；敏感值用引用路径，不写原值>；停手：<时间上限/ctx 阈值；超限 blocked>；能改：<文件/目录/范围>；不能改：<…>；无人值守工位禁止 shell `rm`/`mv` 删除/覆盖，改用 Python `os.remove`/`shutil.rmtree` 删除、`os.rename`（同盘）/`shutil.move`（跨盘）移动；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行；复核/验收类固定评审对象 commit，只做定向检查（全量口径见合并点）；派单自检：五类（核心决策/核心流程/数据安全/架构口径/验收口径）命中→对抗审查，不命中→常规交付 + 定向检查，须写命中/不命中与依据
 ## 验收断言
-- <可复现通过条件 1>；<可复现通过条件 2>；改动类型：<新功能/Bug/重构/删功能/配置运维/UI/探索/文档规则/数据迁移/安全修复>；证据类型：<类型>；证据层级：<模拟/单点/全量用户路径>
+- <可复现通过条件 1>；<可复现通过条件 2>；改动类型：<feature 新功能/bugfix 修 Bug/refactor 重构/removal 删功能/config-ops 配置运维/ui UI/exploration 探索/docs-rules 文档规则/data-migration 数据迁移/security 安全修复/other 其他>；证据类型：<unit/integration/e2e/repro/regression/gate/dry-run/screenshot/real-run/review/n/a>；证据层级：<模拟/单点/全量用户路径>
 ## 证据落点
 按 `references/receipts.md`/`references/parallel-worktree.md` 落点规则（<本单特殊入口，无则「无」>）
 ## 回执

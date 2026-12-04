@@ -63,7 +63,7 @@ def index_text() -> str:
     rows = [
         ("§0 入口与角色继承", "orchestration-core.md"),
         ("§0 角色→模型选择", "dispatch.md"),
-        ("D1–D2、D8–D9", "dispatch.md"),
+        ("D1–D2、D8–D10", "dispatch.md"),
         ("D3–D6", "receipts.md"),
         ("D7", "review.md"),
         ("R1–R6", "receipts.md"),
@@ -250,10 +250,10 @@ class CrewLintTest(unittest.TestCase):
 
     def test_rule_reference_missing_endpoint(self):
         self.make_skill()
-        self.write("templates/AGENTS-编排节.md", self.portable_agents(rules="D1–D10"))
+        self.write("templates/AGENTS-编排节.md", self.portable_agents(rules="D1–D11"))
         proc = self.lint()
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("D10 not indexed/defined", proc.stdout)
+        self.assertIn("D11 not indexed/defined", proc.stdout)
 
     def test_rule_reference_missing_interior(self):
         self.make_skill()
@@ -293,11 +293,11 @@ class CrewLintTest(unittest.TestCase):
     def test_index_extra_id_rejected(self):
         self.make_skill()
         self.write("references/crew-rules.md",
-                   index_text() + "| D10 | `dispatch.md` | 野号 |\n")
+                   index_text() + "| D11 | `dispatch.md` | 野号 |\n")
         proc = self.lint()
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("索引野号", proc.stdout)
-        self.assertIn("D10", proc.stdout)
+        self.assertIn("D11", proc.stdout)
 
     def test_worker_dispatch_pointer_rejected(self):
         self.make_skill()

@@ -51,16 +51,43 @@ class ReceiptFieldBuildTest(unittest.TestCase):
         for field in ("change_type", "evidence_type", "evidence_level"):
             self.assertNotIn(field, receipt)
 
-    def test_cli_accepts_new_flags(self):
-        args = cm.build_parser().parse_args([
+    def _parse(self, *extra: str):
+        return cm.build_parser().parse_args([
             "write", "--from", "crew-builder", "--runtime", "claude",
             "--task", "t", "--status", "done", "--summary", "s",
-            "--kind", "work", "--change-type", "feature",
-            "--evidence-type", "unit", "--evidence-level", "单点",
+            "--kind", "work", *extra,
         ])
+
+    def test_cli_accepts_new_flags(self):
+        args = self._parse("--change-type", "feature",
+                           "--evidence-type", "unit", "--evidence-level", "单点")
         self.assertEqual(args.change_type, "feature")
         self.assertEqual(args.evidence_type, "unit")
         self.assertEqual(args.evidence_level, "单点")
+
+    def test_cli_accepts_all_documented_change_types(self):
+        for change_type in receipt_gate.CHANGE_TYPES:
+            with self.subTest(change_type=change_type):
+                args = self._parse("--change-type", change_type)
+                self.assertEqual(args.change_type, change_type)
+
+    def test_cli_rejects_chinese_change_type(self):
+        # 文档口径：CLI 只收英文 ID（中文为映射说明）；中文输入应被拒绝。
+        with self.assertRaises(SystemExit):
+            self._parse("--change-type", "新功能")
+
+    def test_docs_map_english_ids_to_chinese(self):
+        for rel in ("templates/_templates/ticket.md",
+                    "references/receipts.md",
+                    "references/verification-redlines.md"):
+            text = (SKILL_ROOT / rel).read_text(encoding="utf-8")
+            for ident in ("feature", "bugfix", "data-migration", "other"):
+                self.assertIn(ident, text, rel)
+            self.assertIn("新功能", text, rel)
+        receipts = (SKILL_ROOT / "references/receipts.md").read_text(
+            encoding="utf-8")
+        for evidence_type in receipt_gate.EVIDENCE_TYPES:
+            self.assertIn(evidence_type, receipts)
 
 
 class WorkFieldsGateTest(unittest.TestCase):

@@ -48,9 +48,12 @@ class TestStrategyDocsTest(unittest.TestCase):
             self.assertIn(keyword, text)
         for level in ("模拟", "单点", "全量用户路径"):
             self.assertIn(level, text)
-        self.assertIn("F8", text)
-        self.assertNotIn("F14", text)
-        self.assertNotIn("F15", text)
+        anti_padding = next(
+            line for line in text.splitlines() if "反凑数" in line)
+        self.assertIn("F8", anti_padding)
+        self.assertNotIn("F14", anti_padding)
+        self.assertNotIn("F15", anti_padding)
+        self.assertIn("结构性断言", anti_padding)
         self.assertNotIn("## VR7", text)
 
     def test_rules_surface_synced(self):

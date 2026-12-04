@@ -30,7 +30,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
   - 输入路径（`{{doc_req}}` / 工单）
   - 任务类型（决策/分析/执行/复核）与固定输入（名单/ID/路径/字段/命令/期望值，不含敏感原值）
   - 可改范围（文件/目录/精确路径；不是实现步骤白名单）
-  - 验收点与按改动类型的验证证据（见 `verification-redlines.md` VR5）
+  - 验收点与按改动类型的验证证据（见 `{{skill_root}}/references/verification-redlines.md` VR5）
   - 依赖（blocked by）
   - 停手条件（时间/ctx 上限、缺固定输入/blocked、测试失败）
   - 分支 / worktree
