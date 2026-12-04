@@ -99,8 +99,9 @@ PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)
 PARALLEL_FIELDS = ("切片与输入输出", "依赖", "判定", "并行上限", "冲突点", "依据")
 PARALLEL_VERDICTS = ("parallel", "serial", "interface-first")
 PARALLEL_HINT_RE = re.compile(r"多切片|多个切片|多工位|并行工单|并行切片|并行执行|片并行")
-# T103：未填占位符不是合法冲突点（「无」合法，见 validate_parallel_section）。
-CONFLICT_PLACEHOLDER_RE = re.compile(r"^(?:tbd|todo|待填|x+)$", re.IGNORECASE)
+# T103/T170：未填占位符唯一实现（冲突点与固定输入共用；「无」对冲突点合法，
+# 对执行类固定输入仍视为未填）。
+PLACEHOLDER_RE = re.compile(r"^(?:tbd|todo|待填|x+)$", re.IGNORECASE)
 
 # T170 B1：任务范围字段（与 2.2.69 ticket.md / dispatch.md D10 同名）。
 SLICE_HEADING_RE = re.compile(r"^##\s+切片\b.*$", re.MULTILINE)
@@ -108,7 +109,7 @@ TASK_SCOPE_HEADING_RE = re.compile(r"^##\s+边界\b.*$", re.MULTILINE)
 TASK_TYPES = ("决策", "分析", "执行", "复核", "其他")
 TASK_SCOPE_MODES = ("warn", "enforce")
 STOP_FIELD_ALIASES = ("停手条件", "停手")
-PLACEHOLDER_RE = re.compile(r"^(?:tbd|todo|待填|x+)$", re.IGNORECASE)
+COMMIT_REF_RE = re.compile(r"(?<![0-9a-zA-Z])[0-9a-fA-F]{7,40}(?![0-9a-zA-Z])")
 
 SESSION_BUDGET_BYTES = 64 * 1024      # 累计 tool_result 读量 warn 线
 FIRST_REPORT_MAX_COMMANDS = 4         # 首报前 Bash 命令数 warn 线
@@ -1050,7 +1051,7 @@ def validate_parallel_section(text: str) -> tuple[list[str], dict]:
     values["冲突点"] = conflict
     # parallel 且无共享文件时写「无」合法；T103：TBD/TODO/待填/xxx 仍是未填占位符。
     if conflict_raw and (conflict in ("具体文件/安装根",)
-                         or CONFLICT_PLACEHOLDER_RE.fullmatch(conflict)
+                         or PLACEHOLDER_RE.fullmatch(conflict)
                          or any(ch in conflict_raw for ch in "<>｜|")):
         errors.append(f"冲突点格式非法（未填写完整）：{conflict_raw}")
     return errors, values
@@ -1113,19 +1114,38 @@ def _is_placeholder(value: str) -> bool:
     return bool(PLACEHOLDER_RE.fullmatch(raw.strip("`*[]｜| ")))
 
 
+def _has_commit_ref(value: str) -> bool:
+    """复核类固定输入须为评审对象 commit：含 commit 字样或 7-40 位 sha。"""
+    raw = (value or "").strip()
+    if not raw or _is_placeholder(raw):
+        return False
+    if "commit" in raw.lower():
+        return True
+    return bool(COMMIT_REF_RE.search(raw))
+
+
 def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
     """校验任务类型/固定输入/停手；返回 (错误清单, 解析结果, 修复提示)。
 
     只做机械判定，不判断派给谁，也不回显固定输入原值（数据安全）。
+    `enforce_block` 区分拒派项与迁移告警：缺失任务类型（旧工单）只告警，
+    非法类型/执行类缺项/复核缺 commit 才在 enforce 下拒派。
     """
     section = _task_scope_section(text)
-    task_type = _clean_task_type(_field_value(section, "任务类型"))
+    raw_type = _field_value(section, "任务类型")
+    task_type = _clean_task_type(raw_type)
     fixed = _field_value(section, "固定输入")
     stop = _stop_value(section)
     errors: list[str] = []
     hints: list[str] = []
-    if not task_type:
-        errors.append("缺「任务类型」或类型非法（须为 决策/分析/执行/复核/其他）")
+    enforce_block = False
+    if not raw_type.strip():
+        errors.append(
+            "缺「任务类型」（旧工单迁移：按 D10 补 决策/分析/执行/复核/其他；"
+            "缺失只告警，不拒派）")
+    elif not task_type:
+        errors.append("「任务类型」非法（须为 决策/分析/执行/复核/其他）")
+        enforce_block = True
     elif task_type == "执行":
         if _is_placeholder(fixed):
             errors.append(
@@ -1133,11 +1153,13 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
             hints.append(
                 "先列全外部事实；列不全则改标分析类并路由 Scout/调查或 "
                 "helm/planner，不得硬标执行")
+            enforce_block = True
         if _is_placeholder(stop):
             errors.append(
                 "执行类缺停手条件（时间上限；ctx 引用 "
                 "helm.ctxWarn/helm.ctxHandoff）")
             hints.append("补时间上限与 ctx 引用，超限按 blocked 回执，不硬跑")
+            enforce_block = True
     elif task_type == "分析":
         hints.append(
             "分析类（取证/调研）→ Scout 或调查剧本；内部业务判断 → "
@@ -1145,8 +1167,11 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
     elif task_type == "决策":
         hints.append("决策类 → helm/planner 拍板，不派执行位")
     elif task_type == "复核":
-        if _is_placeholder(fixed):
-            errors.append("复核类缺固定输入（评审对象 commit）")
+        if not _has_commit_ref(fixed):
+            errors.append(
+                "复核类固定输入须为评审对象 commit（7-40 位 sha 或含 commit "
+                "字样，不能为空/占位/「无」）")
+            enforce_block = True
         hints.append("复核类固定评审对象 commit，只做定向检查")
     else:  # 其他
         hints.append("按验收断言给证据类型，不硬性要求固定输入")
@@ -1155,6 +1180,7 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         "applicable": bool(task_type),
         "has_fixed_input": not _is_placeholder(fixed),
         "has_stop": not _is_placeholder(stop),
+        "enforce_block": enforce_block,
     }
     return errors, values, hints
 
@@ -1187,12 +1213,16 @@ def check_task_scope(ticket: Path, mode: str = "warn") -> dict:
     else:
         prefix = "warn 模式只告警" if mode == "warn" else "enforce 模式拒绝派出"
         value = f"{prefix}（{len(errors)} 项）：" + "；".join(errors)
+        # P2-1：默认（不带 --json）也要看得到修复提示，并入 value 一行。
+        if hints:
+            value += "；修复：" + "；".join(hints)
         detail = "\n".join([*errors, *hints])
     item = _check("task_scope", available=True, ok=ok, value=value,
                   source=source, detail=detail)
     item.update({
         "mode": mode,
         "applicable": values["applicable"],
+        "enforce_block": values["enforce_block"],
         "errors": errors,
         "hint": hints,
         "task_type": values["task_type"],
@@ -1332,7 +1362,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="crew-preflight.py",
         description="轮次预检：一次输出 guard.wake/guard.ctxalert/未读回执/agent+ctx/"
                     "总舵 tab 工位/看板新鲜度/guard pid/容量/会话读量/占用声明/"
-                    "helm 名一致性十一项。",
+                    "helm 名一致性（默认十一项）；--ticket 追加并行依赖分析"
+                    "与任务范围校验（至十三项）。",
     )
     parser.add_argument(
         "--root", help="目标仓根（默认脚本所在仓，即 scripts/ 的上一级）")
@@ -1361,14 +1392,18 @@ def main(argv: list[str] | None = None) -> int:
         root, args.wake_ttl, full=args.full, ticket=ticket)
     # 附项（capacity/session/claim/helmname）只展示，不改变退出码语义
     # （07B / T96 / T98 / T102 warn 不阻断）
-    # 附项含 task_scope：warn 模式只告警，不参与顶层 ok/--strict；
-    # enforce 拒派在下方 --ticket 分支单独判定（T170 B1）。
-    healthy = all(item["available"] and item["ok"] for item in checks
-                 if item.get("id") not in ("capacity", "session", "claim",
-                                           "helmname", "task_scope"))
+    # task_scope：warn 只告警；enforce 下只有拒派项（enforce_block）才让
+    # 顶层 ok=False / --strict / --ticket rc 生效（旧工单缺失类型不拒派）。
+    scope_item = next((item for item in checks
+                       if item.get("id") == "task_scope"), None)
+    scope_blocked = bool(scope_item is not None
+                         and scope_item.get("mode") == "enforce"
+                         and scope_item.get("enforce_block"))
+    healthy = (all(item["available"] and item["ok"] for item in checks
+                   if item.get("id") not in ("capacity", "session", "claim",
+                                             "helmname", "task_scope"))
+               and not scope_blocked)
     if args.json:
-        scope_item = next((item for item in checks
-                           if item.get("id") == "task_scope"), None)
         payload = {
             "generated_at": utc_now(),
             "root": str(root),
@@ -1378,7 +1413,8 @@ def main(argv: list[str] | None = None) -> int:
             "ok": healthy,
             "checks": checks,
             "task_scope": ({key: scope_item.get(key) for key in (
-                "mode", "ok", "applicable", "errors", "hint", "task_type")}
+                "mode", "ok", "applicable", "enforce_block", "errors",
+                "hint", "task_type")}
                 if scope_item is not None else None),
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -1391,7 +1427,7 @@ def main(argv: list[str] | None = None) -> int:
         if not parallel["ok"]:
             return 1
         scope = next(item for item in checks if item.get("id") == "task_scope")
-        if scope.get("mode") == "enforce" and not scope["ok"]:
+        if scope.get("mode") == "enforce" and scope.get("enforce_block"):
             return 1
     return 0
 

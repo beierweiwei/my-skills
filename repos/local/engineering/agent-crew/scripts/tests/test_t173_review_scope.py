@@ -70,7 +70,33 @@ class ReviewScopeDocsTest(unittest.TestCase):
         phase2 = section_after(text, "### Phase 2")
         self.assertIn("复核/复评类", phase2)
         self.assertIn("复跑全量 gate", phase2)
+        self.assertIn("所有执行类工单", phase2)
         self.assertIn("timebox", phase2)
+
+    def test_dispatch_wiring_all_exec_tickets(self):
+        """P1 接线：helm/firstmate 动作清单要求所有执行类工单派前跑 --ticket。"""
+        for rel in ("templates/agents/_shared/helm.body.md",
+                    "templates/agents/_shared/firstmate.body.md"):
+            text = read(rel)
+            self.assertIn("所有执行类工单", text, rel)
+            self.assertIn("crew-preflight.py --ticket", text, rel)
+            self.assertIn("rc≠0 不派", text, rel)
+
+    def test_parallel_worktree_scope_all_exec(self):
+        text = read("references/parallel-worktree.md")
+        self.assertIn("所有执行类工单", text)
+        self.assertIn("rc≠0 不派", text)
+
+    def test_dispatch_d10_wiring(self):
+        d10 = section_after(read("references/dispatch.md"), "**D10")
+        self.assertIn("所有执行类工单", d10)
+        self.assertIn("crew-preflight.py --ticket", d10)
+
+    def test_preflight_checklist_wiring(self):
+        phase2 = section_after(
+            read("templates/playbooks/dispatch-preflight.md"), "### Phase 2")
+        self.assertIn("所有执行类工单", phase2)
+        self.assertIn("rc≠0 不派", phase2)
 
     def test_no_unconditional_full_suite_in_review(self):
         """反断言：不得出现无条件「复评/复核阶段跑全量」表述。"""
@@ -90,6 +116,7 @@ class ReviewScopeDocsTest(unittest.TestCase):
         phase2 = section_after(text, "### Phase 2")
         self.assertIn("复核/复评类", phase2)
         self.assertIn("复跑全量 gate", phase2)
+        self.assertIn("所有执行类工单", phase2)
 
 
 if __name__ == "__main__":

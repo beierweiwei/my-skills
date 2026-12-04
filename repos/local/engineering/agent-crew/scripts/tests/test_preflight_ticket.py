@@ -237,6 +237,30 @@ class ValidateTaskScopeTest(unittest.TestCase):
         errors, values, _hints = pf.validate_task_scope(BASE)
         self.assertIsInstance(errors, list)
         self.assertFalse(values["applicable"])
+        # P2-4：缺失任务类型只告警，enforce 下不拒派（迁移口径）。
+        self.assertFalse(values["enforce_block"])
+
+    def test_invalid_type_is_enforce_block(self):
+        _errors, values, _hints = pf.validate_task_scope(EXEC_BAD_TYPE)
+        self.assertTrue(values["enforce_block"])
+
+    def test_exec_missing_input_is_enforce_block(self):
+        _errors, values, _hints = pf.validate_task_scope(EXEC_NO_INPUT)
+        self.assertTrue(values["enforce_block"])
+        _errors, values, _hints = pf.validate_task_scope(EXEC_NO_STOP)
+        self.assertTrue(values["enforce_block"])
+
+    def test_review_fixed_none_rejected(self):
+        """P2-5：复核类「固定输入：无」不能当评审 commit。"""
+        text = REVIEW.replace("固定输入：评审对象 commit 337ce4f", "固定输入：无")
+        errors, values, _hints = pf.validate_task_scope(text)
+        self.assertTrue(any("commit" in item for item in errors), errors)
+        self.assertTrue(values["enforce_block"])
+
+    def test_review_commit_sha_only_accepted(self):
+        text = REVIEW.replace("评审对象 commit 337ce4f", "评审对象 337ce4f")
+        errors, _values, _hints = pf.validate_task_scope(text)
+        self.assertEqual([], errors)
 
 
 class CliExitCodeTest(unittest.TestCase):

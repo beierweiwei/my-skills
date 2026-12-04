@@ -142,12 +142,15 @@ class T170B1CliTest(unittest.TestCase):
             json.dumps(config), encoding="utf-8")
 
     def run_ticket(self, text: str, *, mode: str | None = None,
-                   extra_args: list[str] | None = None):
+                   extra_args: list[str] | None = None,
+                   json_out: bool = True):
         ticket = self.write_ticket(text)
         self.write_config(mode)
         env = {"PATH": str(self.bin), "HOME": str(self.tmp)}
-        argv = [sys.executable, str(PREFLIGHT), "--root", str(self.root),
-                "--json", "--ticket", str(ticket)]
+        argv = [sys.executable, str(PREFLIGHT), "--root", str(self.root)]
+        if json_out:
+            argv.append("--json")
+        argv.extend(["--ticket", str(ticket)])
         argv.extend(extra_args or [])
         return subprocess.run(
             argv, capture_output=True, text=True, env=env, cwd=str(self.tmp))
@@ -175,6 +178,30 @@ class T170B1CliTest(unittest.TestCase):
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         data = json.loads(proc.stdout)
         self.assertFalse(self.scope(data)["ok"])
+        # P2-2：enforce 拒派项让顶层 ok=false。
+        self.assertFalse(data["ok"])
+        self.assertTrue(data["task_scope"]["enforce_block"])
+
+    def test_default_text_command_shows_hint(self):
+        """P2-1：不带 --json 的默认命令也能看到修复提示。"""
+        proc = self.run_ticket(EXEC_MISSING_INPUT, json_out=False)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("修复", proc.stdout)
+        self.assertIn("固定输入", proc.stdout)
+
+    def test_legacy_ticket_enforce_not_blocked(self):
+        """P2-4：旧工单缺任务类型只告警，enforce 下不拒派。"""
+        proc = self.run_ticket(LEGACY, mode="enforce")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertFalse(data["task_scope"]["ok"])
+        self.assertFalse(data["task_scope"]["enforce_block"])
+
+    def test_invalid_type_enforce_blocked(self):
+        bad = EXEC_OK.replace("任务类型：执行", "任务类型：跑腿")
+        proc = self.run_ticket(bad, mode="enforce")
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)["task_scope"]["enforce_block"])
 
     def test_valid_exec_passes_both_modes(self):
         for mode in (None, "enforce"):
@@ -241,7 +268,7 @@ class T170B1CliTest(unittest.TestCase):
         proc = self.run_ticket(EXEC_OK, mode="enforce")
         data = json.loads(proc.stdout)
         scope = data["task_scope"]
-        for key in ("mode", "ok", "applicable", "errors", "hint"):
+        for key in ("mode", "ok", "applicable", "enforce_block", "errors", "hint"):
             self.assertIn(key, scope, key)
 
 
