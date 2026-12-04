@@ -1454,8 +1454,11 @@ def check_worker_ctx(name: str, role: str | None,
     if role_l == "helm":
         return None, ("编排角色（helm）非切片 worker：ctx 归总舵交接机制，"
                       "跳过 worker 门")
-    ratio, reason = worker_ctx_ratio(name)
-    if role_l == "firstmate":
+    is_firstmate = role_l == "firstmate"
+    warn = handoff = None
+    if is_firstmate:
+        # 阈值解析前移到读 ctx 之前：配置缺失/未给 root 直接显式拒绝，
+        # 不触发 herdr 调用，也不静默回落 worker 40/60（P2-2/P2-1）。
         if warn_threshold is None or handoff_threshold is None:
             if root is None:
                 raise DispatchError(
@@ -1464,6 +1467,8 @@ def check_worker_ctx(name: str, role: str | None,
             warn_threshold, handoff_threshold = _firstmate_ctx_thresholds(root)
         warn = float(warn_threshold)
         handoff = float(handoff_threshold)
+    ratio, reason = worker_ctx_ratio(name)
+    if is_firstmate:
         if ratio is None:
             return None, (f"ctx 未知（{reason}）——firstmate 编排角色放行+告警"
                           "（agent-log 留痕，请人工确认目标状态）")

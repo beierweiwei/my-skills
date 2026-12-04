@@ -278,8 +278,12 @@ class CtxGateTest(CtxGateHarness):
                 dispatch_mod.check_worker_ctx(
                     "t69-fm", "firstmate", False, root=self.root)
             self.assertIn("交接线", str(ctx.exception))
-        with self.assertRaises(dispatch_mod.DispatchError) as ctx:
-            dispatch_mod.check_worker_ctx("t69-fm", "firstmate", False)
+        with mock.patch.object(
+                dispatch_mod, "worker_ctx_ratio",
+                side_effect=AssertionError("阈值校验失败前不得读 ctx")) as read:
+            with self.assertRaises(dispatch_mod.DispatchError) as ctx:
+                dispatch_mod.check_worker_ctx("t69-fm", "firstmate", False)
+        read.assert_not_called()
         self.assertIn("root", str(ctx.exception), "缺阈值且缺 root 必须显式拒绝")
 
     def test_reject_logged_as_refused_ctx(self):
