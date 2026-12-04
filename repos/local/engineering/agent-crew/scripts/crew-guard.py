@@ -1842,6 +1842,17 @@ class Guard:
                     return True
         return False
 
+    def _is_first_report_review_delivery(self, receipt: dict) -> bool:
+        """T172/FB-109：首条 review 完工回执——completion=complete 且有固定评审 commit。
+
+        只收 review；ops/audit/scout/investigation 首报仍按首报（T143）。无
+        review_commit/commit 的 review 首报同样按首报，避免把「刚就位」当交付。
+        """
+        return (str(receipt.get("kind") or "") == "review"
+                and str(receipt.get("completion") or "") == "complete"
+                and bool(str(receipt.get("review_commit") or "").strip()
+                         or str(receipt.get("commit") or "").strip()))
+
     def _is_first_report_delivery(self, receipt: dict) -> bool:
         """T143/P1-1：首注入后第一条回执＝首报，只认 commit/非证据 changed_files。
 
@@ -2043,8 +2054,10 @@ class Guard:
         文件写进证据目录）。首报之后的回执按收紧判据（`_is_work_receipt`，含
         报告类 evidence），仅当与窗口首报内容一致（同 task/summary/evidence）
         时才按重复投递排除（`_is_duplicate_first_report`，report-kind 完工
-        回执即使 summary 含「首报」也按交付）；无标记的旧派单（qoder/opencode）
-        沿用证据优先。P2-3：最近一条回执（本任务起点后）为
+        回执即使 summary 含「首报」也按交付）；首条 review 完工回执（显式
+        completion=complete 且带 review_commit/commit）即使位于首报位也按
+        工作回执认报告交付（T172）；其余报告类/无 commit 首报维持首报语义。
+        无标记的旧派单（qoder/opencode）沿用证据优先。P2-3：最近一条回执（本任务起点后）为
         blocked/captain 的工位不再收停滞催办。
         """
         if since is None:
@@ -2087,7 +2100,14 @@ class Guard:
                 matched = self._is_legacy_work_receipt(data)
             elif (first_report_rid
                     and str(data.get("receipt_id") or "") == first_report_rid):
-                matched = self._is_first_report_delivery(data)
+                # T172/FB-109：仅 review 完工回执（显式 completion=complete
+                # 且带 review_commit/commit）在任务窗口首条也按工作回执认交付；
+                # 其余报告类首报（ops/audit/scout/investigation）与无 commit 的
+                # review 首报维持首报语义，停摆仍催（T143）。
+                if self._is_first_report_review_delivery(data):
+                    matched = self._is_work_receipt(data, cwd)
+                else:
+                    matched = self._is_first_report_delivery(data)
             else:
                 matched = self._is_work_receipt(data, cwd)
                 if matched and self._is_duplicate_first_report(

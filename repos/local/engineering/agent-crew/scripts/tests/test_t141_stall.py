@@ -456,6 +456,91 @@ class StallWatchTest(GuardBase):
         self.assertGreaterEqual(
             len(self.prompts), 1, "复用工位新任务首报带证据仍不算交付，停摆要催")
 
+    def test_task_marked_first_review_completion_counts_as_work(self):
+        """T172/FB-109：任务标记后首条 review 完工回执算工作回执，不 stall。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 100, task="T172")
+        self.write_task_inject(self.NAME, self.start + 100, "T172")
+        report = ".planning/portfolio/evidence/20261204-t172-review.md"
+        self._write_file(report)
+        self.write_receipt(
+            self.NAME, self.start + 130, rid="r-review", task="T172",
+            kind="review", summary="评审完成：PASS", completion="complete",
+            review_commit="ad3667d",
+            changed_files=[report], evidence=[f"report:{report}"])
+        registry = self.write_registry(self.NAME, role="reviewer")
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        self.assertEqual(
+            self.prompts, [],
+            "任务标记后首条 review 完工回执应算工作回执，不得误判 stall")
+
+    def _scan_task_marked(self, registry):
+        guard = self.make_guard()
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, self.agent(self.NAME))
+        return guard
+
+    def test_task_marked_first_review_without_commit_still_nudged(self):
+        """T172 反例：review 首报有 completion 但无 review_commit/commit → 仍催。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 100, task="T172")
+        self.write_task_inject(self.NAME, self.start + 100, "T172")
+        report = ".planning/portfolio/evidence/20261204-t172-review.md"
+        self._write_file(report)
+        self.write_receipt(
+            self.NAME, self.start + 130, rid="r-review-nocommit", task="T172",
+            kind="review", summary="评审开始：已就位", completion="complete",
+            changed_files=[report], evidence=[f"report:{report}"])
+        registry = self.write_registry(self.NAME, role="reviewer")
+        self._scan_task_marked(registry)
+        self.assertGreaterEqual(
+            len(self.prompts), 1,
+            "无固定评审 commit 的 review 首报仍按首报，停摆要催")
+
+    def test_task_marked_first_ops_with_completion_still_nudged(self):
+        """T172 反例：ops smoke 首报 + evidence + completion → 仍按首报催（T143）。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 100, task="T172")
+        self.write_task_inject(self.NAME, self.start + 100, "T172")
+        report = ".planning/portfolio/evidence/20261204-t172-smoke.md"
+        self._write_file(report)
+        self.write_receipt(
+            self.NAME, self.start + 130, rid="r-ops", task="T172",
+            kind="ops", summary="冒烟就位", completion="complete",
+            changed_files=[report], evidence=[f"report:{report}"])
+        registry = self.write_registry(self.NAME)
+        self._scan_task_marked(registry)
+        self.assertGreaterEqual(
+            len(self.prompts), 1, "ops 首报即使带 evidence + completion 仍要催")
+
+    def test_task_marked_first_review_missing_report_brief_evidence(self):
+        """T172/P2：报告文件缺失但 brief evidence 存在 → 按工作回执（当前语义）。"""
+        self.write_start(self.NAME, self.start)
+        self.write_first_inject(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start + 100, task="T172")
+        self.write_task_inject(self.NAME, self.start + 100, "T172")
+        report = ".planning/portfolio/evidence/20261204-t172-missing.md"
+        brief = ".planning/portfolio/evidence/20261204-t172-brief.md"
+        self._write_file(brief)
+        self.write_receipt(
+            self.NAME, self.start + 130, rid="r-brieffallback", task="T172",
+            kind="review", summary="评审完成：PASS", completion="complete",
+            review_commit="ad3667d",
+            changed_files=[report],
+            evidence=[f"report:{report}", brief])
+        registry = self.write_registry(self.NAME, role="reviewer")
+        self._scan_task_marked(registry)
+        self.assertEqual(
+            self.prompts, [],
+            "报告缺失但 brief evidence 存在时 _is_work_receipt 认交付，不催")
+
     def test_duplicate_first_report_within_task_not_delivery(self):
         """T145：同一任务内重复投递的首报同样不计交付。"""
         self.write_start(self.NAME, self.start)
