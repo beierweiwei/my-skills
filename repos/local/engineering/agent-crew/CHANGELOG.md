@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布 — T169 / FB-106
+
+- **firstmate ctx 覆盖**：guard `_scan_worker_ctx` 纳入 firstmate（跳过名单只留 helm），阈值读 `helm.ctxWarn/ctxHandoff`（A 案，`>=` 语义、等值先判 handoff）；告警写独立 `kind=firstmate_ctx`，`_record_ctx_success` 增 kinds 参数，降到阈值下清除（P1-B）；`_build_reason` 按角色分句，唤醒正文仍一句话（T86）。
+- **dispatch ctx 门**：`check_worker_ctx` 对 firstmate 读 ctx 并按 helm 阈值拒派（role-aware 文案：停止接新切片→收口→交接/换副舵，不含 worker 的 compact/重建语义）；ctx 未知放行 + agent-log 留痕（worker 保持 fail-closed）；阈值经 `crew_config` 合并默认并按 guard 口径校验。
+- **文档**：`references/dispatch.md`、`templates/playbooks/dispatch-preflight.md`、`templates/agents/_shared/firstmate.body.md`、`templates/agents/opencode/firstmate.md` 同步；正式交接通道 `crew-msg --via herdr` 与回退语义写清。
+- **测试**：`test_2228_t69_ctx_gate` 改写 firstmate 豁免用例为扫描/门/生命周期用例，保留 worker 与 helm 既有断言。
+
 ## 2.2.67 — 2026-12-04
 
 T168 T167 评审 P2 收尾（切片 `ee64bcd`，合并 `821de8c`）；合并点全量见 `.planning/release-2267/evidence/10/11`。

@@ -26,6 +26,6 @@
 - 发送前自检：能否一句话说清能不能用、有无术语、要 Captain 做什么。
 
 ## 上下文与工位
-- 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按本流 `.planning/<task>/progress.md` 尾部交接；达 `helm.ctxHandoff`（默认 0.6）立即启动新副舵接替。
+- 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按本流 `.planning/<task>/progress.md` 尾部交接；达 `helm.ctxHandoff`（默认 0.6）立即启动新副舵接替。guard 按 pane 扫描并写 `guard.ctxalert.json`（kind=firstmate_ctx），dispatch 按同一阈值拒派；角色纪律仍是第一道。正式交接回执用 `crew-msg.py write --status done --to <helm> --via herdr`；不带 `--via herdr` 时 done 回执对非 helm 目标默认只通知不注入（helm 目标豁免），pane 聚焦或确认对话框未闭合时仍回退 inbox——回退时改由 helm 读 inbox 或 `dispatch.py prompt` 直推。
 - 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
 - 定时自检：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动 worker 时状态 + 产物双确认后续派。

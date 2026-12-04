@@ -54,6 +54,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # spec 加载时保 crew_capacity 可导入
 import crew_capacity  # noqa: E402  # 2.2.31 工单 07B：容量计数/配置共用
+import crew_config  # noqa: E402  # T169：helm ctx 阈值默认/校验口径
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 from template_include import IncludeError, expand_includes  # noqa: E402  # include 唯一实现（R4）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
@@ -1379,7 +1380,8 @@ CLAIM_REMINDER_SKIP_ROLES = frozenset({"helm", "firstmate", "reviewer", "scout"}
 GENERATION_RE = re.compile(r"-(\d+)$")
 
 # —— T69①：worker ctx 硬性限制（Captain 2026-11-13 口径：>40% compact、≥60% 关闭重建；
-# helm/firstmate 自身交接阈值（30% warn/50% 交接）不走本门，由 guard 管理）——
+# helm 自身交接阈值走 guard，不进本门；firstmate 走本门但阈值读 helm.ctxWarn/
+# helm.ctxHandoff（T169/FB-106，A 案），`>=` 语义、等值先判 handoff）——
 WORKER_CTX_COMPACT = 0.40
 WORKER_CTX_REBUILD = 0.60
 COMPACT_CHECKLIST = (
@@ -1412,24 +1414,79 @@ def worker_ctx_ratio(name: str) -> tuple[float | None, str]:
     return ctx_k / 1000.0, f"pane {pane}"
 
 
+def _firstmate_ctx_thresholds(root: Path) -> tuple[float, float]:
+    """firstmate ctx 阈值（A 案）：读 helm.ctxWarn/ctxHandoff。
+
+    与 guard `_config_helm` 同口径校验（0 < v <= 1），非法/缺失回落
+    crew_config 默认（0.40/0.60）；不用 dispatch.load_config 裸读原始 JSON。
+    """
+    helm = crew_config.load_config(root).get("helm")
+    helm = helm if isinstance(helm, dict) else {}
+    defaults = crew_config.DEFAULT_CONFIG["helm"]
+    values: list[float] = []
+    for key in ("ctxWarn", "ctxHandoff"):
+        value = helm.get(key)
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and 0 < value <= 1):
+            value = defaults[key]
+        values.append(float(value))
+    return values[0], values[1]
+
+
 def check_worker_ctx(name: str, role: str | None,
-                     allow_unknown: bool, compact: bool = False
+                     allow_unknown: bool, compact: bool = False,
+                     *, root: Path | None = None,
+                     warn_threshold: float | None = None,
+                     handoff_threshold: float | None = None
                      ) -> tuple[float | None, str]:
     """T69① worker ctx 硬性限制；超阈/未知时抛 DispatchError（rc=1）。
 
-    helm/firstmate（编排角色，非切片 worker）不走本门：其 ctx 归角色纪律与
-    总舵监督——helm 交接阈值 40% warn/60% 交接由 guard 管理（helm.ctxWarn/
-    helm.ctxHandoff），firstmate 交接口径见角色模板；4c③ 更正此前「由 guard
-    交接机制管理」的不实表述（guard 40/60 只作用 helm）。ctx 解析不出
-    fail-closed 拒派（plan Decisions），逃生门 --allow-unknown-ctx 显式放行。
-    通过时返回 (ratio, reason) 供 log 记录。T144/FB-092：compact=True 表示这次
-    投递的内容就是 /compact 补救本身——超过 helm.ctxWarn 放行（否则硬性限制连
-    补救命令也拒，压缩无入口），达 helm.ctxHandoff 不豁免、仍关闭重建。
+    helm 自身不进本门（交接阈值由 guard 管理）。firstmate 走本门，
+    阈值读 helm.ctxWarn/helm.ctxHandoff（T169/FB-106，A 案）：`>=` 预警线拒派
+    新切片、`>=` 交接线要求交接/换副舵；ctx 解析不出时放行+留痕（编排角色
+    整条流不能因读数失败停摆），worker 保持 fail-closed。firstmate 阈值未显式
+    传入时按 `root` 直读配置（A 案），不静默回落 worker 40/60。通过时返回
+    (ratio, reason) 供 log 记录。T144/FB-092：compact=True 表示这次投递的内容
+    就是 /compact 补救本身——超过预警线放行（否则硬性限制连补救命令也拒，
+    压缩无入口），达交接线不豁免、仍拒派。
     """
-    if str(role or "").strip().lower() in ("helm", "firstmate"):
-        return None, ("编排角色（helm/firstmate）非切片 worker：ctx 归角色纪律"
-                      "与总舵监督，跳过 worker 门")
+    role_l = str(role or "").strip().lower()
+    if role_l == "helm":
+        return None, ("编排角色（helm）非切片 worker：ctx 归总舵交接机制，"
+                      "跳过 worker 门")
+    is_firstmate = role_l == "firstmate"
+    warn = handoff = None
+    if is_firstmate:
+        # 阈值解析前移到读 ctx 之前：配置缺失/未给 root 直接显式拒绝，
+        # 不触发 herdr 调用，也不静默回落 worker 40/60（P2-2/P2-1）。
+        if warn_threshold is None or handoff_threshold is None:
+            if root is None:
+                raise DispatchError(
+                    "firstmate ctx 阈值缺失且未提供 root：拒绝静默回落 worker "
+                    "40/60（传 root 读 helm.ctxWarn/ctxHandoff）", 1)
+            warn_threshold, handoff_threshold = _firstmate_ctx_thresholds(root)
+        warn = float(warn_threshold)
+        handoff = float(handoff_threshold)
     ratio, reason = worker_ctx_ratio(name)
+    if is_firstmate:
+        if ratio is None:
+            return None, (f"ctx 未知（{reason}）——firstmate 编排角色放行+告警"
+                          "（agent-log 留痕，请人工确认目标状态）")
+        if ratio >= handoff:
+            raise DispatchError(
+                f"目标 firstmate {name} ctx {ratio:.0%} ≥{handoff:.0%} 交接线："
+                "停止派新切片；请其完成当前切片后按交接通道移交"
+                "（`crew-msg.py write --status done --to <helm> --via herdr`），"
+                "并换副舵（启动新副舵接替）。", 1)
+        if ratio >= warn:
+            if compact:
+                return ratio, f"ctx {ratio:.0%}（firstmate compact 投递放行）"
+            raise DispatchError(
+                f"目标 firstmate {name} ctx {ratio:.0%} ≥{warn:.0%} 预警线："
+                "停止接新切片；请其完成当前切片后按交接通道移交"
+                "（`crew-msg.py write --status done --to <helm> --via herdr`），"
+                "或先降低上下文再续派。", 1)
+        return ratio, f"ctx {ratio:.0%}"
     if ratio is None:
         if allow_unknown:
             return None, f"ctx 未知（{reason}）——--allow-unknown-ctx 显式放行"
@@ -3416,17 +3473,22 @@ def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path,
                       *, compact: bool | None = None,
                       task: str | None = None) -> str:
     # T69①：worker ctx 硬性限制（>40% 拒派新切片、≥60% 拒派关闭重建、解析不出
-    # fail-closed；helm/firstmate 编排角色豁免）。安全门（聚焦/审批）在其后照常。
+    # fail-closed；helm 豁免；firstmate 读 helm.ctxWarn/ctxHandoff 判定）。
+    # 安全门（聚焦/审批）在其后照常。
     # S-4：拒派必须落 agent-log（result=refused-ctx），事后可查「为何没派出去」。
     # T144/P2-2：flush 逐条传 compact/task（队列项语义），普通 prompt 缺省取 args。
     if compact is None:
         compact = bool(getattr(args, "compact", False))
     if task is None:
         task = getattr(args, "task", None)
+    role_l = str(info.get("role") or "").strip().lower()
     try:
         _ctx_ratio, ctx_note = check_worker_ctx(
             args.agent, info.get("role"),
-            getattr(args, "allow_unknown_ctx", False), compact=compact)
+            getattr(args, "allow_unknown_ctx", False), compact=compact,
+            root=root)
+        if role_l == "firstmate" and "ctx 未知" in ctx_note:
+            print(f"dispatch: warning: {args.agent} {ctx_note}", file=sys.stderr)
     except DispatchError as exc:
         row = {
             "ts": utc_now(),

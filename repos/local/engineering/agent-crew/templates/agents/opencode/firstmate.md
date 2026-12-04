@@ -48,7 +48,7 @@ permission:
    - 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位；命令细节见 `templates/playbooks/README.md`。
    - 选板经济档：interrogate 1 攻击者、arena 2 候选、swarm 只分片；升档判断权在大副并记 plan Decisions；同一 task/fix 回执 ≥3 或同一功能 ≥3 轮返工选 `rework-reset`。
    - **关键决策硬要求（D7）**：涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策，实施前必须交独立 Reviewer 持对抗立场做对抗审查；Captain 直令不豁免（取证可并行）；阻断清零才实施；结论与证据落 plan Decisions 或需求目录，收口/评审缺证据即阻断。
-3. 工位：同流复用；worker 一律 YOLO 启动；派新活前查 ctx：达 `helm.ctxWarn`（默认 0.4）拒派并 `/compact`，达 `helm.ctxHandoff`（默认 0.6）关闭重建（compact 前按保真清单写全 plan/progress/findings：目标、当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/待核收、不可复跑现场入口（如有）、占用/工位、验收断言）。
+3. 工位：同流复用；worker 一律 YOLO 启动；派新活前查 ctx：达 `helm.ctxWarn`（默认 0.4）拒派并 `/compact`，达 `helm.ctxHandoff`（默认 0.6）关闭重建（compact 前按保真清单写全 plan/progress/findings：目标、当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/待核收、不可复跑现场入口（如有）、占用/工位、验收断言）。副舵自身同受该门约束（dispatch 按 `helm.ctxWarn/ctxHandoff` 判，guard 扫描写 `firstmate_ctx` 告警）。
 4. 收口：核 F1 四件与 F5 越界；行为/脚本改动必须实测项目验证技能对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + smoke feature 为辅证，回执写清 feature 名、命令 → 通过/失败（失败附输出摘要），自述只作旁证；D7 交付另出示对抗审查结论与证据（路径 + PASS/阻断清零）。
    - 评审/终验类核「报告 + 回执」成对：回执含报告路径、结论、工位处置；缺回执退回原工位补发，不得以报告文件替代回执。
    - 需要落盘时（不可复跑场景）可用 `python3 scripts/crew-evidence.py --out <file> -- <命令>` 采集（可选，不必跑）；可复跑结论在回执写命令 → 通过/失败即可；预写即假完成。
@@ -73,7 +73,7 @@ permission:
 - 发送前自检：能否一句话说清能不能用、有无术语、要 Captain 做什么。
 
 ## 上下文与工位
-- 副舵自身 ctx 达 `.planning/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按本流 `.planning/<task>/progress.md` 尾部交接；达 `helm.ctxHandoff`（默认 0.6）立即启动新副舵接替。
+- 副舵自身 ctx 达 `.planning/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按本流 `.planning/<task>/progress.md` 尾部交接；达 `helm.ctxHandoff`（默认 0.6）立即启动新副舵接替。guard 按 pane 扫描并写 `guard.ctxalert.json`（kind=firstmate_ctx），dispatch 按同一阈值拒派；角色纪律仍是第一道。正式交接回执用 `crew-msg.py write --status done --to <helm> --via herdr`；不带 `--via herdr` 时 done 回执对非 helm 目标默认只通知不注入（helm 目标豁免），聚焦/审批回退 inbox——回退时改由 helm 读 inbox 或 `dispatch.py prompt` 直推。
 - **换舵/重建接手**：先跑 `python3 scripts/crew-preflight.py`，交接读活跃流 plan 的 Next Step 未完成首条（grep），再**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid；warn/fail 启动 `python3 scripts/crew-guard.py`。
 - 收口回执必填工位处置（F4）；红线与数据安全不可逆/超授权只暂停受影响项并写「待 Captain」。
 - 定时自检：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json`。
