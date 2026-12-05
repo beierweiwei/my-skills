@@ -150,7 +150,8 @@ def in_flight(crew_dir: Path, hours: int = DEFAULT_HOURS,
     rows: list[dict] = []
     for row in latest.values():
         agent = str(row.get("agent") or "")
-        if _completed_by(receipts, agent, row.get("task") or "", cutoff):
+        since = max(cutoff, row["_ts"])
+        if _completed_by(receipts, agent, row.get("task") or "", since):
             continue
         rows.append({"agent": agent, "task": row.get("task") or "（空 task）",
                      "ts": row["_ts"].isoformat().replace("+00:00", "Z"),

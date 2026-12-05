@@ -101,6 +101,13 @@ class TaskStateTest(unittest.TestCase):
         self._write_receipt("r-w4", "w4", "T-other", -1)
         self.assertNotIn("w4", [row["agent"] for row in ts.in_flight(self.crew)])
 
+    def test_empty_task_receipt_before_prompt_still_in_flight(self):
+        self._append_prompt("w7", "", -5)
+        self._write_receipt("r-w7-old", "w7", "T-old", -60)
+        self.assertIn("w7", [row["agent"] for row in ts.in_flight(self.crew)])
+        hits = ts.check(self.root, self.crew, target="w7", digest="d-w7-")
+        self.assertEqual("in-flight", hits[0]["source"])
+
     def test_task_name_variant_matches(self):
         self._append_prompt("w5", "rules-batch", -5)
         self._write_receipt("r-w5", "w5", "rules-batch-T181-T186", -1)

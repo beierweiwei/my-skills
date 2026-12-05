@@ -104,6 +104,7 @@ from crew_paths import CrewPathsError, crew_dir, peer_inbox  # noqa: E402
 import crew_identity  # noqa: E402  # T187：ls 默认按本工位身份过滤
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
+import crew_evidence  # noqa: E402  # T186：证据指针校验独立模块
 try:  # W3：回执闸门只观测；模块缺失（旧安装）不阻断回执写入。
     import receipt_gate  # noqa: E402
 except Exception:  # noqa: BLE001
@@ -132,19 +133,6 @@ TODO_MAX_LINES = 10
 TODO_MAX_BYTES = 2048
 DIGEST_MAX_LINES = 10
 DIGEST_MAX_BYTES = 2048
-EVIDENCE_PLACEHOLDERS = {
-    "", "无", "n/a", "na", "none", "-", "—", "todo", "tbd", "待补", "待填",
-    "见回执", "同上", "原样证据", "略",
-}
-EVIDENCE_COMMAND_PREFIXES = (
-    "python", "pytest", "npm", "node", "bash", "sh ", "make ", "git ",
-    "rg ", "grep ", "curl ", "go ", "cargo ", "java ", "dotnet ",
-)
-EVIDENCE_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-EVIDENCE_LEADING_SHA_RE = re.compile(r"^([0-9a-fA-F]{7,40})(?=$|[\s（(])")
-EVIDENCE_TEST_RESULT_RE = re.compile(
-    r"(?:^|\s)\d+\s*(?:OK|PASS|PASSED|FAIL|FAILED|passed|failed)\b",
-    re.IGNORECASE)
 RECEIPT_FIELDS = (
     "receipt_id",
     "from",
@@ -1942,66 +1930,12 @@ def _cmd_digest(args, crew_dir: Path) -> int:
     return EXIT_OK
 
 
-def _valid_evidence_command(text: str) -> bool:
-    return (text.startswith(EVIDENCE_COMMAND_PREFIXES) or " -> " in text
-            or "→" in text or bool(EVIDENCE_TEST_RESULT_RE.search(text)))
-
-
-def _leading_sha(payload: str) -> bool:
-    return bool(EVIDENCE_LEADING_SHA_RE.match(payload.strip()))
-
-
-def _evidence_path_ok(text: str, root: Path | None) -> bool:
-    path = Path(text).expanduser()
-    if path.is_file() or path.is_dir():
-        return True
-    base = root or Path.cwd()
-    return (base / path).is_file() or (base / path).is_dir()
-
-
 def validate_evidence_refs(evidence: list[str], root: Path | None,
                            crew_dir: Path | None) -> list[str]:
-    """T186：证据指针必须有效（文件/命令/commit/receipt），去重并拒收空值。"""
-    cleaned: list[str] = []
-    seen: set[str] = set()
-    for index, raw in enumerate(evidence, start=1):
-        text = str(raw).strip()
-        low = text.casefold()
-        if not text or low in EVIDENCE_PLACEHOLDERS:
-            raise CrewMsgError(
-                f"证据 #{index} 为空或公式化（{text or '空'}）：必须写文件/命令/commit/receipt 指针")
-        kind, _, payload = text.partition(":")
-        if kind in ("commit", "review-commit"):
-            if not _leading_sha(payload):
-                raise CrewMsgError(
-                    f"证据 #{index} {kind} 非法（{payload.strip() or '空'}）：需 7-40 位 sha")
-        elif kind == "fingerprint":
-            if not payload.strip() or payload.strip().casefold() in EVIDENCE_PLACEHOLDERS:
-                raise CrewMsgError(f"证据 #{index} fingerprint 为空或公式化")
-        elif kind == "cross":
-            if ":" not in payload.strip():
-                raise CrewMsgError(
-                    f"证据 #{index} cross 非法：需 cross:<项目>:<ID>")
-        elif kind == "receipt":
-            rid = payload.strip()
-            if not rid or (crew_dir is not None
-                           and not (crew_dir / "inbox" / f"{rid}.json").is_file()):
-                raise CrewMsgError(f"证据 #{index} receipt 不在 inbox（{rid or '空'}）")
-        elif kind in ("report", "changelog"):
-            if not _evidence_path_ok(payload.strip(), root):
-                raise CrewMsgError(
-                    f"证据 #{index} {kind} 路径不存在（{payload.strip() or '空'}）")
-        elif kind == text and _valid_evidence_command(text):
-            pass
-        elif not _evidence_path_ok(text, root):
-            raise CrewMsgError(
-                f"证据 #{index} 不可识别（{text}）：需文件/命令/commit:/receipt:/report:/changelog:")
-        if low in seen:
-            print(f"warning: 证据重复已去重：{text}", file=sys.stderr)
-            continue
-        seen.add(low)
-        cleaned.append(text)
-    return cleaned
+    try:
+        return crew_evidence.validate_evidence_refs(evidence, root, crew_dir)
+    except crew_evidence.EvidenceError as exc:
+        raise CrewMsgError(str(exc)) from exc
 
 
 def _cmd_read(args, crew_dir: Path) -> int:

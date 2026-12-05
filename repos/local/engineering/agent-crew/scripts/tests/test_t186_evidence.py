@@ -55,8 +55,12 @@ class EvidenceValidationTest(unittest.TestCase):
                     "fingerprint:sha256:abcd", "cross:crew-orchestrator:T185"):
             with self.subTest(raw=raw):
                 self.assertEqual([raw], self._validate(raw))
+        for raw in ("cross:missing-id", "cross::T1", "cross:proj:"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(cm.CrewMsgError):
+                    self._validate(raw)
         with self.assertRaises(cm.CrewMsgError):
-            self._validate("cross:missing-id")
+            self._validate("test_x 0 OK")
 
     def test_duplicates_deduped(self):
         out = self._validate("commit:abc1234", "commit:abc1234")
