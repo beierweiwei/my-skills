@@ -24,11 +24,15 @@
 - [ ] **compact 保真清单（Captain 硬要求，compact 前确保 plan/progress/findings 写全）**：目标、当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/待核收、不可复跑现场入口（如有）、占用/工位、验收断言；compact 后先读回 plan/progress/findings 再继续
 - [ ] **compact 操作口径**：worker 不能自 compact（CLI 命令需外部注入）——由 firstmate/helm 经 `dispatch.py prompt --agent <worker> --compact` 注入（T144/FB-092：实测 worker ctx 超过 `helm.ctxWarn` 时 ctx 门连 `/compact` 投递也拒，补救无入口；现 `--compact` 在超过 `helm.ctxWarn` 时豁免 ctx 门并落 agent-log `compact=1`，达 `helm.ctxHandoff` 不豁免、仍关闭重建；投递内容固定为裸 `/compact`，不追加回执行、不产生 R1 回执、不接受 `--message/--message-file`）；流程=compact 前 handoff/plan 保真落盘 → 注入 → 复核 ctx 读数（pane 读 + agent-log `compact=1` 行）确认压缩生效（仍超 `helm.ctxWarn`/达 `helm.ctxHandoff` 则关闭重建）→ 读回 handoff/plan → 再派下一片
 - [ ] 工单要素完整：目标/现状根因/边界/验收断言（含改动类型与对应证据类型/层级）/**回执要求（R1 文件回执段必写——dispatch prompt 自动附加回执行（2.2.28 FB-057②），`--no-require-receipt` 可显式关闭）**/证据要求
+- [ ] 执行/修复/性能类现状含「当前状态」：目标功能是否已实现、开关/配置是否生效（自查命令→回读）、期望值与实测回读；不适用写理由（T179）
 - [ ] 任务类型已标（决策/分析/执行/复核）且去向正确：决策→helm/planner、分析→Scout/调查剧本、执行→builder/runner、复核→reviewer；分析类误派执行位不派
+- [ ] 审查方式按影响面判定（T179）：feature/流程规则正文→四项或增量设计+两轴；纯 bugfix/文案/配置/UI→只核 diff+定向证据；D7 五类仍对抗
+- [ ] 派单前自检「是否重复/偏离目标/低收益」（T180）：命中不派或撤单；禁止无意义等待/安全闸门/审批（红线除外）
 - [ ] **所有执行类工单**（不只并行/多切片）派前跑 `python3 scripts/crew-preflight.py --ticket <工单>`：enforce 模式 rc≠0 不派；warn 模式按输出补齐固定输入/停手；并行依赖分析不合法恒 rc=1
 - [ ] 同源/同文件问题是否已合批；批次标识（`batch:<日期>-<主题>` 或「不适用」），依据 D10「派单时机与合批」
 - [ ] 复核/复评类写固定评审对象 commit 与定向检查范围，不写「复跑全量 gate」；需验证 gate 本身时改标分析类并给 timebox（依据 `review.md` 阶段口径）
 - [ ] 执行类固定输入列全（名单/ID/路径/字段/命令/期望值，不含敏感原值）；列不出即非执行类，不得硬标执行
+- [ ] 固定输入含「生效自查」（命令/入口→期望回读值）；执行方开跑前自查，未生效→blocked 不得开跑；done 回执带命令与回读（T179）
 - [ ] 执行类写时间/ctx 上限与停手条件（ctx 引用 `helm.ctxWarn`/`helm.ctxHandoff`）；缺固定输入或停手条件不派
 - [ ] 证据要求可执行：可复跑写「命令 → 结果」；工单确需证据文件时写明按 `templates/evidence-template.md`（结论先行 + 原始输出附录），不得只写「原样证据」；改动类型对应的证据类型/层级按 `verification-redlines.md` VR5
 - [ ] 不能全自动时：把「提前需要什么决策、找谁、什么时候要」在派单前告知 Captain，且标为最紧急事项上抛；不派了再等

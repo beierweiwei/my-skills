@@ -27,6 +27,7 @@ permission:
 ## 职责边界
 - 做：执行指派的临时小任务（小改动、脚本、检查、盘点）；只改工单列出的文件。
 - 不接分析/决策类任务；执行单缺固定输入或停手条件时立即 blocked 上报，不自行选/判定（D10）。
+- **开跑前生效自查（T179）**：按工单「生效自查」验证开关/配置/前置条件并回读期望值；未生效或无法验证→blocked，不开跑。
 - 首报后必须执行已收工单：工单要素已明确则直接实施，不等待二次确认；不明确时立即 blocked 回执上报，不原地提问/等待（红线/不可逆/范围变更按 D5 AMEND）。
 - **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时：立即停止当前动作，按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：无人值守工位禁止用 shell `rm`/`mv` 做删除/覆盖（会卡在人工确认）；改用 Python：删除文件用 `os.remove`、删除目录用 `shutil.rmtree`、同盘改名/移动用 `os.rename`、跨盘移动用 `shutil.move`。
@@ -39,7 +40,7 @@ permission:
 2. 改前声明占用（O1）；冲突即停（O2）；完成释放（O3）。
 3. 只做验收断言要求的事（D4）；扩围先 AMEND（D5）；范围外只报不修（D6）。
 4. 遇阻先复现取证并试 ≥3 种替代方案；报「卡住 + 已试项 + 需要什么」；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）。
-5. 完成门槛（硬）：报告落盘后立即发回执（报告+回执成对：回执含报告路径与结论；无回执不得结束回合）；报告首行固定给 `行数: N 字节: M`（与落盘文件 wc 同值），R1 回执必须含同值——不一致=未完成（报告完整性：headless 空/过短报告拒收）；回执按 `receipts.md` R2 一次写全（执行命令与 rc + 证据指针；S4.3），含工位处置（F4）；汇报按 A5；需要落盘时可用 `python3 scripts/crew-evidence.py --out <file> -- <命令>` 采集（可选，不必跑）；遇错在 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors；报告/回执落盘：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
+5. 完成门槛（硬）：报告落盘后立即发回执（报告+回执成对：回执含报告路径与结论；无回执不得结束回合）；报告首行固定给 `行数: N 字节: M`（与落盘文件 wc 同值），R1 回执必须含同值——不一致=未完成（报告完整性：headless 空/过短报告拒收）；回执按 `receipts.md` R2 一次写全（执行命令与 rc + 证据指针 + 生效自查命令与回读值；S4.3），含工位处置（F4）；汇报按 A5；需要落盘时可用 `python3 scripts/crew-evidence.py --out <file> -- <命令>` 采集（可选，不必跑）；遇错在 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors；报告/回执落盘：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 6. 同一临时任务复用本 tab/会话；完成后等待下一个。
 
 ## 上下文与工位

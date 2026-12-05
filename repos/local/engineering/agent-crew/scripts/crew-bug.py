@@ -3,6 +3,7 @@
 
 背景：流程问题视为 bug，登记 FB 后当轮转 T 工单（feedback 表头长期规则）；
 手工改两张表易漏字段/撞 ID，本脚本一次写全并校验。
+T180：重复/无意义/低收益派单=P0 级 bug（判例见 references/receipts.md R5），按 --priority P0 立项。
 
 用法：
   python3 scripts/crew-bug.py add --title <标题> --evidence <证据/影响> \\

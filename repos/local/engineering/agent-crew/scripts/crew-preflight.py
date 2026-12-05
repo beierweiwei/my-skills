@@ -60,6 +60,7 @@ import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_identity  # noqa: E402  # T102/P2：registry 最新 helm 选主唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / flock 探测唯一实现
 import helm_agent_name  # noqa: E402  # T102：总舵 agent 名派生唯一实现
+import receipt_gate  # noqa: E402  # T179：change_type 枚举真源（不复制）
 from crew_util import parse_ctx_k  # noqa: E402
 
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
@@ -109,6 +110,14 @@ TASK_SCOPE_HEADING_RE = re.compile(r"^##\s+边界\b.*$", re.MULTILINE)
 TASK_TYPES = ("决策", "分析", "执行", "复核", "其他")
 TASK_SCOPE_MODES = ("warn", "enforce")
 STOP_FIELD_ALIASES = ("停手条件", "停手")
+# T179：改动类型读 `## 验收断言` 或 `## 边界`；缺失/非法/feature 误标只告警。
+ACCEPTANCE_HEADING_RE = re.compile(r"^##\s+验收断言\b.*$", re.MULTILINE)
+GOAL_HEADING_RE = re.compile(r"^##\s+目标\b.*$", re.MULTILINE)
+CHANGE_FIELD = "改动类型"
+SMALL_CHANGE_TYPES = ("bugfix", "refactor", "removal", "config-ops", "ui",
+                      "exploration", "docs-rules")
+FEATURE_HINT_RE = re.compile(
+    r"新增(?:功能|模块|接口|数据模型|业务流程|能力)|新模块|新接口|新数据模型")
 COMMIT_REF_RE = re.compile(r"(?<![0-9a-zA-Z])[0-9a-fA-F]{7,40}(?![0-9a-zA-Z])")
 
 SESSION_BUDGET_BYTES = 64 * 1024      # 累计 tool_result 读量 warn 线
@@ -1104,6 +1113,17 @@ def _clean_task_type(raw: str) -> str:
     return value if value in TASK_TYPES else ""
 
 
+def _change_type_value(text: str) -> str:
+    """改动类型读取范围：`## 边界` 优先，其次 `## 验收断言`（T179）。"""
+    for pattern in (TASK_SCOPE_HEADING_RE, ACCEPTANCE_HEADING_RE):
+        section = _md_section(text, pattern)
+        if section:
+            value = _field_value(section, CHANGE_FIELD)
+            if value:
+                return value
+    return ""
+
+
 def _is_placeholder(value: str) -> bool:
     """空值、尖括号占位、TBD/TODO/待填/x 一律视为未填。"""
     raw = (value or "").strip()
@@ -1136,9 +1156,28 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
     task_type = _clean_task_type(raw_type)
     fixed = _field_value(section, "固定输入")
     stop = _stop_value(section)
+    raw_change = _change_type_value(text)
+    change_type = ("" if _is_placeholder(raw_change)
+                   else _clean_verdict(raw_change).rstrip("。."))
     errors: list[str] = []
     hints: list[str] = []
     enforce_block = False
+    if not change_type:
+        errors.append(
+            "缺「改动类型」（旧工单迁移：验收断言/边界补 feature/bugfix/...；"
+            "缺失只告警，不拒派）")
+    elif change_type not in receipt_gate.CHANGE_TYPES:
+        errors.append(
+            "「改动类型」非法（须为英文 ID："
+            + "/".join(receipt_gate.CHANGE_TYPES) + "）")
+    elif change_type in SMALL_CHANGE_TYPES and FEATURE_HINT_RE.search(
+            _md_section(text, GOAL_HEADING_RE) or ""):
+        errors.append(
+            "改动类型标为小改，但目标含新增功能/模块迹象：请复核或改标 "
+            "feature，由 reviewer 按 diff 判定")
+        hints.append(
+            "新增对外能力/接口/数据模型/跨模块流程必须按 feature 走四项设计；"
+            "误标按 F5 阻断")
     if not raw_type.strip():
         errors.append(
             "缺「任务类型」（旧工单迁移：按 D10 补 决策/分析/执行/复核/其他；"
@@ -1177,6 +1216,7 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         hints.append("按验收断言给证据类型，不硬性要求固定输入")
     values = {
         "task_type": task_type,
+        "change_type": change_type,
         "applicable": bool(task_type),
         "has_fixed_input": not _is_placeholder(fixed),
         "has_stop": not _is_placeholder(stop),
@@ -1206,7 +1246,8 @@ def check_task_scope(ticket: Path, mode: str = "warn") -> dict:
     errors, values, hints = validate_task_scope(text)
     ok = not errors
     if ok:
-        value = f"通过（任务类型={values['task_type']}）"
+        value = (f"通过（任务类型={values['task_type']}；"
+                 f"改动类型={values['change_type']}）")
         if hints:
             value += "；" + "；".join(hints)
         detail = "\n".join(hints)
@@ -1226,6 +1267,7 @@ def check_task_scope(ticket: Path, mode: str = "warn") -> dict:
         "errors": errors,
         "hint": hints,
         "task_type": values["task_type"],
+        "change_type": values["change_type"],
     })
     return item
 
@@ -1414,7 +1456,7 @@ def main(argv: list[str] | None = None) -> int:
             "checks": checks,
             "task_scope": ({key: scope_item.get(key) for key in (
                 "mode", "ok", "applicable", "enforce_block", "errors",
-                "hint", "task_type")}
+                "hint", "task_type", "change_type")}
                 if scope_item is not None else None),
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))

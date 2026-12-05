@@ -164,7 +164,7 @@ EXEC_COMPLETE = """# 工单：示例
 ## 边界
 任务类型：执行；固定输入：/data/in.csv 与期望输出 OK；停手：30 分钟，ctx 引用 helm.ctxWarn；能改：scripts/a.py；不能改：其它
 ## 验收断言
-通过。
+通过；改动类型：bugfix。
 """
 
 EXEC_NO_INPUT = EXEC_COMPLETE.replace(
@@ -175,11 +175,11 @@ ANALYSIS = EXEC_COMPLETE.replace("任务类型：执行", "任务类型：分析
     "固定输入：/data/in.csv 与期望输出 OK", "固定输入：不适用（外部取证）")
 DECISION = """# 工单：示例
 ## 边界
-任务类型：决策；能改：无；不能改：代码
+任务类型：决策；改动类型：other；能改：无；不能改：代码
 """
 REVIEW = """# 工单：示例
 ## 边界
-任务类型：复核；固定输入：评审对象 commit 337ce4f；能改：无；不能改：代码
+任务类型：复核；固定输入：评审对象 commit 337ce4f；改动类型：bugfix；能改：无；不能改：代码
 """
 REVIEW_NO_COMMIT = REVIEW.replace("固定输入：评审对象 commit 337ce4f", "固定输入：")
 
