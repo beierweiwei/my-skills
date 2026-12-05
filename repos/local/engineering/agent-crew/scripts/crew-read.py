@@ -2,13 +2,14 @@
 """统一读入口（T187/FB-119）：角色/规则/任务/回执/证据一律摘要读取。
 
 用法:
-    python3 scripts/crew-read.py role <角色|路径> [--section <标题|序号>]
+    python3 scripts/crew-read.py role <角色|路径> [--runtime <栈>] [--section <标题|序号>]
     python3 scripts/crew-read.py rule <D7|R2|VR5|关键词>
     python3 scripts/crew-read.py receipt [--since 24h] [--agent NAME]
     python3 scripts/crew-read.py evidence <path|task>
+    python3 scripts/crew-read.py agents
     python3 scripts/crew-read.py task
 
-全部子命令支持 --json；输出有硬上限（角色/回执/证据/任务 ≤2KB、规则 ≤1KB），
+全部子命令支持 --json；输出有硬上限（角色/回执/证据/任务 ≤2KB、规则/agents ≤1KB），
 超限确定性截断并给原文指针（role --section / rule / 原命令）。
 
 只读：不写 .planning、不改回执、不注入消息。
@@ -31,12 +32,14 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import crew_config  # noqa: E402
+import crew_identity  # noqa: E402
 import crew_paths  # noqa: E402
 
 ROLE_MAX_BYTES = 2048
 RULE_MAX_BYTES = 1024
 RECEIPT_MAX_BYTES = 2048
 EVIDENCE_MAX_BYTES = 2048
+AGENTS_MAX_BYTES = 1024
 TASK_MAX_BYTES = 2048
 SECTION_MAX_BYTES = 8192
 TASK_MAX_ITEMS = 10
@@ -45,20 +48,18 @@ ROLE_LINE_CHARS = 180
 
 ROLE_POINTER = "〔已截断：`crew-read.py role <角色> --section <标题>` 取原文〕"
 RULE_POINTER = "〔已截断：`crew-read.py rule <编号|关键词>` 或按 path:line 取原文〕"
-RECEIPT_POINTER = "〔已截断：`python3 scripts/crew-msg.py ls` 看全量回执〕"
+RECEIPT_POINTER = "〔已截断：`crew-msg.py ls` 看摘要；全量用 `crew-msg.py ls --all` 分页〕"
 EVIDENCE_POINTER = "〔已截断：直接查看原文件或缩小 --task 范围〕"
+AGENTS_POINTER = "〔已截断：`crew-read.py agents --json` 或 `crew-workers.py --active`〕"
 TASK_POINTER = "〔已截断：`plan-status.py --brief` 或各流 plan 取全量〕"
 
-ROLE_SECTIONS = ("职责边界", "动作清单", "回复格式", "引用", "上下文与工位")
-ROLE_CANDIDATES = (
-    ".claude/agents/crew-{name}.md",
-    ".claude/agents/{name}.md",
-    ".qoder/agents/crew/{name}.md",
-    ".qoder/agents/{name}.md",
-    ".opencode/agent/crew-{name}.md",
-    ".opencode/agent/{name}.md",
-    "templates/agents/claude/{name}.md",
-)
+ROLE_SECTIONS = ("动作清单", "职责边界", "回复格式", "上下文与工位", "引用")
+ROLE_CANDIDATES = {
+    "claude": (".claude/agents/crew-{name}.md", ".claude/agents/{name}.md"),
+    "qoder": (".qoder/agents/crew/{name}.md", ".qoder/agents/{name}.md"),
+    "opencode": (".opencode/agent/crew-{name}.md", ".opencode/agent/{name}.md"),
+}
+ROLE_RUNTIMES = ("claude", "qoder", "opencode")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 SINCE_RE = re.compile(r"^(\d+)([smhd])$")
 
@@ -86,7 +87,9 @@ def _clip_bytes(text: str, limit: int) -> tuple[str, bool]:
     data = text.encode("utf-8")
     if len(data) <= limit:
         return text, False
-    return data[: max(0, limit - 1)].decode("utf-8", errors="ignore") + "…", True
+    ellipsis = "…".encode("utf-8")
+    head = data[: max(0, limit - len(ellipsis))]
+    return head.decode("utf-8", errors="ignore") + "…", True
 
 
 def _cap_lines(lines: list[str], limit: int, pointer: str) -> tuple[str, bool]:
@@ -155,17 +158,38 @@ def _section_bounds(lines: list[str], wanted: str | int) -> tuple[int, int] | No
     return start, end
 
 
-def _resolve_role(name: str, root: Path) -> Path:
+def _detect_runtime(root: Path) -> str:
+    """按运行身份解析当前 runtime；失败返回空串（不阻断 role 读取）。"""
+    try:
+        result = crew_identity.resolve_identity(root)
+        if result.ok and result.identity is not None:
+            return result.identity.runtime
+    except Exception:  # noqa: BLE001 - 身份不可解析时按默认顺序
+        pass
+    return ""
+
+
+def _resolve_role(name: str, root: Path, runtime: str = "") -> Path:
     candidate = Path(name).expanduser()
     if candidate.is_file():
         return candidate.resolve()
     stem = candidate.name[:-3] if candidate.name.endswith(".md") else candidate.name
     stem = re.sub(r"^crew-", "", stem)
-    for pattern in ROLE_CANDIDATES:
-        path = root / pattern.format(name=stem)
+    order = ([runtime] if runtime in ROLE_CANDIDATES else []) + [
+        item for item in ROLE_RUNTIMES if item != runtime]
+    for kind in order:
+        for pattern in ROLE_CANDIDATES[kind]:
+            path = root / pattern.format(name=stem)
+            if path.is_file():
+                return path
+    for path in (root / "templates/agents/claude" / f"{stem}.md",
+                 root / "templates/agents/qoder" / f"{stem}.md",
+                 root / "templates/agents/opencode" / f"{stem}.md"):
         if path.is_file():
             return path
-    raise FileNotFoundError(f"角色文件不存在：{name}（已试 {root} 下的 .claude/.qoder/.opencode/templates）")
+    raise FileNotFoundError(
+        f"角色文件不存在：{name}（runtime={runtime or '未识别'}；"
+        f"已试 {root} 下的 .claude/.qoder/.opencode/templates）")
 
 
 def _load_role_text(path: Path) -> str:
@@ -214,7 +238,8 @@ def _role_summary(lines: list[str]) -> list[str]:
 
 def _cmd_role(args, root: Path) -> int:
     try:
-        path = _resolve_role(args.name, root)
+        runtime = args.runtime or _detect_runtime(root)
+        path = _resolve_role(args.name, root, runtime)
     except FileNotFoundError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
@@ -353,7 +378,7 @@ def _cmd_rule(args, root: Path) -> int:
     text, truncated = _cap_lines(lines_out, RULE_MAX_BYTES, RULE_POINTER)
     truncated = truncated or clipped
     if args.json:
-        capped = [{**item, "excerpt": _clip_chars(item["excerpt"], 600)}
+        capped = [{**item, "excerpt": _clip_bytes(item["excerpt"], 600)[0]}
                   for item in matches[:5]]
         print(json.dumps({"kind": "rule", "query": query, "output_bytes": _text_bytes(text),
                           "truncated": truncated, "matches": capped},
@@ -536,6 +561,25 @@ def _cmd_evidence(args, root: Path) -> int:
     return 0
 
 
+def _cmd_agents(args, root: Path) -> int:
+    """本仓/本工位 agent 摘要（复用 preflight.check_agents，≤1KB）。"""
+    pf = _load_module("crew_read_preflight", "crew-preflight.py")
+    check = pf.check_agents(root)
+    lines = [str(check.get("value") or "-")]
+    detail = str(check.get("detail") or "").strip()
+    if detail:
+        lines.extend(detail.splitlines())
+    text, truncated = _cap_lines(lines, AGENTS_MAX_BYTES, AGENTS_POINTER)
+    payload = {"kind": "agents", "available": check.get("available"),
+               "value": check.get("value"), "detail": check.get("detail"),
+               "output_bytes": _text_bytes(text), "truncated": truncated}
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        sys.stdout.write(text)
+    return 0 if check.get("available") else 3
+
+
 def _task_rows(ps, root: Path) -> tuple[list[str], dict]:
     cfg = ps.load_config(root)
     plans = ps.load_plans(root)
@@ -608,6 +652,8 @@ def build_parser() -> argparse.ArgumentParser:
     role.add_argument("name", help="角色名（builder/crew-builder）或角色文件路径")
     role.add_argument("--section", help="按章节标题或序号（1 起）取原文片段")
     role.add_argument("--lines", help="按行号取片段：A-B（1 起）")
+    role.add_argument("--runtime", choices=ROLE_RUNTIMES,
+                      help="按运行时选角色变体（缺省按身份解析，失败按 claude 优先）")
     role.set_defaults(func=_cmd_role)
 
     rule = sub.add_parser("rule", parents=[common], help="规则编号/关键词检索")
@@ -623,6 +669,10 @@ def build_parser() -> argparse.ArgumentParser:
     evidence = sub.add_parser("evidence", parents=[common], help="证据摘要/复用检测")
     evidence.add_argument("target", help="证据文件路径或 task ID/关键词")
     evidence.set_defaults(func=_cmd_evidence)
+
+    agents = sub.add_parser("agents", parents=[common],
+                            help="本仓/本工位 agent 摘要（≤1KB）")
+    agents.set_defaults(func=_cmd_agents)
 
     task = sub.add_parser("task", parents=[common], help="任务三视图（活跃流/待 Captain/最近进展）")
     task.set_defaults(func=_cmd_task)

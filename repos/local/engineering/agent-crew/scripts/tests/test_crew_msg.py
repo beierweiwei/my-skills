@@ -495,7 +495,7 @@ class CliTest(CrewDirTestBase):
         cm.write_receipt(self.crew, make_receipt(status="captain"), push=False)
         code, out, _ = self._run(["ls", "--crew-dir", str(self.crew), "--json"])
         self.assertEqual(code, 0)
-        self.assertEqual([item["status"] for item in json.loads(out)], ["captain"])
+        self.assertEqual([item["status"] for item in json.loads(out)["receipts"]], ["captain"])
         code, out, _ = self._run(
             ["read", "--crew-dir", str(self.crew), "r-1"]
         )
@@ -563,7 +563,7 @@ class ReadCursorTest(CrewDirTestBase):
     def _unread_ids(self):
         code, out, err = self._ls("--unread", "--json")
         self.assertEqual(code, 0, err)
-        return [item["receipt_id"] for item in json.loads(out)]
+        return [item["receipt_id"] for item in json.loads(out)["receipts"]]
 
     def test_unread_mark_cycle_keeps_inbox_files(self):
         self._write_receipts("r-1", "r-2", "r-3")
@@ -602,8 +602,8 @@ class ReadCursorTest(CrewDirTestBase):
         code, out, err = self._ls("--json")
         self.assertEqual(code, 0, err)
         listing = json.loads(out)
-        self.assertIsInstance(listing, list)
-        self.assertEqual(len(listing), 3)
+        self.assertIsInstance(listing, dict)
+        self.assertEqual(len(listing["receipts"]), 3)
 
     def test_unread_text_output_excludes_read_receipts(self):
         self._write_receipts("r-1", "r-2")
@@ -611,7 +611,7 @@ class ReadCursorTest(CrewDirTestBase):
         self.assertEqual(code, 0, err)
         code, out, err = self._ls("--unread")
         self.assertEqual(code, 0, err)
-        self.assertIn("\tr-2\t", out)
+        self.assertIn("r-2\t", out)
         self.assertNotIn("\tr-1\t", out)
 
     def test_mark_unknown_receipt_rejected_without_side_effect(self):
@@ -653,7 +653,6 @@ class ReadCursorTest(CrewDirTestBase):
     def test_mark_read_argument_errors(self):
         cases = [
             ("--mark-read",),  # 缺 receipt_id / --all
-            ("--all",),  # --all 只配合 --mark-read
             ("r-1",),  # 位置参数只配合 --mark-read
             ("--mark-read", "--all", "r-1"),  # 互斥
         ]
@@ -678,7 +677,7 @@ class ReadCursorTest(CrewDirTestBase):
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual([item["receipt_id"] for item in json.loads(proc.stdout)], ["r-2"])
+        self.assertEqual([item["receipt_id"] for item in json.loads(proc.stdout)["receipts"]], ["r-2"])
         self.assertEqual(self._unread_ids(), ["r-2"])
 
     def test_corrupt_cursor_degrades_to_full_list_then_rebuilds(self):
@@ -687,7 +686,7 @@ class ReadCursorTest(CrewDirTestBase):
 
         code, out, err = self._ls("--unread", "--json")
         self.assertEqual(code, 0)
-        self.assertEqual([item["receipt_id"] for item in json.loads(out)], ["r-1", "r-2"])
+        self.assertEqual([item["receipt_id"] for item in json.loads(out)["receipts"]], ["r-1", "r-2"])
         self.assertIn("游标", err)
 
         code, out, err = self._ls("--mark-read", "r-1", "--json")
@@ -719,7 +718,7 @@ class ReadCursorTest(CrewDirTestBase):
         try:
             code, out, err = self._ls("--unread", "--json")
             self.assertEqual(code, 0)
-            self.assertEqual([item["receipt_id"] for item in json.loads(out)], ["r-1"])
+            self.assertEqual([item["receipt_id"] for item in json.loads(out)["receipts"]], ["r-1"])
             self.assertIn("不可写", err)
 
             code, _, err = self._ls("--mark-read", "r-1")

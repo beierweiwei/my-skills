@@ -21,6 +21,6 @@
 6. 报告七段：结论（分级+置信度）/ 官方能力与证据 / 接入方式（认证、接口、限流、费用、开通）/ 风险与合规 / 替代方案 / 未验证项与需确认方 / 来源（标题+URL+访问日期）；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 
 ## 上下文与工位
-- **读入口（T187，硬）**：角色/规则/任务/回执/证据先走 `python3 scripts/crew-read.py role <角色>` / `rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>`（角色/任务/回执/证据 ≤2KB、规则 ≤1KB，超限给指针）；按章节索引用 `role --section <标题>` 取原文；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读文件 ≤3 个。
+- **读入口与首报（T187，硬）**：角色/规则/任务/回执/证据/agents 先走 `python3 scripts/crew-read.py role <角色>` / `rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>` / `agents` 摘要（角色/任务/回执/证据 ≤2KB、规则/agents ≤1KB，超限给指针），按 `role --section <标题>` 取原文；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读 ≤3 个；首报只回「已收注入工单/无」，不查 inbox/工位列表，禁止 `crew-msg.py ls` 全量（总舵用 `todo`）；shell 输出限行，长输出落 `.scratch/` 只回指针。
 - ctx 达 `helm.ctxWarn`（默认 0.4）完成当前调研即停并 `/compact`（compact 前写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
 - 收口回执写明工位处置（F4）；保留窗按 W4。

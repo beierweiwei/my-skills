@@ -65,7 +65,7 @@ class Fb051KeyMappingTest(unittest.TestCase):
     def _unread_ids(self):
         code, out, err = self._ls("--unread", "--json")
         self.assertEqual(code, 0, err)
-        return [item["receipt_id"] for item in json.loads(out)]
+        return [item["receipt_id"] for item in json.loads(out)["receipts"]]
 
     def test_explicit_content_id_marks_prefixed_filename(self):
         """显式传内容 id：命中带前缀文件名 → 标记成功、--unread 不再误报。"""

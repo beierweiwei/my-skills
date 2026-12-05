@@ -2281,6 +2281,8 @@ CLAUDE_FIRST_INJECT_TEMPLATE = (
     "你是新任 {name}（{role} 角色，claude 交互工位）。第一动作（本轮完成）：\n"
     "{read_entry}\n"
     "禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读文件 ≤3 个。\n"
+    "工单在本次注入消息中；首报只回「已收工单/无」，无需读收件箱/工位列表；"
+    "禁止跑 `crew-msg.py ls` 全量。shell 输出限行，长输出落文件只回指针。\n"
     "读完完成首报（角色/职责/当前待办），首报前不接新活；首报后必须执行已收工单，"
     "工单要素已明确则直接实施，不等待二次确认；{dialog_rule}"
 )
@@ -2672,13 +2674,14 @@ def _restore_prompt_queue(path: Path, inflight: Path,
     inflight.unlink(missing_ok=True)
 
 
-def first_inject_summary(root: Path, role: str) -> str:
+def first_inject_summary(root: Path, role: str, runtime: str = "claude") -> str:
     """T187：首注入前生成脚本摘要（角色摘要 + 任务表，≤6KB）；失败返回空串降级。"""
     script = root / "scripts" / "crew-read.py"
     if not script.is_file():
         return ""
+    commands = (("role", role, "--runtime", runtime), ("task",))
     parts: list[str] = []
-    for args in (("role", role), ("task",)):
+    for args in commands:
         try:
             proc = subprocess.run(
                 [sys.executable, str(script), *args, "--root", str(root)],

@@ -125,6 +125,7 @@ SESSION_BUDGET_BYTES = 64 * 1024      # 累计 tool_result 读量 warn 线
 FIRST_REPORT_MAX_COMMANDS = 4         # 首报前 Bash 命令数 warn 线
 FIRST_REPORT_MAX_READS = 3            # T187：首报前直读文件数 warn 线
 LARGE_READ_BYTES = 20 * 1024          # T187：单次 Read 大文件 warn 线
+LARGE_OUTPUT_BYTES = 20 * 1024        # T187 追加：单条命令输出 warn 线
 DISPATCH_COMMAND_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\b")
 DISPATCH_HELP_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\s+(?:--help|-h)\b")
 FIRST_REPORT_RE = re.compile(r"--handoff-read-bytes\b")  # 首报回执唯一机械锚点
@@ -726,19 +727,22 @@ def _scan_tool_uses(content: list, state: dict) -> None:
         if not isinstance(item, dict) or item.get("type") != "tool_use":
             continue
         tool_input = item.get("input") if isinstance(item.get("input"), dict) else {}
+        tool_id = str(item.get("id") or "")
         if item.get("name") == "Read":
             state["read_total"] += 1
             if not state["first_report_any"]:
                 state["reads_before_report"] += 1
+                state["read_before_ids"].add(tool_id)
             read_path = tool_input.get("file_path") or tool_input.get("path")
             if isinstance(read_path, str) and read_path.strip():
-                state["read_paths"][str(item.get("id") or "")] = read_path
+                state["read_paths"][tool_id] = read_path
             continue
         if item.get("name") != "Bash":
             continue
         command = tool_input.get("command")
         if not isinstance(command, str):
             continue
+        state["bash_commands"][tool_id] = command[:SESSION_COMMAND_CLIP]
         state["command_total"] += 1
         if (FIRST_REPORT_ANY_RE.search(command)
                 and not re.search(r"\s(?:--help|-h)\b", command)):
@@ -768,6 +772,16 @@ def _scan_tool_results(content: list, index: int, state: dict) -> None:
         if read_path and size > LARGE_READ_BYTES:
             state["large_reads"][read_path] = max(
                 state["large_reads"].get(read_path, 0), size)
+        command = state["bash_commands"].get(key)
+        if command is None:
+            continue
+        if key not in state["bash_seen"]:
+            state["bash_seen"].add(key)
+            if not state["first_report_any"]:
+                state["bash_before_ids"].add(key)
+        if size > LARGE_OUTPUT_BYTES:
+            state["large_outputs"][command] = max(
+                state["large_outputs"].get(command, 0), size)
 
 
 def summarize_session(path: Path) -> dict:
@@ -783,7 +797,9 @@ def summarize_session(path: Path) -> dict:
         "dispatch_before": False, "dispatch_commands": [],
         "first_report_seen": False, "first_report_any": False,
         "read_paths": {}, "read_total": 0, "reads_before_report": 0,
-        "large_reads": {},
+        "read_before_ids": set(), "large_reads": {},
+        "bash_commands": {}, "bash_seen": set(), "bash_before_ids": set(),
+        "large_outputs": {},
     }
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for index, line in enumerate(handle):
@@ -812,6 +828,13 @@ def summarize_session(path: Path) -> dict:
         "read_total": state["read_total"],
         "reads_before_report": state["reads_before_report"],
         "large_reads": state["large_reads"],
+        "bash_output_bytes": sum(
+            state["tool_bytes"].get(key, 0) for key in state["bash_commands"]),
+        "bash_bytes_before_report": sum(
+            state["tool_bytes"].get(key, 0) for key in state["bash_before_ids"]),
+        "read_bytes_before_report": sum(
+            state["tool_bytes"].get(key, 0) for key in state["read_before_ids"]),
+        "large_outputs": state["large_outputs"],
     }
 
 
@@ -830,14 +853,29 @@ def check_session_budget(path: Path) -> dict:
     anchored_any = anchored or summary.get("first_report_any", False)
     reads_before = summary.get("reads_before_report", 0)
     large_reads = summary.get("large_reads") or {}
+    large_outputs = summary.get("large_outputs") or {}
+    bash_bytes = summary.get("bash_output_bytes", 0)
+    bash_before = summary.get("bash_bytes_before_report", 0)
+    read_before = summary.get("read_bytes_before_report", 0)
     warnings: list[str] = []
     if total > SESSION_BUDGET_BYTES:
         warnings.append(f"累计读量 {total / 1024:.1f}KB >64KB")
+    if bash_bytes > SESSION_BUDGET_BYTES:
+        warnings.append(f"命令输出 {bash_bytes / 1024:.1f}KB >64KB")
+    if bash_before > SESSION_BUDGET_BYTES:
+        warnings.append(f"首报前命令输出 {bash_before / 1024:.1f}KB >64KB")
+    if read_before > SESSION_BUDGET_BYTES:
+        warnings.append(f"首报前读取 {read_before / 1024:.1f}KB >64KB")
     if large_reads:
         items = [f"{path}（{size / 1024:.1f}KB）"
                  for path, size in sorted(large_reads.items(),
                                           key=lambda item: item[1], reverse=True)[:5]]
         warnings.append(f"直读大文件 {len(large_reads)} 个（>20KB）：" + "；".join(items))
+    if large_outputs:
+        items = [f"{command}（{size / 1024:.1f}KB）"
+                 for command, size in sorted(large_outputs.items(),
+                                             key=lambda item: item[1], reverse=True)[:5]]
+        warnings.append(f"命令输出过大 {len(large_outputs)} 条（>20KB）：" + "；".join(items))
     if anchored:
         if before > FIRST_REPORT_MAX_COMMANDS:
             warnings.append(f"首报前命令 {before} >4")
@@ -849,9 +887,12 @@ def check_session_budget(path: Path) -> dict:
         report_part = "未检测到首报回执（首报前检查跳过）"
     if anchored_any and reads_before > FIRST_REPORT_MAX_READS:
         warnings.append(f"首报前直读文件 {reads_before} >{FIRST_REPORT_MAX_READS}")
-    read_part = f"直读 {summary.get('read_total', 0)} 个（首报前 {reads_before}）"
-    value = (f"累计 {total / 1024:.1f}KB（{summary['command_total']} 条命令；{read_part}）；"
-             + report_part)
+    read_part = (f"直读 {summary.get('read_total', 0)} 个（首报前 {reads_before}，"
+                 f"{read_before / 1024:.1f}KB）")
+    output_part = (f"命令输出 {bash_bytes / 1024:.1f}KB"
+                   f"（首报前 {bash_before / 1024:.1f}KB）")
+    value = (f"累计 {total / 1024:.1f}KB（{summary['command_total']} 条命令；"
+             f"{read_part}；{output_part}）；" + report_part)
     detail = "\n".join(warnings) or ("正常" if anchored_any else "正常（首报前检查跳过）")
     return _check("session", available=True, ok=not warnings, value=value,
                   source=source, detail=detail)

@@ -101,6 +101,7 @@ try:  # 2.2.21：注入前审批等待检测；模块缺失时保持旧行为（
 except Exception:  # noqa: BLE001
     pending_approvals = None
 from crew_paths import CrewPathsError, crew_dir, peer_inbox  # noqa: E402
+import crew_identity  # noqa: E402  # T187：ls 默认按本工位身份过滤
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
 try:  # W3：回执闸门只观测；模块缺失（旧安装）不阻断回执写入。
@@ -120,6 +121,15 @@ EVIDENCE_LEVELS = getattr(receipt_gate, "EVIDENCE_LEVELS", ())
 CURSOR_FILENAME = "inbox-read-cursor.json"
 CURSOR_LOCK_FILENAME = "inbox-read-cursor.lock"
 CURSOR_VERSION = 1
+# T187 追加：ls 默认摘要（本工位 + 未读 + 近 1 天、短字段、≤2KB）；--all 全量。
+LS_SUMMARY_MAX_BYTES = 2048
+LS_SUMMARY_MAX_LINES = 10
+LS_ALL_MAX_BYTES = 8192
+LS_ALL_MAX_LINES = 50
+LS_DEFAULT_SINCE_SECONDS = 24 * 3600
+LS_SUMMARY_CLIP = 40
+TODO_MAX_LINES = 10
+TODO_MAX_BYTES = 2048
 RECEIPT_FIELDS = (
     "receipt_id",
     "from",
@@ -1596,6 +1606,118 @@ def _ls_mark_read(args, crew_dir: Path, warnings: list[str]) -> dict:
     return mark_result
 
 
+def _ls_scope(crew_dir: Path) -> tuple[str, str]:
+    """本工位身份 (agent, pane)：优先运行身份解析，失败回落 env claim。"""
+    pane = str(os.environ.get("HERDR_PANE_ID", "")).strip()
+    agent = ""
+    if pane:
+        try:
+            result = crew_identity.resolve_identity(_project_root_from_crew(crew_dir))
+            if result.ok and result.identity is not None:
+                agent = result.identity.agent
+        except Exception:  # noqa: BLE001 - 身份解析失败按未解析处理
+            agent = ""
+    if not agent:
+        agent = str(os.environ.get("CREW_AGENT_NAME", "")).strip()
+    return agent, pane
+
+
+def _receipt_ts_value(receipt: dict) -> float | None:
+    try:
+        return datetime.fromisoformat(
+            str(receipt.get("ts") or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _ls_since_cutoff(value: str | None) -> float | None:
+    if value is None:
+        return time.time() - LS_DEFAULT_SINCE_SECONDS
+    text = value.strip()
+    match = re.fullmatch(r"(\d+)([smhd])", text)
+    if match:
+        amount = int(match.group(1))
+        unit = {"s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
+        return time.time() - amount * unit
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError as exc:
+        raise CrewMsgError(f"--since 只收 24h/7d/30m 或 ISO 时间：{value}") from exc
+
+
+def _receipt_relevant(receipt: dict, agent: str, pane: str) -> bool:
+    """本工位相关＝发给我的（to）或路由到我 pane 的（work_slot），不含自己发出的回执。"""
+    to = str(receipt.get("to") or "").strip()
+    if to:
+        return to == agent
+    work_slot = str(receipt.get("work_slot") or "").strip()
+    return bool(work_slot and pane and work_slot == pane)
+
+
+def _short_receipt(receipt: dict) -> dict:
+    return {
+        "receipt_id": receipt.get("receipt_id"),
+        "ts": receipt.get("ts"),
+        "status": receipt.get("status"),
+        "from": receipt.get("from"),
+        "task": receipt.get("task"),
+        "summary": _clip_text(str(receipt.get("summary") or ""), LS_SUMMARY_CLIP),
+    }
+
+
+def _clip_text(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
+
+
+def _short_line(receipt: dict) -> str:
+    data = _short_receipt(receipt)
+    return (f"{data['receipt_id']}\t{data['status']}\t{data['from']}\t"
+            f"{data['task']}\t{data['summary']}")
+
+
+def _cap_lines(lines: list[str], max_bytes: int, max_lines: int,
+               pointer: str) -> tuple[list[str], bool]:
+    kept: list[str] = []
+    used = 0
+    truncated = False
+    for line in lines:
+        cost = len(line.encode("utf-8")) + 1
+        if len(kept) >= max_lines or used + cost > max_bytes - len(pointer) - 1:
+            truncated = True
+            break
+        kept.append(line)
+        used += cost
+    if truncated and pointer:
+        kept.append(pointer)
+    return kept, truncated
+
+
+def _filter_default_ls(receipts: list[dict], crew_dir: Path,
+                       args, warnings: list[str]) -> tuple[list[dict], dict]:
+    """默认摘要口径：本工位 + 未读或近 N 天；--all/身份不可解析时不过滤（仍限长）。"""
+    agent, pane = _ls_scope(crew_dir)
+    read_map, cursor_warning = load_read_cursor(crew_dir)
+    if cursor_warning and cursor_warning not in warnings:
+        warnings.append(cursor_warning)
+    cutoff = _ls_since_cutoff(getattr(args, "since", None))
+    scoped = bool(agent) and not getattr(args, "all", False)
+    result: list[dict] = []
+    for receipt in receipts:
+        unread = receipt.get("receipt_id") not in read_map
+        if getattr(args, "unread", False) and not unread:
+            continue
+        if not getattr(args, "all", False):
+            if scoped and not _receipt_relevant(receipt, agent, pane):
+                continue
+            stamp = _receipt_ts_value(receipt)
+            if scoped and not unread and stamp is not None and cutoff is not None \
+                    and stamp < cutoff:
+                continue
+        result.append(receipt)
+    return result, {"scoped": scoped, "agent": agent, "pane": pane}
+
+
 def _cmd_ls(args, crew_dir: Path) -> int:
     warnings: list[str] = []
     mark_result = None
@@ -1603,15 +1725,12 @@ def _cmd_ls(args, crew_dir: Path) -> int:
         raise CrewMsgError("--quiet 只配合 --mark-read 使用（例：ls --mark-read --quiet r-1）")
     if args.mark_read:
         mark_result = _ls_mark_read(args, crew_dir, warnings)
-    elif args.receipt_ids or args.all:
-        raise CrewMsgError("receipt_id / --all 只配合 --mark-read 使用（例：ls --mark-read r-1）")
+    elif args.receipt_ids:
+        raise CrewMsgError(
+            "receipt_id 只配合 --mark-read 使用（例：ls --mark-read r-1）")
 
     receipts = list_receipts(crew_dir, status=args.status)
-    if args.unread:
-        read_map, cursor_warning = load_read_cursor(crew_dir)
-        if cursor_warning and cursor_warning not in warnings:
-            warnings.append(cursor_warning)
-        receipts = [item for item in receipts if item.get("receipt_id") not in read_map]
+    receipts, scope = _filter_default_ls(receipts, crew_dir, args, warnings)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
 
@@ -1625,7 +1744,17 @@ def _cmd_ls(args, crew_dir: Path) -> int:
             payload["receipts"] = receipts
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
-            print(json.dumps(receipts, ensure_ascii=False, indent=2))
+            offset = max(0, int(getattr(args, "offset", 0) or 0))
+            page = (receipts[offset:offset + LS_ALL_MAX_LINES] if args.all
+                    else receipts[:LS_SUMMARY_MAX_LINES])
+            print(json.dumps({
+                "scope": scope,
+                "count": len(receipts),
+                "offset": offset,
+                "next_offset": offset + len(page) if offset + len(page) < len(receipts) else None,
+                "receipts": [_short_receipt(item) for item in page],
+                "truncated": offset + len(page) < len(receipts),
+            }, ensure_ascii=False, indent=2))
         return EXIT_OK
     if mark_result is not None:
         # S1：默认只回计数与游标路径（200+ 条回显约 17KB 噪声）；--verbose 保留旧展开能力。
@@ -1643,16 +1772,61 @@ def _cmd_ls(args, crew_dir: Path) -> int:
     if not receipts:
         print("(无未读回执)" if args.unread else "(无回执)")
         return EXIT_OK
-    for receipt in receipts:
-        if "error" in receipt:
-            print(f"! {receipt['receipt_id']}: {receipt['error']}")
-            continue
-        summary = " ".join(str(receipt.get("summary", "")).split())
-        print(
-            f"{receipt.get('ts', '')}\t{receipt.get('status', '')}\t"
-            f"{receipt.get('receipt_id', '')}\t{receipt.get('from', '')}\t"
-            f"{receipt.get('task', '')}\t{summary}"
-        )
+    if args.all:
+        offset = max(0, int(getattr(args, "offset", 0) or 0))
+        window = receipts[offset:offset + LS_ALL_MAX_LINES]
+        lines = [_short_line(item) for item in window if "error" not in item]
+        next_offset = offset + len(window)
+        pointer = (f"…另有 {max(0, len(receipts) - next_offset)} 条"
+                   f"（--all --offset {next_offset}）"
+                   if next_offset < len(receipts) else "")
+        lines, truncated = _cap_lines(lines, LS_ALL_MAX_BYTES,
+                                      LS_ALL_MAX_LINES, pointer)
+        if pointer and not truncated:
+            lines.append(pointer)
+        elif pointer and not lines[-1].startswith("…"):
+            lines[-1] = pointer
+        print("\n".join(lines))
+        return EXIT_OK
+    lines = [_short_line(item) for item in receipts if "error" not in item]
+    lines, truncated = _cap_lines(lines, LS_SUMMARY_MAX_BYTES,
+                                  LS_SUMMARY_MAX_LINES, "…")
+    if truncated:
+        hidden = len(receipts) - (len(lines) - 1)
+        lines[-1] = f"…另有 {max(0, hidden)} 条（全量用 --all）"
+    print("\n".join(lines))
+    return EXIT_OK
+
+
+def _cmd_todo(args, crew_dir: Path) -> int:
+    """T187 追加：总舵 todo 摘要（未读 + 待处置回执，≤10 条 / ≤2KB）。"""
+    receipts = list_receipts(crew_dir, status=args.status)
+    read_map, _warning = load_read_cursor(crew_dir)
+    actionable = [
+        item for item in receipts
+        if item.get("receipt_id") not in read_map
+        or item.get("status") in ("blocked", "captain")
+    ]
+    actionable.sort(key=lambda item: str(item.get("ts", "")), reverse=True)
+    counts: dict[str, int] = {}
+    for item in actionable:
+        key = str(item.get("status"))
+        counts[key] = counts.get(key, 0) + 1
+    if args.json:
+        print(json.dumps({
+            "count": len(actionable),
+            "status_counts": counts,
+            "receipts": [_short_receipt(item) for item in actionable[:TODO_MAX_LINES]],
+            "truncated": len(actionable) > TODO_MAX_LINES,
+        }, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    head = (f"# 待处置回执（{len(actionable)} 条；"
+            + " ".join(f"{key}={value}" for key, value in sorted(counts.items())) + "）")
+    pointer = f"…另有 {max(0, len(actionable) - TODO_MAX_LINES)} 条（crew-msg.py ls --unread --json）"
+    lines, _truncated = _cap_lines(
+        [_clip_text(_short_line(item), 40) for item in actionable],
+        TODO_MAX_BYTES, TODO_MAX_LINES, pointer)
+    print("\n".join([head, *lines]))
     return EXIT_OK
 
 
@@ -1866,10 +2040,15 @@ def _add_write_parser(subparsers, common) -> None:
 
 def _add_ls_parser(subparsers, common) -> None:
     ls = subparsers.add_parser(
-        "ls", parents=[common], help="列回执；--unread 只看未读，--mark-read 标记已读"
+        "ls", parents=[common],
+        help="列回执（默认本工位+未读+近 1 天摘要）；--all 全量，--mark-read 标记已读",
     )
     ls.add_argument("--status", choices=STATUSES, help="按状态过滤")
     ls.add_argument("--unread", action="store_true", help="只列未读回执（按已读游标）")
+    ls.add_argument(
+        "--since", metavar="24h",
+        help="默认摘要的时间窗（默认 24h；24h/7d/30m 或 ISO 时间）",
+    )
     ls.add_argument(
         "--mark-read",
         action="store_true",
@@ -1878,8 +2057,12 @@ def _add_ls_parser(subparsers, common) -> None:
     ls.add_argument(
         "--all",
         action="store_true",
-        help="配合 --mark-read：标记 --status 范围内全部回执；文件名 stem 与内容 "
-             "receipt_id 均未命中的条目跳过并告警（rc=0）",
+        help="全量模式：列出全部回执（短字段 + 每页 50 条直 ≤8KB）；"
+             "配合 --mark-read 时标记 --status 范围内全部回执",
+    )
+    ls.add_argument(
+        "--offset", type=int, default=0,
+        help="配合 --all 的分页偏移（默认 0；输出末尾给下一页偏移）",
     )
     ls.add_argument(
         "--verbose",
@@ -1897,6 +2080,14 @@ def _add_ls_parser(subparsers, common) -> None:
         metavar="RECEIPT_ID",
         help="配合 --mark-read 的回执 id（可多个）",
     )
+
+
+def _add_todo_parser(subparsers, common) -> None:
+    todo = subparsers.add_parser(
+        "todo", parents=[common],
+        help="总舵待处置摘要（未读+blocked/captain，≤10 条/≤2KB）")
+    todo.add_argument("--status", choices=STATUSES, help="按状态过滤")
+    todo.set_defaults(func=_cmd_todo)
 
 
 def _add_read_push_parsers(subparsers, common) -> None:
@@ -1948,6 +2139,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = _common_parser()
     _add_write_parser(subparsers, common)
     _add_ls_parser(subparsers, common)
+    _add_todo_parser(subparsers, common)
     _add_read_push_parsers(subparsers, common)
     return parser
 
@@ -1961,6 +2153,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_write(args, crew_dir)
         if args.command == "ls":
             return _cmd_ls(args, crew_dir)
+        if args.command == "todo":
+            return _cmd_todo(args, crew_dir)
         if args.command == "read":
             return _cmd_read(args, crew_dir)
         if args.command == "ack":

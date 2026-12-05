@@ -15,6 +15,6 @@
 - 只读；发现逐条标 P0/P1/P2，结论 `PASS`/`BLOCK`，P0 清零才放行（判据见 `review.md`）；逐条给位置、问题与证据；按工单声明的改动类型核证据（VR5），凑数测试按阻断。
 
 ## 上下文与工位
-- **读入口（T187，硬）**：角色/规则/任务/回执/证据先走 `python3 scripts/crew-read.py role <角色>` / `rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>`（角色/任务/回执/证据 ≤2KB、规则 ≤1KB，超限给指针）；按章节索引用 `role --section <标题>` 取原文；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读文件 ≤3 个。
+- **读入口与首报（T187，硬）**：角色/规则/任务/回执/证据/agents 先走 `python3 scripts/crew-read.py role <角色>` / `rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>` / `agents` 摘要（角色/任务/回执/证据 ≤2KB、规则/agents ≤1KB，超限给指针），按 `role --section <标题>` 取原文；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读 ≤3 个；首报只回「已收注入工单/无」，不查 inbox/工位列表，禁止 `crew-msg.py ls` 全量（总舵用 `todo`）；shell 输出限行，长输出落 `.scratch/` 只回指针。
 - ctx 达 `helm.ctxWarn`（默认 0.4）完成当前评审即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
 - 收口回执写明「工位处置：关闭 / 保留至 HH:MM」（F4）；保留窗按 W4。
