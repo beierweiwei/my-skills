@@ -162,7 +162,7 @@ EXEC_COMPLETE = """# 工单：示例
 ## 目标
 生成报告。
 ## 边界
-任务类型：执行；固定输入：/data/in.csv 与期望输出 OK；停手：30 分钟，ctx 引用 helm.ctxWarn；能改：scripts/a.py；不能改：其它
+任务类型：执行；固定输入：/data/in.csv 与期望输出 OK；成本上限：轮次 ≤3、时长 1 小时、1 个工位；停手：30 分钟，ctx 引用 helm.ctxWarn；能改：scripts/a.py；不能改：其它
 ## 验收断言
 通过；改动类型：bugfix。
 """

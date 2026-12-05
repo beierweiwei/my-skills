@@ -17,7 +17,7 @@ BASE = """# 工单：示例执行单
 ## 目标
 {goal}
 ## 边界
-任务类型：执行；固定输入：路径 scripts/a.py、命令 python3 -m unittest；停手：时间 1 小时、ctx 引用 helm.ctxWarn；能改：scripts/a.py
+任务类型：执行；固定输入：路径 scripts/a.py、命令 python3 -m unittest；成本上限：轮次 ≤3、时长 1 小时、1 个工位；停手：时间 1 小时、ctx 引用 helm.ctxWarn；能改：scripts/a.py
 ## 验收断言
 修复后复现测试通过；{change}证据类型：repro；证据层级：单点
 ## 证据落点
@@ -33,7 +33,7 @@ BOUNDARY_EMPTY = """# 工单：示例执行单
 ## 目标
 修一个既有模块内部 bug。
 ## 边界
-任务类型：执行；固定输入：路径 scripts/a.py、命令 python3 -m unittest；停手：时间 1 小时、ctx 引用 helm.ctxWarn；改动类型：无；能改：scripts/a.py
+任务类型：执行；固定输入：路径 scripts/a.py、命令 python3 -m unittest；成本上限：轮次 ≤3、时长 1 小时、1 个工位；停手：时间 1 小时、ctx 引用 helm.ctxWarn；改动类型：无；能改：scripts/a.py
 ## 验收断言
 修复后复现测试通过；改动类型：bugfix；证据类型：repro；证据层级：单点
 ## 证据落点

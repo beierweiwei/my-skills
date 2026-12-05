@@ -10,19 +10,19 @@
       "path": "scripts/crew-msg.py",
       "kind": "file",
       "name": "",
-      "cap": 1978
+      "cap": 2344
     },
     {
       "path": "scripts/crew-preflight.py",
       "kind": "file",
       "name": "",
-      "cap": 1478
+      "cap": 1603
     },
     {
       "path": "scripts/dispatch.py",
       "kind": "file",
       "name": "",
-      "cap": 4933
+      "cap": 5023
     },
     {
       "path": "scripts/doctor.py",

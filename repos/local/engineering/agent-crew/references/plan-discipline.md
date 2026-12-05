@@ -6,7 +6,7 @@
 ## 1. plan-with-files 使用纪律
 
 - **使用范围**：≥3 步或 ≥5 次工具调用的任务；简单问答、单文件小修不建 plan。
-- **派单前红线（T180）**：重复/无意义/低收益派单=P0 级 bug；命中不派或撤单；禁止无意义等待/安全闸门/审批（红线除外），工作流最简、先达成目标再完善。
+- **派单前红线（T180）**：重复/无意义/低收益派单=P0 级 bug；命中不派或撤单；禁止无意义等待/安全闸门/审批（红线除外），工作流最简、先达成目标再完善。**成本与轮次上限（T181）**：每个任务必须设成本上限（轮次 ≤3 / 时长 / 工位数 / token 可观测时）并写进工单，超限即停并回执，禁止无上限投入；同一问题修复超过 3 轮直接放弃、不得第 4 轮，放弃给回退方案与已知限制记录。
 - **三文件**：`task_plan.md`（真源）、`findings.md`、`progress.md`——队列、进度、决策、错误的唯一记录（原生三文件，ASCII 命名）；并行任务各自一个命名 plan。
 - **建/恢复/校验**：用上游技能 planning-with-files 的脚本 `init-session.sh`（ASCII 名）建命名 plan（`.planning/YYYY-MM-DD-<slug>/`），填完跑 `check-complete.sh --validate` 校验；开工读**三份文件** + `git diff --stat`；有 `.planning/` 时不回退根 plan；多 plan 无 `PLAN_ID` 先纠偏。新建 plan 可从技能源 `templates/plans/` 骨架起步。
 - **写者**：一 plan 一 owner；worker 只写自己的报告/ledger，不改 `task_plan.md`（多写者会静默覆盖）。

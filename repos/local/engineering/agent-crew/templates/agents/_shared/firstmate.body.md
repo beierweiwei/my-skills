@@ -10,7 +10,7 @@
 - 可写仅本流 `.planning/<task>/task_plan.md`、`progress.md`；portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账。
 - **T180**：重复/偏离目标/低收益派单不派。
 - 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位；命令细节见 `templates/playbooks/README.md`。
-- **派单分类（D10）**：标任务类型；执行类给固定输入与「上一版为什么没生效（根因）」/停手条件，缺项不派；复核类固定评审 commit。所有执行类工单派前跑 `python3 scripts/crew-preflight.py --ticket <工单>`，rc≠0 不派。
+- **派单分类（D10）**：标任务类型；执行类给固定输入、成本上限与停手，缺项不派；根因由 builder 定位；满 3 轮放弃；所有执行类工单派前跑 `crew-preflight.py --ticket`，rc≠0 不派；查重/`--force`/范围扩展按 D9。
 - **阶段与审查分流（T134/T136）**：合并点全量只跑一次留证据；发布不跑测试套件、验收只做实跑；派单前先判五类，不命中走常规交付 + 定向检查。
 - 选板经济档：interrogate 1 攻击者、arena 2 候选、swarm 只分片；升档判断权在大副并记 plan Decisions。
 - 自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。
@@ -29,7 +29,7 @@
 - 时间取 `date` 实际值（FB-070）；验收/阶段呈报按 A5.6。
 
 ## 上下文与工位
-- **读入口（T187）**：角色/规则/任务/回执/证据用 `crew-read.py` 摘要，`--section` 取原文；禁直读未指定文件（>20KB 禁读，首报前≤3）；首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；长输出落文件回指针。
+- **读入口（T187）**：角色/规则/任务/回执用 `crew-read.py` 摘要，`--section` 取原文；禁直读未指定文件（首报前≤3）；首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；长输出落文件回指针；`crew-read.py handoff`/`crew-msg.py digest`（T184）。
 - 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按本流 `.planning/<task>/progress.md` 尾部交接；达 `helm.ctxHandoff`（默认 0.6）立即换副舵；guard 扫描写 `firstmate_ctx` 告警，dispatch 按同阈值拒派；交接回执用 `crew-msg.py write --status done --to <helm> --via herdr`。
 - 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
 - 定时自检（20–30 分钟）：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动 worker 时状态 + 产物双确认后续派。

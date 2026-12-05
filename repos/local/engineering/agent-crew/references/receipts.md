@@ -42,6 +42,7 @@
 - 字段增删必须同 commit 改本文与测试；`receipt_gate.py` 是执行真源。
 - 返工/修复/升级类任务的 `findings[]` 首条写「根因：成立」或「根因：修正为…」，形成派单—回执闭环。
 - 一次性写全；已发回执不改写，发现错误另发更正并说明作废（FB-068）。
+- **写入口脚本化与证据校验（T186）**：回执/证据/任务状态/plan 段落等关键写入一律走脚本入口（`crew-msg.py write`、`crew-write.py`、`crew-claude.py`、`plan-status.py`），直写不合规。`crew-msg.py write` 校验 `evidence[]`：必须是文件/命令/`commit:`/`receipt:`/`report:`/`changelog:` 指针；空值、公式化（无/待补/同上等）拒收；重复项自动去重；路径不存在或 commit/receipt 非法拒收。
 
 ## 状态语义与判定表摘要
 

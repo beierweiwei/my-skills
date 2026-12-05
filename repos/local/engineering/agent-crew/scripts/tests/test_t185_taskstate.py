@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""T185：任务状态表与派单前查重。"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location(
+    "crew_taskstate", SCRIPTS / "crew_taskstate.py")
+ts = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ts)
+
+
+def _iso(delta_minutes: int = 0) -> str:
+    value = datetime.now(timezone.utc) + timedelta(minutes=delta_minutes)
+    return value.isoformat().replace("+00:00", "Z")
+
+
+class TaskStateTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        planning = self.root / ".planning" / "portfolio"
+        planning.mkdir(parents=True)
+        (self.root / ".planning" / "orchestration.json").write_text(
+            json.dumps({"portfolioMatch": "*portfolio*"}), encoding="utf-8")
+        (planning / "task_plan.md").write_text(
+            "# Portfolio\n\n## Backlog\n"
+            "| # | 目标 | P | 依赖 | 阻塞 |\n|---|---|---|---|---|\n"
+            "| T1 | 在途任务 | P1 | - | - |\n"
+            "| T9 | 已完成 | P1 | - | ✅ 已完成 |\n",
+            encoding="utf-8")
+        self.crew = self.root / ".crew"
+        (self.crew / "inbox").mkdir(parents=True)
+        self.log = self.crew / "agent-log.jsonl"
+        self.log.write_text("\n".join([
+            json.dumps({"ts": _iso(-5), "action": "prompt", "agent": "w1",
+                        "task": "T1", "result": "ok",
+                        "message_digest": "d1"}),
+            json.dumps({"ts": _iso(-10), "action": "prompt", "agent": "w2",
+                        "task": "T2", "result": "ok",
+                        "message_digest": "d2"}),
+            json.dumps({"ts": _iso(-1500), "action": "prompt", "agent": "w3",
+                        "task": "T3", "result": "ok",
+                        "message_digest": "d3"}),
+        ]) + "\n", encoding="utf-8")
+        receipt = {
+            "receipt_id": "r-t2", "from": "w2", "runtime": "claude",
+            "task": "T2", "status": "done", "ts": _iso(-1),
+            "summary": "done",
+        }
+        (self.crew / "inbox" / "r-t2.json").write_text(
+            json.dumps(receipt), encoding="utf-8")
+
+    def test_in_flight_and_recent_done(self):
+        active = ts.in_flight(self.crew)
+        self.assertEqual(["T1"], [row["task"] for row in active])
+        done = ts.recent_done(self.crew)
+        self.assertEqual(["T2"], [row["task"] for row in done])
+
+    def test_check_same_task(self):
+        hits = ts.check(self.root, self.crew, task="T1")
+        self.assertEqual("in-flight", hits[0]["source"])
+        hits = ts.check(self.root, self.crew, task="T2")
+        self.assertEqual("recent-done", hits[0]["source"])
+        self.assertEqual([], ts.check(self.root, self.crew, task="T8"))
+
+    def test_check_target_and_digest_without_task(self):
+        hits = ts.check(self.root, self.crew, target="w1", digest="d1")
+        self.assertEqual(1, len(hits))
+        hits = ts.check(self.root, self.crew, target="w1", digest="other")
+        self.assertEqual([], hits)
+
+    def test_todo_skips_terminal(self):
+        self.assertEqual(["T1"], [row["id"] for row in ts.todo(self.root)])
+
+    def test_cli_size_and_rc(self):
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "crew_taskstate.py"),
+             "--root", str(self.root), "--task", "T1"],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertLessEqual(len(proc.stdout.encode("utf-8")), 2048)
+        self.assertIn("命中 in-flight", proc.stdout)
+
+    def _dispatch(self):
+        spec = importlib.util.spec_from_file_location(
+            "dispatch_t185", SCRIPTS / "dispatch.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["dispatch_t185"] = module
+        spec.loader.exec_module(module)
+        return module
+
+    def test_dispatch_precheck_blocks_and_force_logs(self):
+        dispatch = self._dispatch()
+        args = argparse.Namespace(force=False, command="prompt")
+        with self.assertRaises(dispatch.DispatchError) as ctx:
+            dispatch._precheck_taskstate(
+                args, self.root, "w1", "继续 T1", "T1")
+        self.assertEqual(1, ctx.exception.code)
+        self.assertIn("查重命中", str(ctx.exception))
+        args.force = True
+        dispatch._precheck_taskstate(args, self.root, "w1", "继续 T1", "T1")
+        log = self.log.read_text(encoding="utf-8")
+        self.assertIn("dedupe-force", log)
+
+
+if __name__ == "__main__":
+    unittest.main()

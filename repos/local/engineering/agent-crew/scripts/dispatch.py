@@ -55,6 +55,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # spec 加载时保 crew_capacity 可导入
 import crew_capacity  # noqa: E402  # 2.2.31 工单 07B：容量计数/配置共用
 import crew_config  # noqa: E402  # T169：helm ctx 阈值默认/校验口径
+import crew_taskstate  # noqa: E402  # T185：派单前任务状态查重
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 from template_include import IncludeError, expand_includes  # noqa: E402  # include 唯一实现（R4）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
@@ -3359,6 +3360,36 @@ def _prompt_message(args: argparse.Namespace,
     return message, receipt_required
 
 
+def _precheck_taskstate(args: argparse.Namespace, root: Path, target: str,
+                        message: str, task: str | None) -> None:
+    """T185：发送前查同 task / 同目标+同正文；命中拒发，--force 留痕放行。"""
+    try:
+        hits = crew_taskstate.check(
+            root, crew_dir(root), task=task, target=target,
+            digest=message_digest(message))
+    except (CrewPathsError, OSError):
+        return
+    if not hits:
+        return
+    hit = hits[0]
+    if getattr(args, "force", False):
+        append_log(root, {
+            "ts": utc_now(),
+            "action": args.command if hasattr(args, "command") else "prompt",
+            "agent": target,
+            "sender": sender_agent_name(),
+            "task": task,
+            "message_digest": message_digest(message),
+            "result": "dedupe-force",
+            "reason": f"查重命中 {hit.get('source')}：{hit.get('task')}",
+        })
+        return
+    ref = hit.get("receipt") or hit.get("ts") or "—"
+    raise DispatchError(
+        f"派单查重命中（{hit.get('source')}）：task={hit.get('task')} @ "
+        f"{hit.get('agent')}，引用 {ref}；确需重派加 --force 留痕", 1)
+
+
 def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
     registry = load_registry(root)
     info = registry.get(args.agent)
@@ -3372,6 +3403,8 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
         return _prompt_flush(args, root, info)
     if _prompt_is_first_report_pending(root, args.agent, info):
         message, receipt_required = _prompt_message(args, info)
+        if not getattr(args, "compact", False):
+            _precheck_taskstate(args, root, args.agent, message, args.task)
         enqueue_prompt(root, args.agent, message, receipt_required, args.task,
                        compact=bool(getattr(args, "compact", False)))
         append_log(root, {
@@ -3397,6 +3430,8 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
         return 0
     ctx_note = _prompt_check_ctx(args, info, root)
     message, receipt_required = _prompt_message(args, info)
+    if not getattr(args, "compact", False):
+        _precheck_taskstate(args, root, args.agent, message, args.task)
     focused_empty = _prompt_check_focus(
         args, info, ctx_note, receipt_required, root)
     _prompt_check_approvals(args, info, ctx_note, receipt_required, root)
@@ -3771,6 +3806,7 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
     # 不保留内联通道（否则 BUG-010 残留一条口子，与 Captain「不再手拼参数」矛盾）。
     message, receipt_required = _message_with_receipt(args)
     target, resolution, target_entry, agents, list_error = _notify_resolve_target(args)
+    _precheck_taskstate(args, root, target, message, None)
     inbox_status, inbox_path, inbox_reason = _notify_write_inbox(
         root, target, target_entry, message, receipt_required, list_error)
     channel, prompt_skipped, focus_reason, notified, skip_reason = _notify_deliver(
@@ -4797,6 +4833,9 @@ def _add_prompt_parser(sub) -> None:
         "--flush", action="store_true",
         help="首报后重投：注入 prompt-queue 中该 agent 的排队消息并清队列（"
              "T111/FB-082；无排队消息为 no-op）")
+    prompt_p.add_argument(
+        "--force", action="store_true",
+        help="T185：查重命中（同 task/同目标+同正文在途或近 1 天完成）时留痕放行")
     prompt_p.add_argument("--json", action="store_true")
     prompt_p.set_defaults(func=cmd_prompt)
 
@@ -4821,6 +4860,9 @@ def _add_notify_parser(sub) -> None:
                           help="把收件方 inbox 中的通知标记 processed（终结未处理口径）")
     notify_p.add_argument("--no-require-receipt", action="store_true",
                           help="不自动追加回执要求行")
+    notify_p.add_argument(
+        "--force", action="store_true",
+        help="T185：查重命中（同目标+同正文在途）时留痕放行")
     notify_p.add_argument("--json", action="store_true")
     notify_p.set_defaults(func=cmd_notify)
 

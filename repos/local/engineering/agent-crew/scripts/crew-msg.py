@@ -130,6 +130,17 @@ LS_DEFAULT_SINCE_SECONDS = 24 * 3600
 LS_SUMMARY_CLIP = 40
 TODO_MAX_LINES = 10
 TODO_MAX_BYTES = 2048
+DIGEST_MAX_LINES = 10
+DIGEST_MAX_BYTES = 2048
+EVIDENCE_PLACEHOLDERS = {
+    "", "无", "n/a", "na", "none", "-", "—", "todo", "tbd", "待补", "待填",
+    "见回执", "同上", "原样证据", "略",
+}
+EVIDENCE_COMMAND_PREFIXES = (
+    "python", "pytest", "npm", "node", "bash", "sh ", "make ", "git ",
+    "rg ", "grep ", "curl ", "go ", "cargo ", "java ", "dotnet ",
+)
+EVIDENCE_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 RECEIPT_FIELDS = (
     "receipt_id",
     "from",
@@ -1514,6 +1525,7 @@ def _cmd_write(args, crew_dir: Path) -> int:
         raise CrewMsgError("缺少 --summary")
     changed_files = list(args.changed_file)
     changed_files += [item for item in ticket_files if item not in changed_files]
+    evidence = validate_evidence_refs(list(args.evidence), Path.cwd(), crew_dir)
     receipt = build_receipt(
         from_=args.from_,
         runtime=args.runtime,
@@ -1522,7 +1534,7 @@ def _cmd_write(args, crew_dir: Path) -> int:
         summary=summary,
         commit=args.commit,
         changed_files=changed_files,
-        evidence=args.evidence,
+        evidence=evidence,
         work_slot=args.work_slot,
         findings=args.finding,
         receipt_id=args.receipt_id,
@@ -1876,6 +1888,107 @@ def _cmd_todo(args, crew_dir: Path) -> int:
     return EXIT_OK
 
 
+def _cmd_digest(args, crew_dir: Path) -> int:
+    """T184：批量核收/汇总——done 未读自动标读，blocked/captain 留人工确认。"""
+    receipts = list_receipts(crew_dir)
+    read_map, _warning = load_read_cursor(crew_dir)
+    actionable = [
+        item for item in receipts
+        if item.get("receipt_id") not in read_map
+        or item.get("status") in ("blocked", "captain")
+    ]
+    processed: list[str] = []
+    if not args.no_ack:
+        to_ack = [str(item.get("receipt_id")) for item in actionable
+                  if item.get("status") == "done"
+                  and item.get("receipt_id") not in read_map]
+        if to_ack:
+            mark_receipts_read(crew_dir, to_ack)
+            processed = to_ack
+    actionable = [item for item in actionable
+                  if item.get("receipt_id") not in processed]
+    actionable.sort(key=lambda item: str(item.get("ts", "")), reverse=True)
+    counts: dict[str, int] = {}
+    kinds: dict[str, int] = {}
+    for item in actionable:
+        counts[str(item.get("status"))] = counts.get(str(item.get("status")), 0) + 1
+        kind = str(item.get("kind") or "work")
+        kinds[kind] = kinds.get(kind, 0) + 1
+    if args.json:
+        _emit_json({
+            "count": len(actionable),
+            "processed": len(processed),
+            "status_counts": counts,
+            "kind_counts": kinds,
+            "receipts": [_short_receipt(item) for item in actionable[:DIGEST_MAX_LINES]],
+            "truncated": len(actionable) > DIGEST_MAX_LINES,
+        }, DIGEST_MAX_BYTES, pointer="完整列表：crew-msg.py ls --unread --json")
+        return EXIT_OK
+    head = (f"# 回执汇总（待处置 {len(actionable)} 条；已核收 {len(processed)} 条；"
+            + " ".join(f"{key}={value}" for key, value in sorted(counts.items()))
+            + "）")
+    pointer = f"…另有 {max(0, len(actionable) - DIGEST_MAX_LINES)} 条（crew-msg.py ls --unread --json）"
+    lines, _truncated = _cap_lines(
+        [_clip_text(_short_line(item), 48) for item in actionable],
+        DIGEST_MAX_BYTES, DIGEST_MAX_LINES, pointer)
+    print("\n".join([head, *lines]))
+    if processed:
+        print(f"已自动核收 {len(processed)} 条 done 回执（blocked/captain 需 --confirm）",
+              file=sys.stderr)
+    return EXIT_OK
+
+
+def _valid_evidence_command(text: str) -> bool:
+    return text.startswith(EVIDENCE_COMMAND_PREFIXES) or " -> " in text \
+        or "→" in text
+
+
+def _evidence_path_ok(text: str, root: Path | None) -> bool:
+    path = Path(text).expanduser()
+    if path.is_file() or path.is_dir():
+        return True
+    base = root or Path.cwd()
+    return (base / path).is_file() or (base / path).is_dir()
+
+
+def validate_evidence_refs(evidence: list[str], root: Path | None,
+                           crew_dir: Path | None) -> list[str]:
+    """T186：证据指针必须有效（文件/命令/commit/receipt），去重并拒收空值。"""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(evidence, start=1):
+        text = str(raw).strip()
+        low = text.casefold()
+        if not text or low in EVIDENCE_PLACEHOLDERS:
+            raise CrewMsgError(
+                f"证据 #{index} 为空或公式化（{text or '空'}）：必须写文件/命令/commit/receipt 指针")
+        kind, _, payload = text.partition(":")
+        if kind == "commit":
+            if not EVIDENCE_SHA_RE.match(payload.strip()):
+                raise CrewMsgError(
+                    f"证据 #{index} commit 非法（{payload.strip() or '空'}）：需 7-40 位 sha")
+        elif kind == "receipt":
+            rid = payload.strip()
+            if not rid or (crew_dir is not None
+                           and not (crew_dir / "inbox" / f"{rid}.json").is_file()):
+                raise CrewMsgError(f"证据 #{index} receipt 不在 inbox（{rid or '空'}）")
+        elif kind in ("report", "changelog"):
+            if not _evidence_path_ok(payload.strip(), root):
+                raise CrewMsgError(
+                    f"证据 #{index} {kind} 路径不存在（{payload.strip() or '空'}）")
+        elif kind == text and _valid_evidence_command(text):
+            pass
+        elif not _evidence_path_ok(text, root):
+            raise CrewMsgError(
+                f"证据 #{index} 不可识别（{text}）：需文件/命令/commit:/receipt:/report:/changelog:")
+        if low in seen:
+            print(f"warning: 证据重复已去重：{text}", file=sys.stderr)
+            continue
+        seen.add(low)
+        cleaned.append(text)
+    return cleaned
+
+
 def _cmd_read(args, crew_dir: Path) -> int:
     receipt = read_receipt(crew_dir, args.receipt_id)
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
@@ -2136,6 +2249,16 @@ def _add_todo_parser(subparsers, common) -> None:
     todo.set_defaults(func=_cmd_todo)
 
 
+def _add_digest_parser(subparsers, common) -> None:
+    digest = subparsers.add_parser(
+        "digest", parents=[common],
+        help="批量核收/汇总（done 自动标读；≤10 条/≤2KB；blocked/captain 留人工确认）")
+    digest.add_argument(
+        "--no-ack", action="store_true",
+        help="只汇总、不自动标读 done 回执（默认自动核收 done）")
+    digest.set_defaults(func=_cmd_digest)
+
+
 def _add_read_push_parsers(subparsers, common) -> None:
     read = subparsers.add_parser(
         "read", parents=[common],
@@ -2186,6 +2309,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_write_parser(subparsers, common)
     _add_ls_parser(subparsers, common)
     _add_todo_parser(subparsers, common)
+    _add_digest_parser(subparsers, common)
     _add_read_push_parsers(subparsers, common)
     return parser
 
@@ -2201,6 +2325,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_ls(args, crew_dir)
         if args.command == "todo":
             return _cmd_todo(args, crew_dir)
+        if args.command == "digest":
+            return _cmd_digest(args, crew_dir)
         if args.command == "read":
             return _cmd_read(args, crew_dir)
         if args.command == "ack":

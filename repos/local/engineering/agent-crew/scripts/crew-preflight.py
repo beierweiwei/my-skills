@@ -112,6 +112,7 @@ TASK_SCOPE_HEADING_RE = re.compile(r"^##\s+边界\b.*$", re.MULTILINE)
 TASK_TYPES = ("决策", "分析", "执行", "复核", "其他")
 TASK_SCOPE_MODES = ("warn", "enforce")
 STOP_FIELD_ALIASES = ("停手条件", "停手")
+COST_FIELD_ALIASES = ("成本上限", "成本")
 # T179：改动类型读 `## 验收断言` 或 `## 边界`；缺失/非法/feature 误标只告警。
 ACCEPTANCE_HEADING_RE = re.compile(r"^##\s+验收断言\b.*$", re.MULTILINE)
 GOAL_HEADING_RE = re.compile(r"^##\s+目标\b.*$", re.MULTILINE)
@@ -1193,6 +1194,44 @@ def _stop_value(section: str) -> str:
     return ""
 
 
+def _cost_value(section: str) -> str:
+    for field in COST_FIELD_ALIASES:
+        value = _field_value(section, field)
+        if value:
+            return value
+    return ""
+
+
+def _execution_scope_issues(fixed: str, stop: str,
+                            cost: str) -> tuple[list[str], list[str], bool]:
+    """执行类固定输入/停手/成本上限；返回 (errors, hints, enforce_block)。"""
+    errors: list[str] = []
+    hints: list[str] = []
+    block = False
+    if _is_placeholder(fixed):
+        errors.append(
+            "执行类缺固定输入（名单/ID/路径/字段/命令/期望值）或仍是未填占位符")
+        hints.append(
+            "先列全外部事实；列不全则改标分析类并路由 Scout/调查或 "
+            "helm/planner，不得硬标执行")
+        block = True
+    if _is_placeholder(stop):
+        errors.append(
+            "执行类缺停手条件（时间上限；ctx 引用 "
+            "helm.ctxWarn/helm.ctxHandoff）")
+        hints.append("补时间上限与 ctx 引用，超限按 blocked 回执，不硬跑")
+        block = True
+    if _is_placeholder(cost):
+        errors.append(
+            "执行类缺成本上限（轮次 ≤3/时长/工位数/token 可观测时）")
+        hints.append("补成本上限；到限即停并回执，禁止无上限投入（T181）")
+        block = True
+    elif not any(key in cost.lower() for key in ("轮次", "时长", "工位", "token")):
+        errors.append("成本上限需含轮次/时长/工位数/token 至少一项（轮次 ≤3）")
+        block = True
+    return errors, hints, block
+
+
 def _clean_task_type(raw: str) -> str:
     value = _clean_verdict(raw)
     if value.endswith("类"):
@@ -1243,6 +1282,7 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
     task_type = _clean_task_type(raw_type)
     fixed = _field_value(section, "固定输入")
     stop = _stop_value(section)
+    cost = _cost_value(section)
     change_type = _change_type_value(text)
     errors: list[str] = []
     hints: list[str] = []
@@ -1271,19 +1311,11 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         errors.append("「任务类型」非法（须为 决策/分析/执行/复核/其他）")
         enforce_block = True
     elif task_type == "执行":
-        if _is_placeholder(fixed):
-            errors.append(
-                "执行类缺固定输入（名单/ID/路径/字段/命令/期望值）或仍是未填占位符")
-            hints.append(
-                "先列全外部事实；列不全则改标分析类并路由 Scout/调查或 "
-                "helm/planner，不得硬标执行")
-            enforce_block = True
-        if _is_placeholder(stop):
-            errors.append(
-                "执行类缺停手条件（时间上限；ctx 引用 "
-                "helm.ctxWarn/helm.ctxHandoff）")
-            hints.append("补时间上限与 ctx 引用，超限按 blocked 回执，不硬跑")
-            enforce_block = True
+        scope_errors, scope_hints, scope_block = _execution_scope_issues(
+            fixed, stop, cost)
+        errors.extend(scope_errors)
+        hints.extend(scope_hints)
+        enforce_block = enforce_block or scope_block
     elif task_type == "分析":
         hints.append(
             "分析类（取证/调研）→ Scout 或调查剧本；内部业务判断 → "
@@ -1305,6 +1337,7 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         "applicable": bool(task_type),
         "has_fixed_input": not _is_placeholder(fixed),
         "has_stop": not _is_placeholder(stop),
+        "has_cost_cap": not _is_placeholder(cost),
         "enforce_block": enforce_block,
     }
     return errors, values, hints

@@ -133,7 +133,7 @@ class TicketSkeletonTest(unittest.TestCase):
         argv = ["write", "--from", "builder-1", "--runtime", "claude",
                 "--status", "done", "--ticket", str(self.ticket),
                 "--ref", "backlog:T-9", "--completion", "complete",
-                "--evidence", "commit:abc", "--crew-dir", str(self.crew),
+                "--evidence", "commit:abc1234", "--crew-dir", str(self.crew),
                 *extra]
         return run_main(crew_msg_module, argv)
 

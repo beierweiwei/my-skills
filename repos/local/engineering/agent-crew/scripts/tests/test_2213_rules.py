@@ -197,33 +197,35 @@ class VerificationGateTest(unittest.TestCase):
 
 
 class RootCauseDispatchTest(unittest.TestCase):
-    """E. FB-025：D1/D2 与派活模板必填根因，无根因不派活。"""
+    """E. T183：根因责任转移到 builder；旧「无根因不派活」清零。"""
 
-    def test_d1_d2_require_root_cause(self):
+    def test_d1_d2_root_cause_ownership(self):
         d1 = rule_text("D1")
         d2 = rule_text("D2")
         for keyword in (
-            "根因",
-            "返工/修复/升级必填",
-            "首版写「无（首版）」",
-            "无根因不派活",
+            "根因由 builder",
+            "未找到根因不得开始改代码",
+            "缺段不得派出",
+            "待 builder 定位",
         ):
             self.assertIn(keyword, d1, f"D1 缺少：{keyword}")
         for keyword in ("根因属上下文", "不属实现步骤"):
             self.assertIn(keyword, d2, f"D2 缺少：{keyword}")
+        self.assertNotIn("无根因不派活", d1)
+        self.assertNotIn("缺段或缺根因不得派出", d1)
 
     def test_d1_snapshot_and_closure(self):
         text = rule_text("D1")
         for phrase in (
             "**D1 工单五段**",
             "目标（业务状态一句话）",
-            "现状（路径引用 + 根因",
+            "现状（路径引用 + 已知线索",
             "边界（能改/不能改",
             "验收断言（可现场复现",
             "按改动类型给证据类型/层级",
             "执行类另按 D10",
             "证据落点（回执 evidence 指向哪里）",
-            "缺段或缺根因不得派出（无根因不派活）",
+            "缺段不得派出",
         ):
             self.assertIn(phrase, text)
         self.assertIn("D1 优先于本表", read(DISPATCH))
@@ -231,12 +233,37 @@ class RootCauseDispatchTest(unittest.TestCase):
         for keyword in ("根因：成立", "根因：修正为", "闭环"):
             self.assertIn(keyword, receipts, f"R2 缺少：{keyword}")
 
-    def test_dispatch_templates_require_root_cause(self):
+    def test_dispatch_templates_root_cause_by_builder(self):
         for rel in HELM_FIRSTMATE:
             text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn("上一版为什么没生效（根因）", text)
-                self.assertIn("无根因不派活", text)
+                self.assertIn("根因由 builder", text)
+                self.assertNotIn("无根因不派活", text)
+                self.assertNotIn("上一版为什么没生效（根因）", text)
+
+
+class CostCapTest(unittest.TestCase):
+    """T181：成本上限与 3 轮放弃。"""
+
+    def test_d10_cost_cap(self):
+        d10 = rule_text("D10")
+        self.assertIn("成本上限", d10)
+        self.assertIn("轮次 ≤3", d10)
+        self.assertIn("超过 3 轮直接放弃", d10)
+
+    def test_review_abandon_after_three_rounds(self):
+        text = read("references/review.md")
+        self.assertIn("超过 3 轮直接放弃", text)
+        self.assertIn("不得第 4 轮", text)
+        self.assertIn("回退方案与已知限制", text)
+
+    def test_builder_templates_cost_cap_and_root_cause(self):
+        for rel in ("templates/agents/_shared/builder.body.md",
+                    "templates/agents/opencode/builder.md"):
+            text = read(rel)
+            with self.subTest(rel=rel):
+                self.assertIn("未找到根因不得开始修改代码", text)
+                self.assertIn("成本上限", text)
 
 
 class CredentialRedlineTest(unittest.TestCase):
@@ -335,13 +362,14 @@ class ScopeTest(unittest.TestCase):
 
 
 class TicketTemplateTest(unittest.TestCase):
-    """D1：工单模板提示根因必填，且不超行数预算。"""
+    """D1/T181/T183：工单模板提示根因由 builder 定位、成本上限必填，且不超行数预算。"""
 
-    def test_ticket_template_requires_root_cause_within_budget(self):
+    def test_ticket_template_fields_within_budget(self):
         rel = "templates/_templates/ticket.md"
         text = read(rel)
-        self.assertIn("根因", text)
-        self.assertIn("无（首版）", text)
+        self.assertIn("待 builder 定位", text)
+        self.assertIn("成本上限", text)
+        self.assertIn("轮次 ≤3", text)
         # 工单模板按 ticket.slim 口径：基础正文 ≤15 行、含并行节 ≤19 行。
         self.assertLessEqual(len(text.splitlines()), 19, f"{rel} 超过 19 行")
 

@@ -32,7 +32,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
   - 可改范围（文件/目录/精确路径；不是实现步骤白名单）
   - 验收点与按改动类型的验证证据（见 `{{skill_root}}/references/verification-redlines.md` VR5）
   - 依赖（blocked by）
-  - 停手条件（时间/ctx 上限、缺固定输入/blocked、测试失败）
+  - 成本上限（轮次 ≤3/时长/工位数/token 可观测时）与停手条件（时间/ctx 上限、缺固定输入/blocked、测试失败；超限即停回执，同一问题修复满 3 轮直接放弃）
   - 复核/复评类：固定评审对象 commit + 定向检查范围，不写「复跑全量 gate」；需验证 gate 本身时改标分析类并给 timebox（`{{skill_root}}/references/review.md` 阶段口径）
   - 分支 / worktree
 - 不把需求正文复制进工单或 prompt，只给路径。

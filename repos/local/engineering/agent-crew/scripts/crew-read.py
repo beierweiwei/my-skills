@@ -633,6 +633,107 @@ def _cmd_task(args, root: Path) -> int:
     return 0
 
 
+HANDOFF_MAX_BYTES = 2048
+HANDOFF_POINTER = ("〔已截断：`plan-status.py --handover` / `crew-msg.py todo` / "
+                   "`crew_taskstate.py` 取全量〕")
+
+
+def _guard_handoff_line(crew_dir: Path) -> str:
+    fields: dict[str, str] = {}
+    try:
+        for line in (crew_dir / "guard.handoff").read_text(
+                encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                fields[key.strip()] = value.strip()
+    except OSError:
+        pass
+    if fields:
+        return (f"guard {fields.get('phase', '—')}/{fields.get('result', '—')} "
+                f"继任={fields.get('new') or '—'}")
+    try:
+        pid = (crew_dir / "guard.lock").read_text(encoding="utf-8").strip()
+    except OSError:
+        pid = ""
+    return f"guard pid={pid or '—'}"
+
+
+def _handoff_receipts(crew_dir: Path) -> tuple[list[str], int]:
+    cm = _load_module("crew_read_crew_msg", "crew-msg.py")
+    try:
+        read_map, _warning = cm.load_read_cursor(crew_dir)
+        receipts = cm.list_receipts(crew_dir)
+    except Exception:  # noqa: BLE001 - 交接包降级，不拖垮
+        return [], 0
+    actionable = [
+        item for item in receipts
+        if item.get("receipt_id") not in read_map
+        or item.get("status") in ("blocked", "captain")
+    ]
+    actionable.sort(key=lambda item: str(item.get("ts", "")), reverse=True)
+    lines = [f"{item.get('status')} {item.get('task')} "
+             f"§{item.get('receipt_id')}" for item in actionable[:3]]
+    return lines, len(actionable)
+
+
+def _handoff_plans(root: Path) -> tuple[list[str], list[str]]:
+    ps = _load_module("crew_read_handoff_ps", "plan-status.py")
+    cfg = ps.load_config(root)
+    plans = ps.load_plans(root)
+    portfolio = next((plan for plan in plans
+                      if fnmatch.fnmatch(plan.path.parent.name,
+                                         cfg["portfolioMatch"])), None)
+    if portfolio is None:
+        return [], []
+    streams = ps._ordered_active_streams(plans, portfolio)
+    names = {plan.rel: name for name, plan in streams}
+    stream_lines = [
+        _clip_chars(f"{name} {plan.complete}/{plan.total} "
+                    f"{ps._next_step_pick(plan) or '—'}", TASK_LINE_CHARS)
+        for name, plan in streams[:3]
+    ]
+    captain = ps._captain_lines(plans, portfolio,
+                                cfg["backlog"]["captainPrefix"], names)
+    return stream_lines, captain[:3]
+
+
+def _handoff_in_flight(root: Path) -> list[str]:
+    try:
+        ts = _load_module("crew_read_handoff_ts", "crew_taskstate.py")
+        crew_dir = crew_paths.crew_dir(root)
+        rows = ts.in_flight(crew_dir)[:3]
+    except Exception:  # noqa: BLE001 - 在途段降级
+        return []
+    return [f"{row.get('task')} @ {row.get('agent')}" for row in rows]
+
+
+def _cmd_handoff(args, root: Path) -> int:
+    """T184：≤2KB 交接包（活跃流/待处置回执/在途/guard/未决）。"""
+    try:
+        crew_dir = crew_paths.crew_dir(root)
+    except crew_paths.CrewPathsError:
+        crew_dir = root / ".git" / "crew"
+    stream_lines, captain = _handoff_plans(root)
+    receipt_lines, receipt_count = _handoff_receipts(crew_dir)
+    lines = ["# 交接包（≤2KB）", "## 活跃流"]
+    lines += [f"- {line}" for line in stream_lines] or ["- 无"]
+    lines.append(f"## 待处置回执（{receipt_count} 条）")
+    lines += [f"- {line}" for line in receipt_lines] or ["- 无"]
+    lines.append("## 在途")
+    lines += [f"- {line}" for line in _handoff_in_flight(root)] or ["- 无"]
+    lines.append("## guard")
+    lines.append(f"- {_guard_handoff_line(crew_dir)}")
+    lines.append("## 未决")
+    lines += [f"- {_clip_chars(line, TASK_LINE_CHARS)}" for line in captain] or ["- 无"]
+    text, truncated = _cap_lines(lines, HANDOFF_MAX_BYTES, HANDOFF_POINTER)
+    if args.json:
+        print(json.dumps({"kind": "handoff", "output_bytes": _text_bytes(text),
+                          "truncated": truncated}, ensure_ascii=False, indent=2))
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
 def _common_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--root", help="目标仓根（默认 cwd 向上找 .planning）")
@@ -676,6 +777,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     task = sub.add_parser("task", parents=[common], help="任务三视图（活跃流/待 Captain/最近进展）")
     task.set_defaults(func=_cmd_task)
+
+    handoff = sub.add_parser("handoff", parents=[common],
+                             help="交接包（活跃流/待处置回执/在途/guard/未决，≤2KB）")
+    handoff.set_defaults(func=_cmd_handoff)
     return parser
 
 
