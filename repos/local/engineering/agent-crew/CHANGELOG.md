@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.72 — 2026-12-05
+
+T176 效率机制 + T178 premerge 基线 + T179 审查分级/生效自查 + T180 派单红线（合并 `c1e9cec`）；合并点全量见 `.planning/release-2272/evidence/17-full-tests-final.log`（Ran 3352 tests，OK，skipped=43）。
+
+- **T176 效率机制**：guard 叫醒聚合（`wakeDigestMinutes` 默认 5 分钟、0=关闭；blocked/审批即时并清空缓冲）、dispatch done 即时转换与同 task 投递去重、`crew-msg` ack 自动标读、`plan-status --write` 终态回填、`crew-msg write --ticket`、compose 快照保留策略（dry-run 默认）；规则项：批次授权/brief 精简/工位复用/合并点分工/同批汇总。
+- **T178 premerge 长度门基线**：`premerge_baseline.json` 冻结 13 项既有超限（cap=现状），新增长度仍按 1000/80 拦；`premerge_check.py --init-baseline` 一次性生成；基线随技能安装副本分发（T178 残余）。
+- **T179 审查分级/生效自查**：review.md 两轴审查按影响面分流（feature/流程规则→两轴+设计；纯小改只核 diff+定向证据，D7 五类仍对抗）；reviewer 三栈 Spec 轴条件化；dispatch D1 当前状态、D10 生效自查；ticket/preflight/runner/builder 同步；`crew-preflight --ticket` 读取 `change_type`（缺失/非法/feature 误标 warn）。
+- **T180 派单红线**：重复/无意义/低收益派单=P0 进 R5 分诊；dispatch/helm/firstmate/review/plan-discipline/firstmate-dispatch 增派单前自检；禁止无意义等待与安全闸门（红线除外）。
+- **合并点修复**：三处 guard 测试夹具补 `wakeDigestMinutes: 0`（恢复 T176 声明的原行为）；六份角色模板删除正文工单号标注。
+
 ## 2.2.71 — 2026-12-05
 
 T175 派单时机与合批策略（合并 `74f3283`）；合并点全量见 `.planning/release-2271/evidence/10-full-tests.log`（Ran 3274 tests，OK）。
