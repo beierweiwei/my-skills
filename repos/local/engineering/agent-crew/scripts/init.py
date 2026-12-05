@@ -100,6 +100,7 @@ FALLBACK_ROLES: dict[str, dict] = {
 SCRIPT_MANIFEST = [
     "init.py",
     "dispatch.py",
+    "dispatch_dedupe.py",  # T176 A2：done 任务判定（dispatch 依赖）
     "doctor.py",
     "upgrade.py",
     "crew_paths.py",
@@ -114,6 +115,7 @@ SCRIPT_MANIFEST = [
     "plan_checks.py",  # 2.2.34/S12a：plan 结构 lint / 内容卫生唯一实现
     "crew_config.py",  # 2.2.34/S10：配置默认值/重复常量
     "guard_core.py",  # 2.2.34/S11a：guard 检测规则唯一实现
+    "guard_wake_digest.py",  # T176 A1：叫醒聚合缓冲（crew-guard 依赖）
     "crew_workers.py",  # T130：在跑工位三源判定唯一实现（guard/CLI 共用）
     "plan_board.py",  # 2.2.34/S11b：看板渲染
     "plan_digest.py",  # 2.2.34/S11b：digest/摘要
@@ -146,6 +148,7 @@ SCRIPT_MANIFEST = [
     "crew_reaper_reconcile.py",  # T167：reaper 对账编排与动作排序
     "crew_reaper_report.py",  # T167：reaper JSON/文本呈报
     "crew_reaper_execute.py",  # T167：reaper 经 dispatch 执行关闭
+    "crew_reaper_compose.py",  # T176 D：compose 快照保留（crew-reaper 依赖）
     "crew_queue_cleanup.py",  # T164/FB-105：队列残留核销唯一实现（crew-reaper 依赖）
     "crew-evidence.py",
     "crew-preflight.py",

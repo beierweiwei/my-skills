@@ -137,7 +137,8 @@ def write_file(path: Path, text: str) -> None:
 # silent/notify 行为由 test_2234_wakemode.py 覆盖。
 # 2.2.34/13：多数用例只放 worker、不模拟总舵；helmMissingRounds 拉高避免多轮
 # run_once 触发退出收敛（真退出行为见 test_2234_guard_helm_exit.py）。
-LEGACY_WAKE_CONFIG = {"guard": {"wakeMode": "interrupt", "helmMissingRounds": 60}}
+LEGACY_WAKE_CONFIG = {"guard": {"wakeMode": "interrupt", "helmMissingRounds": 60,
+                                "wakeDigestMinutes": 0}}  # T176：夹具关闭聚合
 
 
 def merge_config(base: dict, extra: dict) -> dict:
@@ -754,6 +755,7 @@ class BlockedSlaTest(GuardTestBase):
              "approvalWaitMinutes": 15, "approvalRepeatMinutes": 30,
              "approvalGraceMinutes": 60, "approvalMaxAgeMinutes": 240,
              "wakeCooldownMinutes": 10, "pendingHeartbeatMinutes": 15,
+             "wakeDigestMinutes": 5,
              "helmReceiptWakeMinutes": 5,
              "helmReceiptWakeRepeatMinutes": 10,
              "idleWakeRounds": 0, "wakeMode": "notify",

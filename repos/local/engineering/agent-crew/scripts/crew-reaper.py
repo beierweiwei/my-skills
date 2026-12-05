@@ -60,6 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_doc  # noqa: E402,F401  # 兼容旧公共名；plan 解析唯一实现
 import herdr_cli  # noqa: E402,F401  # 兼容旧公共名；herdr 解析唯一实现
 import crew_queue_cleanup as queue_cleanup  # noqa: E402  # T164 队列卫生唯一实现
+import crew_reaper_compose as compose_prune  # noqa: E402  # T176 compose 保留策略
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
 from crew_identity import RegistryHelm, pick_registry_helm  # noqa: E402,F401
 from crew_reaper_common import (  # noqa: E402
@@ -176,11 +177,42 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
              "默认 dry-run，--apply 才归档并追写审计日志（不关闭 pane/tab）",
     )
     parser.add_argument(
+        "--prune-compose",
+        action="store_true",
+        help="T176：compose 快照保留策略——保留最近 N 天与每角色最新 3 份，其余"
+             "归档到 compose/_archive-<日期>/；默认 dry-run，--apply 才移动",
+    )
+    parser.add_argument(
+        "--keep-days", type=int, default=compose_prune.DEFAULT_KEEP_DAYS,
+        help="配合 --prune-compose：保留最近 N 天（默认 14）",
+    )
+    parser.add_argument(
+        "--keep-per-role", type=int,
+        default=compose_prune.DEFAULT_KEEP_PER_ROLE,
+        help="配合 --prune-compose：每角色保留最新 N 份（默认 3）",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="输出机器可读 JSON（current_helm/source/findings/actions）",
     )
     return parser
+
+
+def _run_prune_compose(args: argparse.Namespace, crew_dir: Path) -> int:
+    """T176：compose 快照保留策略入口；默认 dry-run，--apply 才移动。"""
+    try:
+        payload = compose_prune.run(
+            crew_dir, keep_days=args.keep_days,
+            keep_per_role=args.keep_per_role, apply=args.apply)
+    except compose_prune.PruneComposeError as exc:
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        return 1
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2), flush=True)
+    else:
+        print(compose_prune.format_report(payload))
+    return 0
 
 
 def _run_queue_cleanup(args: argparse.Namespace, crew_dir: Path) -> int:
@@ -233,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ReaperError(f"无法解析 crew-dir：{exc}") from exc
         if args.cleanup_queues:
             return _run_queue_cleanup(args, crew_dir)
+        if args.prune_compose:
+            return _run_prune_compose(args, crew_dir)
         snapshot = (
             load_snapshot(args.snapshot) if args.snapshot else load_live_snapshot()
         )

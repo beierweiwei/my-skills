@@ -1464,15 +1464,54 @@ def _print_push(result: dict) -> None:
         print(result.get("message", ""))
 
 
+def _load_ticket(value: str) -> dict:
+    """T176 B2：读取工单 JSON（files/changed_files/改动文件）。"""
+    path = Path(value).expanduser()
+    if not path.is_file():
+        raise CrewMsgError(f"工单不存在：{path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CrewMsgError(f"工单不可读：{path}（{exc}）") from exc
+    if not isinstance(data, dict):
+        raise CrewMsgError(f"工单不是 JSON 对象：{path}")
+    return data
+
+
+def _ticket_fields(value: str | None) -> tuple[str, list[str]]:
+    """从工单派生 (task, files)；无 --ticket 返回空。"""
+    if not value:
+        return "", []
+    data = _load_ticket(value)
+    task = str(data.get("task") or data.get("id") or Path(value).stem).strip()
+    files: list[str] = []
+    for key in ("files", "changed_files", "改动文件"):
+        items = data.get(key)
+        if isinstance(items, list):
+            files = [str(item) for item in items
+                     if isinstance(item, str) and item.strip()]
+            break
+    return task, files
+
+
 def _cmd_write(args, crew_dir: Path) -> int:
+    ticket_task, ticket_files = _ticket_fields(getattr(args, "ticket", None))
+    task = args.task or ticket_task
+    summary = args.summary or ("<待填写>" if getattr(args, "ticket", None) else "")
+    if not task:
+        raise CrewMsgError("缺少 --task（或 --ticket 内 task）")
+    if not summary:
+        raise CrewMsgError("缺少 --summary")
+    changed_files = list(args.changed_file)
+    changed_files += [item for item in ticket_files if item not in changed_files]
     receipt = build_receipt(
         from_=args.from_,
         runtime=args.runtime,
-        task=args.task,
+        task=task,
         status=args.status,
-        summary=args.summary,
+        summary=summary,
         commit=args.commit,
-        changed_files=args.changed_file,
+        changed_files=changed_files,
         evidence=args.evidence,
         work_slot=args.work_slot,
         findings=args.finding,
@@ -1627,6 +1666,31 @@ def _cmd_read(args, crew_dir: Path) -> int:
     return EXIT_OK
 
 
+def _cmd_ack(args, crew_dir: Path) -> int:
+    """T176 A3：核收确认——done 自动标读；blocked/captain 需 --confirm。"""
+    receipt = read_receipt(crew_dir, args.receipt_id)
+    status = str(receipt.get("status") or "")
+    marked = status == "done" or bool(getattr(args, "confirm", False))
+    marked_ids: list[str] = []
+    if marked:
+        result = mark_receipts_read(crew_dir, [args.receipt_id])
+        marked_ids = result["marked"] or [args.receipt_id]
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "receipt_id": receipt.get("receipt_id") or args.receipt_id,
+            "status": status, "marked": marked, "marked_ids": marked_ids,
+        }, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    if marked:
+        print(f"已确认 {args.receipt_id}（status={status}，已标读）")
+    else:
+        print(f"已读取 {args.receipt_id}（status={status}，未标读）")
+        print(
+            f"blocked/captain 需人工确认后加 --confirm 再标读："
+            f"crew-msg.py ack {args.receipt_id} --confirm", file=sys.stderr)
+    return EXIT_OK
+
+
 def _cmd_push(args, crew_dir: Path) -> int:
     receipt = read_receipt(crew_dir, args.receipt_id)
     result = deliver_receipt(
@@ -1707,6 +1771,10 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
 def _add_work_fields_args(write) -> None:
     """T171：kind=work 的改动类型/证据类型/证据层级参数（枚举真源 receipt_gate）。"""
     write.add_argument(
+        "--ticket", default=None, metavar="PATH",
+        help="T176：从工单 JSON 补齐 task/changed_files；summary 缺省写占位，"
+             "不臆造结论")
+    write.add_argument(
         "--change-type", default="", choices=CHANGE_TYPES or None,
         help="T171：改动类型（kind=work 必填；warn→enforce 见 receiptGate.workFields）")
     write.add_argument(
@@ -1723,11 +1791,11 @@ def _add_write_parser(subparsers, common) -> None:
     )
     write.add_argument("--from", dest="from_", required=True, help="发送方 agent 名")
     write.add_argument("--runtime", required=True, choices=SENDER_RUNTIMES)
-    write.add_argument("--task", required=True, help="任务/工单标识")
+    write.add_argument("--task", default="", help="任务/工单标识（--ticket 可补齐）")
     write.add_argument(
         "--status", required=True, choices=STATUSES, help="captain 表示 ⏸ 待 Captain"
     )
-    write.add_argument("--summary", required=True, help="一句话结论")
+    write.add_argument("--summary", default="", help="一句话结论（--ticket 未给时写占位）")
     write.add_argument("--commit", default="", help="commit hash（可空）")
     write.add_argument(
         "--changed-file", action="append", default=[], metavar="PATH", help="改动文件（可重复）"
@@ -1842,6 +1910,14 @@ def _add_read_push_parsers(subparsers, common) -> None:
         help="读取成功后把该回执标记为已读（核收「读→判→标读」一步完成；默认只读不标）",
     )
 
+    ack = subparsers.add_parser(
+        "ack", parents=[common],
+        help="核收确认：done 自动标读；blocked/captain 需 --confirm 人工确认")
+    ack.add_argument("receipt_id")
+    ack.add_argument(
+        "--confirm", action="store_true",
+        help="人工确认后标读 blocked/captain 回执（done 无需该参数）")
+
     push = subparsers.add_parser("push", parents=[common], help="重试/显式推送已有回执")
     push.add_argument("receipt_id")
     push.add_argument("--to", required=True, help="推送目标 peer")
@@ -1887,6 +1963,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_ls(args, crew_dir)
         if args.command == "read":
             return _cmd_read(args, crew_dir)
+        if args.command == "ack":
+            return _cmd_ack(args, crew_dir)
         if args.command == "push":
             return _cmd_push(args, crew_dir)
     except CrewMsgError as exc:

@@ -37,7 +37,7 @@
 ## 阶段唯一重点（T134）
 
 - **合并点**：目标分支全量测试与静态检查只在这一步跑一次，作为该版本权威证据；证据留命令、日志路径与 sha256，后续阶段不得重复执行。
-- **发布**：只做定版（版本五处/CHANGELOG）、分发与副本同步、用户目录刷新、项目升级、值守重启、安装后冒烟；不跑测试套件。定稿点后代码有变才重跑全量并注明原因与证据。
+- **发布**：只做定版（版本五处/CHANGELOG）、分发与副本同步、用户目录刷新、项目升级、值守重启、安装后冒烟；不跑测试套件。定稿点后代码有变才重跑全量并注明原因与证据。发布 train（T176）：批次内多个小改共享一次定版/分发/升级/冒烟，满 3 项或每日一次；紧急修复可单发，不可逆动作仍逐次留痕。
 - **验收**：只做安装件真实运行行为（版本、运行态、注入、告警、拒绝路径等）；不跑静态测试。验收证据按 A1 以真实链路为准；收口由总舵按独立验证证据判定（`crew-acceptance.md` A3.5），不设 Captain 签认环节。
 - **审查分流**：派单前先判任务是否命中五类关键决策（核心决策/核心流程/数据安全与数据边界/架构口径/验收口径与范围变更）；命中才进对抗审查，否则走常规交付 + 定向检查（细则见 `review.md`）。
 
@@ -69,7 +69,7 @@
 
 ## W 工位（W1–W3、W5）
 
-- **W1 建与复用**：同流任务复用已有工位；同类任务可共用专用组 tab 的分 pane；新建工位用独立 tab，核验 workspace 与 cwd 后再启动 agent。
+- **W1 建与复用**：同流任务复用已有工位；同类任务可共用专用组 tab 的分 pane；新建工位用独立 tab，核验 workspace 与 cwd 后再启动 agent。**同批复用与容量（T176）**：同一批的 builder/reviewer 各复用同一工位，小修每问题工位总数 ≤4（实施 1、评审 1、必要调查 1、发布共享）；评审独立性保留（评审者不得同时是实施者），W2 独立 tab 不变，W4 保留窗见 `receipts.md`。
 - **W2 容量与来源**：每 tab 最多 6 个 pane（含 root），超出另开组 tab；**worker 一律 `dispatch.py tab create` 建独立 tab（命名 `<流>·<角色>`），不得占用总舵 agent 所在 tab**——`dispatch.py start` 对与总舵 agent 同 tab 的目标 fail-closed（rc=2，仅 `--allow-helm-tab` 显式放行并留痕）；`dispatch.py pane split` 在总舵 tab 仅告警不阻断（临时操作，worker 仍须独立 tab）。迁移失败即关 pane，不留残位。总舵 tab 只保留总舵自身 1 个 pane，不得 split；总舵换舵另开新 tab，继任首报后关旧 pane/旧 tab。
 - **W3 标签**：工位标签必须含「需求·任务」，禁用角色泛称；一个 pane 只跑一个 agent。
 - **W5 巡检**：单 tab 超容、有 pane 无注册、有注册无 pane 均须告警；working 状态的 pane 不得关闭；白名单工位不自动清理。默认巡检 `pane-audit.py --apply` 只关非白名单、非 working 的明确空 pane/空 tab/完成流 tab，个人 tab 不动；总舵 tab 只允许 1 个 pane。**队列残留核销（T164/FB-105）**：工位关闭/消失后 `prompt-queue/<agent>.json(.lock/.inflight-*)` 会残留并被 `crew-workers` 计在途、guard 反复按目标不可达重试；核销入口 `crew-reaper.py --cleanup-queues`（默认 dry-run，`--apply` 才动作）——仅当 agent 与 registry pane 均不可达、role≠helm、inflight 无存活 owner、且队列消息全部过期或已有同工位、同 task 且回执 ts 不早于消息 ts 的回执时，才归档队列文件到 `_stale-queue-<日期>/`、删除失效 dispatch 登记并追写 `queue-cleanup.log.jsonl`；不关闭 pane/tab、不碰 git、不动业务数据。
@@ -78,6 +78,7 @@
 
 - **F11 guard-the-context-window**：主动管理上下文预算，长材料交子代理或脚本归纳只带回结论，到阈值按交接规则换舵，不在运行中压缩硬撑；交接先读 `plan-status.py --brief` 一屏，看板仅按关键词 grep；交接必读 ≤32KB，超阈值先摘要再定向补读，`Decisions`/`Deviation`/`Backlog` 不整读；`--handover` 输出上限与预算口径见 [plan-discipline.md](plan-discipline.md) §5.1。
 - **F12 never-block-on-the-human**：只有不可逆、超授权或需偏好判断的事项交人工，其余按红线自主推进并留里程。非总舵角色禁用交互式选择框、提问工具与「请确认后继续」式等待；需要人工决策、授权或权限时立即停止当前动作，以 blocked 回执（`--missing` 写清事实/授权/数据/环境）上报总舵——blocked 回执是唯一上报通道，不弹框空挂。
+  - **批次预授权 + 发布 train（T176）**：批次开工时一次性问清「本批 N 项，合并后是否授权连续发布」，授权口径写 plan Decisions（`batch:<日期>-<主题>`）；非紧急小改进按发布 train 合批——满 3 项或每日一次，紧急修复单发。不可逆动作（push、删除数据）仍逐次留痕；预授权只把「问一次」提前到批次开始，不取消逐次授权记录。
 
 ## G 值守（G1–G7）
 
