@@ -102,10 +102,41 @@ class LsSummaryTest(AddendumTestBase):
         code, out, err = _run_cm(
             ["ls", "--crew-dir", str(self.crew), "--all", "--json"])
         self.assertEqual(0, code, err)
+        self.assertLessEqual(len(out.encode("utf-8")), cm.LS_ALL_MAX_BYTES)
         payload = json.loads(out)
-        self.assertEqual(50, len(payload["receipts"]))
-        self.assertEqual(50, payload["next_offset"])
+        self.assertLessEqual(len(payload["receipts"]), cm.LS_ALL_MAX_LINES)
+        self.assertEqual(len(payload["receipts"]), payload["next_offset"])
         self.assertTrue(payload["truncated"])
+        code, out2, err = _run_cm(
+            ["ls", "--crew-dir", str(self.crew), "--all", "--json",
+             "--offset", str(payload["next_offset"])])
+        self.assertEqual(0, code, err)
+        payload2 = json.loads(out2)
+        self.assertEqual(f"r-{payload['next_offset']:03d}",
+                         payload2["receipts"][0]["receipt_id"])
+
+    def test_json_outputs_byte_capped_and_fields_bounded(self):
+        huge_task = "T" + "长" * 3000
+        self.seed(60, task=huge_task)
+        for flags, budget in (
+                (["--json"], cm.LS_SUMMARY_MAX_BYTES),
+                (["--all", "--json"], cm.LS_ALL_MAX_BYTES)):
+            code, out, err = _run_cm(["ls", "--crew-dir", str(self.crew), *flags])
+            self.assertEqual(0, code, err)
+            self.assertLessEqual(len(out.encode("utf-8")), budget, flags)
+            payload = json.loads(out)
+            self.assertTrue(payload["truncated"], flags)
+            self.assertTrue(payload.get("pointer"), flags)
+            for item in payload["receipts"]:
+                self.assertLessEqual(len(item["task"]), 120)
+                self.assertLessEqual(len(item["receipt_id"]), 64)
+        code, out, err = _run_cm(
+            ["todo", "--crew-dir", str(self.crew), "--json"])
+        self.assertEqual(0, code, err)
+        self.assertLessEqual(len(out.encode("utf-8")), cm.TODO_MAX_BYTES)
+        payload = json.loads(out)
+        self.assertTrue(payload["truncated"])
+        self.assertTrue(payload.get("pointer"))
 
 
 class TodoTest(AddendumTestBase):

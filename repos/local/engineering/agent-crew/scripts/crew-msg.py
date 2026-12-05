@@ -1654,15 +1654,52 @@ def _receipt_relevant(receipt: dict, agent: str, pane: str) -> bool:
     return bool(work_slot and pane and work_slot == pane)
 
 
+LS_FIELD_CLIPS = {
+    "receipt_id": 64,
+    "ts": 32,
+    "status": 16,
+    "from": 64,
+    "task": 120,
+}
+
+
 def _short_receipt(receipt: dict) -> dict:
-    return {
-        "receipt_id": receipt.get("receipt_id"),
-        "ts": receipt.get("ts"),
-        "status": receipt.get("status"),
-        "from": receipt.get("from"),
-        "task": receipt.get("task"),
-        "summary": _clip_text(str(receipt.get("summary") or ""), LS_SUMMARY_CLIP),
+    """短回执字段；所有字段限宽，畸形超长 task/receipt_id 不会撑爆输出。"""
+    data = {
+        key: _clip_text(str(receipt.get(key) or ""), limit)
+        for key, limit in LS_FIELD_CLIPS.items()
     }
+    data["summary"] = _clip_text(str(receipt.get("summary") or ""), LS_SUMMARY_CLIP)
+    return data
+
+
+def _emit_json(payload: dict, max_bytes: int, pointer: str = "",
+               next_pointer: bool = False) -> None:
+    """JSON 输出也按字节封顶：超限从尾部丢回执并置 truncated + 原文指针（T187 P1-1）。"""
+    def _mark_truncated() -> None:
+        payload["truncated"] = True
+        next_offset = payload.get("next_offset") if next_pointer else None
+        if next_offset is not None:
+            payload["pointer"] = f"下一页 --offset {next_offset}"
+        elif pointer:
+            payload["pointer"] = pointer
+
+    if payload.get("truncated"):
+        _mark_truncated()
+    while True:
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        if len(text.encode("utf-8")) <= max_bytes:
+            break
+        kept = payload.get("receipts")
+        if not isinstance(kept, list) or not kept:
+            break
+        kept.pop()
+        if "next_offset" in payload:
+            next_offset = int(payload.get("offset") or 0) + len(kept)
+            payload["next_offset"] = (
+                next_offset if next_offset < int(payload.get("count") or 0) else None)
+        _mark_truncated()
+    print(text)
 
 
 def _clip_text(text: str, limit: int) -> str:
@@ -1741,20 +1778,24 @@ def _cmd_ls(args, crew_dir: Path) -> int:
     if args.json:
         if mark_result is not None:
             payload = dict(mark_result)
-            payload["receipts"] = receipts
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            payload["receipts"] = [_short_receipt(item) for item in receipts]
+            _emit_json(payload, LS_ALL_MAX_BYTES,
+                       pointer="完整：crew-msg.py ls --all --json")
         else:
             offset = max(0, int(getattr(args, "offset", 0) or 0))
             page = (receipts[offset:offset + LS_ALL_MAX_LINES] if args.all
                     else receipts[:LS_SUMMARY_MAX_LINES])
-            print(json.dumps({
+            payload = {
                 "scope": scope,
                 "count": len(receipts),
                 "offset": offset,
                 "next_offset": offset + len(page) if offset + len(page) < len(receipts) else None,
                 "receipts": [_short_receipt(item) for item in page],
                 "truncated": offset + len(page) < len(receipts),
-            }, ensure_ascii=False, indent=2))
+            }
+            _emit_json(payload, LS_ALL_MAX_BYTES if args.all else LS_SUMMARY_MAX_BYTES,
+                       pointer="全量：crew-msg.py ls --all（分页）",
+                       next_pointer=bool(args.all))
         return EXIT_OK
     if mark_result is not None:
         # S1：默认只回计数与游标路径（200+ 条回显约 17KB 噪声）；--verbose 保留旧展开能力。
@@ -1813,12 +1854,12 @@ def _cmd_todo(args, crew_dir: Path) -> int:
         key = str(item.get("status"))
         counts[key] = counts.get(key, 0) + 1
     if args.json:
-        print(json.dumps({
+        _emit_json({
             "count": len(actionable),
             "status_counts": counts,
             "receipts": [_short_receipt(item) for item in actionable[:TODO_MAX_LINES]],
             "truncated": len(actionable) > TODO_MAX_LINES,
-        }, ensure_ascii=False, indent=2))
+        }, TODO_MAX_BYTES, pointer="完整列表：crew-msg.py ls --unread --json")
         return EXIT_OK
     head = (f"# 待处置回执（{len(actionable)} 条；"
             + " ".join(f"{key}={value}" for key, value in sorted(counts.items())) + "）")
