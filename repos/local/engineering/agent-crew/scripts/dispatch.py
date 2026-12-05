@@ -2738,7 +2738,9 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     dialog_rule = (CLAUDE_DIALOG_RULE_HELM if outcome.role_id == "helm"
                    else CLAUDE_DIALOG_RULE)
     summary = first_inject_summary(outcome.root, outcome.role_id)
-    read_entry = (CLAUDE_READ_ENTRY_INJECTED if summary else CLAUDE_READ_ENTRY).format(
+    injected = (bool(summary) and summary.lstrip().startswith("# ")
+                and "# 任务速览" in summary)
+    read_entry = (CLAUDE_READ_ENTRY_INJECTED if injected else CLAUDE_READ_ENTRY).format(
         role=outcome.role_id, agent_rel=agent_rel.as_posix())
     first_message = CLAUDE_FIRST_INJECT_TEMPLATE.format(
         name=name, role=outcome.role_id, agent_rel=agent_rel.as_posix(),
