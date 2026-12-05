@@ -502,7 +502,8 @@ class CliSmokeTest(unittest.TestCase):
             "projectId": "smoke",
             "helm": {"agentName": "helm-1"},
             "guard": {"wakeMode": "interrupt", "wakeCooldownMinutes": 1,
-                      "pendingHeartbeatMinutes": 1, "helmMissingRounds": 60},
+                      "pendingHeartbeatMinutes": 1, "helmMissingRounds": 60,
+                      "wakeDigestMinutes": 0},  # T176：夹具关闭聚合，保持立即叫醒
         }), encoding="utf-8")
         (self.repo / ".planning" / "portfolio" / "task_plan.md").write_text(
             "# Task Plan: smoke\n\n## Backlog\n\n"
@@ -532,7 +533,8 @@ class CliSmokeTest(unittest.TestCase):
 
     def write_config(self, **guard) -> None:
         merged = {"wakeMode": "interrupt", "wakeCooldownMinutes": 1,
-                  "pendingHeartbeatMinutes": 1, "helmMissingRounds": 60}
+                  "pendingHeartbeatMinutes": 1, "helmMissingRounds": 60,
+                  "wakeDigestMinutes": 0}  # T176：夹具关闭聚合
         merged.update(guard)
         (self.repo / ".planning" / "orchestration.json").write_text(
             json.dumps({"projectId": "smoke", "helm": {"agentName": "helm-1"},

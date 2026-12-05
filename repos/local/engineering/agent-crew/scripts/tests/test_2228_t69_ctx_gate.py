@@ -619,7 +619,7 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         # 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本用例回归注入通道，
         # 夹具钉 interrupt 档（缺省/silent/notify 见 test_2234_wakemode.py）。
         self._write(self.root / ".planning" / "orchestration.json",
-                    json.dumps({"guard": {"wakeMode": "interrupt"}}))
+                    json.dumps({"guard": {"wakeMode": "interrupt", "wakeDigestMinutes": 0}}))
 
     def _pane_read(self, pane: str, lines: int = 80) -> str:
         self.reads.append(pane)
@@ -758,7 +758,7 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
             {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
         self._write(self.root / ".planning" / "orchestration.json", json.dumps({
             "helm": {"ctxWarn": 0.55, "ctxHandoff": 0.55},
-            "guard": {"wakeMode": "interrupt"}}))
+            "guard": {"wakeMode": "interrupt", "wakeDigestMinutes": 0}}))
         self.agents = [{"name": "fm-1", "agent_status": "idle"}]
         self.pane_text = "ctx 500k/1M"
         guard = self.make_guard()
@@ -806,7 +806,7 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
             {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
         self._write(self.root / ".planning" / "orchestration.json", json.dumps({
             "helm": {"ctxWarn": 0.55, "ctxHandoff": 0.55},
-            "guard": {"wakeMode": "interrupt"}}))
+            "guard": {"wakeMode": "interrupt", "wakeDigestMinutes": 0}}))
         self.agents = [{"name": "fm-1", "agent_status": "idle"}]
         self.pane_text = "ctx 500k/1M"
         guard = self.make_guard()
