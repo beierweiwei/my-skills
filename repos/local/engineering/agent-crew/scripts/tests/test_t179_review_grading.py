@@ -59,6 +59,15 @@ class DispatchSelfCheckTest(unittest.TestCase):
         for keyword in ("生效自查", "期望回读值", "未生效→blocked", "不开跑"):
             self.assertIn(keyword, d10, f"D10 缺关键词：{keyword}")
 
+    def test_self_check_not_applicable_exit(self):
+        """P2-6：不依赖开关/配置的工单写「不适用+理由」，不得被误 blocked。"""
+        d10 = section_after(read("references/dispatch.md"), "- **D10")
+        for keyword in ("不适用", "理由"):
+            self.assertIn(keyword, d10, f"D10 缺出口关键词：{keyword}")
+        ticket = read("templates/_templates/ticket.md")
+        for keyword in ("不适用", "理由"):
+            self.assertIn(keyword, ticket, f"ticket 缺出口关键词：{keyword}")
+
     def test_ticket_fields_and_budget(self):
         text = read("templates/_templates/ticket.md")
         for keyword in ("当前状态", "生效自查", "回读", "未生效不得开跑"):

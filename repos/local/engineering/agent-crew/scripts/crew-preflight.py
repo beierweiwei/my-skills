@@ -114,8 +114,7 @@ STOP_FIELD_ALIASES = ("停手条件", "停手")
 ACCEPTANCE_HEADING_RE = re.compile(r"^##\s+验收断言\b.*$", re.MULTILINE)
 GOAL_HEADING_RE = re.compile(r"^##\s+目标\b.*$", re.MULTILINE)
 CHANGE_FIELD = "改动类型"
-SMALL_CHANGE_TYPES = ("bugfix", "refactor", "removal", "config-ops", "ui",
-                      "exploration", "docs-rules")
+CHANGE_EMPTY_VALUES = ("无", "不适用", "n/a", "na", "-", "—")
 FEATURE_HINT_RE = re.compile(
     r"新增(?:功能|模块|接口|数据模型|业务流程|能力)|新模块|新接口|新数据模型")
 COMMIT_REF_RE = re.compile(r"(?<![0-9a-zA-Z])[0-9a-fA-F]{7,40}(?![0-9a-zA-Z])")
@@ -1114,13 +1113,13 @@ def _clean_task_type(raw: str) -> str:
 
 
 def _change_type_value(text: str) -> str:
-    """改动类型读取范围：`## 边界` 优先，其次 `## 验收断言`（T179）。"""
-    for pattern in (TASK_SCOPE_HEADING_RE, ACCEPTANCE_HEADING_RE):
-        section = _md_section(text, pattern)
-        if section:
-            value = _field_value(section, CHANGE_FIELD)
-            if value:
-                return value
+    """读取改动类型：验收断言优先、边界次之；空值不遮蔽（T179/P2-1）。"""
+    for pattern in (ACCEPTANCE_HEADING_RE, TASK_SCOPE_HEADING_RE):
+        section = _md_section(text, pattern) or ""
+        value = _clean_verdict(_field_value(section, CHANGE_FIELD)).rstrip("。.")
+        if (value and not _is_placeholder(value)
+                and value not in CHANGE_EMPTY_VALUES and not value.startswith("不适用")):
+            return value
     return ""
 
 
@@ -1156,9 +1155,7 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
     task_type = _clean_task_type(raw_type)
     fixed = _field_value(section, "固定输入")
     stop = _stop_value(section)
-    raw_change = _change_type_value(text)
-    change_type = ("" if _is_placeholder(raw_change)
-                   else _clean_verdict(raw_change).rstrip("。."))
+    change_type = _change_type_value(text)
     errors: list[str] = []
     hints: list[str] = []
     enforce_block = False
@@ -1170,8 +1167,8 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         errors.append(
             "「改动类型」非法（须为英文 ID："
             + "/".join(receipt_gate.CHANGE_TYPES) + "）")
-    elif change_type in SMALL_CHANGE_TYPES and FEATURE_HINT_RE.search(
-            _md_section(text, GOAL_HEADING_RE) or ""):
+    elif (change_type != "feature" and FEATURE_HINT_RE.search(
+            _md_section(text, GOAL_HEADING_RE) or "")):
         errors.append(
             "改动类型标为小改，但目标含新增功能/模块迹象：请复核或改标 "
             "feature，由 reviewer 按 diff 判定")
@@ -1252,7 +1249,10 @@ def check_task_scope(ticket: Path, mode: str = "warn") -> dict:
             value += "；" + "；".join(hints)
         detail = "\n".join(hints)
     else:
-        prefix = "warn 模式只告警" if mode == "warn" else "enforce 模式拒绝派出"
+        prefix = ("enforce 模式拒绝派出"
+                  if mode == "enforce" and values["enforce_block"] else
+                  ("warn 模式只告警" if mode == "warn"
+                   else "enforce 模式仅告警（非拒派项）"))
         value = f"{prefix}（{len(errors)} 项）：" + "；".join(errors)
         # P2-1：默认（不带 --json）也要看得到修复提示，并入 value 一行。
         if hints:

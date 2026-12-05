@@ -92,3 +92,8 @@
 - `init --yes` → rc=0；`init --check` → rc=0
   - 生成物命中：runner 生效自查×5，builder 生效自查×2，reviewer 条件化 Spec×1
 - `doctor --profile dev --json` → rc=3；fail=0（按 summary 计）
+
+## 4. T179+T180 评审 P2 小修（先红后绿）
+- 先红：P2-1/P2-2/P2-3/P2-6 四条新增用例在修复前均失败（test_t179_preflight_change_type 3 FAIL、test_t179_review_grading 1 FAIL）。
+- 修复后回归：test_t179_preflight_change_type 7 OK；test_t179_review_grading 11 OK(skip1)；test_t170_b1 14 OK；test_preflight_ticket 28 OK；test_t175 5 OK(skip1)；test_t173 11 OK(skip1)；test_t171 12 OK；test_t178 14 OK；test_premerge_check 17 OK；test_s12f 1 OK。
+- `crew-lint --strict-links` → ok（29 files）；`premerge --base HEAD` → length 门仅既有未跟踪 t141 文件失败，其余三门 pass；`crew-preflight.py` 保持基线 cap 1478（压缩措辞，未再上调）。

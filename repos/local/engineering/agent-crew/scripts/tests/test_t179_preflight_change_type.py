@@ -29,6 +29,17 @@ MISSING = BASE.format(goal="修既有模块内部 bug。", change="")
 INVALID = BASE.format(goal="修既有模块内部 bug。", change="改动类型：修 bug；")
 MISLABEL = BASE.format(goal="新增模块化配置开关。", change="改动类型：bugfix；")
 
+BOUNDARY_EMPTY = """# 工单：示例执行单
+## 目标
+修一个既有模块内部 bug。
+## 边界
+任务类型：执行；固定输入：路径 scripts/a.py、命令 python3 -m unittest；停手：时间 1 小时、ctx 引用 helm.ctxWarn；改动类型：无；能改：scripts/a.py
+## 验收断言
+修复后复现测试通过；改动类型：bugfix；证据类型：repro；证据层级：单点
+## 证据落点
+无
+"""
+
 
 class T179ChangeTypeTest(unittest.TestCase):
     def setUp(self):
@@ -99,6 +110,34 @@ class T179ChangeTypeTest(unittest.TestCase):
         self.assertFalse(scope["enforce_block"])
         self.assertIn("feature", " ".join(scope["errors"]))
         self.assertIn("四项设计", " ".join(scope.get("hint") or []))
+
+    def test_boundary_empty_value_does_not_shadow_acceptance(self):
+        """P2-1：边界节「无」不得遮蔽验收断言的有效改动类型。"""
+        proc = self.run_ticket(BOUNDARY_EMPTY)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        scope = self.scope(json.loads(proc.stdout))
+        self.assertTrue(scope["ok"], scope)
+        self.assertEqual("bugfix", scope["change_type"])
+
+    def test_enforce_non_blocking_error_shows_warn(self):
+        """P2-2：enforce 下非拒派项只提示告警，不显示「拒绝派出」。"""
+        proc = self.run_ticket(MISSING, mode="enforce")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        scope = self.scope(json.loads(proc.stdout))
+        self.assertIn("仅告警", scope["value"])
+        self.assertNotIn("拒绝派出", scope["value"])
+
+    def test_feature_mislabel_covers_other_types(self):
+        """P2-3：other/data-migration/security 标成小改也可被启发式提醒。"""
+        for change_type in ("other", "data-migration", "security"):
+            text = BASE.format(goal="新增模块化配置开关。",
+                               change=f"改动类型：{change_type}；")
+            proc = self.run_ticket(text, mode="enforce")
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            scope = self.scope(json.loads(proc.stdout))
+            self.assertFalse(scope["ok"], change_type)
+            self.assertFalse(scope["enforce_block"], change_type)
+            self.assertIn("feature", " ".join(scope["errors"]), change_type)
 
 
 if __name__ == "__main__":
