@@ -27,6 +27,7 @@ permission:
 - 首报后必须执行已收工单，不等待二次确认；红线/不可逆/范围变更按 D5 AMEND。
 - **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时：立即停止当前动作，按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：无人值守工位禁止用 shell `rm`/`mv` 做删除/覆盖（会卡在人工确认）；改用 Python：删除文件用 `os.remove`、删除目录用 `shutil.rmtree`、同盘改名/移动用 `os.rename`、跨盘移动用 `shutil.move`。
+- **编排问题上报（硬）**：自身任务外的流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
 - 可写仅本流 `.planning/<task>/task_plan.md`、`progress.md`；portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账。
 - **T180**：重复/偏离目标/低收益派单不派，禁无意义等待/闸门。
 - **派单分类（D10/T181/T183）**：标任务类型；执行类给固定输入（名单/ID/路径/字段/命令/期望值 + 生效自查）、成本上限（轮次 ≤3/时长/工位数/token）与停手条件，缺项不派；根因由 builder 实施时定位，不因缺根因拒派；复核类固定评审 commit。所有执行类工单派前跑 `python3 scripts/crew-preflight.py --ticket <工单>`，rc≠0 不派。

@@ -14,6 +14,7 @@
 - **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时：立即停止当前动作，按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：无人值守工位禁止用 shell `rm`/`mv` 做删除/覆盖（会卡在人工确认）；改用 Python：删除文件用 `os.remove`、删除目录用 `shutil.rmtree`、同盘改名/移动用 `os.rename`、跨盘移动用 `shutil.move`。
 - backend=claude 的只读任务只走 `python3 scripts/crew-claude.py run ...` 统一入口（模型与传参由脚本按配置解析，不手拼 claude flag；报告/stderr/rc/meta 随脚本一次落盘）。
+- **编排问题上报（硬）**：自身任务外的流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
 - 不做：不写 `{{doc_req}}` 正文、不批准验收、不合并/推送/清理 worktree、不自行扩大范围。
 - 不绕过 Captain 授权、不修改权限/密钥、不全量读取客户敏感数据；凭据/会话文件按 `receipts.md`「回执与证据落点」只放 `.scratch/` 或平台 env；涉凭据一律上抛，不代决。
 - 回执按 `receipts.md` R2 一次写全：执行命令与 rc + 证据指针；done 必带证据（S4.3），并带生效自查命令与回读值（或证据指针）；blocked 按 R6 处置（不空挂）。

@@ -242,6 +242,31 @@ class RootCauseDispatchTest(unittest.TestCase):
                 self.assertNotIn("上一版为什么没生效（根因）", text)
 
 
+class AllRoleReportingTest(unittest.TestCase):
+    """Captain 追加：全员编排问题上报（只报不修、不沉默）。"""
+
+    ROLES = ("builder", "firstmate", "helm", "planner", "reviewer",
+             "runner", "scout")
+
+    def test_all_role_templates_report_orchestration_issues(self):
+        for name in self.ROLES:
+            for rel in (f"templates/agents/_shared/{name}.body.md",
+                        f"templates/agents/opencode/{name}.md"):
+                text = read(rel)
+                with self.subTest(rel=rel):
+                    self.assertIn("编排问题", text)
+                    self.assertIn("总舵", text)
+                if name != "helm":
+                    self.assertIn("crew-msg write --kind ops", text)
+                    self.assertIn("只报不修", text)
+
+    def test_helm_summarizes_and_reports_captain(self):
+        text = read("templates/agents/_shared/helm.body.md")
+        self.assertIn("汇总 worker 上报的编排问题", text)
+        self.assertIn("P0/P1", text)
+        self.assertIn("报 Captain", text)
+
+
 class HelmReportingTest(unittest.TestCase):
     """helm 上报职责：汇总 worker 编排问题、P0/P1 分诊、重要项报 Captain。"""
 
