@@ -33,7 +33,7 @@ class MarkReadTest(CrewDirTestBase):
     def _unread_ids(self) -> list[str]:
         code, out, err = self._run_crew("ls", "--unread", "--json")
         self.assertEqual(0, code, err)
-        return [item["receipt_id"] for item in json.loads(out)]
+        return [item["receipt_id"] for item in json.loads(out)["receipts"]]
 
     def test_default_read_does_not_mark(self):
         code, out, err = self._run_crew("read", "r-1")

@@ -13,10 +13,12 @@
   ⑥ 看板新鲜度：调用 plan-status.py --check-fresh
   ⑦ guard pid：guard.lock + 进程存活 + 锁持有
   ⑧ 工位容量（附项）：本仓工位数与 warn/hard 阈值
-  ⑨ 会话读量 + 首报（T96 Phase A，warn 不阻断）：按当前 herdr pane 定位 claude
-     session JSONL，统计 tool_result 累计字节（>64KB warn）、首报前 Bash 命令数
-     （>4 warn）、首报前是否派单（dispatch.py prompt/start）。首报锚点＝会话中第一条
-     纯文本 assistant 回复；未首报时按当前全部命令计。定位失败标不可用。
+  ⑨ 会话读量 + 首报 + 直读（T96 Phase A / T187，warn 不阻断）：按当前 herdr pane
+     定位 claude session JSONL，统计 tool_result 累计字节（>64KB warn）、首报前
+     Bash 命令数（>4 warn）、首报前是否派单（dispatch.py prompt/start）、Read
+     直读数与首报前直读数（>3 warn）、单次 Read >20KB 的大文件（warn 并列路径）。
+     首报锚点＝首条带 `--handoff-read-bytes` 的回执命令；T187 直读统计另认
+     `crew-msg.py write`。未检测到锚点时不做首报前判定。定位失败标不可用。
   ⑩ 占用声明（T98/O1，warn 附项）：改动路径无对应占用键时提示「开工前
      claim」并列出未覆盖样例（`.planning/**` 与派生看板不计入）；与 doctor
      claim.coverage 同口径，不改变退出码语义。
@@ -121,9 +123,13 @@ COMMIT_REF_RE = re.compile(r"(?<![0-9a-zA-Z])[0-9a-fA-F]{7,40}(?![0-9a-zA-Z])")
 
 SESSION_BUDGET_BYTES = 64 * 1024      # 累计 tool_result 读量 warn 线
 FIRST_REPORT_MAX_COMMANDS = 4         # 首报前 Bash 命令数 warn 线
+FIRST_REPORT_MAX_READS = 3            # T187：首报前直读文件数 warn 线
+LARGE_READ_BYTES = 20 * 1024          # T187：单次 Read 大文件 warn 线
+LARGE_OUTPUT_BYTES = 20 * 1024        # T187 追加：单条命令输出 warn 线
 DISPATCH_COMMAND_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\b")
 DISPATCH_HELP_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\s+(?:--help|-h)\b")
 FIRST_REPORT_RE = re.compile(r"--handoff-read-bytes\b")  # 首报回执唯一机械锚点
+FIRST_REPORT_ANY_RE = re.compile(r"crew-msg\.py\s+write\b")  # T187：任意角色首报锚点（直读统计用）
 SESSION_COMMAND_CLIP = 120
 
 
@@ -715,19 +721,86 @@ def _content_bytes(content: object) -> int:
         return len(str(content).encode("utf-8"))
 
 
+def _scan_tool_uses(content: list, state: dict) -> None:
+    """assistant tool_use → Bash 命令/首报锚点/Read 统计（纯函数）。"""
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "tool_use":
+            continue
+        tool_input = item.get("input") if isinstance(item.get("input"), dict) else {}
+        tool_id = str(item.get("id") or "")
+        if item.get("name") == "Read":
+            state["read_total"] += 1
+            if not state["first_report_any"]:
+                state["reads_before_report"] += 1
+                state["read_before_ids"].add(tool_id)
+            read_path = tool_input.get("file_path") or tool_input.get("path")
+            if isinstance(read_path, str) and read_path.strip():
+                state["read_paths"][tool_id] = read_path
+            continue
+        if item.get("name") != "Bash":
+            continue
+        command = tool_input.get("command")
+        if not isinstance(command, str):
+            continue
+        state["bash_commands"][tool_id] = command[:SESSION_COMMAND_CLIP]
+        state["command_total"] += 1
+        if (FIRST_REPORT_ANY_RE.search(command)
+                and not re.search(r"\s(?:--help|-h)\b", command)):
+            state["first_report_any"] = True
+        if FIRST_REPORT_RE.search(command):
+            state["first_report_seen"] = True
+            continue
+        if state["first_report_seen"]:
+            continue
+        state["commands_before"] += 1
+        calls = _dispatch_calls(command)
+        if calls:
+            state["dispatch_before"] = True
+            state["dispatch_commands"].extend(
+                call[:SESSION_COMMAND_CLIP] for call in calls)
+
+
+def _scan_tool_results(content: list, index: int, state: dict) -> None:
+    """user tool_result → 读量去重与 Read 大文件统计（纯函数）。"""
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "tool_result":
+            continue
+        key = str(item.get("tool_use_id") or f"line:{index}")
+        size = _content_bytes(item.get("content"))
+        state["tool_bytes"][key] = max(state["tool_bytes"].get(key, 0), size)
+        read_path = state["read_paths"].get(key)
+        if read_path and size > LARGE_READ_BYTES:
+            state["large_reads"][read_path] = max(
+                state["large_reads"].get(read_path, 0), size)
+        command = state["bash_commands"].get(key)
+        if command is None:
+            continue
+        if key not in state["bash_seen"]:
+            state["bash_seen"].add(key)
+            if not state["first_report_any"]:
+                state["bash_before_ids"].add(key)
+        if size > LARGE_OUTPUT_BYTES:
+            state["large_outputs"][command] = max(
+                state["large_outputs"].get(command, 0), size)
+
+
 def summarize_session(path: Path) -> dict:
-    """claude session JSONL → 读量/首报统计（纯函数，离线可测）。
+    """claude session JSONL → 读量/首报/直读统计（纯函数，离线可测）。
 
     首报锚点＝会话内第一条带 `--handoff-read-bytes` 的 Bash 命令（crew-helm 首报
     协议硬要求，契约唯一机械锚点）；未检测到时不做首报前判定（避免把开场白当首报）。
-    tool_result 按 tool_use_id 去重取 max（同一结果可能在 transcript 中重复出现）。
+    T187：另以任意 `crew-msg.py write` 为首报锚点统计「首报前直读文件数」与 >20KB
+    的 Read 大文件；tool_result 按 tool_use_id 去重取 max。
     """
-    tool_bytes: dict[str, int] = {}
-    commands_before = 0
-    command_total = 0
-    dispatch_before = False
-    dispatch_commands: list[str] = []
-    first_report_seen = False
+    state = {
+        "tool_bytes": {}, "commands_before": 0, "command_total": 0,
+        "dispatch_before": False, "dispatch_commands": [],
+        "first_report_seen": False, "first_report_any": False,
+        "read_paths": {}, "read_total": 0, "reads_before_report": 0,
+        "read_before_ids": set(), "large_reads": {},
+        "bash_commands": {}, "bash_seen": set(), "bash_before_ids": set(),
+        "large_outputs": {},
+    }
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for index, line in enumerate(handle):
             try:
@@ -741,41 +814,27 @@ def summarize_session(path: Path) -> dict:
             if not isinstance(content, list):
                 continue
             if data.get("type") == "assistant":
-                for item in content:
-                    if not isinstance(item, dict) or item.get("type") != "tool_use":
-                        continue
-                    if item.get("name") != "Bash":
-                        continue
-                    command = item.get("input", {}).get("command") if isinstance(
-                        item.get("input"), dict) else None
-                    if not isinstance(command, str):
-                        continue
-                    command_total += 1
-                    if FIRST_REPORT_RE.search(command):
-                        first_report_seen = True
-                        continue
-                    if first_report_seen:
-                        continue
-                    commands_before += 1
-                    calls = _dispatch_calls(command)
-                    if calls:
-                        dispatch_before = True
-                        dispatch_commands.extend(
-                            call[:SESSION_COMMAND_CLIP] for call in calls)
+                _scan_tool_uses(content, state)
             elif data.get("type") == "user":
-                for item in content:
-                    if not isinstance(item, dict) or item.get("type") != "tool_result":
-                        continue
-                    key = str(item.get("tool_use_id") or f"line:{index}")
-                    size = _content_bytes(item.get("content"))
-                    tool_bytes[key] = max(tool_bytes.get(key, 0), size)
+                _scan_tool_results(content, index, state)
     return {
-        "tool_bytes": sum(tool_bytes.values()),
-        "command_total": command_total,
-        "commands_before_report": commands_before,
-        "first_report_seen": first_report_seen,
-        "dispatch_before_report": dispatch_before,
-        "dispatch_commands": dispatch_commands,
+        "tool_bytes": sum(state["tool_bytes"].values()),
+        "command_total": state["command_total"],
+        "commands_before_report": state["commands_before"],
+        "first_report_seen": state["first_report_seen"],
+        "first_report_any": state["first_report_any"],
+        "dispatch_before_report": state["dispatch_before"],
+        "dispatch_commands": state["dispatch_commands"],
+        "read_total": state["read_total"],
+        "reads_before_report": state["reads_before_report"],
+        "large_reads": state["large_reads"],
+        "bash_output_bytes": sum(
+            state["tool_bytes"].get(key, 0) for key in state["bash_commands"]),
+        "bash_bytes_before_report": sum(
+            state["tool_bytes"].get(key, 0) for key in state["bash_before_ids"]),
+        "read_bytes_before_report": sum(
+            state["tool_bytes"].get(key, 0) for key in state["read_before_ids"]),
+        "large_outputs": state["large_outputs"],
     }
 
 
@@ -791,9 +850,32 @@ def check_session_budget(path: Path) -> dict:
     total = summary["tool_bytes"]
     before = summary["commands_before_report"]
     anchored = summary["first_report_seen"]
+    anchored_any = anchored or summary.get("first_report_any", False)
+    reads_before = summary.get("reads_before_report", 0)
+    large_reads = summary.get("large_reads") or {}
+    large_outputs = summary.get("large_outputs") or {}
+    bash_bytes = summary.get("bash_output_bytes", 0)
+    bash_before = summary.get("bash_bytes_before_report", 0)
+    read_before = summary.get("read_bytes_before_report", 0)
     warnings: list[str] = []
     if total > SESSION_BUDGET_BYTES:
         warnings.append(f"累计读量 {total / 1024:.1f}KB >64KB")
+    if bash_bytes > SESSION_BUDGET_BYTES:
+        warnings.append(f"命令输出 {bash_bytes / 1024:.1f}KB >64KB")
+    if bash_before > SESSION_BUDGET_BYTES:
+        warnings.append(f"首报前命令输出 {bash_before / 1024:.1f}KB >64KB")
+    if read_before > SESSION_BUDGET_BYTES:
+        warnings.append(f"首报前读取 {read_before / 1024:.1f}KB >64KB")
+    if large_reads:
+        items = [f"{path}（{size / 1024:.1f}KB）"
+                 for path, size in sorted(large_reads.items(),
+                                          key=lambda item: item[1], reverse=True)[:5]]
+        warnings.append(f"直读大文件 {len(large_reads)} 个（>20KB）：" + "；".join(items))
+    if large_outputs:
+        items = [f"{command}（{size / 1024:.1f}KB）"
+                 for command, size in sorted(large_outputs.items(),
+                                             key=lambda item: item[1], reverse=True)[:5]]
+        warnings.append(f"命令输出过大 {len(large_outputs)} 条（>20KB）：" + "；".join(items))
     if anchored:
         if before > FIRST_REPORT_MAX_COMMANDS:
             warnings.append(f"首报前命令 {before} >4")
@@ -803,9 +885,15 @@ def check_session_budget(path: Path) -> dict:
                        f"首报前派单：{'是' if summary['dispatch_before_report'] else '无'}")
     else:
         report_part = "未检测到首报回执（首报前检查跳过）"
-    value = (f"累计 {total / 1024:.1f}KB（{summary['command_total']} 条命令）；"
-             + report_part)
-    detail = "\n".join(warnings) or ("正常" if anchored else "正常（首报前检查跳过）")
+    if anchored_any and reads_before > FIRST_REPORT_MAX_READS:
+        warnings.append(f"首报前直读文件 {reads_before} >{FIRST_REPORT_MAX_READS}")
+    read_part = (f"直读 {summary.get('read_total', 0)} 个（首报前 {reads_before}，"
+                 f"{read_before / 1024:.1f}KB）")
+    output_part = (f"命令输出 {bash_bytes / 1024:.1f}KB"
+                   f"（首报前 {bash_before / 1024:.1f}KB）")
+    value = (f"累计 {total / 1024:.1f}KB（{summary['command_total']} 条命令；"
+             f"{read_part}；{output_part}）；" + report_part)
+    detail = "\n".join(warnings) or ("正常" if anchored_any else "正常（首报前检查跳过）")
     return _check("session", available=True, ok=not warnings, value=value,
                   source=source, detail=detail)
 
@@ -1396,6 +1484,10 @@ def render_text(root: Path, crew: Path | None, crew_error: str,
             over = over_threshold_agents(item.get("detail", ""), _ctx_warn(root))
             lines.append("   超阈 agent：" + "；".join(over) if over
                          else "   无超阈 agent")
+        elif check_id == "session" and item["available"] and not item["ok"]:
+            for alert in item.get("detail", "").splitlines()[:3]:
+                if alert.strip():
+                    lines.append(f"   告警：{alert.strip()}")
     return "\n".join(lines) + "\n"
 
 
