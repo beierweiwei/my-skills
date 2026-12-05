@@ -29,6 +29,7 @@
 - 时间取 `date` 实际值（FB-070）；验收/阶段呈报按 A5.6。
 
 ## 上下文与工位
+- **读入口（T187，硬）**：角色/规则/任务/回执/证据先走 `python3 scripts/crew-read.py role <角色>` / `rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>`（角色/任务/回执/证据 ≤2KB、规则 ≤1KB，超限给指针）；按章节索引用 `role --section <标题>` 取原文；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读文件 ≤3 个。
 - 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按本流 `.planning/<task>/progress.md` 尾部交接；达 `helm.ctxHandoff`（默认 0.6）立即换副舵；guard 扫描写 `firstmate_ctx` 告警，dispatch 按同阈值拒派；交接回执用 `crew-msg.py write --status done --to <helm> --via herdr`。
 - 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
 - 定时自检（20–30 分钟）：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动 worker 时状态 + 产物双确认后续派。

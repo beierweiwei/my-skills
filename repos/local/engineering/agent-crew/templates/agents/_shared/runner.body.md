@@ -20,5 +20,6 @@
 - 需要改需求文档、做架构决策或验收时，停下来交 First Mate 重新派给对应角色。
 
 ## 上下文与工位
+- **读入口（T187，硬）**：角色/规则/任务/回执/证据先走 `python3 scripts/crew-read.py role <角色>` / `rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>`（角色/任务/回执/证据 ≤2KB、规则 ≤1KB，超限给指针）；按章节索引用 `role --section <标题>` 取原文；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读文件 ≤3 个。
 - ctx 达 `helm.ctxWarn`（默认 0.4）完成当前任务即停并 `/compact`（compact 前写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
 - 收口回执写明工位处置（F4）；保留窗按 W4。

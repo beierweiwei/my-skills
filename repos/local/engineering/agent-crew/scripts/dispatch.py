@@ -2279,10 +2279,25 @@ CLAUDE_PERMISSION_MODE_ALIASES = {
 # 或总舵 `prompt --flush` 重投；角色不得把「首报前不接新活」延伸成「首报后等确认」。
 CLAUDE_FIRST_INJECT_TEMPLATE = (
     "你是新任 {name}（{role} 角色，claude 交互工位）。第一动作（本轮完成）：\n"
-    "完整读取 `{agent_rel}`，将其作为你的角色规范（职责边界/动作清单/回复格式）严格执行。\n"
+    "{read_entry}\n"
+    "禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读文件 ≤3 个。\n"
     "读完完成首报（角色/职责/当前待办），首报前不接新活；首报后必须执行已收工单，"
     "工单要素已明确则直接实施，不等待二次确认；{dialog_rule}"
 )
+# T187：启动只注入脚本摘要（角色摘要 + 任务表），不注入完整角色/规则；
+# 摘要注入失败时退回「先跑脚本」指令，保证仍不直读整份角色文件。
+CLAUDE_READ_ENTRY = (
+    "先跑 `python3 scripts/crew-read.py role {role} --json` 读角色摘要（≤2KB）与章节索引，"
+    "再跑 `python3 scripts/crew-read.py task` 读任务三视图；摘要不足时按章节索引用 "
+    "`crew-read.py role {role} --section <标题>` 定向取片段（原文 `{agent_rel}`）。"
+)
+CLAUDE_READ_ENTRY_INJECTED = (
+    "上方【启动摘要】已含角色摘要与任务三视图；需要更多细节时按章节索引用 "
+    "`crew-read.py role {role} --section <标题>` 或 `crew-read.py rule <编号|关键词>` "
+    "定向取片段（原文 `{agent_rel}`）。"
+)
+FIRST_INJECT_SUMMARY_TIMEOUT = 10.0
+FIRST_INJECT_SUMMARY_MAX_BYTES = 6 * 1024
 # T154：非总舵角色禁用交互式选择框，遇阻一律 blocked 回执上报总舵；
 # 总舵是 Captain 唯一对话入口，保留提问与选择能力。
 CLAUDE_DIALOG_RULE = (
@@ -2657,6 +2672,28 @@ def _restore_prompt_queue(path: Path, inflight: Path,
     inflight.unlink(missing_ok=True)
 
 
+def first_inject_summary(root: Path, role: str) -> str:
+    """T187：首注入前生成脚本摘要（角色摘要 + 任务表，≤6KB）；失败返回空串降级。"""
+    script = root / "scripts" / "crew-read.py"
+    if not script.is_file():
+        return ""
+    parts: list[str] = []
+    for args in (("role", role), ("task",)):
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(script), *args, "--root", str(root)],
+                cwd=str(root), capture_output=True, text=True,
+                timeout=FIRST_INJECT_SUMMARY_TIMEOUT, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0 and proc.stdout.strip():
+            parts.append(proc.stdout.strip())
+    data = "\n\n".join(parts).encode("utf-8")
+    if len(data) > FIRST_INJECT_SUMMARY_MAX_BYTES:
+        data = data[:FIRST_INJECT_SUMMARY_MAX_BYTES]
+    return data.decode("utf-8", errors="ignore")
+
+
 def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
                    run_dir: Path, permission_mode: str | None,
                    model: str | None = None) -> dict:
@@ -2700,16 +2737,22 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
     dialog_rule = (CLAUDE_DIALOG_RULE_HELM if outcome.role_id == "helm"
                    else CLAUDE_DIALOG_RULE)
+    summary = first_inject_summary(outcome.root, outcome.role_id)
+    read_entry = (CLAUDE_READ_ENTRY_INJECTED if summary else CLAUDE_READ_ENTRY).format(
+        role=outcome.role_id, agent_rel=agent_rel.as_posix())
     first_message = CLAUDE_FIRST_INJECT_TEMPLATE.format(
         name=name, role=outcome.role_id, agent_rel=agent_rel.as_posix(),
-        dialog_rule=dialog_rule)
+        dialog_rule=dialog_rule, read_entry=read_entry)
+    if summary:
+        first_message = f"【启动摘要（脚本生成，≤6KB）】\n{summary}\n\n{first_message}"
     try:
         run_herdr(["herdr", "agent", "prompt", name, first_message],
                   timeout=HERDR_LOCKED_TIMEOUT)
     except DispatchError:
         raise DispatchError(
             f"{name} 已启动但角色装配未注入（herdr prompt 失败）；人工补注入："
-            f"herdr agent prompt {name} '读 {agent_rel.as_posix()} 并按其履职'")
+            f"herdr agent prompt {name} '先跑 python3 scripts/crew-read.py role "
+            f"{outcome.role_id} --json 读角色摘要，再按其履职'")
     # T135/P2-3：首注入也记 digest，供队列 flush 跨渠道对账（不只认 _prompt_deliver）。
     # T143：kind=first-report 为首报识别标记（新旧判据切换）。
     _log_first_inject(outcome.root, name, outcome.role_id, "claude",

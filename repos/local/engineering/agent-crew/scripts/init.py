@@ -137,6 +137,7 @@ SCRIPT_MANIFEST = [
     "crew-ticket.py",
     "crew-bug.py",  # T83/T97：一键 FB→T 立项（feedback + Backlog 原子追加）
     "crew-msg.py",
+    "crew-read.py",  # T187：统一读入口（角色/规则/任务/回执/证据摘要）
     "crew-write.py",
     "crew-report.py",  # T135：复核报告落盘通道（reviewer 无 Write）
     "crew-claude.py",
