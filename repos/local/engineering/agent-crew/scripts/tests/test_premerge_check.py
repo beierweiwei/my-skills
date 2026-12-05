@@ -31,6 +31,8 @@ def make_repo(tmp: Path) -> str:
     """建最小技能仓：scripts/crew-lint.py、scripts/tests/test_thing.py、base 提交。"""
     (tmp / "scripts" / "tests").mkdir(parents=True)
     (tmp / "scripts" / "crew-lint.py").write_text("print('stub')\n", encoding="utf-8")
+    (tmp / "scripts" / "premerge_baseline.json").write_text(
+        '{"items": []}\n', encoding="utf-8")
     (tmp / "scripts" / "thing.py").write_text("def short():\n    return 1\n", encoding="utf-8")
     (tmp / "scripts" / "tests" / "test_thing.py").write_text("import unittest\n", encoding="utf-8")
     (tmp / "templates").mkdir()
@@ -55,20 +57,26 @@ class LengthGateTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    EMPTY = {"file": {}, "function": {}}
+
     def test_short_function_passes(self) -> None:
         self.write("scripts/a.py", "def f():\n    return 1\n")
-        self.assertEqual(pc.gate_length(self.tmp, self.tmp, ["scripts/a.py"]), [])
+        self.assertEqual(
+            pc.gate_length(self.tmp, self.tmp, ["scripts/a.py"],
+                           baseline=self.EMPTY), [])
 
     def test_long_function_fails(self) -> None:
         body = "".join(f"    x{i} = {i}\n" for i in range(90))
         self.write("scripts/a.py", "def f():\n" + body)
-        failures = pc.gate_length(self.tmp, self.tmp, ["scripts/a.py"])
+        failures = pc.gate_length(self.tmp, self.tmp, ["scripts/a.py"],
+                                  baseline=self.EMPTY)
         self.assertTrue(any("函数" in item for item in failures), failures)
 
     def test_template_budget_fails(self) -> None:
         rel = "templates/agents/qoder/builder.md"
         self.write(rel, "line\n" * 51)
-        failures = pc.gate_length(self.tmp, self.tmp, [rel])
+        failures = pc.gate_length(self.tmp, self.tmp, [rel],
+                                  baseline=self.EMPTY)
         self.assertTrue(any("超预算" in item for item in failures), failures)
 
 

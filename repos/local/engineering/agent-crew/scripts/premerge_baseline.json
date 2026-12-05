@@ -1,0 +1,82 @@
+{
+  "items": [
+    {
+      "path": "scripts/crew-guard.py",
+      "kind": "file",
+      "name": "",
+      "cap": 6457
+    },
+    {
+      "path": "scripts/crew-msg.py",
+      "kind": "file",
+      "name": "",
+      "cap": 1900
+    },
+    {
+      "path": "scripts/crew-preflight.py",
+      "kind": "file",
+      "name": "",
+      "cap": 1436
+    },
+    {
+      "path": "scripts/dispatch.py",
+      "kind": "file",
+      "name": "",
+      "cap": 4917
+    },
+    {
+      "path": "scripts/doctor.py",
+      "kind": "file",
+      "name": "",
+      "cap": 3333
+    },
+    {
+      "path": "scripts/init.py",
+      "kind": "file",
+      "name": "",
+      "cap": 2104
+    },
+    {
+      "path": "scripts/pane-audit.py",
+      "kind": "file",
+      "name": "",
+      "cap": 1855
+    },
+    {
+      "path": "scripts/plan-status.py",
+      "kind": "file",
+      "name": "",
+      "cap": 3273
+    },
+    {
+      "path": "scripts/tests/test_2228_t69_ctx_gate.py",
+      "kind": "file",
+      "name": "",
+      "cap": 1031
+    },
+    {
+      "path": "scripts/tests/test_crew_guard.py",
+      "kind": "file",
+      "name": "",
+      "cap": 3481
+    },
+    {
+      "path": "scripts/tests/test_crew_state.py",
+      "kind": "function",
+      "name": "test_gates_reject_and_allow",
+      "cap": 94
+    },
+    {
+      "path": "scripts/tests/test_dispatch.py",
+      "kind": "file",
+      "name": "",
+      "cap": 1309
+    },
+    {
+      "path": "scripts/tests/test_pane_audit.py",
+      "kind": "file",
+      "name": "",
+      "cap": 1317
+    }
+  ]
+}

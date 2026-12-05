@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """合并点前秒级静态门：长度 / 规则索引同步 / 受影响测试 / lint 三模式（T174）。
 
+T178：长度门支持既有超限基线 `scripts/premerge_baseline.json`——基线内文件按
+`cap` 比较（只冻结现状，不防改基线），不在基线的文件/函数仍按 1000/80 原规矩。
+`--init-baseline` 为一次性工具：扫描当前超限项写入基线（随代码 commit）。
+
 设计（四项）：
 - 架构分层：CLI（main）→ 变更收集（git）→ 四个独立 gate 函数 → 聚合 rc；
   不直连 dispatch/guard，只读技能仓。
 - 流程设计：`--base <commit>`（默认 master）对比工作区（含未跟踪文件）得到变更清单，
   逐门检查并输出 pass/fail 清单；任何门红即 rc=1，环境/参数不可用 rc=2。
-- 模块划分：gate_length（复用 crew-lint 预算 + AST 函数长度）、gate_rule_sync
-  （crew-lint 的 rule-ref/index/rule-id/ticket.slim 结果）、gate_affected_tests
-  （变更文件 → 测试命名启发式 → 定向跑）、gate_lint_modes（三模式全绿）。
-- 编码原则：单门单一职责、依赖注入（lint_runner/test_runner）便于单测；
-  只读不写文件；外部命令失败显式报「无法运行」，不静默吞错。
+- 模块划分：gate_length（基线 cap + 复用 crew-lint 预算 + AST 函数长度）、
+  gate_rule_sync（crew-lint 的 rule-ref/index/rule-id/ticket.slim 结果）、
+  gate_affected_tests（变更文件 → 测试命名启发式 → 定向跑）、gate_lint_modes（三模式全绿）。
+- 编码原则：单门单一职责、依赖注入（lint_runner/test_runner/baseline）便于单测；
+  只读不写文件（`--init-baseline` 除外）；外部命令失败显式报「无法运行」，不静默吞错。
 
 输出：每门一行 `<pass|fail> <门> <说明>`；`--json` 输出结构化结果且不写文件。
-退出码：0 全绿；1 有红；2 无法运行（非 git 仓 / base 无效 / 技能根缺失）。
+退出码：0 全绿；1 有红；2 无法运行（非 git 仓 / base 无效 / 技能根缺失 / 基线缺失或格式坏）。
 """
 from __future__ import annotations
 
@@ -32,6 +36,8 @@ from crew_lint_core import BUDGETS  # noqa: E402  复用 crew-lint 行数预算
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 FUNC_LIMIT = 80          # 与 test_s12d_function_lengths 同口径
 FILE_LIMIT = 1000        # 项目红线：单文件 >1000 行必须拆分
+BASELINE_NAME = "premerge_baseline.json"  # T178：既有超限项冻结清单（只读）
+SCAN_SKIP = {".git", "__pycache__", "node_modules", ".venv", "venv", ".planning"}
 RULE_SYNC_RULES = ("rule-ref", "index", "rule-id", "ticket.slim")
 LINT_LINE = re.compile(r"^(?P<rel>[^:]+):(?P<line>\d+): (?P<rule>[^:(]+): (?P<msg>.*)$")
 LINT_WARN_LINE = re.compile(r"^(?P<rel>[^:]+):(?P<line>\d+): warn\((?P<rule>[^)]+)\): (?P<msg>.*)$")
@@ -67,18 +73,139 @@ def collect_changed(repo: Path, base: str) -> list[str]:
     return sorted({name for name in names if name})
 
 
-def gate_length(repo: Path, skill_root: Path, changed: list[str]) -> list[str]:
-    """变更文件：模板行数预算（crew-lint BUDGETS）+ Python 函数/文件长度。"""
+def baseline_path(root: Path) -> Path:
+    return root / "scripts" / BASELINE_NAME
+
+
+def load_baseline(root: Path) -> dict:
+    """读取既有超限基线；缺失/不可读/字段非法一律 CannotRun（rc=2，fail-closed）。
+
+    返回 {"file": {path: cap}, "function": {(path, name): cap}}。不校验基线是否
+    被改、不读 base 历史——基线随代码 commit，改动走正常评审（T178 口径）。
+    """
+    path = baseline_path(root)
+    if not path.is_file():
+        raise CannotRun(
+            f"长度门基线缺失：{path}（先跑 --init-baseline 生成并随代码提交）")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CannotRun(f"长度门基线不可读：{path}（{exc}）")
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise CannotRun(f"长度门基线格式非法（缺 items 数组）：{path}")
+    file_caps: dict[str, int] = {}
+    func_caps: dict[tuple[str, str], int] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            raise CannotRun(f"长度门基线条目非法：{item!r}")
+        rel = str(item.get("path") or "").strip()
+        kind = item.get("kind")
+        cap = item.get("cap")
+        if (not rel or kind not in ("file", "function")
+                or not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0):
+            raise CannotRun(f"长度门基线条目字段非法：{item!r}")
+        if kind == "file":
+            file_caps[rel] = cap
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            raise CannotRun(f"长度门函数条目缺 name：{item!r}")
+        func_caps[(rel, name)] = cap
+    return {"file": file_caps, "function": func_caps}
+
+
+def _iter_py(root: Path):
+    for path in sorted(root.rglob("*.py")):
+        if any(part in SCAN_SKIP for part in path.parts):
+            continue
+        yield path
+
+
+def scan_baseline(root: Path) -> list[dict]:
+    """扫描当前既有超限项（文件 >1000、函数 >80），确定性排序。"""
+    items: list[dict] = []
+    for path in _iter_py(root):
+        rel = path.relative_to(root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        lines = len(text.splitlines())
+        if lines > FILE_LIMIT:
+            items.append({"path": rel, "kind": "file", "name": "", "cap": lines})
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                length = node.end_lineno - node.lineno + 1
+                if length > FUNC_LIMIT:
+                    items.append({"path": rel, "kind": "function",
+                                  "name": node.name, "cap": length})
+    items.sort(key=lambda item: (item["path"], item["kind"], item["name"]))
+    return items
+
+
+def write_baseline(root: Path, items: list[dict] | None = None) -> tuple[Path, int]:
+    """把基线写入 skills/scripts/premerge_baseline.json（一次性工具）。"""
+    entries = scan_baseline(root) if items is None else list(items)
+    path = baseline_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"items": entries}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8")
+    return path, len(entries)
+
+
+def _skill_rel(path: Path, skill_root: Path) -> str:
+    try:
+        return path.relative_to(skill_root).as_posix()
+    except ValueError:
+        return ""
+
+
+def _file_failure(rel: str, skill_rel: str, lines: int, file_caps: dict) -> str | None:
+    cap = file_caps.get(skill_rel)
+    if cap is not None:
+        if lines > cap:
+            return f"{rel} 文件 {lines} 行 > 基线 cap {cap}"
+        return None
+    if lines > FILE_LIMIT:
+        return f"{rel} 文件 {lines} 行 > {FILE_LIMIT}"
+    return None
+
+
+def _function_failures(rel: str, skill_rel: str, tree: ast.AST,
+                       func_caps: dict) -> list[str]:
+    failures: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        length = node.end_lineno - node.lineno + 1
+        cap = func_caps.get((skill_rel, node.name))
+        if cap is not None:
+            if length > cap:
+                failures.append(f"{rel}:{node.name} 函数 {length} 行 > 基线 cap {cap}")
+        elif length > FUNC_LIMIT:
+            failures.append(f"{rel}:{node.name} 函数 {length} 行 > {FUNC_LIMIT}")
+    return failures
+
+
+def gate_length(repo: Path, skill_root: Path, changed: list[str],
+                baseline: dict | None = None) -> list[str]:
+    """变更文件：基线 cap（T178）或新文件 1000/80；模板预算（crew-lint BUDGETS）。"""
+    caps = baseline if baseline is not None else load_baseline(skill_root)
+    file_caps = caps.get("file", {})
+    func_caps = caps.get("function", {})
     failures: list[str] = []
     budgets = dict(BUDGETS)
     for rel in changed:
         path = repo / rel
         if not path.is_file():
             continue
-        try:
-            skill_rel = path.relative_to(skill_root).as_posix()
-        except ValueError:
-            skill_rel = ""
+        skill_rel = _skill_rel(path, skill_root)
         if skill_rel in budgets:
             lines = len(path.read_text(encoding="utf-8", errors="replace").splitlines())
             if lines > budgets[skill_rel]:
@@ -86,18 +213,15 @@ def gate_length(repo: Path, skill_root: Path, changed: list[str]) -> list[str]:
         if path.suffix != ".py":
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if len(text.splitlines()) > FILE_LIMIT:
-            failures.append(f"{rel} 文件 {len(text.splitlines())} 行 > {FILE_LIMIT}")
+        miss = _file_failure(rel, skill_rel, len(text.splitlines()), file_caps)
+        if miss:
+            failures.append(miss)
         try:
             tree = ast.parse(text)
         except SyntaxError as exc:
             failures.append(f"{rel} 语法错误：{exc}")
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                length = node.end_lineno - node.lineno + 1
-                if length > FUNC_LIMIT:
-                    failures.append(f"{rel}:{node.name} 函数 {length} 行 > {FUNC_LIMIT}")
+        failures += _function_failures(rel, skill_rel, tree, func_caps)
     return failures
 
 
@@ -213,6 +337,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base", default="master", help="对比基线 commit/分支（默认 master）")
     parser.add_argument("--root", help="技能根；默认脚本所在目录的上一级")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    parser.add_argument(
+        "--init-baseline", action="store_true",
+        help="T178 一次性工具：扫描当前超限项写入 scripts/premerge_baseline.json"
+             "（基线随代码 commit，改动走正常评审）")
     return parser
 
 
@@ -222,6 +350,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not (root / "scripts" / "crew-lint.py").is_file():
             raise CannotRun(f"技能根缺少 scripts/crew-lint.py：{root}")
+        if args.init_baseline:
+            path, count = write_baseline(root)
+            print(f"premerge_check: baseline 已写入 {path}（{count} 项）")
+            return 0
         report = run_gates(root, args.base)
     except CannotRun as exc:
         if args.json:
