@@ -11,8 +11,9 @@
 - **跨项目通知（外部 agent）**：向未托管的兄弟项目 agent 发提示只允许 `dispatch.py notify`（只收文件路径，内联拒绝），不 start/close、不动生命周期，禁止直写 `herdr agent prompt`。notify 必须把通知原子写入收件方 `<git-common-dir>/crew/inbox/`（按 `notification_id` 去重）再调 `herdr agent prompt`；解析失败降级为只 prompt，但必须明确「未落收件方 inbox」，不得静默。收件方 `status=pending` 的通知按 R1 文件真源每轮开工与交接必查，处置后 `notify --ack <id>`；notify 目标活跃态判定＝`idle/working`，其余状态拒绝。命令与参数见 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
 - **跨项目回执落点**：`crew-msg.py` 向跨项目 agent 推送回执时，必须同时把回执副本原子写入收件方 `<git-common-dir>/crew/inbox/`（同 `receipt_id` 幂等）；解析失败只报「未落收件方 inbox」，禁止静默。
 - **角色继承与组合**：角色 = 技能基类 + 项目角色文件（`extends: skill:<role>`、`managed: false`）；dispatch 启动时 base 先、项目后 append-only 组合，frontmatter/权限只取基类；受保护标题冲突、残留 token、项目 frontmatter 权限键一律拒绝；组合结果不写项目发现目录。
+- **角色体积预算（T182）**：基类模板只写动作清单 + 判据 + 指针，规则正文留 `references/**`；项目覆盖层只写增量（helm/firstmate ≤1.5KB、其他 ≤1KB）；组合产物 >10KB 由 doctor `role.overlay_budget` warn。迁移按技能 `templates/playbooks/role-context-slimming.md`。
 - **安装 / 升级 / 体检**：`init` 只在缺失时生成项目角色 stub，AGENTS 无标记零写入并生成 pending 文件；受管块只经 `--refresh-block --confirm` 重渲染；`upgrade` 只替换受管脚本并保留逐字节回滚；`doctor` 只读，输出 JSON 证据与可执行 `next`。
-- **AGENTS 块尺寸口径（T101）**：`templates/AGENTS-编排节.md` 的 3584B 上限只约束模板，是 3072→3584 的防回退棘轮（模板现 3581B），不是上下文预算；渲染块=模板+项目配置注入（本项目实测 3895B，其中 captainDecisions/redLines 注入 313B），不参与该上限，由 ≤150 行与 `doctor context.baseline`（60KB）兜底。
+- **AGENTS 块尺寸口径（T101/T182）**：`templates/AGENTS-编排节.md` 的 3584B 上限只约束模板，是 3072→3584 的防回退棘轮（模板现 3581B），不是上下文预算；渲染块=模板+项目配置注入（本项目实测 3895B，其中 captainDecisions/redLines 注入 313B），不参与该上限。受管块渲染后 >6KB 或 CONTEXT >3KB 由 `doctor context.baseline` warn（正文移 docs，只留术语与入口指针）；合计仍由 60KB 与 ≤150 行兜底。
 - **版本与迁移**：技能版本见 `SKILL.md`/`CHANGELOG.md`；安装版本与配置 `skillVersion` 由 doctor 校验。基类升级只改技能源，下次 dispatch 自动生效，项目角色文件不需改。
 
 ## 分层与真源
@@ -76,7 +77,7 @@
 
 ## 上下文与自主推进（F11–F12）
 
-- **F11 guard-the-context-window**：主动管理上下文预算，长材料交子代理或脚本归纳只带回结论，到阈值按交接规则换舵，不在运行中压缩硬撑；交接先读 `plan-status.py --brief` 一屏，看板仅按关键词 grep；交接必读 ≤32KB，超阈值先摘要再定向补读，`Decisions`/`Deviation`/`Backlog` 不整读；`--handover` 输出上限与预算口径见 [plan-discipline.md](plan-discipline.md) §5.1。
+- **F11 guard-the-context-window**：主动管理上下文预算，长材料交子代理或脚本归纳只带回结论，到阈值按交接规则换舵，不在运行中压缩硬撑；交接先读 `plan-status.py --brief` 一屏，看板仅按关键词 grep；交接必读 ≤32KB，超阈值先摘要再定向补读，`Decisions`/`Deviation`/`Backlog` 不整读；`--digest --boot` 的 BOOT 段独立 ≤4KB（只留活跃流/待 Captain/未读回执/guard，其余折叠为计数 + 指针），整体 digest 仍 ≤8KB；`--handover` 输出上限与预算口径见 [plan-discipline.md](plan-discipline.md) §5.1。
 - **F12 never-block-on-the-human**：只有不可逆、超授权或需偏好判断的事项交人工，其余按红线自主推进并留里程。非总舵角色禁用交互式选择框、提问工具与「请确认后继续」式等待；需要人工决策、授权或权限时立即停止当前动作，以 blocked 回执（`--missing` 写清事实/授权/数据/环境）上报总舵——blocked 回执是唯一上报通道，不弹框空挂。
   - **批次预授权 + 发布 train（T176）**：批次开工时一次性问清「本批 N 项，合并后是否授权连续发布」，授权口径写 plan Decisions（`batch:<日期>-<主题>`）；非紧急小改进按发布 train 合批——满 3 项或每日一次，紧急修复单发。不可逆动作（push、删除数据）仍逐次留痕；预授权只把「问一次」提前到批次开始，不取消逐次授权记录。
 

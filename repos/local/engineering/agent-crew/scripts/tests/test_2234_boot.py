@@ -141,10 +141,14 @@ class BootBytePriorityTest(unittest.TestCase):
             self.tmp,
             {
                 "portfolio": portfolio_body(
-                    [".planning/stream-a/task_plan.md"], captain_rows=captains),
+                    [".planning/stream-a/task_plan.md",
+                     ".planning/stream-b/task_plan.md"], captain_rows=captains),
                 "stream-a": stream_body(
                     [("阶段一", "in_progress")],
                     next_step="超长下一步 " + "推" * 4000),
+                "stream-b": stream_body(
+                    [("阶段一", "in_progress")],
+                    next_step="第二条流下一步 " + "推" * 4000),
             },
             progress=("# Progress\n\n## 自动驾驶里程\n\n"
                       + "\n".join(f"- 2026-11-{i:02d} 条目 " + "z" * 3000
@@ -164,7 +168,8 @@ class BootBytePriorityTest(unittest.TestCase):
             self.assertIn(f"**C{i:02d}**", boot)
         self.assertIn("guard.wake：待处理", boot)
         self.assertIn("crew-hot ctx=500k", boot)
-        # 其余段被裁并有段首标注
+        # T182：BOOT 独立 ≤4KB；其余段被裁并有段首标注
+        self.assertLessEqual(len(boot.encode("utf-8")), ps.BOOT_MAX_BYTES)
         self.assertIn("已裁", out)
 
 

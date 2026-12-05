@@ -20,7 +20,7 @@ _OWN_NAMES = {"_HELPERS", "bind", "_ensure", "_OWN_NAMES", "__name__",
               "_digest_boot", "_boot_budget_lines", "_boot_stream_lines",
               "_boot_captain_lines", "_boot_receipt_lines", "_boot_runtime_lines",
               "_boot_notice_lines", "_boot_first_line", "_boot_sections", "_boot_fit",
-              "BOOT_BUDGET_LINE",
+              "_boot_cap", "BOOT_BUDGET_LINE", "BOOT_RECEIPT_SHOW",
               "BOOT_STREAM_NAME_MAX", "BOOT_STREAM_NEXT_MAX",
               "BOOT_CAPTAIN_LINE_MAX", "BOOT_WAKE_VALUE_MAX", "BOOT_ITEM_MAX",
               "BOOT_TRIM_MARK"}
@@ -36,6 +36,7 @@ BOOT_STREAM_NEXT_MAX = 160
 BOOT_CAPTAIN_LINE_MAX = 80
 BOOT_WAKE_VALUE_MAX = 80
 BOOT_ITEM_MAX = 120
+BOOT_RECEIPT_SHOW = 5
 BOOT_TRIM_MARK = "- 〔已裁：详见 --handover / grep plan〕"
 
 
@@ -238,7 +239,7 @@ def _boot_stream_lines(streams) -> list[str]:
 
 
 def _boot_captain_lines(cfg, plans, portfolio, streams) -> list[str]:
-    """② 待 Captain：列全部编号，每条一句（不留「另有 N 条」黑洞）。"""
+    """② 待 Captain：列全部编号，每条一句；超量时前 8 条详情 + 其余编号一行。"""
     if portfolio is None:
         return ["- 待 Captain：未找到 portfolio plan，无法汇总"]
     captain = _captain_lines(
@@ -247,20 +248,28 @@ def _boot_captain_lines(cfg, plans, portfolio, streams) -> list[str]:
     if not captain:
         return ["- 待 Captain：无"]
     lines = [f"- 待 Captain {len(captain)}："]
-    for line in captain:
+    shown = captain[:DIGEST_CAPTAIN_DETAIL_MAX]
+    for line in shown:
         body = re.sub(r"^-\s*\[\s*\]\s*⏸\s*", "", line.strip())
         lines.append(f"  - {_clip(body, BOOT_CAPTAIN_LINE_MAX)}")
+    rest = captain[DIGEST_CAPTAIN_DETAIL_MAX:]
+    if rest:
+        lines.append("  - 其余编号："
+                     + "、".join(f"**{_captain_id(line)}**" for line in rest))
     return lines
 
 
 def _boot_receipt_lines(root) -> list[str]:
-    """③ 未读回执：id + status。"""
+    """③ 未读回执：id + status；超量折叠为前 5 条 + 指针。"""
     unread, _note, total = _unread_receipts(root)
     if not unread:
         return ["- 未读回执：无"]
     lines = [f"- 未读回执 {len(unread)}（inbox 共 {total}）："]
     lines.extend(f"  - {item['receipt_id']} status={item['status']}"
-                 for item in unread)
+                 for item in unread[:BOOT_RECEIPT_SHOW])
+    if len(unread) > BOOT_RECEIPT_SHOW:
+        lines.append(f"  - …另有 {len(unread) - BOOT_RECEIPT_SHOW} 条"
+                     "（`crew-msg.py ls --unread`）")
     return lines
 
 
@@ -311,20 +320,26 @@ def _boot_budget_lines() -> list[str]:
 
 
 def _boot_notice_lines(root, streams) -> list[str]:
-    """⑥ 未处理通知 / 未落盘决策（无则写「无」）。"""
+    """⑥ 未处理通知 / 未落盘决策（无则写「无」；超量只留计数 + 指针）。"""
     notifications = _pending_notifications(root)
     if notifications:
         items = "；".join(
             f"{data.get('notification_id') or path.stem}"
             f" from={data.get('from') or '?'}"
-            for path, data in notifications)
-        notice = f"- 未处理通知 {len(notifications)}：{items}"
+            for path, data in notifications[:3])
+        suffix = "…" if len(notifications) > 3 else ""
+        notice = (f"- 未处理通知 {len(notifications)}：{items}{suffix}"
+                  "（`dispatch.py notify --ack <id>`）")
     else:
         notice = "- 未处理通知：无"
     unsettled = _unsettled_decisions(streams)
-    decisions = (f"- 未落盘决策 {len(unsettled)}："
-                 + "；".join(_clip(item, BOOT_ITEM_MAX) for item in unsettled)
-                 if unsettled else "- 未落盘决策：无")
+    if unsettled:
+        decisions = (f"- 未落盘决策 {len(unsettled)}："
+                     + "；".join(_clip(item, BOOT_ITEM_MAX) for item in unsettled[:2])
+                     + ("…" if len(unsettled) > 2 else "")
+                     + "（grep plan Decisions/Deviation）")
+    else:
+        decisions = "- 未落盘决策：无"
     return [notice, decisions]
 
 
@@ -378,6 +393,27 @@ def _boot_fit(lines: list[str], budget: int) -> list[str]:
     return [line for chunk in chunks for line in chunk]
 
 
+def _boot_cap(lines: list[str], budget: int) -> list[str]:
+    """BOOT 独立预算（T182）：超限时从末尾裁可选行，保留编号/guard/回执锚点。"""
+    if _text_bytes(lines) <= budget:
+        return lines
+    protected = ("**C", "guard.wake", "guard：", "未读回执")
+    kept = list(lines)
+    while len(kept) > 2 and _text_bytes(kept) > budget:
+        target = next((index for index in range(len(kept) - 1, 1, -1)
+                       if not any(key in kept[index] for key in protected)), None)
+        if target is None:
+            break
+        kept.pop(target)
+    if _text_bytes(kept) > budget:
+        while len(kept) > 2 and _text_bytes(kept) > budget:
+            kept.pop()
+    if len(kept) < len(lines):
+        marker = "- 〔BOOT 超预算，已裁可选行；详见 --handover / grep plan〕"
+        kept.insert(1 if kept and kept[0].startswith("## ") else 0, marker)
+    return kept
+
+
 def _digest_emit(out: list) -> None:
     if _text_bytes(out) > DIGEST_MAX_BYTES - 40:
         out = _hard_truncate(out, DIGEST_TRUNCATED_MARK, DIGEST_MAX_BYTES - 40)
@@ -414,6 +450,7 @@ def digest(root: Path, cfg: dict, plans: list[Plan], boot: bool = False) -> int:
     if boot:
         boot_lines = ["## 0. BOOT"] + _digest_boot(
             root, cfg, plans, portfolio, ordered_streams)
+        boot_lines = _boot_cap(boot_lines, BOOT_MAX_BYTES)
         out = [out[0], *boot_lines, *out[1:]]
         out = _boot_fit(out, DIGEST_MAX_BYTES - 40)
     _digest_emit(out)

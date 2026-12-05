@@ -62,13 +62,15 @@ AGENTS_BUDGET_NEXT = (
     "按 `agents-md-slimming` 剧本（技能层 `templates/playbooks/agents-md-slimming.md`）"
     "做只读诊断，方案经确认后再改 AGENTS"
 )
-# H2/H3 上下文预算（非阻断 warn；样本：本仓 firstmate 覆盖层 13,011B、
-# 组合产物 21,640B、AGENTS 14,677B、CONTEXT 2,069B、交接必读 35,470B）：
-#   覆盖层 >8KB 或组合产物 >20KB → 提示外移业务规则到项目文档；
+# H2/H3 上下文预算（非阻断 warn；T182 收紧）：
+#   覆盖层只写增量（helm/firstmate ≤1.5KB，其他 ≤1KB）；
+#   组合产物 >10KB → 提示覆盖层/基类瘦身；
+#   CONTEXT >3KB 或 AGENTS 受管块 >6KB → 提示正文移 docs；
 #   角色组合 + AGENTS + CONTEXT + 交接必读估算 >60KB → 提示先摘要/清理交接必读。
-ROLE_COMPOSED_MAX_BYTES = 20 * 1024
+ROLE_COMPOSED_MAX_BYTES = 10 * 1024
 ROLE_OVERLAY_HELM_FIRSTMATE_MAX = 1536
 ROLE_OVERLAY_OTHER_MAX = 1024
+CONTEXT_DOC_MAX_BYTES = 3 * 1024; AGENTS_BLOCK_MAX_BYTES = 6 * 1024
 EVIDENCE_FILE_WARN_BYTES = 64 * 1024
 # W2/W3：证据文件结论头（非阻断 warn；实现唯一入口 receipt_gate.evidence_header_missing）
 EVIDENCE_FORMAT_NEXT = (
@@ -84,7 +86,8 @@ PARSER_SCRIPT = "scripts/backlog_doc.py"
 GUARD_SCRIPT = "scripts/crew-guard.py"
 CONTEXT_BASELINE_MAX_BYTES = 60 * 1024
 CONTEXT_BASELINE_NEXT = (
-    "先摘要/关键词 grep 缩小交接必读；精简 AGENTS/CONTEXT 或把业务规则外移到项目文档"
+    "先摘要/关键词 grep 缩小交接必读；精简 AGENTS/CONTEXT 或把业务规则外移到项目文档；"
+    "角色覆盖层/CONTEXT 迁移按技能 `templates/playbooks/role-context-slimming.md`"
 )
 # I 切片：agents 角色→模型配置校验（结构问题 fail；backend 命令缺失仅 warn）
 AGENT_BACKENDS = ("qoder", "opencode", "claude")
@@ -1654,9 +1657,10 @@ class Doctor:
         return sizes, errors
 
     def check_role_overlay_budget(self) -> Result:
-        """H2（S8/S9）：覆盖层超限或组合产物 >20KB → warn，提示迁入 role-ext。
+        """H2（S8/S9/T182）：覆盖层超限或组合产物 >10KB → warn，提示瘦身。
 
-        阈值与 S5 一致：helm/firstmate 1.5KB，其他角色 1KB；三栈同规则。
+        阈值：helm/firstmate 覆盖层 1.5KB、其他 1KB；组合产物 10KB；三栈同规则。
+        覆盖层只写增量，规则正文留技能源 `references/`。
         """
         entries = self.role_entries()
         if not entries:
@@ -1688,8 +1692,9 @@ class Doctor:
                           detail + "；触发：" + "、".join(triggers),
                           evidence={"overlays": {rel: size for rel, _, size, _ in overlays},
                                     "composed": dict(composed)},
-                          next="把项目独有内容迁入 docs/crew/project-ext/role-ext.md；"
-                               "覆盖层只留指针与运行时差异")
+                          next="覆盖层只保留项目增量（规则正文留技能源 references/），"
+                               "迁移按 `templates/playbooks/role-context-slimming.md`；"
+                               "项目独有扩展迁入 docs/crew/project-ext/role-ext.md")
         return Result("role.overlay_budget", "pass", detail)
 
     def _handover_required_bytes(self) -> tuple[int | None, str]:
@@ -1719,6 +1724,7 @@ class Doctor:
 
         agents_path = self.root / "AGENTS.md"
         agents_bytes = agents_path.stat().st_size if agents_path.is_file() else 0
+        block_text, block_errors = block_body(read_text(agents_path) or ""); block_bytes = len(block_text.encode("utf-8")) if block_text is not None and not block_errors else 0
         config = self.config() or {}
         doc_names = config.get("docNames") if isinstance(config.get("docNames"), dict) else {}
         context_rel = str(doc_names.get("context") or "CONTEXT.md")
@@ -1731,24 +1737,18 @@ class Doctor:
                           "无 AGENTS/CONTEXT/角色组合/portfolio，无法估算基线")
         handover_part = handover_bytes or 0
         total = composed_bytes + agents_bytes + context_bytes + handover_part
-        detail = (
-            f"角色组合 {composed_bytes}B（{top_role or '不可用'}）/ AGENTS {agents_bytes}B / "
-            f"CONTEXT {context_bytes}B / 交接必读 {handover_part}B"
-            f"{'（不可用）' if handover_bytes is None else ''}；合计 {total}B；"
-            f"阈值 >{CONTEXT_BASELINE_MAX_BYTES}B"
-        )
+        detail = (f"角色组合 {composed_bytes}B（{top_role or '不可用'}）/ AGENTS {agents_bytes}B（受管块 {block_bytes}B）/ "
+                  f"CONTEXT {context_bytes}B / 交接必读 {handover_part}B{'（不可用）' if handover_bytes is None else ''}；"
+                  f"合计 {total}B；阈值 >{CONTEXT_BASELINE_MAX_BYTES}B")
         if handover_note:
             detail += f"；交接必读说明：{handover_note}"
         if compose_errors:
             detail += "；组合异常：" + "；".join(compose_errors[:5]) + "（由 role.compose 负责）"
-        evidence = {
-            "composedBytes": composed_bytes, "composedRole": top_role,
-            "agentsBytes": agents_bytes, "contextBytes": context_bytes,
-            "handoverBytes": handover_part, "totalBytes": total,
-        }
-        if total > CONTEXT_BASELINE_MAX_BYTES:
-            return Result("context.baseline", "warn", detail, evidence=evidence,
-                          next=CONTEXT_BASELINE_NEXT)
+        triggers = [msg for flag, msg in ((context_bytes > CONTEXT_DOC_MAX_BYTES, f"CONTEXT {context_bytes}B > {CONTEXT_DOC_MAX_BYTES}B"), (block_bytes > AGENTS_BLOCK_MAX_BYTES, f"AGENTS 受管块 {block_bytes}B > {AGENTS_BLOCK_MAX_BYTES}B"), (total > CONTEXT_BASELINE_MAX_BYTES, f"合计 {total}B > {CONTEXT_BASELINE_MAX_BYTES}B")) if flag]
+        evidence = {"composedBytes": composed_bytes, "composedRole": top_role, "agentsBytes": agents_bytes, "agentsBlockBytes": block_bytes, "contextBytes": context_bytes, "handoverBytes": handover_part, "totalBytes": total}
+        if triggers:
+            return Result("context.baseline", "warn", detail + "；触发：" + "、".join(triggers),
+                          evidence=evidence, next=CONTEXT_BASELINE_NEXT)
         return Result("context.baseline", "pass", detail, evidence=evidence)
 
     def check_role_composed(self) -> Result:

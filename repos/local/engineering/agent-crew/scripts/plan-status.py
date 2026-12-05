@@ -191,7 +191,7 @@ HANDOVER_TRUNCATED_MARK = "- …已截断，详情见 plan"
 # 五部分＝brief（速览）/ handover（摘要）/ 未读回执（inbox+游标）/ guard.handoff（phase+pid）/
 # 待 Captain（数量+最近 3 条+指针）；各段独立字节封顶，合计硬 ≤DIGEST_MAX_BYTES；缺数据
 # 降级标注、只读不写。角色模板 action 1 只读本输出，其余按编号/关键词 grep。
-DIGEST_MAX_BYTES = 8 * 1024
+DIGEST_MAX_BYTES = 8 * 1024; BOOT_MAX_BYTES = 4 * 1024  # T182：BOOT 独立预算；整体 digest 仍 ≤8KB
 DIGEST_BRIEF_MAX_BYTES = 2200
 DIGEST_HANDOVER_MAX_BYTES = 2600
 DIGEST_UNREAD_MAX_BYTES = 700
@@ -3209,7 +3209,7 @@ def _add_view_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--boot",
         action="store_true",
-        help="配合 --digest（可单独使用）：最前输出 `## 0. BOOT` 一屏，含六类首报信息"
+        help="配合 --digest（可单独使用）：最前输出 `## 0. BOOT` 一屏（≤4KB），含六类首报信息"
              "（活跃流/待 Captain 全编号/未读回执/wake+guard/超阈 agent/未处理通知与"
              "未落盘决策）；BOOT 字节优先，其余段可裁并在段首标「已裁」",
     )

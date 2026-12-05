@@ -26,6 +26,7 @@
 | `auth-copy-cleanup.md` | 合并/推送的决策口径、清理动作口径、红线措辞、默认决策清单等跨文件文案清理（扫描面含 frontmatter description 与生成物快照） |
 | `maintain-verification.md` | 验证技能维护循环：source wave + live pass 审计 feature map 漂移；结论 clean/changed/blocked |
 | `agents-md-slimming.md` | AGENTS 瘦身与维护流程 |
+| `role-context-slimming.md` | 角色覆盖层/CONTEXT/BOOT 启动上下文瘦身（T182）：基类与覆盖层分诊、只留增量、体积复算 |
 | `rework-reset.md` | 同一 task/fix 回执 ≥3 或同一功能 ≥3 轮返工：停手归集、根因归类、补验收、重开需求定稿、对抗审查、切片重排、交付验收 |
 | `adversarial-review.md` | 涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策实施前：独立对抗审查、挑战清单、阻断清零与证据落点 |
 | `real-action-verification.md` | 真实发送/外部可见动作类验证：前置检查、产品路径执行、双时点取证、顶层验证、停止/熔断与证据清单 |
