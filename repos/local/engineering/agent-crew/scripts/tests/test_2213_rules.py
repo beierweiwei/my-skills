@@ -242,6 +242,21 @@ class RootCauseDispatchTest(unittest.TestCase):
                 self.assertNotIn("上一版为什么没生效（根因）", text)
 
 
+class HelmReportingTest(unittest.TestCase):
+    """helm 上报职责：汇总 worker 编排问题、P0/P1 分诊、重要项报 Captain。"""
+
+    def test_helm_templates_report_summary(self):
+        for rel in ("templates/agents/_shared/helm.body.md",
+                    "templates/agents/qoder/helm.md",
+                    "templates/agents/claude/helm.md",
+                    "templates/agents/opencode/helm.md"):
+            text = read(rel)
+            with self.subTest(rel=rel):
+                self.assertIn("汇总 worker 上报的编排问题", text)
+                self.assertIn("P0/P1", text)
+                self.assertIn("报 Captain", text)
+
+
 class CostCapTest(unittest.TestCase):
     """T181：成本上限与 3 轮放弃。"""
 
