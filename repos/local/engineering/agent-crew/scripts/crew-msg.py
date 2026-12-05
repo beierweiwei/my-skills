@@ -1755,6 +1755,30 @@ def _filter_default_ls(receipts: list[dict], crew_dir: Path,
     return result, {"scoped": scoped, "agent": agent, "pane": pane}
 
 
+def _ls_json_output(args, scope: dict, receipts: list[dict], mark_result) -> None:
+    """ls --json 输出：短字段 + 字节封顶（默认 2KB、--all 8KB/页）。"""
+    if mark_result is not None:
+        payload = dict(mark_result)
+        payload["receipts"] = [_short_receipt(item) for item in receipts]
+        _emit_json(payload, LS_ALL_MAX_BYTES,
+                   pointer="完整：crew-msg.py ls --all --json")
+        return
+    offset = max(0, int(getattr(args, "offset", 0) or 0))
+    page = (receipts[offset:offset + LS_ALL_MAX_LINES] if args.all
+            else receipts[:LS_SUMMARY_MAX_LINES])
+    payload = {
+        "scope": scope,
+        "count": len(receipts),
+        "offset": offset,
+        "next_offset": offset + len(page) if offset + len(page) < len(receipts) else None,
+        "receipts": [_short_receipt(item) for item in page],
+        "truncated": offset + len(page) < len(receipts),
+    }
+    _emit_json(payload, LS_ALL_MAX_BYTES if args.all else LS_SUMMARY_MAX_BYTES,
+               pointer="全量：crew-msg.py ls --all（分页）",
+               next_pointer=bool(args.all))
+
+
 def _cmd_ls(args, crew_dir: Path) -> int:
     warnings: list[str] = []
     mark_result = None
@@ -1776,26 +1800,7 @@ def _cmd_ls(args, crew_dir: Path) -> int:
         return EXIT_OK
 
     if args.json:
-        if mark_result is not None:
-            payload = dict(mark_result)
-            payload["receipts"] = [_short_receipt(item) for item in receipts]
-            _emit_json(payload, LS_ALL_MAX_BYTES,
-                       pointer="完整：crew-msg.py ls --all --json")
-        else:
-            offset = max(0, int(getattr(args, "offset", 0) or 0))
-            page = (receipts[offset:offset + LS_ALL_MAX_LINES] if args.all
-                    else receipts[:LS_SUMMARY_MAX_LINES])
-            payload = {
-                "scope": scope,
-                "count": len(receipts),
-                "offset": offset,
-                "next_offset": offset + len(page) if offset + len(page) < len(receipts) else None,
-                "receipts": [_short_receipt(item) for item in page],
-                "truncated": offset + len(page) < len(receipts),
-            }
-            _emit_json(payload, LS_ALL_MAX_BYTES if args.all else LS_SUMMARY_MAX_BYTES,
-                       pointer="全量：crew-msg.py ls --all（分页）",
-                       next_pointer=bool(args.all))
+        _ls_json_output(args, scope, receipts, mark_result)
         return EXIT_OK
     if mark_result is not None:
         # S1：默认只回计数与游标路径（200+ 条回显约 17KB 噪声）；--verbose 保留旧展开能力。
