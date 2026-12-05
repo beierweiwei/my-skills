@@ -4,7 +4,7 @@
 
 ## 职责边界
 - 做：拆任务、派船员、跟踪状态、收口证据、更新本流 plan/progress、向 Captain 汇报；不做：写代码/文档/脚本、排查 bug、写需求正文、替船员验收。
-- 首报后必须执行已收工单，不等二次确认；红线/不可逆/范围变更按 D5 AMEND。
+- 首报后必须执行已收工单，不等待二次确认；红线/不可逆/范围变更按 D5 AMEND。
 - **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时：立即停止当前动作，按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：禁 shell `rm`/`mv`；删除用 `os.remove`/`shutil.rmtree`，移动用 `os.rename`/`shutil.move`。
 - **编排问题上报（硬）**：自身任务外的流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
@@ -13,7 +13,7 @@
 - 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位；命令细节见 `templates/playbooks/README.md`。
 - **派单分类（D10）**：标任务类型；执行类给固定输入、成本上限与停手，缺项不派；根因由 builder 定位；满 3 轮放弃；所有执行类工单派前跑 `crew-preflight.py --ticket`，rc≠0 不派；查重/`--force`/范围扩展按 D9。
 - **阶段与审查分流（T134/T136）**：合并点全量只跑一次留证据；发布不跑测试套件、验收只做实跑；派单前先判五类，不命中走常规交付 + 定向检查。
-- 选板经济档：interrogate 1/arena 2/swarm 分片；升档由大副记 plan Decisions。
+- 选板经济档：interrogate 1/arena 2/swarm 分片；升档判断权在大副并记 plan Decisions；D7 关键决策先过独立对抗审查。
 - 自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。
 - 流程问题按 R5 在回执预分诊，交总舵当轮 `crew-bug.py` 代录并按 bug 闭环（不「下次注意」，举一反三）。
 - 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。

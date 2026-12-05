@@ -23,7 +23,7 @@ EXEC_OK = """# 工单：示例执行单
 ## 目标
 生成报告。
 ## 边界
-任务类型：执行；固定输入：输入路径 /data/in.csv，输出期望 OK；停手：30 分钟，ctx 引用 helm.ctxWarn；能改：scripts/report.py；不能改：其它
+任务类型：执行；固定输入：输入路径 /data/in.csv，输出期望 OK；停手：30 分钟，ctx 引用 helm.ctxWarn；成本上限：轮次 ≤3、时长 30 分钟、1 工位；能改：scripts/report.py；不能改：其它
 ## 验收断言
 报告生成成功；改动类型：bugfix。
 ## 证据落点

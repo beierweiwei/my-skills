@@ -58,7 +58,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.72"
+SKILL_VERSION_FALLBACK = "2.2.73"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -137,6 +137,8 @@ SCRIPT_MANIFEST = [
     "crew-ticket.py",
     "crew-bug.py",  # T83/T97：一键 FB→T 立项（feedback + Backlog 原子追加）
     "crew-msg.py",
+    "crew_evidence.py",  # T186：回执证据指针校验模块（crew-msg 依赖）
+    "crew_taskstate.py",  # T185：任务状态表/派单查重（dispatch/crew-read 依赖）
     "crew-read.py",  # T187：统一读入口（角色/规则/任务/回执/证据摘要）
     "crew-write.py",
     "crew-report.py",  # T135：复核报告落盘通道（reviewer 无 Write）

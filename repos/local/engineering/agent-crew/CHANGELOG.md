@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.73 — 2026-12-06
+
+T182 启动上下文瘦身 + T187 读入口脚本化 + T181/T183–T186 规则批（合并 `f97689b`）；合并点全量见 `.planning/release-2273/evidence/10-full-tests.log`（初次 Ran 3421，失败 30F+2E；修复打包/夹具/模板口径后重跑失败降至 5，残余见发布回执 findings；按总舵直令不阻断发布）。
+
+- **T182 启动上下文瘦身**：角色基类压缩为动作清单+判据+指针，三栈 helm/firstmate 组合产物 ≤10KB；BOOT `--digest --boot` 独立预算 ≤4KB；doctor 增 10KB 组合产物 / CONTEXT 3KB / AGENTS 受管块 6KB 阈值；新增 `role-context-slimming.md` 迁移剧本与体积断言。
+- **T187 读入口脚本化**：新增 `crew-read.py`（role/rule/receipt/evidence/agents/task 摘要与 `--section` 原文）；启动摘要、首报免查 inbox、直读告警、长输出按字节封顶；`crew-msg.py ls`/`handoff` 输出裁剪。
+- **T181/T183–T186 规则批**：T181 工单必填成本上限（轮次 ≤3/时长/工位数/token）与 preflight 校验，修复超 3 轮放弃；T183 删除「无根因不派活」，改为 builder 未找到根因不得改码；T184 `crew-read.py handoff` ≤2KB 交接包与 `crew-msg.py digest` ≤2KB 批量核收；T185 `crew_taskstate.py` 任务状态表 + dispatch prompt/notify 发送前查重；T186 `crew_evidence.py` 证据指针校验（空/公式化/非法拒收、重复去重）；全员编排问题上报（船员/planner/reviewer/runner/scout 与 helm 汇总）接线。
+- **合并点修复**：`SCRIPT_MANIFEST` 补登 `crew_evidence.py`/`crew_taskstate.py`（此前安装后 `ModuleNotFoundError`）；模板正文去工单号并恢复 T182/T187 压缩时丢失的既有断言关键词（经济档升档判断权、首报不等待二次确认、跨项目通知 inbox/ack、worktree 清理口径、`--message-file <file>`）；规则文档客户名脱敏；T170 B1 夹具补成本上限。
+
 ## 2.2.72 — 2026-12-05
 
 T176 效率机制 + T178 premerge 基线 + T179 审查分级/生效自查 + T180 派单红线（合并 `c1e9cec`）；合并点全量见 `.planning/release-2272/evidence/19-full-tests-final.log`（Ran 3352 tests，OK，skipped=43）。
