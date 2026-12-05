@@ -275,7 +275,8 @@ class TemplateReadDisciplineTest(unittest.TestCase):
                 action = next(line for line in text.splitlines()
                               if line.startswith("1. "))
                 self.assertIn("--digest", action)
-                self.assertIn("grep", action)
+                # T182 9458ba5：动作 1 的规则检索改走 crew-read（不再让 agent 自行 grep）
+                self.assertIn("crew-read.py rule", action)
                 self.assertIn("20KB", action)
 
 
