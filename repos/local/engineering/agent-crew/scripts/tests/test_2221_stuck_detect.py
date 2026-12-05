@@ -334,7 +334,8 @@ class GuardHarness(unittest.TestCase):
         # 避免多轮 run_once 触发退出收敛（真退出行为见 test_2234_guard_helm_exit）。
         write_file(self.root / ".planning" / "orchestration.json",
                    json.dumps({"guard": {"wakeMode": "interrupt",
-                                         "helmMissingRounds": 60}}))
+                                         "helmMissingRounds": 60,
+                                         "wakeDigestMinutes": 0}}))
 
     @staticmethod
     def agent_entry(agent: dict) -> dict:
@@ -364,7 +365,8 @@ class GuardHarness(unittest.TestCase):
                    EMPTY_PORTFOLIO)
 
     def write_guard_config(self, **guard) -> None:
-        merged = {"wakeMode": "interrupt", "helmMissingRounds": 60}
+        merged = {"wakeMode": "interrupt", "helmMissingRounds": 60,
+                  "wakeDigestMinutes": 0}
         merged.update(guard)
         write_file(self.root / ".planning" / "orchestration.json",
                    json.dumps({"guard": merged}, ensure_ascii=False))

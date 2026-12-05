@@ -58,6 +58,7 @@ import crew_config  # noqa: E402  # T169：helm ctx 阈值默认/校验口径
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 from template_include import IncludeError, expand_includes  # noqa: E402  # include 唯一实现（R4）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
+import dispatch_dedupe  # noqa: E402  # T176 A2：done 任务判定（排队项即时转换）
 
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 try:  # 2.2.21：prompt 注入前审批等待检测；模块缺失时保持旧行为（fail-soft）。
@@ -3421,6 +3422,8 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
     try:
         # T135：窗口内已投过的同 task+正文跳过，防队列重投与人工重投叠发。
         seen = recent_prompt_digests(root, args.agent)
+        # T176 A2：该 task 已有 done 回执 → 排队项即时转换，不再重投叫醒。
+        done = dispatch_dedupe.done_tasks(crew_dir(root))
         for index, item in enumerate(queued):
             item_compact = bool(item.get("compact"))
             # T144/P2-2：ctx 门按队列项逐条判定——compact 项豁免、普通项照常拒，
@@ -3440,8 +3443,11 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
                     # P2-3：聚焦/审批拒绝行复用逐项判定的实际 ctx 读数，不再用占位串。
                     focused_empty = _prompt_check_focus(args, info, ctx_note, True, root)
                     _prompt_check_approvals(args, info, ctx_note, True, root)
-                if _flush_deliver_one(args, info, ctx_note, root, item,
-                                      focused_empty, seen, compact=item_compact):
+                if dispatch_dedupe.queue_item_is_done(item, done):
+                    _log_queue_done_skip(root, args.agent, item)
+                elif _flush_deliver_one(args, info, ctx_note, root, item,
+                                        focused_empty, seen,
+                                        compact=item_compact):
                     delivered += 1
             handled = index + 1
             pending = deferred + queued[handled:]
@@ -3458,6 +3464,16 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
                 f"排队 journal 写入失败，已并回队列：{exc}", 1) from exc
         raise
     return delivered, deferred
+
+
+def _log_queue_done_skip(root: Path, agent: str, item: dict) -> None:
+    """T176 A2：排队项因该 task 已有 done 回执被丢弃，留审计行。"""
+    append_log(root, {
+        "ts": utc_now(), "action": "prompt", "agent": agent,
+        "task": item.get("task"), "delivery": "none",
+        "result": "queue-done-skip",
+        "reason": "该 task 已有 done 回执，丢弃排队重投（不再重复叫醒）",
+    })
 
 
 def _print_flush_result(args: argparse.Namespace, delivered: int) -> None:

@@ -179,6 +179,7 @@ import crew_workers  # noqa: E402  # T130：在跑工位三源判定唯一实现
 import helm_agent_name  # noqa: E402  # T102：换舵写 helm.agentName（唯一实现）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
 import guard_core  # noqa: E402  # 检测规则唯一实现
+import guard_wake_digest  # noqa: E402  # T176：叫醒聚合缓冲唯一实现
 from plan_digest import BOOT_BUDGET_ITEMS  # noqa: E402  # T107：读取预算唯一措辞
 from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
@@ -233,6 +234,11 @@ APPROVAL_MAX_AGE_MAX = 1440
 # pending 真 idle 周期心跳与全局叫醒冷却（原硬编码 600s 配置化）。
 DEFAULT_WAKE_COOLDOWN_MINUTES = 10
 DEFAULT_PENDING_HEARTBEAT_MINUTES = 15
+# T176：普通叫醒按窗口聚合成一条 digest（多事件合并，不逐条叫）。
+DEFAULT_WAKE_DIGEST_MINUTES = 5
+# 0 = 关闭聚合（立即叫醒，兼容既有夹具/回退）；1–60 为聚合窗口分钟数。
+WAKE_DIGEST_MINUTES_MIN = 0
+WAKE_DIGEST_MINUTES_MAX = 60
 # T148/FB-096：helm 未读回执叫醒。回执龄期达到阈值才叫（避开正常回合间隙），
 # 同一批未读重复叫醒退避 ≥10 分钟防刷屏；两值均可经 orchestration.json 的
 # guard.helmReceiptWakeMinutes / guard.helmReceiptWakeRepeatMinutes 覆盖。
@@ -603,6 +609,7 @@ def _config_defaults() -> dict:
             "approvalMaxAgeMinutes": DEFAULT_APPROVAL_MAX_AGE_MINUTES,
             "wakeCooldownMinutes": DEFAULT_WAKE_COOLDOWN_MINUTES,
             "pendingHeartbeatMinutes": DEFAULT_PENDING_HEARTBEAT_MINUTES,
+            "wakeDigestMinutes": DEFAULT_WAKE_DIGEST_MINUTES,
             "helmReceiptWakeMinutes": DEFAULT_HELM_RECEIPT_WAKE_MINUTES,
             "helmReceiptWakeRepeatMinutes": (
                 DEFAULT_HELM_RECEIPT_WAKE_REPEAT_MINUTES),
@@ -652,6 +659,7 @@ def _config_guard(config: dict, guard: dict) -> None:
         ("approvalMaxAgeMinutes", BLOCKED_MINUTES_MIN, APPROVAL_MAX_AGE_MAX),
         ("wakeCooldownMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
         ("pendingHeartbeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
+        ("wakeDigestMinutes", WAKE_DIGEST_MINUTES_MIN, WAKE_DIGEST_MINUTES_MAX),
         ("helmReceiptWakeMinutes", HELM_RECEIPT_WAKE_MINUTES_MIN,
          HELM_RECEIPT_WAKE_MINUTES_MAX),
         ("helmReceiptWakeRepeatMinutes", HELM_RECEIPT_WAKE_REPEAT_MINUTES_MIN,
@@ -1279,6 +1287,9 @@ class Guard:
     # worker 回执已全部标读时不重复叫（进程内记忆；重启后无 prev_working 边沿）。
     woken_completion: dict[str, dict] = field(default_factory=dict, init=False)
     prev_completion_seq: dict[str, int] = field(default_factory=dict, init=False)
+    # T176 A1：聚合窗口内累积的 finished_seqs（flush 叫醒时回写 woken_completion）。
+    digest_finished_seqs: dict[str, int] = field(default_factory=dict, init=False)
+    _digest_consume_seqs: dict[str, int] = field(default_factory=dict, init=False)
     # T111/FB-082：排队派单重投上次尝试时间（防失败后每轮刷日志/刷子进程）。
     prompt_flush_last: dict[str, float] = field(default_factory=dict, init=False)
     # T111/P2-4：转人工的队列签名（mtime:size）；队列变化前不再自动重投。
@@ -5756,9 +5767,10 @@ class Guard:
         if suppressed:
             self.log(f"完成边沿已叫且回执已标读，跳过：{sorted(suppressed)}")
             finished -= suppressed
-        # 完成后再出现同一 seq 的边沿时仍需可比对：保留 finished 键的上次 seq。
-        carry = {key: self.prev_completion_seq[key] for key in finished
-                 if key in self.prev_completion_seq}
+        # 完成后再出现同一 seq 的边沿时仍需可比对：保留历史 seq（T176：聚合窗口
+        # 会让叫醒轮与边沿轮错开，中间轮无 finished 时不得清掉去重依据）。
+        carry = {key: value for key, value in self.prev_completion_seq.items()
+                 if key not in seqs}
         self.prev_completion_seq = {**carry, **seqs}
         fast_wake = bool(finished)
         self.prev_working = working_keys
@@ -6173,7 +6185,11 @@ class Guard:
                     and now - self.last_pending_wake_at < heartbeat):
                 self.log(f"pending 心跳未到间隔，跳过叫醒：{reason}")
                 return result
-        message = self._wake_message(ctx, reason, ctx_alerts, now)
+        # T176 A1：普通叫醒入 5 分钟聚合缓冲；urgent 即时并清空缓冲。
+        message = self._select_wake_message(
+            ctx, reason, ctx_alerts, guard_cfg, bool(blocked), now)
+        if message is None:
+            return result
         woke_ok = True
         outcome = "error"
         try:
@@ -6184,7 +6200,10 @@ class Guard:
             self.log(f"叫醒失败：{type(exc).__name__}: {exc}")
             woke_ok = False
         if woke_ok:
-            for key, seq in (ctx.get("finished_seqs") or {}).items():
+            seq_source = dict(ctx.get("finished_seqs") or {})
+            seq_source.update(self._digest_consume_seqs)
+            self._digest_consume_seqs = {}
+            for key, seq in seq_source.items():
                 if isinstance(seq, int):
                     self.woken_completion[key] = {"seq": seq, "at": now}
         # T47：待发边沿补发成功出队；注入失败按心跳重试，耗尽落 inbox 兜底。
@@ -6207,6 +6226,43 @@ class Guard:
             self.last_pending_wake_at = now
         result["woke"] = True
         return result
+
+    def _select_wake_message(self, ctx: dict, reason: str, ctx_alerts: list,
+                             guard_cfg: dict, blocked: bool,
+                             now: float) -> str | None:
+        """T176 A1：选择叫醒正文；普通事件窗口未满返回 None（本轮暂不叫）。"""
+        if blocked or ctx["approval_due"]:
+            cleared = guard_wake_digest.clear(self.crew_dir, "urgent 叫醒优先")
+            if cleared:
+                self.log(f"urgent 叫醒优先，清空聚合缓冲 {cleared} 条")
+            return self._wake_message(ctx, reason, ctx_alerts, now)
+        window = int(guard_cfg.get(
+            "wakeDigestMinutes", DEFAULT_WAKE_DIGEST_MINUTES))
+        if window <= 0:
+            return self._wake_message(ctx, reason, ctx_alerts, now)
+        digest = self._digest_hold(ctx, reason, now, guard_cfg)
+        if digest is None:
+            self.log(f"叫醒聚合窗口内，暂不叫：{reason}")
+        return digest
+
+    def _digest_hold(self, ctx: dict, reason: str, now: float,
+                     guard_cfg: dict) -> str | None:
+        """T176 A1：普通叫醒入聚合缓冲；窗口未满返回 None，满返回 digest 正文。
+
+        窗口内各轮的 finished_seqs 累积到 digest_finished_seqs，flush 时回写
+        woken_completion（保持 T86 同 completion_seq 去重）。
+        """
+        window = int(guard_cfg.get(
+            "wakeDigestMinutes", DEFAULT_WAKE_DIGEST_MINUTES)) * 60
+        for key, seq in (ctx.get("finished_seqs") or {}).items():
+            if isinstance(seq, int):
+                self.digest_finished_seqs[key] = seq
+        digest = guard_wake_digest.hold(
+            self.crew_dir, [(reason, reason)], now, window)
+        if digest is not None:
+            self._digest_consume_seqs = dict(self.digest_finished_seqs)
+            self.digest_finished_seqs.clear()
+        return digest
 
     def _wake_message(self, ctx: dict, reason: str,
                       ctx_alerts: list[dict], now: float) -> str:
