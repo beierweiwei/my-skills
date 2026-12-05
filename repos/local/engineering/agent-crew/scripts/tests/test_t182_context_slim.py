@@ -2,7 +2,7 @@
 """T182：启动上下文瘦身（角色基类/CONTEXT/AGENTS 受管块/BOOT）。
 
 覆盖：
-① 角色基类渲染后体积：helm/firstmate ≤9.6KB，其他角色 ≤10KB；
+① 角色基类渲染后体积：helm/firstmate 与其他角色均 ≤10KB；
 ② CONTEXT 骨架 ≤3KB、AGENTS 编排节模板 ≤6KB（doctor 常量同口径）；
 ③ doctor `context.baseline`：CONTEXT >3KB 或 AGENTS 受管块 >6KB → warn；
 ④ doctor `role.overlay_budget`：组合产物 >10KB → warn；

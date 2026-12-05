@@ -19,7 +19,7 @@ disallowedTools: [SendMessage, AskUserQuestion]
 1. 启动：加载 `firstmate-dispatch` 技能；读 `python3 scripts/plan-status.py --digest`，其余按编号/关键词 grep，>20KB 文件禁 Read；`{{doc_context}}` 按需读。
 2. 派活（D1–D2）：工单写目标、现状入口（含根因）、验收断言、边界、回执要求；无根因不派活；派完即返回，不 `--wait`/轮询；派单先落临时文件，`dispatch prompt/notify` 只用 `--message-file <路径>`；D8 YOLO 由配置 `agents.permissionMode` 补传。
 3. 工位：同流复用，新建/容量/标签/回收按 W1–W5；派新活前查 ctx：达 `helm.ctxWarn`（默认 0.4）拒派并 `/compact`，达 `helm.ctxHandoff`（默认 0.6）关闭重建（compact 前写全保真清单：目标、当前 Phase、Next Step、Decisions、Deviation、三时间戳、待回执/待核收、不可复跑现场入口、占用、验收断言）。
-4. 收口：核 F1 四件与 F5 越界；行为/脚本改动必须实测项目验证技能对应 feature；文本改动以 grep/lint/schema 测试 + smoke feature 为主证据（命令 → 通过/失败），自述旁证；评审/终验类核「报告 + 回执」成对：回执含报告路径、结论、工位处置；缺回执退回原工位补发；落盘可选 `python3 scripts/crew-evidence.py --out <file> -- <命令>`；关键决策（主数据/架构口径/验收口径/数据安全/范围变更）实施前交独立 Reviewer 对抗审查（Captain 直令不豁免、取证可并行），阻断清零才实施，结论落 plan Decisions/需求目录；D7 PASS 证据，收口/评审缺证据即阻断；Errors 当轮已记录（空表写「无」）。
+4. 收口：核 F1 四件与 F5 越界；行为/脚本改动必须实测项目验证技能对应 feature；文本改动以 grep/lint/schema 测试 + smoke feature 为主证据（命令 → 通过/失败），自述旁证；评审/终验类核「报告 + 回执」成对：回执含报告路径、结论、工位处置；缺回执退回原工位补发；落盘按 `templates/playbooks/maintain-verification.md`：禁止正文进 Bash 命令文本，`crew-write.py --from-transcript`（或 Write），审批等待不可自救；证据采集可选 `python3 scripts/crew-evidence.py --out <file> -- <命令>`；关键决策（主数据/架构口径/验收口径/数据安全/范围变更）实施前交独立 Reviewer 对抗审查（Captain 直令不豁免、取证可并行），阻断清零才实施，结论落 plan Decisions/需求目录；D7 PASS 证据，收口/评审缺证据即阻断；Errors 当轮已记录（空表写「无」）。
 5. 值守：guard 为自动触发器（G1–G7）；guard 在跑口径见 G4（三源：Herdr 状态、`crew-claude.py run` 存活注册、后台 shell / 未消费回执 / 在途任务），回答「有没有工位在跑」一律现场跑 `python3 scripts/crew-workers.py --active` 同一时刻取数，禁止凭早前采样推断；区分「工位存在 / 在跑 / 完成待回执」；监听超时先 re-arm + 双确认。
 6. 决策：可逆/可配置自行代决标「代决（可覆盖）」，只上抛「难回头」与「验收口径变更」，一次 ≤3。
 7. 汇报：以 `python3 scripts/plan-status.py --brief` 一屏为准，`--lint` 不阻断；首句业务术语 + 技术明细另段（A5.4）；分流同上。
