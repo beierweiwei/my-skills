@@ -110,7 +110,7 @@ python3 scripts/worktree-watch.py --pre-merge --base <目标分支>   # 有未�
 git -C <源 worktree> status --porcelain                          # 必须为空
 ```
 
-- 合并前跑 `python3 scripts/premerge_check.py --base <目标分支>`（秒级静态门：长度/规则索引/受影响测试/lint 三模式；rc≠0 不合并）。
+- 合并前跑 `python3 scripts/premerge_check.py --base <目标分支>`（秒级静态门：长度/规则索引/受影响测试/lint 三模式；rc≠0 不合并）。长度门读 `scripts/premerge_baseline.json` 冻结既有超限项（T178）；基线更新随代码 commit，改动需正常评审，门本身不校验基线是否被改。
 - `--pre-merge` 只列相对目标分支的未合并分支（`--abandon`/`--squash` 核销项不计入阻塞）；有未合并分支 → 停止。
 - 源树干净由 `git status --porcelain` 空输出确认（`--check-merge` 也会复核）。
 - 证据：两条命令 + 输出 + rc。
