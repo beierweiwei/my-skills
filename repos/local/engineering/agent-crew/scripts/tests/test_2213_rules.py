@@ -242,6 +242,15 @@ class RootCauseDispatchTest(unittest.TestCase):
                 self.assertNotIn("上一版为什么没生效（根因）", text)
 
 
+class HelmTrimRestoreTest(unittest.TestCase):
+    """P2-1：qoder/helm 越界删减恢复（临时文件/不 --wait）。"""
+
+    def test_qoder_helm_keeps_dispatch_discipline(self):
+        text = read("templates/agents/qoder/helm.md")
+        self.assertIn("所有派单一律先落临时文件（不区分长短）", text)
+        self.assertIn("不 `--wait`/轮询", text)
+
+
 class AllRoleReportingTest(unittest.TestCase):
     """Captain 追加：全员编排问题上报（只报不修、不沉默）。"""
 
@@ -410,6 +419,7 @@ class TicketTemplateTest(unittest.TestCase):
         self.assertIn("待 builder 定位", text)
         self.assertIn("成本上限", text)
         self.assertIn("轮次 ≤3", text)
+        self.assertNotIn("实测回读>", text)
         # 工单模板按 ticket.slim 口径：基础正文 ≤15 行、含并行节 ≤19 行。
         self.assertLessEqual(len(text.splitlines()), 19, f"{rel} 超过 19 行")
 

@@ -55,6 +55,16 @@ class HandoffPackTest(unittest.TestCase):
             self.assertIn(section, proc.stdout)
         self.assertIn("guard done/ok", proc.stdout)
 
+    def test_handoff_json_includes_text(self):
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "crew-read.py"), "handoff",
+             "--root", str(self.root), "--json"],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertIn("## 活跃流", payload["text"])
+        self.assertLessEqual(payload["output_bytes"], 2048)
+
 
 class DigestTest(CrewDirTestBase):
     def setUp(self):
@@ -81,6 +91,7 @@ class DigestTest(CrewDirTestBase):
         self.assertEqual(0, code, err)
         self.assertIn("已核收 2 条", out + err)
         self.assertIn("blocked=1", out)
+        self.assertIn("crew-msg.py ack <id> --confirm", err)
         self.assertEqual({"d1", "d2"}, self._read_ids())
 
     def test_digest_no_ack_preview(self):

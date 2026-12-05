@@ -727,7 +727,8 @@ def _cmd_handoff(args, root: Path) -> int:
     lines += [f"- {_clip_chars(line, TASK_LINE_CHARS)}" for line in captain] or ["- 无"]
     text, truncated = _cap_lines(lines, HANDOFF_MAX_BYTES, HANDOFF_POINTER)
     if args.json:
-        print(json.dumps({"kind": "handoff", "output_bytes": _text_bytes(text),
+        print(json.dumps({"kind": "handoff", "text": text,
+                          "output_bytes": _text_bytes(text),
                           "truncated": truncated}, ensure_ascii=False, indent=2))
     else:
         sys.stdout.write(text)

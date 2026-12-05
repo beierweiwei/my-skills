@@ -141,6 +141,10 @@ EVIDENCE_COMMAND_PREFIXES = (
     "rg ", "grep ", "curl ", "go ", "cargo ", "java ", "dotnet ",
 )
 EVIDENCE_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+EVIDENCE_LEADING_SHA_RE = re.compile(r"^([0-9a-fA-F]{7,40})(?=$|[\s（(])")
+EVIDENCE_TEST_RESULT_RE = re.compile(
+    r"(?:^|\s)\d+\s*(?:OK|PASS|PASSED|FAIL|FAILED|passed|failed)\b",
+    re.IGNORECASE)
 RECEIPT_FIELDS = (
     "receipt_id",
     "from",
@@ -1933,14 +1937,18 @@ def _cmd_digest(args, crew_dir: Path) -> int:
         DIGEST_MAX_BYTES, DIGEST_MAX_LINES, pointer)
     print("\n".join([head, *lines]))
     if processed:
-        print(f"已自动核收 {len(processed)} 条 done 回执（blocked/captain 需 --confirm）",
-              file=sys.stderr)
+        print(f"已自动核收 {len(processed)} 条 done 回执（blocked/captain 用 "
+              f"`crew-msg.py ack <id> --confirm`）", file=sys.stderr)
     return EXIT_OK
 
 
 def _valid_evidence_command(text: str) -> bool:
-    return text.startswith(EVIDENCE_COMMAND_PREFIXES) or " -> " in text \
-        or "→" in text
+    return (text.startswith(EVIDENCE_COMMAND_PREFIXES) or " -> " in text
+            or "→" in text or bool(EVIDENCE_TEST_RESULT_RE.search(text)))
+
+
+def _leading_sha(payload: str) -> bool:
+    return bool(EVIDENCE_LEADING_SHA_RE.match(payload.strip()))
 
 
 def _evidence_path_ok(text: str, root: Path | None) -> bool:
@@ -1963,10 +1971,17 @@ def validate_evidence_refs(evidence: list[str], root: Path | None,
             raise CrewMsgError(
                 f"证据 #{index} 为空或公式化（{text or '空'}）：必须写文件/命令/commit/receipt 指针")
         kind, _, payload = text.partition(":")
-        if kind == "commit":
-            if not EVIDENCE_SHA_RE.match(payload.strip()):
+        if kind in ("commit", "review-commit"):
+            if not _leading_sha(payload):
                 raise CrewMsgError(
-                    f"证据 #{index} commit 非法（{payload.strip() or '空'}）：需 7-40 位 sha")
+                    f"证据 #{index} {kind} 非法（{payload.strip() or '空'}）：需 7-40 位 sha")
+        elif kind == "fingerprint":
+            if not payload.strip() or payload.strip().casefold() in EVIDENCE_PLACEHOLDERS:
+                raise CrewMsgError(f"证据 #{index} fingerprint 为空或公式化")
+        elif kind == "cross":
+            if ":" not in payload.strip():
+                raise CrewMsgError(
+                    f"证据 #{index} cross 非法：需 cross:<项目>:<ID>")
         elif kind == "receipt":
             rid = payload.strip()
             if not rid or (crew_dir is not None

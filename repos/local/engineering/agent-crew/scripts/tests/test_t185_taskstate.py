@@ -81,6 +81,44 @@ class TaskStateTest(unittest.TestCase):
         hits = ts.check(self.root, self.crew, target="w1", digest="other")
         self.assertEqual([], hits)
 
+    def _append_prompt(self, agent: str, task: str, minutes: int) -> None:
+        with self.log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "ts": _iso(minutes), "action": "prompt", "agent": agent,
+                "task": task, "result": "ok",
+                "message_digest": f"d-{agent}-{task}"}) + "\n")
+
+    def _write_receipt(self, rid: str, agent: str, task: str,
+                       minutes: int) -> None:
+        (self.crew / "inbox" / f"{rid}.json").write_text(json.dumps({
+            "receipt_id": rid, "from": agent, "runtime": "claude",
+            "task": task, "status": "done", "ts": _iso(minutes),
+            "summary": "done"}), encoding="utf-8")
+
+    def test_task_none_matches_agent_receipt(self):
+        self._append_prompt("w4", "", -5)
+        self.assertIn("w4", [row["agent"] for row in ts.in_flight(self.crew)])
+        self._write_receipt("r-w4", "w4", "T-other", -1)
+        self.assertNotIn("w4", [row["agent"] for row in ts.in_flight(self.crew)])
+
+    def test_task_name_variant_matches(self):
+        self._append_prompt("w5", "rules-batch", -5)
+        self._write_receipt("r-w5", "w5", "rules-batch-T181-T186", -1)
+        self.assertNotIn("w5", [row["agent"] for row in ts.in_flight(self.crew)])
+        hits = ts.check(self.root, self.crew, task="rules-batch")
+        self.assertEqual("recent-done", hits[0]["source"])
+
+    def test_task_suffix_normalization(self):
+        self.assertTrue(ts.task_matches("T181", "T181-T186"))
+        self.assertTrue(ts.task_matches("rules-batch-r2", "rules-batch"))
+        self.assertFalse(ts.task_matches("T18", "T181"))
+
+    def test_in_flight_expires_after_ttl(self):
+        self._append_prompt("w6", "T-expired", -180)
+        self.assertNotIn("w6", [row["agent"] for row in ts.in_flight(self.crew)])
+        rows = ts.in_flight(self.crew, ttl_minutes=300)
+        self.assertIn("w6", [row["agent"] for row in rows])
+
     def test_todo_skips_terminal(self):
         self.assertEqual(["T1"], [row["id"] for row in ts.todo(self.root)])
 

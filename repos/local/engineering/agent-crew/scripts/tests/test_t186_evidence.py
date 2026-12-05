@@ -46,9 +46,17 @@ class EvidenceValidationTest(unittest.TestCase):
 
     def test_command_pointer_accepted(self):
         for raw in ("python3 -m unittest", "pytest -q",
-                    "python3 -m unittest -> OK"):
+                    "python3 -m unittest -> OK", "test_x 9 OK"):
             with self.subTest(raw=raw):
                 self.assertEqual([raw], self._validate(raw))
+
+    def test_standard_pointer_variants(self):
+        for raw in ("commit:abc1234（C 段）", "review-commit:abc1234",
+                    "fingerprint:sha256:abcd", "cross:crew-orchestrator:T185"):
+            with self.subTest(raw=raw):
+                self.assertEqual([raw], self._validate(raw))
+        with self.assertRaises(cm.CrewMsgError):
+            self._validate("cross:missing-id")
 
     def test_duplicates_deduped(self):
         out = self._validate("commit:abc1234", "commit:abc1234")
