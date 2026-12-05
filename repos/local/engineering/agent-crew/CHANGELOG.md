@@ -2,7 +2,7 @@
 
 ## 2.2.72 — 2026-12-05
 
-T176 效率机制 + T178 premerge 基线 + T179 审查分级/生效自查 + T180 派单红线（合并 `c1e9cec`）；合并点全量见 `.planning/release-2272/evidence/17-full-tests-final.log`（Ran 3352 tests，OK，skipped=43）。
+T176 效率机制 + T178 premerge 基线 + T179 审查分级/生效自查 + T180 派单红线（合并 `c1e9cec`）；合并点全量见 `.planning/release-2272/evidence/19-full-tests-final.log`（Ran 3352 tests，OK，skipped=43）。
 
 - **T176 效率机制**：guard 叫醒聚合（`wakeDigestMinutes` 默认 5 分钟、0=关闭；blocked/审批即时并清空缓冲）、dispatch done 即时转换与同 task 投递去重、`crew-msg` ack 自动标读、`plan-status --write` 终态回填、`crew-msg write --ticket`、compose 快照保留策略（dry-run 默认）；规则项：批次授权/brief 精简/工位复用/合并点分工/同批汇总。
 - **T178 premerge 长度门基线**：`premerge_baseline.json` 冻结 13 项既有超限（cap=现状），新增长度仍按 1000/80 拦；`premerge_check.py --init-baseline` 一次性生成；基线随技能安装副本分发（T178 残余）。
