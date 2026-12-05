@@ -82,6 +82,13 @@ def _clip_chars(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
 
 
+def _clip_bytes(text: str, limit: int) -> tuple[str, bool]:
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return text, False
+    return data[: max(0, limit - 1)].decode("utf-8", errors="ignore") + "…", True
+
+
 def _cap_lines(lines: list[str], limit: int, pointer: str) -> tuple[str, bool]:
     """按行装配并硬 ≤limit 字节；超限追加指针，返回 (文本, 是否截断)。"""
     reserve = _text_bytes(pointer) + 1 if pointer else 0
@@ -336,10 +343,15 @@ def _cmd_rule(args, root: Path) -> int:
         print(f"未命中：{query}", file=sys.stderr)
         return 1
     lines_out = [f"# 规则检索：{query}"]
+    clipped = False
     for item in matches:
         lines_out.append(f"## {item['file']}:{item['line']} {item['heading']}")
-        lines_out.extend(item["excerpt"].splitlines())
+        for raw in item["excerpt"].splitlines():
+            line, line_clipped = _clip_bytes(raw, 600)
+            lines_out.append(line)
+            clipped = clipped or line_clipped
     text, truncated = _cap_lines(lines_out, RULE_MAX_BYTES, RULE_POINTER)
+    truncated = truncated or clipped
     if args.json:
         capped = [{**item, "excerpt": _clip_chars(item["excerpt"], 600)}
                   for item in matches[:5]]
