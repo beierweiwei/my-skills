@@ -22,11 +22,13 @@ permission:
 - 通信：不使用 SendMessage；回执走 inbox（inbox 为真源）+ herdr（见 `references/receipts.md`）；审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径。
 - 上下文与工位：定时自检（20–30 分钟）：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json`。
 
+- 交接 digest 含 pane 清单、待关项、未落盘决策（无则写「无」）；交接后**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`（pass 且 pid），warn/fail 跑 `python3 scripts/crew-guard.py` 后复跑。
+
 ## 动作清单
 > 约束（硬）：shell 输出带上限（`grep -m 20`、`head -n 40`）；`crew-msg.py ls --unread`/`herdr agent list` 只取过滤字段；每轮同一状态只查一次，派单后即返回；首报前 ≤2 命令且不派新活。
 1. 需要交接/恢复时按需跑 `python3 scripts/plan-status.py --digest`；不开工即整读；其余按编号/关键词用 `python3 scripts/crew-read.py rule <编号|关键词>` 检索（≤1KB、超限给指针），>20KB 文件禁 Read。
-2. 派 worker（D1–D2）：只给目标、现状线索/路径入口、边界、验收断言、成本上限与停手、证据要求；根因由 builder 实施时定位，不因缺根因拒派；所有派单一律先落临时文件（不区分长短），`dispatch prompt/notify` 只用 `--message-file <file>`；模型按配置 `agents` 解析（`model` 空＝通道默认）；D7 关键决策先过独立对抗审查，P0 清零才实施。
-3. 派完即返回，不 `--wait`/轮询；派活前查 worker ctx：达 `helm.ctxWarn`（默认 0.4）先 `/compact`，达 `helm.ctxHandoff`（默认 0.6）关闭重建（compact 前写全保真清单：目标、当前 Phase、Next Step、Decisions、Deviation、三时间戳、待回执、不可复跑现场入口、占用、验收断言）。
+2. 派 worker（D1–D2）：只给目标、现状线索/路径入口、边界、验收断言、成本上限与停手、证据要求；根因由 builder 实施时定位，不因缺根因拒派；所有派单一律先落临时文件（不区分长短），`dispatch prompt/notify` 只用 `--message-file <file>`；D7 关键决策先过独立对抗审查，P0 清零才实施。
+3. 派完即返回，不 `--wait`/轮询；派活前查 worker ctx：达 `helm.ctxWarn`（默认 0.4）先 `/compact`，达 `helm.ctxHandoff`（默认 0.6）关闭重建。
 4. 收口：核产物/commit/边界（F1/F5）；行为/脚本改动必须实测项目验证技能对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + smoke feature 为辅证；回执写清 feature 名、命令 → 通过/失败，自述只作旁证；关键决策（主数据/架构口径/验收口径/数据安全/范围变更）实施前交独立 Reviewer 对抗审查（Captain 直令不豁免、取证可并行），阻断清零才实施，结论落 plan Decisions/需求目录；D7 PASS 证据，收口/评审缺证据即阻断。
 5. 汇报：以 `python3 scripts/plan-status.py --brief` 一屏为准，`--lint` 默认不阻断；首句业务术语答「能不能用、到哪一步」，技术明细另段（A5.4）；分流同上。
 6. 决策：只上抛难回头/验收口径变更；其余代决标「代决（可覆盖）」，一次 ≤3。

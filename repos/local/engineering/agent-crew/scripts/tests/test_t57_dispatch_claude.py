@@ -390,7 +390,7 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         prompts = [c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
         self.assertEqual(1, len(prompts),
                          "start 只注入角色装配，不得直投排队工单")
-        self.assertIn("crew-builder.md", prompts[0][3])
+        self.assertIn("以工单与已注入内容为入口", prompts[0][3])
         self.assertTrue(queue.is_file(), "排队工单必须保留给首报后 flush")
         queued = json.loads(queue.read_text(encoding="utf-8"))["messages"]
         self.assertEqual(["排队工单正文"], [item["message"] for item in queued])
@@ -407,7 +407,7 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertEqual("claude", starts[0][starts[0].index("--kind") + 1])
         prompts = [c for c in calls if c[:2] == ["agent", "prompt"]]
         self.assertEqual(1, len(prompts), calls)
-        self.assertIn("crew-builder.md", prompts[0][3])
+        self.assertIn("以工单与已注入内容为入口", prompts[0][3])
         # registry 记录：runtime=claude，不再写 actualRuntime 双轨
         registry = json.loads(
             dispatch_mod.registry_path(self.root).read_text(encoding="utf-8"))

@@ -85,7 +85,7 @@ class Fb057bPromptReceiptLineTest(unittest.TestCase):
     def test_prompt_appends_receipt_line_by_default(self):
         code = self.dispatch_main(
             "prompt", "--agent", "t33-builder",
-            "--message-file", self._write_msg("做 T33 切片"), "--json")
+            "--message-file", self._write_msg("做 T33 切片"), "--no-read-budget", "--json")
         self.assertEqual(0, code)
         self.assertEqual("做 T33 切片\n" + dispatch_mod.CLAIM_LINE + "\n"
                          + dispatch_mod.RECEIPT_LINE,
@@ -97,7 +97,7 @@ class Fb057bPromptReceiptLineTest(unittest.TestCase):
     def test_prompt_opt_out_with_no_require_receipt(self):
         code = self.dispatch_main(
             "prompt", "--agent", "t33-builder",
-            "--message-file", self._write_msg("纯查询"), "--no-require-receipt", "--json")
+            "--message-file", self._write_msg("纯查询"), "--no-require-receipt", "--no-read-budget", "--json")
         self.assertEqual(0, code)
         # T98：回执行可关，claim 提示仍随派单下发（写前 O1 提示）。
         self.assertEqual("纯查询\n" + dispatch_mod.CLAIM_LINE,
@@ -107,7 +107,7 @@ class Fb057bPromptReceiptLineTest(unittest.TestCase):
     def test_prompt_does_not_duplicate_receipt_line(self):
         code = self.dispatch_main(
             "prompt", "--agent", "t33-builder",
-            "--message-file", self._write_msg("已含要求\n" + dispatch_mod.RECEIPT_LINE), "--json")
+            "--message-file", self._write_msg("已含要求\n" + dispatch_mod.RECEIPT_LINE), "--no-read-budget", "--json")
         self.assertEqual(0, code)
         self.assertEqual("已含要求\n" + dispatch_mod.CLAIM_LINE + "\n"
                          + dispatch_mod.RECEIPT_LINE,
