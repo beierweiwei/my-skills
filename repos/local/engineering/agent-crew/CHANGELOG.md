@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.75 — 2026-12-06
+
+T189 AGENTS 自动接入 + 规则批 T190/T194/T188/T193（合并 `c1db345` + 压缩 `57cbaa2`/`03ef7e7`）；合并点全量 `Ran 3462 tests, OK (skipped=43)`。
+
+- **T189 AGENTS 自动接入**：项目 AGENTS 无受管标记时，init 自动追加独立编排引用文件（`docs/crew/AGENTS-orchestration.md`），零手动、重复执行幂等，不覆盖项目自有内容。
+- **T190 编排查询入口收口**：helm/firstmate 硬规则「编排查询只用 crew-* 入口」，禁止临时 python/内联脚本遍历 inbox/plan/agent-log；preflight 对内联查询 warn；默认摘要 ≤2KB。
+- **T194 派单端到端与原子启动**：工单默认端到端，仅业务变更/新增授权/轮次到顶 blocked；`dispatch.py start --message-file` 一次完成启动+首单入队，首报后 guard 自动重投；start 路径与 prompt 一致补 claim/读取预算。
+- **T188 评审范围**：两轴评审不逐条审 test 文件，保留反凑数底线（无断言、只测 mock、复制实现）。
+- **T193 评审工位复用**：同一评审对象 ≤3 轮保留 reviewer 工位；容量告警先回收 one-shot builder/runner。
+- **合并点修复**：T182 10KB 余量压缩——T190 规则并入读入口行，T193/T194 保留在 `review.md`/`dispatch-preflight.md`；qoder helm/firstmate 组合产物压至 10240B，阈值未改。
+
 ## 2.2.74 — 2026-12-06
 
 T191 回执 4096B 硬上限 + T192 派单读取预算与全角色去强制启动读（合并 `fe85818`，含 `523af7f`/`1479777`/`81aa8d0`/`fe85818`）；合并点全量见 `.planning/release-2274/evidence/full-tests-final.log`。
