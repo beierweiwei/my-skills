@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.74 — 2026-12-06
+
+T191 回执 4096B 硬上限 + T192 派单读取预算与全角色去强制启动读（合并 `fe85818`，含 `523af7f`/`1479777`/`81aa8d0`/`fe85818`）；合并点全量见 `.planning/release-2274/evidence/full-tests-final.log`。
+
+- **T191 回执 4096B 硬上限（FB-123）**：`crew-msg.py write` 对回执正文实施 4096B 硬上限，超限拒收并给出压缩指引；回执模板与写入纪律同步回灌规范源，避免长回执撑爆工位上下文。
+- **T192 派单读取预算（FB-124）**：dispatch 给 worker 的 prompt 默认附 ≤300B 读取预算块（文件数/命令数/开工前 ctx 阈值，`--no-read-budget` 或 `dispatch.readBudget=false` 关闭，message 正文不变）；`crew-preflight.py --ticket` 校验执行/复核工单的读取预算，缺项 warn、enforce 拒派。
+- **T192 全角色去强制启动读（FB-124）**：全角色模板与运行时模板清理强制启动整读指令，改为以工单为入口按需定向读取；guard 增 `guard.preEditCtxWarn`（默认 0.40），开工前 ctx 达线按 pane 去重通知 helm（含 agent/pane/ctx）；启动摘要与项目 CLAUDE 同步。
+- **合并点修复**：恢复 T192 清理误删的必要规则句子（guard 交接、未落盘决策、合并/清理授权、闸门字段、本流交接、pane-audit），旧断言适配新口径；10KB 组合产物以删重复抵消新增。
+
 ## 2.2.73 — 2026-12-06
 
 T182 启动上下文瘦身 + T187 读入口脚本化 + T181/T183–T186 规则批（合并 `f97689b`）；合并点全量见 `.planning/release-2273/evidence/12-full-tests-final.log`（初次 Ran 3421 红 30F+2E，修复打包/夹具/模板口径后最终 **Ran 3421 tests, OK (skipped=43)**）。
