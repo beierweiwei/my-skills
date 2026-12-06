@@ -57,6 +57,12 @@ class InitV21Test(unittest.TestCase):
             code = init_mod.run(["--root", str(self.root), *extra])
         return code, out.getvalue()
 
+    def run_init_capture(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = init_mod.run(["--root", str(self.root), *extra])
+        return code, out.getvalue(), err.getvalue()
+
     def crew(self) -> Path:
         return init_mod.crew_dir(self.root)
 
@@ -201,6 +207,50 @@ class InitV21Test(unittest.TestCase):
         self.assertNotIn("<!-- agent-crew:orchestration:start -->", text)
         self.assertEqual(text.splitlines().count("@docs/crew/AGENTS-orchestration.md"), 1)
         self.assertTrue((self.root / "docs/crew/AGENTS-orchestration.md").is_file())
+
+    def test_invalid_markers_report_single_repair_command(self):
+        # T189 P1-1：fail-closed 同时给单条可执行修复命令；--repair-agents 可收敛
+        agents = self.root / "AGENTS.md"
+        agents.write_text("<!-- agent-crew:orchestration:start -->\nA\n", encoding="utf-8")
+        before = agents.read_bytes()
+        code, _out, err = self.run_init_capture("--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("python3 scripts/init.py --repair-agents", err)
+        self.assertEqual(before, agents.read_bytes())
+        code, out, err = self.run_init_capture("--repair-agents")
+        self.assertEqual(code, 0, out + err)
+        text = agents.read_text(encoding="utf-8")
+        self.assertNotIn("agent-crew:orchestration:start", text)
+        self.assertIn("A", text)
+        self.assertEqual(text.splitlines().count("@docs/crew/AGENTS-orchestration.md"), 1)
+
+    def test_duplicate_ref_lines_collapse_to_one(self):
+        # T189 P2-1：既有重复引用行幂等收敛为 1 行
+        self.assertEqual(self.run_init("--yes")[0], 0)
+        agents = self.root / "AGENTS.md"
+        agents.write_text(
+            agents.read_text(encoding="utf-8")
+            + "\n@docs/crew/AGENTS-orchestration.md\n", encoding="utf-8")
+        self.assertEqual(agents.read_text(encoding="utf-8").splitlines().count(
+            "@docs/crew/AGENTS-orchestration.md"), 2)
+        code, out = self.run_init("--yes")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(agents.read_text(encoding="utf-8").splitlines().count(
+            "@docs/crew/AGENTS-orchestration.md"), 1)
+
+    def test_crlf_newline_style_preserved(self):
+        # T189 P2-2：保留 CRLF，不整体规范化为 LF；二次运行幂等
+        agents = self.root / "AGENTS.md"
+        agents.write_bytes("# AGENTS\r\n\r\n项目自有内容。\r\n".encode("utf-8"))
+        code, out = self.run_init("--yes")
+        self.assertEqual(code, 0, out)
+        data = agents.read_bytes()
+        self.assertGreater(data.count(b"\r\n"), 0)
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))  # 无裸 LF
+        self.assertIn("项目自有内容。".encode("utf-8"), data)
+        code, out = self.run_init("--yes")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(agents.read_bytes(), data)
 
     def test_invalid_markers_fail_closed(self):
         cases = {

@@ -25,6 +25,8 @@
   （不重生项目角色；组合角色重生用 `init --yes` 或 `upgrade`）；无 --confirm rc=2
   且零写入；--confirm 后 AGENTS 块外与 orchestration.json 字节不变，
   manifest 更新 blockSha256/renderVersion/configHash。
+- `--repair-agents`：剥除 AGENTS.md 残缺/重复标记后确保一行引用（非法标记的单条修复）；
+  保留原文件换行风格（CRLF 不归一化）。
 
 退出码：0 成功；1 校验/拒绝；2 待人工（pending/冲突/锁）；3 环境缺失。
 """
@@ -481,20 +483,42 @@ def orchestration_text(section: str) -> str:
     return section.rstrip("\n") + "\n"
 
 
+def read_text_raw(path: Path) -> str:
+    """按磁盘字节解码，不做 newline 归一化（T189 P2-2：保留 CRLF）。"""
+    return path.read_bytes().decode("utf-8")
+
+
+def detect_newline(text: str) -> str:
+    return "\r\n" if "\r\n" in text else "\n"
+
+
 def agents_sync_text(current: str | None, scan: dict,
                      ref: str | None = None) -> str:
     """确保 AGENTS.md 只含一行编排引用；旧受管块原位替换，其余字节保留。"""
     line = ref or agents_ref_line()
     if current is None:
         return AGENT_SKELETON_HEADER + "\n" + line + "\n"
+    nl = detect_newline(current)
     if has_agents_ref(current):
-        return current
+        # T189 P2-1：重复引用行收敛为第一处，保留各自行尾
+        kept: list[str] = []
+        seen = False
+        for raw in current.splitlines(keepends=True):
+            if raw.strip() == line:
+                if seen:
+                    continue
+                seen = True
+            kept.append(raw)
+        return "".join(kept)
     if scan.get("state") == "ok":
         pre = current.split(MARK_START, 1)[0]
         post = current.split(MARK_END, 1)[1]
-        return pre + line + post
-    body = current.rstrip("\n")
-    return body + ("\n\n" if body else "") + line + "\n"
+        result = pre + line
+        if not post.startswith(("\n", "\r")):
+            result += nl
+        return result + post
+    body = current.rstrip("\r\n")
+    return body + (nl + nl if body else "") + line + nl
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -974,12 +998,13 @@ def sync_orchestration(root: Path, source_dir: Path,
     ctx = render_context(cfg, root)
     section = render_agents_section(templates, ctx)
     agents_path = root / "AGENTS.md"
-    current = (agents_path.read_text(encoding="utf-8")
+    current = (read_text_raw(agents_path)
                if agents_path.is_file() else None)
     scan = marker_scan(current) if current is not None else {
         "state": "missing", "body": "", "errors": []}
     if scan["state"] == "invalid":
-        raise InitError("AGENTS.md 标记非法，拒绝写入：" + "；".join(scan["errors"]))
+        raise InitError("AGENTS.md 标记非法，拒绝写入：" + "；".join(scan["errors"])
+                        + "；单条修复：python3 scripts/init.py --repair-agents")
     items: list[Item] = []
     target = root / ORCHESTRATION_REL
     text = orchestration_text(section)
@@ -1119,6 +1144,45 @@ def agents_ref_hint() -> str:
     )
 
 
+def repair_agents(root: Path) -> int:
+    """T189 P1-1：剥除残缺/重复 marker，再确保一行编排引用（单条命令）。"""
+    agents_path = root / "AGENTS.md"
+    if not agents_path.is_file():
+        print("repair-agents: AGENTS.md 不存在；先跑 init", file=sys.stderr)
+        return 2
+    try:
+        with init_lock(root):
+            raw = read_text_raw(agents_path)
+            stripped = "".join(
+                line for line in raw.splitlines(keepends=True)
+                if not line.strip().startswith(MARK_PREFIX))
+            scan = marker_scan(stripped)
+            if scan["state"] == "invalid":
+                print("repair-agents: 剥除 marker 后仍非法："
+                      + "；".join(scan["errors"]), file=sys.stderr)
+                return 1
+            new_text = agents_sync_text(stripped, scan)
+            if new_text == raw:
+                print("repair-agents: 无需修复（无残缺/重复标记且引用已就绪）")
+                return 0
+            backup_id = _backup_before_write(root, "repair-agents", [agents_path])
+            atomic_write_text(agents_path, new_text)
+            append_install_log(root, {
+                "ts": utc_now(), "action": "repair-agents",
+                "operator": os.environ.get("USER") or "unknown",
+                "root": str(root), "backupId": backup_id, "result": "ok",
+                "files": [{"path": "AGENTS.md", "status": "repaired"}],
+            })
+    except InitLocked:
+        print("repair-agents: 另一个 init/upgrade 正在运行（locked）", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"repair-agents: 写前备份失败，中止写入：{exc}", file=sys.stderr)
+        return 1
+    print("repair-agents: 已剥除非法标记并确保编排引用行")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # 检测
 # ---------------------------------------------------------------------------
@@ -1216,7 +1280,7 @@ def _refresh_block_write(root: Path, manifest: dict, section: str,
     agents_path = root / "AGENTS.md"
     try:
         with init_lock(root):
-            current = agents_path.read_text(encoding="utf-8")
+            current = read_text_raw(agents_path)
             scan = marker_scan(current)
             if scan["state"] == "invalid":
                 print("refresh-block: 锁内复检 AGENTS 标记失败", file=sys.stderr)
@@ -1299,10 +1363,11 @@ def refresh_block(root: Path, templates: Path, skill_version: str, confirm: bool
     if manifest is None:
         print("refresh-block: 缺少 manifest；先跑 init", file=sys.stderr)
         return 1
-    current = agents_path.read_text(encoding="utf-8")
+    current = read_text_raw(agents_path)
     scan = marker_scan(current)
     if scan["state"] == "invalid":
-        print("refresh-block: 标记非法，拒绝写入：" + "；".join(scan["errors"]), file=sys.stderr)
+        print("refresh-block: 标记非法，拒绝写入：" + "；".join(scan["errors"])
+              + "；单条修复：python3 scripts/init.py --repair-agents", file=sys.stderr)
         return 1
     try:
         section = _render_refresh_section(root, templates, skill_version)
@@ -1417,7 +1482,7 @@ def _check_agents_ref(root: Path) -> dict:
     agents_path = root / "AGENTS.md"
     if not agents_path.is_file():
         return {"pending_state": True}
-    text = agents_path.read_text(encoding="utf-8")
+    text = read_text_raw(agents_path)
     scan = marker_scan(text)
     if scan["state"] == "invalid":
         return {"problems": ["AGENTS.md 标记非法：" + "；".join(scan["errors"])]}
@@ -1773,13 +1838,13 @@ def _prepare_apply(root: Path, source_dir: Path, templates: Path,
     ctx = render_context(cfg, root)
     # 预检 AGENTS 标记
     agents_path = root / "AGENTS.md"
-    current_agents = agents_path.read_text(encoding="utf-8") if agents_path.is_file() else None
+    current_agents = read_text_raw(agents_path) if agents_path.is_file() else None
     scan = marker_scan(current_agents) if current_agents is not None else {
         "state": "missing", "body": "", "errors": []
     }
     if scan["state"] == "invalid":
-        print("错误：AGENTS.md 标记非法，fail closed（零写入）：" + "；".join(scan["errors"]),
-              file=sys.stderr)
+        print("错误：AGENTS.md 标记非法，fail closed（零写入）：" + "；".join(scan["errors"])
+              + "；单条修复：python3 scripts/init.py --repair-agents", file=sys.stderr)
         return None, 1
     try:
         section = render_agents_section(templates, ctx)
@@ -1929,7 +1994,7 @@ def _plan_orchestration_actions(actions: list, root: Path, state: dict,
         actions.append((Path("AGENTS.md"), "新建", "AGENTS.md（骨架+编排引用）",
                         state["agents_new_text"]))
         return
-    current = agents_path.read_text(encoding="utf-8")
+    current = read_text_raw(agents_path)
     if current == state["agents_new_text"]:
         actions.append((Path("AGENTS.md"), "跳过", "AGENTS 编排引用已就绪", None))
         return
@@ -2000,7 +2065,7 @@ def _apply_write_actions(root: Path, actions: list, force: bool,
 
 
 def _scan_agents(agents_path: Path) -> dict:
-    current_agents = agents_path.read_text(encoding="utf-8") if agents_path.is_file() else None
+    current_agents = read_text_raw(agents_path) if agents_path.is_file() else None
     return marker_scan(current_agents) if current_agents is not None else {
         "state": "missing", "body": "", "errors": []
     }
@@ -2151,6 +2216,8 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--refresh-block", action="store_true",
                       help="只重渲染独立编排文件并确保 AGENTS 引用行，不重生角色"
                            "（组合角色重生用 init --yes 或 upgrade；需 --confirm 才写）")
+    mode.add_argument("--repair-agents", action="store_true",
+                      help="剥除 AGENTS.md 残缺/重复编排标记后确保一行引用（单条修复）")
     parser.add_argument("--confirm", action="store_true", help="配合 --refresh-block 确认写入")
     return parser
 
@@ -2168,6 +2235,8 @@ def run(argv: list[str] | None = None) -> int:
         return run_check(root, templates, skill_version)
     if args.refresh_block:
         return refresh_block(root, templates, skill_version, args.confirm)
+    if args.repair_agents:
+        return repair_agents(root)
     only: set[Path] | None = None
     if args.only_failed:
         try:
