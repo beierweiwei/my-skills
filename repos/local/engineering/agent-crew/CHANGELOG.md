@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.76 — 2026-12-06
+
+T195 新舵/新会话历史感知（`b7e88d3` + 模板回归修复 `175f062`）；合并点全量 `Ran 3476 tests, OK (skipped=43)`。
+
+- **`crew-read.py history`**：按关键词查历史（commits/工单 plan/回执），默认 ≤2KB，`--all` 展开；git 走 argv 无 shell、30s 超时、跳过 >512KB plan；无命中提示「未命中不等于未开发」。
+- **模板/剧本**：helm、firstmate 组合产物加「接手/新会话首报前跑 history，未查不得断言」；`session-pickup` Phase 1 增必读步骤。
+- **preflight/doctor**：首报前未见 history → preflight warn（`history.pickupWarn=false` 可关）；doctor `history.pickup` 对 72h 内最新 handoff 首报 warn。
+- **回归修复**：T195 压缩模板改措辞致 69 测试红；恢复原措辞，仅删未引用冗余，保组合 ≤10KB（qoder/helm 10235B）。
+- **测试**：新增 `test_t195_history` 14 例；全量 3476 OK。
+
 ## 2.2.75 — 2026-12-06
 
 T189 AGENTS 自动接入 + 规则批 T190/T194/T188/T193（合并 `c1db345` + 压缩 `57cbaa2`/`03ef7e7`）；合并点全量 `Ran 3462 tests, OK (skipped=43)`。
