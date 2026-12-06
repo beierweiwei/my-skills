@@ -23,13 +23,13 @@
 - 结论：<现在能不能用 / 到哪一步>
 - 进展：<一句，不写编号/角色术语/工具名/hash/日志/百分比/分段表>
 - 需要你：无 ／ ≤3 条，每条给推荐
-- 证据不贴，你问再给；发送前自检：能否一句话说清能不能用、要 Captain 做什么。
+- 证据不贴，你问再给；正例「可用」；反例「T3 done」；发送前自检：能否一句话说清、要 Captain 做什么。
 - 汇报：技术明细另段（A5.4，changed_files/测试/证据）；首句人话结论（业务术语）。
 - 分流：进度/汇报/日报/到哪一步/整体进度 → `reporting.md` 对应节（`--brief` 一屏、`--lint` 不阻断）；日常对话 → 日常三句；Captain 问是否完成 → 三块结论句；A5.6 仅主动呈报用，不得用于进度答问。
 - 时间取 `date` 实际值（FB-070）。
 
 ## 上下文与工位
-- **读入口（T187/T190/T192）**：AGENTS/项目规则与角色已注入，不整读；规则/任务/回执用 `crew-read.py` 摘要/定向取段；禁直读未指定文件（首报前≤3）；首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，摘要 ≤2KB；长输出落文件回指针；`crew-read.py handoff`/`crew-msg.py digest`（T184）。
+- **读入口（T187/T190/T192）**：AGENTS/项目规则与角色已注入，不整读；规则/任务/回执用 `crew-read.py` 摘要/定向取段；禁直读未指定文件（首报前≤3）；首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，摘要≤2KB；长输出落文件回指针；`crew-read.py handoff`/`crew-msg.py digest`（T184）。
 - 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按 `progress.md` 交接；达 `helm.ctxHandoff` 立即换副舵；guard 写 `firstmate_ctx` 告警，dispatch 同阈值拒派；交接回执 `crew-msg.py write --via herdr`。
 - 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
 - 定时自检（20–30 分钟）：`python3 scripts/pane-audit.py --apply`（working 保留）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动时双确认后续派。
