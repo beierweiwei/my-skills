@@ -2881,7 +2881,8 @@ def _start_capacity_guard(args: argparse.Namespace, root: Path,
                     f"容量拒建：本仓 crew 工位 {capacity_before} 个已超硬上限 "
                     f"{capacity_cfg['hard']}（warn={capacity_cfg['warn']}）。"
                     "\n必须关闭清单（按 pane-audit 安全规则回收，working/blocked "
-                    "永不关）：\n" + listing
+                    "永不关；评审循环中的 reviewer 工位保留，先回收 one-shot "
+                    "builder/runner）：\n" + listing
                     + "\n人工确认后可 --force 强制创建（留痕）："
                     "python3 scripts/dispatch.py start --role <role> --pane <pane> "
                     "--force\n提示：勿先 tab create（tab create 不在拒建范围，"
@@ -3273,6 +3274,14 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         return code
     permission_mode, permission_source, name = _start_resolve_target(
         args, config, root, outcome, runtime)
+    # T194：--message-file 在启动前读完并查重；启动成功后原子入首报队列
+    first_message: str | None = None
+    first_message_text: str | None = None
+    first_receipt_required = False
+    if getattr(args, "message_file", None):
+        first_message_text, first_receipt_required = _message_with_receipt(args)
+        _precheck_taskstate(args, root, name, first_message_text,
+                            getattr(args, "task", None))
     code = _start_helm_tab_gate(args, root, config)  # T118：worker 不得落总舵 tab
     if code is not None:
         return code
@@ -3287,10 +3296,24 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
                               permission_mode, model)
     _start_save_registry(root, args, outcome, runtime, name, delivery, model,
                          model_source, permission_mode, permission_source)
+    if first_message_text is not None:
+        enqueue_prompt(root, name, first_message_text, first_receipt_required,
+                       getattr(args, "task", None))
+        first_message = "queued"
+        append_log(root, {
+            "ts": utc_now(), "action": "prompt", "agent": name,
+            "role": args.role, "runtime": runtime, "delivery": "queued",
+            "focus": "deferred-first-report", "sender": sender_agent_name(),
+            "task": getattr(args, "task", None), "ctx": None,
+            "receipt_required": first_receipt_required,
+            "message_digest": message_digest(first_message_text),
+            "source": "start-message", "result": "queued",
+        })
     _helm_tab_after(args)  # T118：override 启动后记录落点 tab（前后状态留痕）
     row = _start_log_row(args, outcome, runtime, name, delivery, model,
                          model_source, permission_mode, permission_source,
                          config, capacity_row)
+    row["firstMessage"] = first_message
     row["cwdSync"] = sync_info.get("status", "unknown")
     if sync_info.get("path"):
         row["cwdSyncPath"] = sync_info["path"]
@@ -4851,6 +4874,13 @@ def _add_start_parser(sub) -> None:
         "--force", action="store_true",
         help="容量超限人工覆盖（07B）：>hard 拒建时显式放行，agent-log 记 "
              "capacityOverride=force 与前后计数；helm 角色天然豁免（换舵净工位不增）")
+    start_p.add_argument(
+        "--message-file", dest="message_file", default=None,
+        help="启动成功后原子排队首条工单（文件路径；首报窗口入队，首报后自动重投）")
+    start_p.add_argument("--task", default=None,
+                         help="配合 --message-file 的任务标识（查重/日志）")
+    start_p.add_argument("--no-require-receipt", action="store_true",
+                         help="配合 --message-file：不追加回执要求行")
     start_p.add_argument("--json", action="store_true")
     start_p.set_defaults(func=cmd_start)
 

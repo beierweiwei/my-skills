@@ -9,6 +9,9 @@
 - **无人值守 shell（T164，硬）**：禁 shell `rm`/`mv`；删除用 `os.remove`/`shutil.rmtree`，移动用 `os.rename`/`shutil.move`。
 - **编排问题上报（硬）**：自身任务外的流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
 - 只写本流 `.planning/<task>/task_plan.md`、`progress.md`；portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账。
+- **编排查询只用 crew-* 入口（T190，硬）**：查回执/任务/占用/agent-log 只用 `crew-read.py`（task/receipt/handoff/agents）、`crew-msg.py todo/digest/read`、`crew-state.py`；禁止临时 python/内联脚本遍历 inbox/plan/agent-log。默认摘要 ≤2KB，全量用 `--all`/`--full`。
+- **派单端到端与原子启动（T194）**：工单默认端到端，内部 gate 自行推进；仅业务行为变更/需新增授权/轮次到顶才 blocked，禁止「做完第一段等指令」式分片。`dispatch.py start --message-file <工单>` 可一次完成启动+首单入队，首报后 guard 自动重投。
+- **评审工位复用（T193）**：同一评审对象 ≤3 轮内 reviewer 工位保留，复审用 `dispatch.py prompt --agent <reviewer> --message-file <复审单>` 同工位；PASS/轮次到顶后关闭。容量告警先回收 one-shot builder/runner，评审循环中的 reviewer 不动。
 - **T180**：重复/偏离目标/低收益派单不派。
 - 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位，见 `templates/playbooks/README.md`。
 - **派单分类（D10）**：标任务类型；执行类给固定输入、成本上限、停手与读取预算（文件数/命令数/开工前 ctx 阈值），缺项不派；根因由 builder 定位；满 3 轮放弃；所有执行类工单派前跑 `crew-preflight.py --ticket`，rc≠0 不派；查重/`--force`/范围扩展按 D9。

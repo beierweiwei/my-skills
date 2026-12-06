@@ -158,6 +158,16 @@ class SessionSummaryTest(unittest.TestCase):
         self.assertIn("70.0KB", check["value"])
         self.assertIn(">64KB", check["detail"])
 
+    def test_inline_orchestration_query_warns(self):
+        path = self.write([
+            bash_use("q1", "python3 -c \"import glob;"
+                           "print(glob.glob('.git/crew/inbox/*'))\""),
+            tool_result("q1", "ok"),
+        ])
+        check = pf.check_session_budget(path)
+        self.assertFalse(check["ok"], check)
+        self.assertIn("内联脚本查编排数据", check["detail"])
+
     def test_duplicate_tool_result_counts_max_once(self):
         path = self.write([
             bash_use("t1", "echo hi"),

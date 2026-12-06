@@ -139,6 +139,10 @@ FIRST_REPORT_MAX_COMMANDS = 4         # 首报前 Bash 命令数 warn 线
 FIRST_REPORT_MAX_READS = 3            # T187：首报前直读文件数 warn 线
 LARGE_READ_BYTES = 20 * 1024          # T187：单次 Read 大文件 warn 线
 LARGE_OUTPUT_BYTES = 20 * 1024        # T187 追加：单条命令输出 warn 线
+# T190：内联脚本遍历编排数据的告警口径（命中命令→session 项 warn）
+INLINE_QUERY_CMD_RE = re.compile(r"python3?\s+(?:-c\b|-\s*<<)")
+ORCHESTRATION_DATA_RE = re.compile(
+    r"inbox|agent-log|agent_log|prompt-queue|task_plan|progress\.md|回执")
 DISPATCH_COMMAND_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\b")
 DISPATCH_HELP_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\s+(?:--help|-h)\b")
 FIRST_REPORT_RE = re.compile(r"--handoff-read-bytes\b")  # 首报回执唯一机械锚点
@@ -522,7 +526,9 @@ def check_capacity(root: Path, herdr_bin: str = "herdr") -> dict:
         total = cap["total"]
         level = ("ok" if total <= cfg["warn"]
                  else "warn" if total < cfg["hard"] else "hard")
-        return {"capacity": f"{total} 工位（warn={cfg['warn']} hard={cfg['hard']}）",
+        return {"capacity": f"{total} 工位（warn={cfg['warn']} hard={cfg['hard']}；"
+                            "容量告警先回收 one-shot builder/runner，"
+                            "评审循环中的 reviewer 保留）",
                 "level": level, "names": cap["names"]}
     except Exception as exc:  # noqa: BLE001 - 容量检查失败不影响其余检查项
         return {"capacity": f"不可用：{type(exc).__name__}: {exc}", "level": "unknown",
@@ -841,6 +847,7 @@ def summarize_session(path: Path) -> dict:
         "read_total": state["read_total"],
         "reads_before_report": state["reads_before_report"],
         "large_reads": state["large_reads"],
+        "bash_commands": dict(state["bash_commands"]),
         "bash_output_bytes": sum(
             state["tool_bytes"].get(key, 0) for key in state["bash_commands"]),
         "bash_bytes_before_report": sum(
@@ -889,6 +896,13 @@ def check_session_budget(path: Path) -> dict:
                  for command, size in sorted(large_outputs.items(),
                                              key=lambda item: item[1], reverse=True)[:5]]
         warnings.append(f"命令输出过大 {len(large_outputs)} 条（>20KB）：" + "；".join(items))
+    inline_hits = [command for command in summary.get("bash_commands", {}).values()
+                   if INLINE_QUERY_CMD_RE.search(command)
+                   and ORCHESTRATION_DATA_RE.search(command)]
+    if inline_hits:
+        warnings.append(
+            f"内联脚本查编排数据 {len(inline_hits)} 条（T190）；改用 "
+            "crew-read/crew-msg/crew-state 入口：" + "；".join(inline_hits[:3]))
     if anchored:
         if before > FIRST_REPORT_MAX_COMMANDS:
             warnings.append(f"首报前命令 {before} >4")

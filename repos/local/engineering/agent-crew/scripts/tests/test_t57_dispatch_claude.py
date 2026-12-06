@@ -395,6 +395,21 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         queued = json.loads(queue.read_text(encoding="utf-8"))["messages"]
         self.assertEqual(["排队工单正文"], [item["message"] for item in queued])
 
+    def test_start_message_file_enqueues_first_ticket(self):
+        """T194：start --message-file 原子入首报队列，首报后 guard 自动重投。"""
+        ticket = self.base / "ticket.md"
+        ticket.write_text("首条工单正文\n", encoding="utf-8")
+        proc = self._start_claude("--message-file", str(ticket), "--task", "T194")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        queue = dispatch_mod.prompt_queue_path(self.root, "proj-builder")
+        self.assertTrue(queue.is_file(), "start 后首单必须入队")
+        queued = json.loads(queue.read_text(encoding="utf-8"))["messages"]
+        self.assertEqual(1, len(queued))
+        self.assertIn("首条工单正文", queued[0]["message"])
+        self.assertEqual("T194", queued[0]["task"])
+        prompts = [c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
+        self.assertEqual(1, len(prompts), "start 只注入角色装配，首单不直投")
+
     def test_start_claude_delivers_via_herdr_kind_claude_with_first_inject(self):
         proc = self._start_claude()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)

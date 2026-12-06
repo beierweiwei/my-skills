@@ -5170,7 +5170,8 @@ class Guard:
         if total > cfg["warn"]:
             if self.capacity_wake_signature != f"warn:{names}":
                 self.log(f"容量警告：crew 工位 {total} 超 warn={cfg['warn']}"
-                         f"（hard={cfg['hard']}）：{names}")
+                         f"（hard={cfg['hard']}）：{names}；"
+                         "先回收 one-shot builder/runner，评审循环中的 reviewer 工位保留")
                 self.capacity_wake_signature = f"warn:{names}"
         elif self.capacity_wake_signature:
             self.capacity_wake_signature = ""  # 回落 ok：签名复位
