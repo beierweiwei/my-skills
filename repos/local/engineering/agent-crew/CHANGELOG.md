@@ -2,7 +2,7 @@
 
 ## 2.2.73 — 2026-12-06
 
-T182 启动上下文瘦身 + T187 读入口脚本化 + T181/T183–T186 规则批（合并 `f97689b`）；合并点全量见 `.planning/release-2273/evidence/10-full-tests.log`（初次 Ran 3421，失败 30F+2E；修复打包/夹具/模板口径后重跑失败降至 5，残余见发布回执 findings；按总舵直令不阻断发布）。
+T182 启动上下文瘦身 + T187 读入口脚本化 + T181/T183–T186 规则批（合并 `f97689b`）；合并点全量见 `.planning/release-2273/evidence/12-full-tests-final.log`（初次 Ran 3421 红 30F+2E，修复打包/夹具/模板口径后最终 **Ran 3421 tests, OK (skipped=43)**）。
 
 - **T182 启动上下文瘦身**：角色基类压缩为动作清单+判据+指针，三栈 helm/firstmate 组合产物 ≤10KB；BOOT `--digest --boot` 独立预算 ≤4KB；doctor 增 10KB 组合产物 / CONTEXT 3KB / AGENTS 受管块 6KB 阈值；新增 `role-context-slimming.md` 迁移剧本与体积断言。
 - **T187 读入口脚本化**：新增 `crew-read.py`（role/rule/receipt/evidence/agents/task 摘要与 `--section` 原文）；启动摘要、首报免查 inbox、直读告警、长输出按字节封顶；`crew-msg.py ls`/`handoff` 输出裁剪。
