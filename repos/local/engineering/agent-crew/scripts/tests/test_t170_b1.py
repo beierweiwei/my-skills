@@ -289,7 +289,7 @@ class T170B1CliTest(unittest.TestCase):
         self.assertNotIn("（读取预算）", errors)
 
     def test_read_budget_template_placeholder_rejected(self):
-        """T192 返工 P1-1：`<N> 个文件` 类模板占位仍拒绝。"""
+        """T192 r3：`<N> 个文件；` 非整值模板，按缺要素拒绝而非整值占位。"""
         text = EXEC_OK.replace(
             "读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；",
             "读取预算：<N> 个文件；")
@@ -297,7 +297,7 @@ class T170B1CliTest(unittest.TestCase):
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         errors = " ".join(
             json.loads(proc.stdout)["task_scope"]["errors"])
-        self.assertIn("（读取预算）", errors)
+        self.assertIn("缺读取预算要素", errors)
 
     def test_placeholder_input_rejected(self):
         proc = self.run_ticket(EXEC_PLACEHOLDER_INPUT, mode="enforce")

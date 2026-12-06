@@ -1283,10 +1283,12 @@ def _has_commit_ref(value: str) -> bool:
 
 
 def _read_budget_is_placeholder(value: str) -> bool:
-    """读取预算占位：空、TBD/TODO/待填/x、或整值以 `<...>` 模板开头。
+    """读取预算占位：空、TBD/TODO/待填/x、或整值被单个 `<...>` 模板包裹。
 
     与 `_is_placeholder` 的区别：预算值天然含 `>`/`<`（「禁整读>20KB」
-    「ctx<=40%」），不能见尖括号即判占位（T192 返工 P1-1）。
+    「ctx<=40%」），不能见尖括号即判占位（T192 返工 P1-1）。只有整值恰好
+    为单个尖括号模板（内部不再含尖括号）才算占位，`<=`/`>=` 开头的合法
+    预算不受影响（T192 r3）。
     """
     raw = (value or "").strip()
     if not raw:
@@ -1294,7 +1296,8 @@ def _read_budget_is_placeholder(value: str) -> bool:
     stripped = raw.strip("`*[]｜| ")
     if PLACEHOLDER_RE.fullmatch(stripped):
         return True
-    return stripped.startswith("<") and ">" in stripped
+    return (stripped.startswith("<") and stripped.endswith(">")
+            and stripped.count("<") == 1 and stripped.count(">") == 1)
 
 
 def _read_budget_issues(text: str, task_type: str

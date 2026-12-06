@@ -23,6 +23,32 @@ def _load_module(name: str, path: Path):
 
 
 dispatch = _load_module("dispatch_t192", _SCRIPTS / "dispatch.py")
+preflight = _load_module("preflight_t192", _SCRIPTS / "crew-preflight.py")
+
+
+class ReadBudgetPlaceholderTest(unittest.TestCase):
+    """T192 r3：`<=`/`>=` 合法预算不误判，整值尖括号模板才算占位。"""
+
+    def _text(self, budget: str) -> str:
+        return ("# 工单\n## 边界\n任务类型：执行；读取预算："
+                + budget + "\n## 验收断言\n通过；改动类型：bugfix。\n")
+
+    def test_angle_operators_accepted(self):
+        for budget in (
+                "<=8 个文件；<=15 次工具调用；ctx>=40%",
+                "<=8 个文件；<=15 次工具调用；ctx<=40%"):
+            with self.subTest(budget=budget):
+                errors, _hints, block = preflight._read_budget_issues(
+                    self._text(budget), "执行")
+                self.assertEqual([], errors)
+                self.assertFalse(block)
+
+    def test_whole_template_placeholder_rejected(self):
+        errors, hints, block = preflight._read_budget_issues(
+            self._text("<N 个文件；N 次调用；ctx 阈值>"), "执行")
+        self.assertTrue(any("读取预算" in item for item in errors), errors)
+        self.assertTrue(block)
+        self.assertTrue(hints)
 
 
 class ReadBudgetDedupeTest(unittest.TestCase):
