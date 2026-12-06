@@ -116,6 +116,8 @@ TASK_SCOPE_MODES = ("warn", "enforce")
 # 在首个分号处截断。
 READ_BUDGET_LINE_RE = re.compile(r"读取预算[ \t]*[:：][ \t]*([^\n]*)")
 READ_BUDGET_FILE_RE = re.compile(r"(?:≤|<=|不超过|最多)?\s*\d+\s*(?:个)?\s*文件")
+# T192 返工 P1-1：读取范围也可用「禁整读>20KB」表达，替代文件数。
+READ_BUDGET_RANGE_RE = re.compile(r"\d+\s*KB", re.IGNORECASE)
 READ_BUDGET_CMD_RE = re.compile(
     r"(?:≤|<=|不超过|最多)?\s*\d+\s*(?:次)?\s*(?:工具调用|命令|调用)")
 READ_BUDGET_CTX_RE = re.compile(
@@ -1280,6 +1282,21 @@ def _has_commit_ref(value: str) -> bool:
     return bool(COMMIT_REF_RE.search(raw))
 
 
+def _read_budget_is_placeholder(value: str) -> bool:
+    """读取预算占位：空、TBD/TODO/待填/x、或整值以 `<...>` 模板开头。
+
+    与 `_is_placeholder` 的区别：预算值天然含 `>`/`<`（「禁整读>20KB」
+    「ctx<=40%」），不能见尖括号即判占位（T192 返工 P1-1）。
+    """
+    raw = (value or "").strip()
+    if not raw:
+        return True
+    stripped = raw.strip("`*[]｜| ")
+    if PLACEHOLDER_RE.fullmatch(stripped):
+        return True
+    return stripped.startswith("<") and ">" in stripped
+
+
 def _read_budget_issues(text: str, task_type: str
                         ) -> tuple[list[str], list[str], bool]:
     """T192：执行/复核工单的读取预算校验；返回 (errors, hints, enforce_block)。"""
@@ -1289,10 +1306,11 @@ def _read_budget_issues(text: str, task_type: str
     match = READ_BUDGET_LINE_RE.search(section)
     value = match.group(1).strip() if match else ""
     missing: list[str] = []
-    if _is_placeholder(value):
+    if _read_budget_is_placeholder(value):
         missing.append("读取预算")
     else:
-        if not READ_BUDGET_FILE_RE.search(value):
+        if not (READ_BUDGET_FILE_RE.search(value)
+                or READ_BUDGET_RANGE_RE.search(value)):
             missing.append("文件数")
         if not READ_BUDGET_CMD_RE.search(value):
             missing.append("命令数")

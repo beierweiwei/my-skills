@@ -260,6 +260,45 @@ class T170B1CliTest(unittest.TestCase):
         self.assertTrue("命令数" in errors or "ctx" in errors, errors)
         self.assertFalse(data["task_scope"]["has_read_budget"])
 
+    def test_read_budget_angle_operators_accepted(self):
+        """T192 返工 P1-1：`>`/`<=`/`>=` 是合法预算表达，不得误判占位。"""
+        for budget in (
+            "禁整读>20KB；≤15 次调用；ctx>=40%",
+            "禁整读>20KB；≤15 次调用；ctx<=40%",
+        ):
+            with self.subTest(budget=budget):
+                text = EXEC_OK.replace(
+                    "读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；",
+                    f"读取预算：{budget}；")
+                proc = self.run_ticket(text, mode="enforce")
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+                self.assertTrue(
+                    json.loads(proc.stdout)["task_scope"]["has_read_budget"])
+
+    def test_read_budget_incomplete_not_placeholder(self):
+        """T192 返工 P1-1：`≤3 个文件` 只是缺项，不应整行判占位。"""
+        text = EXEC_OK.replace(
+            "读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；",
+            "读取预算：≤3 个文件；")
+        proc = self.run_ticket(text, mode="enforce")
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        errors = " ".join(
+            json.loads(proc.stdout)["task_scope"]["errors"])
+        self.assertIn("命令数", errors)
+        self.assertIn("ctx", errors)
+        self.assertNotIn("（读取预算）", errors)
+
+    def test_read_budget_template_placeholder_rejected(self):
+        """T192 返工 P1-1：`<N> 个文件` 类模板占位仍拒绝。"""
+        text = EXEC_OK.replace(
+            "读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；",
+            "读取预算：<N> 个文件；")
+        proc = self.run_ticket(text, mode="enforce")
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        errors = " ".join(
+            json.loads(proc.stdout)["task_scope"]["errors"])
+        self.assertIn("（读取预算）", errors)
+
     def test_placeholder_input_rejected(self):
         proc = self.run_ticket(EXEC_PLACEHOLDER_INPUT, mode="enforce")
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)

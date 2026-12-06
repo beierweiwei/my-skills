@@ -1385,6 +1385,8 @@ READ_BUDGET_LINE = (
     "开工前≤15次工具调用；ctx≥40%先 compact 并报进度；"
     "≥60%停手 partial/blocked；回执≤4KB")
 READ_BUDGET_SKIP_ROLES = frozenset({"helm", "firstmate"})
+# T192 返工 P2-1：工单自带预算（【读取预算】/读取预算：）即视为已有，不再追加默认块。
+READ_BUDGET_MARK_RE = re.compile(r"【读取预算】|读取预算[ \t]*[:：]")
 GENERATION_RE = re.compile(r"-(\d+)$")
 
 # —— T69①：worker ctx 硬性限制（Captain 2026-11-13 口径：>40% compact、≥60% 关闭重建；
@@ -3371,7 +3373,7 @@ def _read_budget_enabled(root: Path, args: argparse.Namespace) -> bool:
 
 def _with_read_budget(message: str, receipt_required: bool) -> str:
     """在回执行之前插入读取预算块（已含则不重复；回执行保持末行）。"""
-    if READ_BUDGET_LINE in message:
+    if READ_BUDGET_MARK_RE.search(message):
         return message
     body = message.rstrip("\n")
     if receipt_required and body.endswith(RECEIPT_LINE):
