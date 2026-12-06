@@ -70,6 +70,10 @@ AGENTS_BUDGET_NEXT = (
 #   CONTEXT >3KB 或 AGENTS 受管块 >6KB → 提示正文移 docs；
 #   角色组合 + AGENTS + CONTEXT + 交接必读估算 >60KB → 提示先摘要/清理交接必读。
 ROLE_COMPOSED_MAX_BYTES = 10 * 1024
+# T195：接手首报历史感知检查（只看 72h 内最新首报，避免回溯旧回执噪声）
+HISTORY_REF_RE = re.compile(
+    r"(?:crew-read(?:\.py)?\s+history|crew-history(?:\.py)?|history[:：])")
+HISTORY_RECEIPT_WINDOW_SECONDS = 72 * 3600
 ROLE_OVERLAY_HELM_FIRSTMATE_MAX = 1536
 ROLE_OVERLAY_OTHER_MAX = 1024
 CONTEXT_DOC_MAX_BYTES = 3 * 1024; AGENTS_BLOCK_MAX_BYTES = 6 * 1024
@@ -1254,6 +1258,47 @@ class Doctor:
                           next="把这些篇的「适用版本」改为当前 skillVersion（或补版本头）")
         return Result("verify.version", "pass",
                       f"{len(features)} 篇 verify-crew 适用版本均为 {version}")
+
+    def check_history_pickup(self) -> Result:
+        """T195：72h 内最新接手首报（带 handoff_read_bytes）须引用历史查询。"""
+        config = self.config() or {}
+        policy = config.get("history")
+        if isinstance(policy, dict) and policy.get("pickupWarn") is False:
+            return Result("history.pickup", "skip",
+                          "已配置关闭（history.pickupWarn=false）")
+        crew = self.crew()
+        if crew is None:
+            return Result("history.pickup", "skip", "crew 运行时目录不可用")
+        inbox = crew / "inbox"
+        if not inbox.is_dir():
+            return Result("history.pickup", "pass", "无回执目录，跳过首报历史检查")
+        handoffs: list[tuple[float, Path, dict]] = []
+        for path in inbox.glob("*.json"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                mtime = path.stat().st_mtime
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and "handoff_read_bytes" in data:
+                handoffs.append((mtime, path, data))
+        if not handoffs:
+            return Result("history.pickup", "pass", "无接手首报回执，跳过")
+        mtime, path, data = max(handoffs, key=lambda item: item[0])
+        if time.time() - mtime > HISTORY_RECEIPT_WINDOW_SECONDS:
+            return Result("history.pickup", "pass",
+                          f"最近接手首报已超 72h（{path.name}），不回溯告警")
+        text = " ".join(
+            json.dumps(data.get(key, ""), ensure_ascii=False)
+            for key in ("summary", "findings", "evidence"))
+        if HISTORY_REF_RE.search(text):
+            return Result("history.pickup", "pass",
+                          f"接手首报已引用历史（{path.name}）")
+        return Result(
+            "history.pickup", "warn",
+            f"接手首报未见历史引用（{path.name}）",
+            next="先跑 `python3 scripts/crew-read.py history <关键词>`，"
+                 "把 commit/工单/回执指针写进首报；不需要时配置 "
+                 "history.pickupWarn=false")
 
     def check_evidence_budget(self) -> Result:
         """S9-E：`.planning/**/evidence/` 下单文件 >64KB → warn（聚合一条）。"""
@@ -3065,6 +3110,7 @@ CHECKS = [
     "ctx.helm", "claim.coverage",
     "registry.runtime", "verify.version", "evidence.budget", "evidence.format",
     "receipt.gate",
+    "history.pickup",
     "hooks.schema", "hooks.gates", "hooks.scripts",
     "install.log", "install.version", "install.scripts_source", "upgrade.scripts",
     "skill.purity", "skill.lint",
@@ -3125,6 +3171,7 @@ METHODS = {
     "evidence.budget": "check_evidence_budget",
     "evidence.format": "check_evidence_format",
     "receipt.gate": "check_receipt_gate",
+    "history.pickup": "check_history_pickup",
     "hooks.schema": "check_hooks_schema",
     "hooks.gates": "check_hooks_gates",
     "hooks.scripts": "check_hooks_scripts",

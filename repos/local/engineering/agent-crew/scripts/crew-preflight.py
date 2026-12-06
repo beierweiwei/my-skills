@@ -147,6 +147,8 @@ DISPATCH_COMMAND_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\b")
 DISPATCH_HELP_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\s+(?:--help|-h)\b")
 FIRST_REPORT_RE = re.compile(r"--handoff-read-bytes\b")  # 首报回执唯一机械锚点
 FIRST_REPORT_ANY_RE = re.compile(r"crew-msg\.py\s+write\b")  # T187：任意角色首报锚点（直读统计用）
+# T195：接手/新会话首报前必须查历史（crew-read.py history 或 crew-history.py）
+HISTORY_CMD_RE = re.compile(r"(?:crew-read(?:\.py)?\s+history|crew-history(?:\.py)?)\b")
 SESSION_COMMAND_CLIP = 120
 
 
@@ -763,6 +765,8 @@ def _scan_tool_uses(content: list, state: dict) -> None:
             continue
         state["bash_commands"][tool_id] = command[:SESSION_COMMAND_CLIP]
         state["command_total"] += 1
+        if HISTORY_CMD_RE.search(command) and not state["first_report_any"]:
+            state["history_before_report"] = True
         if (FIRST_REPORT_ANY_RE.search(command)
                 and not re.search(r"\s(?:--help|-h)\b", command)):
             state["first_report_any"] = True
@@ -815,6 +819,7 @@ def summarize_session(path: Path) -> dict:
         "tool_bytes": {}, "commands_before": 0, "command_total": 0,
         "dispatch_before": False, "dispatch_commands": [],
         "first_report_seen": False, "first_report_any": False,
+        "history_before_report": False,
         "read_paths": {}, "read_total": 0, "reads_before_report": 0,
         "read_before_ids": set(), "large_reads": {},
         "bash_commands": {}, "bash_seen": set(), "bash_before_ids": set(),
@@ -842,6 +847,7 @@ def summarize_session(path: Path) -> dict:
         "commands_before_report": state["commands_before"],
         "first_report_seen": state["first_report_seen"],
         "first_report_any": state["first_report_any"],
+        "history_before_report": state["history_before_report"],
         "dispatch_before_report": state["dispatch_before"],
         "dispatch_commands": state["dispatch_commands"],
         "read_total": state["read_total"],
@@ -858,7 +864,7 @@ def summarize_session(path: Path) -> dict:
     }
 
 
-def check_session_budget(path: Path) -> dict:
+def check_session_budget(path: Path, history_warn: bool = True) -> dict:
     """⑨ 会话读量 + 首报检查项：warn 不阻断（ok=False 只展示）。"""
     source = str(path)
     if not path.is_file():
@@ -908,8 +914,13 @@ def check_session_budget(path: Path) -> dict:
             warnings.append(f"首报前命令 {before} >4")
         if summary["dispatch_before_report"]:
             warnings.append("首报前派单：" + "；".join(summary["dispatch_commands"]))
+        if history_warn and not summary.get("history_before_report"):
+            warnings.append(
+                "接手首报未查历史（T195）：先 `crew-read.py history <关键词>` "
+                "并引用 commit/工单/回执")
         report_part = (f"首报前命令 {before}/{FIRST_REPORT_MAX_COMMANDS}（已首报）；"
-                       f"首报前派单：{'是' if summary['dispatch_before_report'] else '无'}")
+                       f"首报前派单：{'是' if summary['dispatch_before_report'] else '无'}；"
+                       f"首报前历史：{'已查' if summary.get('history_before_report') else '未查'}")
     else:
         report_part = "未检测到首报回执（首报前检查跳过）"
     if anchored_any and reads_before > FIRST_REPORT_MAX_READS:
@@ -1018,6 +1029,15 @@ def locate_session_transcript(
     return None, f"未找到 session {session_id[:8]} 的 transcript"
 
 
+def _history_warn_enabled(root: Path) -> bool:
+    """history.pickupWarn（默认 true）；读配置失败按开启处理。"""
+    try:
+        policy = crew_config.load_config(root).get("history")
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(policy, dict) and policy.get("pickupWarn") is False)
+
+
 def check_session(root: Path, projects_dir: Path | None = None,
                   pane_id: str | None = None,
                   agents: list[dict] | None = None) -> dict:
@@ -1025,7 +1045,7 @@ def check_session(root: Path, projects_dir: Path | None = None,
         root, projects_dir=projects_dir, pane_id=pane_id, agents=agents)
     if path is None:
         return _unavailable("session", reason, "herdr agent list + session transcript")
-    return check_session_budget(path)
+    return check_session_budget(path, history_warn=_history_warn_enabled(root))
 
 
 def _claim_warn_enabled(root: Path) -> bool:

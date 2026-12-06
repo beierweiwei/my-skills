@@ -12,7 +12,7 @@ disallowedTools: [SendMessage, AskUserQuestion]
 
 ## 运行时补充（claude）
 - 通信：回执走 `crew-msg.py` inbox（inbox 为真源）+ herdr；claude CLI 权限审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径。
-- 上下文与工位：自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。**换舵/重建接手**：先跑 `python3 scripts/crew-preflight.py`，交接读活跃流 plan 的 Next Step 未完成首条（grep），再**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 pid 才通过；warn/fail 启动 `python3 scripts/crew-guard.py` 后再派新活；里程逐条记本流 `.planning/<task>/progress.md`「自动驾驶里程」节。
+- 上下文与工位：自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。**换舵/重建接手**：先跑 `crew-preflight.py`，读 Next Step 未完成首条（grep），**必核 guard**：`doctor.py --only runtime.guard`（pass 且 pid；warn/fail 启 `crew-guard.py`）；里程记本流 `progress.md`「自动驾驶里程」节。
 
 ## 动作清单
 > 约束（硬）：shell 输出带上限（`grep -m 20`、`head -n 40`）；`crew-msg.py ls --unread`/`herdr agent list` 只取过滤字段；每轮同一状态只查一次，派单后即返回；首报前 ≤2 命令且不派新活。

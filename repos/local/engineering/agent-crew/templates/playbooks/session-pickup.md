@@ -11,6 +11,7 @@
 
 ### Phase 1: 定位前任足迹
 - owner: firstmate
+- [ ] 先跑 `python3 scripts/crew-read.py history <功能/关键词>`（默认≤2KB，`--all` 全量），把 commit/工单/回执指针写进首报；未查历史不得断言「没有/不知道/未开发」
 - [ ] 读该流 plan 三文件、进度尾部、`<crew-dir>/inbox/` 未消费回执与 guard 状态
 - [ ] 看工位与 tab 清单（只读），确认前任在跑什么、停在哪个 Phase
 - **Status:** pending

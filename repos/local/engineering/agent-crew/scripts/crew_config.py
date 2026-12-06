@@ -66,6 +66,8 @@ DEFAULT_CONFIG: dict = {
     "capacity": {"warn": CAPACITY_WARN_DEFAULT, "hard": CAPACITY_HARD_DEFAULT},
     # T170 B1：preflight --ticket 任务范围校验模式（warn 只告警 / enforce 拒派）。
     "preflight": {"taskScope": {"mode": "warn"}},
+    # T195：接手/新会话首报前历史感知检查（warn 不阻断，可关）。
+    "history": {"pickupWarn": True},
     "agents": {},
 }
 

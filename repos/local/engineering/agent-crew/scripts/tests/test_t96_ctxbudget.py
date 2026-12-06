@@ -208,6 +208,7 @@ class SessionSummaryTest(unittest.TestCase):
         path = self.write([
             bash_use("t1", "python3 scripts/dispatch.py prompt --help 2>&1 | head -50"),
             bash_use("t2", "python3 scripts/dispatch.py start --help"),
+            bash_use("h1", "python3 scripts/crew-read.py history 关键词"),
             first_report(),
         ])
         summary = pf.summarize_session(path)
@@ -228,15 +229,16 @@ class SessionSummaryTest(unittest.TestCase):
         path = self.write([
             bash_use("t1", "git status"), tool_result("t1", "clean"),
             bash_use("t2", "ls"), tool_result("t2", "a\nb"),
+            bash_use("h1", "python3 scripts/crew-read.py history 关键词"),
             first_report(),
             bash_use("t3", "make test"), tool_result("t3", "ok"),
         ])
         summary = pf.summarize_session(path)
-        self.assertEqual(2, summary["commands_before_report"])
+        self.assertEqual(3, summary["commands_before_report"])
         self.assertFalse(summary["dispatch_before_report"])
         check = pf.check_session_budget(path)
         self.assertTrue(check["ok"], check)
-        self.assertIn("首报前命令 2", check["value"])
+        self.assertIn("首报前命令 3", check["value"])
         self.assertIn("首报前派单：无", check["value"])
 
     def test_without_handoff_receipt_skips_first_report_check(self):
