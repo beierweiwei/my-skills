@@ -136,10 +136,7 @@ SCRIPT_MANIFEST = [
     "crew-workers.py",  # T130：单一口径命令（crew-workers --active）
     "crew-ticket.py",
     "crew-bug.py",  # T83/T97：一键 FB→T 立项（feedback + Backlog 原子追加）
-    "crew-msg.py",
-    "crew_evidence.py",  # T186：回执证据指针校验模块（crew-msg 依赖）
-    "crew_taskstate.py",  # T185：任务状态表/派单查重（dispatch/crew-read 依赖）
-    "crew-read.py",  # T187：统一读入口（角色/规则/任务/回执/证据摘要）
+    "crew-msg.py", "crew_evidence.py", "crew_taskstate.py", "crew-read.py",  # T186/T185/T187：证据校验/任务状态/统一读入口
     "crew-write.py",
     "crew-report.py",  # T135：复核报告落盘通道（reviewer 无 Write）
     "crew-claude.py",
