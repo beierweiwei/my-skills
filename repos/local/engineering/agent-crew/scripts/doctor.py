@@ -50,6 +50,8 @@ except Exception:  # noqa: BLE001
 
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
+ORCHESTRATION_REL = "docs/crew/AGENTS-orchestration.md"
+AGENTS_REF_LINE = "@" + ORCHESTRATION_REL
 BLOCK_LINE_LIMIT = 150
 RESIDUAL_TOKEN_RE = re.compile(r"\{\{[^{}\n]+\}\}")
 # AGENTS 体量非阻断阈值（agents.budget 批次引入，样本见 evidence/agents-budget-warn.md）：
@@ -333,6 +335,12 @@ def block_body(text: str) -> tuple[str | None, list[str]]:
     return "\n".join(normalized) + "\n", []
 
 
+def has_agents_ref(text: str | None) -> bool:
+    if not text:
+        return False
+    return any(line.strip() == AGENTS_REF_LINE for line in text.splitlines())
+
+
 def agents_block_pointer_problem(
     body: str, skill_root: Path | None, raw_root: object
 ) -> str | None:
@@ -554,7 +562,7 @@ class Doctor:
 
     def _manifest_block_hash(self) -> tuple[str | None, str | None]:
         for entry in self.manifest_entries("block"):
-            if entry.get("path") == "AGENTS.md":
+            if entry.get("path") in {ORCHESTRATION_REL, "AGENTS.md"}:
                 return entry.get("blockSha256"), entry.get("renderVersion")
         return None, None
 
@@ -638,7 +646,8 @@ class Doctor:
             return Result("manifest.hash.block", "fail", self._manifest_error)
         entries = self.manifest_entries("block")
         if not entries:
-            return Result("manifest.hash.block", "fail", "manifest 未登记 AGENTS.md block 条目")
+            return Result("manifest.hash.block", "fail",
+                          "manifest 未登记编排文件 block 条目")
         problems: list[str] = []
         for entry in entries:
             rel = str(entry.get("path") or "")
@@ -758,29 +767,47 @@ class Doctor:
         path = self.root / "AGENTS.md"
         text = read_text(path)
         if text is None:
-            return Result("agents.markers", "fail", "AGENTS.md 不存在")
+            return Result("agents.markers", "fail", "AGENTS.md 不存在",
+                          next="python3 scripts/init.py --yes")
         info = marker_info(text)
-        if not info["starts"] and not info["ends"]:
-            pending = self.root / "docs/crew/AGENTS-block.pending.md"
-            if pending.is_file():
-                return Result("agents.markers", "pending",
-                              "AGENTS.md 无标记；pending 块待人工插入",
-                              evidence={"pending": pending.relative_to(self.root).as_posix()},
-                              next="把 pending 块插入 AGENTS.md 后重跑")
-            return Result("agents.markers", "fail", "AGENTS.md 无标记且无 pending 块",
-                          next="先跑 init 生成 pending 块")
-        _, errors = block_body(text)
+        if info["starts"] or info["ends"]:
+            # 旧受管块（兼容）：可读但提示迁移到独立编排文件
+            _, errors = block_body(text)
+            if errors:
+                return Result("agents.markers", "fail", "；".join(errors),
+                              evidence={"lines": info["starts"] + info["ends"]},
+                              next="python3 scripts/init.py --yes")
+            return Result("agents.markers", "pass",
+                          "旧受管块（兼容）；下次 init/upgrade 迁移为独立编排文件")
+        if not has_agents_ref(text):
+            return Result("agents.markers", "fail", "AGENTS.md 无编排引用",
+                          next="python3 scripts/init.py --yes")
+        orch_text = read_text(self.root / ORCHESTRATION_REL)
+        if orch_text is None:
+            return Result("agents.markers", "fail", f"缺 {ORCHESTRATION_REL}",
+                          next="python3 scripts/init.py --yes")
+        _, errors = block_body(orch_text)
         if errors:
-            return Result("agents.markers", "fail", "；".join(errors),
-                          evidence={"lines": info["starts"] + info["ends"]})
+            return Result("agents.markers", "fail",
+                          "独立编排文件标记非法：" + "；".join(errors),
+                          next="python3 scripts/init.py --refresh-block --confirm")
         return Result("agents.markers", "pass",
-                      f"恰好一对标记（start={info['starts'][0] + 1}, end={info['ends'][0] + 1}）")
+                      "AGENTS 引用行 + 独立编排文件标记合法")
 
     def check_agents_block(self) -> Result:
-        text = read_text(self.root / "AGENTS.md")
-        if text is None:
+        agents_text = read_text(self.root / "AGENTS.md")
+        if agents_text is None:
             return Result("agents.block", "fail", "AGENTS.md 不存在")
-        body, errors = block_body(text)
+        if marker_info(agents_text)["starts"]:
+            body, errors = block_body(agents_text)  # 旧受管块
+            target = "AGENTS.md"
+        else:
+            orch_text = read_text(self.root / ORCHESTRATION_REL)
+            if orch_text is None:
+                return Result("agents.block", "fail", f"缺 {ORCHESTRATION_REL}",
+                              next="python3 scripts/init.py --yes")
+            body, errors = block_body(orch_text)
+            target = ORCHESTRATION_REL
         if errors:
             return Result("agents.block", "fail", "；".join(errors))
         line_count = body.count("\n")
@@ -811,7 +838,8 @@ class Doctor:
         if not stored:
             return Result("agents.block", "warn", "块体合法，但 manifest 未登记 block hash",
                           next="init --refresh-block --confirm")
-        return Result("agents.block", "pass", f"块体 {line_count} 行；blockSha256 一致")
+        return Result("agents.block", "pass",
+                      f"{target} 块体 {line_count} 行；blockSha256 一致")
 
     def check_agents_template_drift(self) -> Result:
         """T35：按当前技能模板渲染比对 AGENTS 受管块（模板升级/配置变更 → 过期）。"""
@@ -827,9 +855,16 @@ class Doctor:
         text = read_text(self.root / "AGENTS.md")
         if text is None:
             return Result("agents.drift", "skip", "AGENTS.md 不存在（由 agents.block 负责）")
-        body, errors = block_body(text)
+        if marker_info(text)["starts"]:
+            target_text = text  # 旧受管块
+        else:
+            target_text = read_text(self.root / ORCHESTRATION_REL)
+            if target_text is None:
+                return Result("agents.drift", "skip",
+                              "独立编排文件缺失（由 agents.markers 负责）")
+        body, errors = block_body(target_text)
         if errors:
-            return Result("agents.drift", "skip", "AGENTS.md 标记非法（由 agents.markers 负责）")
+            return Result("agents.drift", "skip", "编排标记非法（由 agents.markers 负责）")
         try:
             cfg, _ = init_lib.load_config(self.root, templates)
             cfg = init_lib.prepare_config(
@@ -843,13 +878,13 @@ class Doctor:
         if body != rendered:
             return Result(
                 "agents.drift", "warn",
-                "AGENTS 受管块已过期：与当前技能模板渲染不一致"
+                "独立编排文件已过期：与当前技能模板渲染不一致"
                 "（技能模板已升级或渲染配置已变更）",
                 evidence={"blockSha256": sha256_bytes(body.encode("utf-8")),
                           "renderedSha256": sha256_bytes(rendered.encode("utf-8"))},
                 next="python3 scripts/init.py --refresh-block --confirm",
             )
-        return Result("agents.drift", "pass", "受管块与当前技能模板渲染一致")
+        return Result("agents.drift", "pass", "独立编排文件与当前技能模板渲染一致")
 
     def check_agents_budget(self) -> Result:
         path = self.root / "AGENTS.md"
@@ -865,14 +900,19 @@ class Doctor:
             return Result("agents.budget", "skip", f"AGENTS.md 非 UTF-8：{exc}")
         info = marker_info(text)
         if len(info["starts"]) != 1 or len(info["ends"]) != 1:
-            return Result("agents.budget", "skip",
-                          "AGENTS.md 无受管标记或标记非法（由 agents.markers/blocks 负责）")
-        total_bytes = len(text.encode("utf-8"))
-        total_lines = len(text.splitlines())
-        start, end = info["starts"][0], info["ends"][0]
-        # 保留行尾（CRLF 时每行 2B），与标记之间的磁盘原始切片逐字节一致
-        lines = text.splitlines(keepends=True)
-        block_bytes = len("".join(lines[start:end])[len(MARK_START):].encode("utf-8"))
+            if not has_agents_ref(text):
+                return Result("agents.budget", "skip",
+                              "AGENTS.md 无编排引用/旧标记（由 agents.markers 负责）")
+            total_bytes = len(text.encode("utf-8"))
+            total_lines = len(text.splitlines())
+            block_bytes = 0  # T189：正文已移出 AGENTS.md
+        else:
+            total_bytes = len(text.encode("utf-8"))
+            total_lines = len(text.splitlines())
+            start, end = info["starts"][0], info["ends"][0]
+            # 保留行尾（CRLF 时每行 2B），与标记之间的磁盘原始切片逐字节一致
+            lines = text.splitlines(keepends=True)
+            block_bytes = len("".join(lines[start:end])[len(MARK_START):].encode("utf-8"))
         owned_bytes = total_bytes - block_bytes
         owned_ratio = owned_bytes / total_bytes if total_bytes else 0.0
         triggers: list[str] = []
@@ -919,14 +959,15 @@ class Doctor:
 
     def check_agents_pending(self) -> Result:
         text = read_text(self.root / "AGENTS.md")
-        if text and marker_info(text)["starts"]:
-            return Result("agents.pending", "pass", "AGENTS.md 已有标记块")
-        pending = self.root / "docs/crew/AGENTS-block.pending.md"
-        if pending.is_file():
-            return Result("agents.pending", "pending", "pending 块待插入",
-                          next="人工插入 pending 块后重跑")
-        return Result("agents.pending", "fail", "无标记块且无 pending 文件",
-                      next="跑 init 生成 pending 块")
+        if text is None:
+            return Result("agents.pending", "fail", "AGENTS.md 不存在",
+                          next="python3 scripts/init.py --yes")
+        if has_agents_ref(text) and (self.root / ORCHESTRATION_REL).is_file():
+            return Result("agents.pending", "pass", "AGENTS.md 已接入独立编排文件")
+        if marker_info(text)["starts"]:
+            return Result("agents.pending", "pass", "旧受管块（兼容）")
+        return Result("agents.pending", "fail", "无编排引用且无旧受管块",
+                      next="python3 scripts/init.py --yes")
 
     # ================= C. docs =================
 
@@ -937,6 +978,9 @@ class Doctor:
         agents = self.root / "AGENTS.md"
         if agents.is_file():
             files.append(agents)
+        orchestration = self.root / ORCHESTRATION_REL
+        if orchestration.is_file():
+            files.append(orchestration)
         files.extend(entry["path"] for entry in self.role_entries())
         for path in files:
             text = read_text(path) or ""
@@ -946,7 +990,11 @@ class Doctor:
                     problems.append(f"{rel}:{line_no} 残留 {token}")
         agents_text = read_text(agents) if agents.is_file() else None
         if agents_text:
-            body, _ = block_body(agents_text)
+            if marker_info(agents_text)["starts"]:
+                block_text = agents_text
+            else:
+                block_text = read_text(orchestration) or ""
+            body, _ = block_body(block_text) if block_text else (None, None)
             pointer_problem = agents_block_pointer_problem(
                 body or "", self.skill_root(), config.get("skillRoot"))
             if pointer_problem:

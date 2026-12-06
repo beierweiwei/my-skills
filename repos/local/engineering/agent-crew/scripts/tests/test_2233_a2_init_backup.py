@@ -84,24 +84,24 @@ class InitBackupTest(unittest.TestCase):
         self.assertEqual(0, self.run_init("--yes")[0])
         manifest_path = self.root / "docs/crew/manifest.json"
         before = manifest_path.read_bytes()
-        # 触发块变化：改 AGENTS.md 块内一字（与渲染不一致）
-        agents_path = self.root / "AGENTS.md"
-        agents_path.write_text(
-            agents_path.read_text(encoding="utf-8").replace("编排体系", "编排体系X"),
+        # 触发块变化：改独立编排文件内一字（与渲染不一致）
+        orch_path = self.root / "docs/crew/AGENTS-orchestration.md"
+        orch_path.write_text(
+            orch_path.read_text(encoding="utf-8").replace("编排体系", "编排体系X"),
             encoding="utf-8")
         # 未确认：rc=2，零备份零写入
         code, out = self.run_init("--refresh-block")
         self.assertEqual(2, code, out)
         self.assertEqual([], self.backups("refresh-block"))
         self.assertEqual(before, manifest_path.read_bytes())
-        # 确认写入：备份 = 写前字节，AGENTS 块被重渲染（改坏的块内容恢复）
+        # 确认写入：备份 = 写前字节，独立编排文件被重渲染（改坏内容恢复）
         code, out = self.run_init("--refresh-block", "--confirm")
         self.assertEqual(0, code, out)
         ids = self.backups("refresh-block")
         self.assertEqual(1, len(ids), out)
         backed = self.crew() / "backups" / ids[0] / "docs/crew/manifest.json"
         self.assertEqual(before, backed.read_bytes())
-        self.assertNotIn("编排体系X", agents_path.read_text(encoding="utf-8"))
+        self.assertNotIn("编排体系X", orch_path.read_text(encoding="utf-8"))
 
     def test_refresh_block_config_hash_update_backs_up_manifest(self):
         """块未变但 configHash 变：重算路径同样写前备份。"""
@@ -222,11 +222,11 @@ class InitBackupTest(unittest.TestCase):
 
     def test_backup_failure_aborts_refresh_block_write(self):
         self.assertEqual(0, self.run_init("--yes")[0])
-        agents_path = self.root / "AGENTS.md"
-        agents_path.write_text(
-            agents_path.read_text(encoding="utf-8").replace("编排体系", "编排体系X"),
+        orch_path = self.root / "docs/crew/AGENTS-orchestration.md"
+        orch_path.write_text(
+            orch_path.read_text(encoding="utf-8").replace("编排体系", "编排体系X"),
             encoding="utf-8")
-        agents_before = (self.root / "AGENTS.md").read_bytes()
+        orch_before = orch_path.read_bytes()
         manifest_before = (self.root / "docs/crew/manifest.json").read_bytes()
         # 让备份目录不可创建：backups 位置放一个文件
         backups = self.crew() / "backups"
@@ -235,7 +235,7 @@ class InitBackupTest(unittest.TestCase):
         code, out = self.run_init("--refresh-block", "--confirm")
         self.assertEqual(1, code, out)
         self.assertIn("备份", out)
-        self.assertEqual(agents_before, (self.root / "AGENTS.md").read_bytes())
+        self.assertEqual(orch_before, orch_path.read_bytes())
         self.assertEqual(manifest_before,
                          (self.root / "docs/crew/manifest.json").read_bytes())
 

@@ -120,7 +120,7 @@ class InitV2Test(unittest.TestCase):
         before = agents.read_bytes()
         code, out = self.run_init("--check")
         self.assertEqual(code, 2, out)
-        self.assertIn("AGENTS.md 无受管标记（pending）", out)
+        self.assertIn("AGENTS.md 未接入编排引用", out)
         self.assertNotIn("[缺失/失败]", out)
         self.assertEqual(agents.read_bytes(), before)
 
@@ -132,7 +132,7 @@ class InitV2Test(unittest.TestCase):
         code, out = self.run_init("--check")
         self.assertEqual(code, 2, out)
         self.assertIn("composedStale", out)
-        self.assertIn("AGENTS.md 无受管标记（pending）", out)
+        self.assertIn("AGENTS.md 未接入编排引用", out)
         self.assertNotIn("[缺失/失败]", out)
 
     def test_check_real_problem_returns_1(self):
@@ -169,7 +169,7 @@ class InitV2Test(unittest.TestCase):
                             encoding="utf-8")
         code, out = self.run_init("--refresh-block", "--confirm")
         self.assertEqual(0, code, out)
-        text = (self.root / "AGENTS.md").read_text(encoding="utf-8")
+        text = (self.root / "docs/crew/AGENTS-orchestration.md").read_text(encoding="utf-8")
         block = text.split(init_v2.MARK_START, 1)[1].split(init_v2.MARK_END, 1)[0]
         # 描述性块：0 处 skillRoot 路径，含锚点与全部相对名
         self.assertNotIn(".qoder/skills/agent-crew", block)

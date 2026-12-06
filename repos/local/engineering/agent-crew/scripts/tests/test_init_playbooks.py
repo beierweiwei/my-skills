@@ -80,9 +80,12 @@ class InitPlaybooksTest(unittest.TestCase):
         code, out = self.run_init("--yes")
         self.assertEqual(code, 0, out)
         agents = (self.root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("@docs/crew/AGENTS-orchestration.md", agents.splitlines())
+        orchestration = (self.root / "docs/crew/AGENTS-orchestration.md").read_text(
+            encoding="utf-8")
         for token in ("剧本库（playbook 路由）", "templates/playbooks/",
                       ".planning/playbooks/", "F4/F6", "F11–F12"):
-            self.assertIn(token, agents)
+            self.assertIn(token, orchestration)
 
     def test_second_init_is_idempotent(self):
         self.assertEqual(self.run_init("--yes")[0], 0)

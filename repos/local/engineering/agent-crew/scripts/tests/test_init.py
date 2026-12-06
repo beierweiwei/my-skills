@@ -77,8 +77,12 @@ class InitV21Test(unittest.TestCase):
         code, _ = self.run_init("--yes")
         self.assertEqual(code, 0)
         agents = (self.root / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertEqual(agents.count("<!-- agent-crew:orchestration:start -->"), 1)
-        self.assertEqual(agents.count("<!-- agent-crew:orchestration:end -->"), 1)
+        self.assertEqual(agents.splitlines().count("@docs/crew/AGENTS-orchestration.md"), 1)
+        self.assertIn("docs/crew/AGENTS-orchestration.md", agents)
+        orchestration = (self.root / "docs/crew/AGENTS-orchestration.md").read_text(
+            encoding="utf-8")
+        self.assertEqual(orchestration.count("<!-- agent-crew:orchestration:start -->"), 1)
+        self.assertEqual(orchestration.count("<!-- agent-crew:orchestration:end -->"), 1)
         stubs = [p for p in list((self.root / ".qoder/agents").glob("*.md")) +
                  list((self.root / ".opencode/agent").glob("*.md")) +
                  list((self.root / ".claude/agents").glob("*.md"))
@@ -165,18 +169,38 @@ class InitV21Test(unittest.TestCase):
 
     # ---- A2 AGENTS ----
 
-    def test_pending_keeps_agents_byte_identical(self):
+    def test_no_marker_agents_gets_ref_without_manual_step(self):
+        """T189：无标记 AGENTS 自动接入引用行 + 独立编排文件，零人工。"""
         agents = self.root / "AGENTS.md"
         agents.write_text("# AGENTS\n\n项目自有内容。\n", encoding="utf-8")
-        h0 = sha(agents)
-        code, _ = self.run_init("--yes")
-        self.assertEqual(code, 2)
-        self.assertEqual(sha(agents), h0)
-        pending = self.root / "docs/crew/AGENTS-block.pending.md"
-        self.assertTrue(pending.is_file())
-        text = pending.read_text(encoding="utf-8")
-        for step in ("插到哪", "插什么", "插完怎么验"):
-            self.assertIn(step, text)
+        code, out = self.run_init("--yes")
+        self.assertEqual(code, 0, out)
+        text = agents.read_text(encoding="utf-8")
+        self.assertIn("项目自有内容。", text)
+        self.assertIn("@docs/crew/AGENTS-orchestration.md", text.splitlines())
+        self.assertIn("docs/crew/AGENTS-orchestration.md", text)
+        self.assertNotIn("<!-- agent-crew:orchestration:start -->", text)
+        orch = self.root / "docs/crew/AGENTS-orchestration.md"
+        self.assertTrue(orch.is_file())
+        self.assertIn("## 编排体系（agent-crew）", orch.read_text(encoding="utf-8"))
+        self.assertFalse((self.root / "docs/crew/AGENTS-block.pending.md").exists())
+        self.assertTrue((self.root / ".claude/agents/crew-builder.md").is_file())
+
+    def test_legacy_block_migrates_to_ref_and_keeps_outside(self):
+        agents = self.root / "AGENTS.md"
+        agents.write_text(
+            "# AGENTS\n\n项目自有内容。\n\n"
+            "<!-- agent-crew:orchestration:start -->\n## 旧块\n旧正文\n"
+            "<!-- agent-crew:orchestration:end -->\n\n尾部内容。\n",
+            encoding="utf-8")
+        code, out = self.run_init("--yes")
+        self.assertEqual(code, 0, out)
+        text = agents.read_text(encoding="utf-8")
+        self.assertIn("项目自有内容。", text)
+        self.assertIn("尾部内容。", text)
+        self.assertNotIn("<!-- agent-crew:orchestration:start -->", text)
+        self.assertEqual(text.splitlines().count("@docs/crew/AGENTS-orchestration.md"), 1)
+        self.assertTrue((self.root / "docs/crew/AGENTS-orchestration.md").is_file())
 
     def test_invalid_markers_fail_closed(self):
         cases = {
@@ -206,20 +230,8 @@ class InitV21Test(unittest.TestCase):
 
     # ---- A5 force ----
 
-    def test_force_refuses_agents_and_role(self):
+    def test_force_refuses_role_drift(self):
         self.run_init("--yes")
-        agents = self.root / "AGENTS.md"
-        original = agents.read_text(encoding="utf-8")
-        agents.write_text(original.replace(
-            "<!-- agent-crew:orchestration:start -->",
-            "<!-- agent-crew:orchestration:start -->\n<!-- probe -->", 1), encoding="utf-8")
-        h0, b0 = sha(agents), self.backups()
-        code, _ = self.run_init("--force")
-        self.assertEqual(code, 1)
-        self.assertEqual(sha(agents), h0)
-        self.assertEqual(self.backups(), b0)
-
-        agents.write_text(original, encoding="utf-8")
         role = self.root / ".qoder/agents/helm.md"
         role.write_text(role.read_text(encoding="utf-8") + "\n<!-- probe -->\n",
                         encoding="utf-8")
@@ -255,7 +267,9 @@ class InitV21Test(unittest.TestCase):
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         cfg_sha = sha(cfg_path)
         agents = self.root / "AGENTS.md"
-        before = agents.read_text(encoding="utf-8")
+        agents_before = agents.read_text(encoding="utf-8")
+        orch = self.root / "docs/crew/AGENTS-orchestration.md"
+        before = orch.read_text(encoding="utf-8")
         start = "<!-- agent-crew:orchestration:start -->"
         end = "<!-- agent-crew:orchestration:end -->"
         block = before.split(start, 1)[1].split(end, 1)[0]
@@ -271,24 +285,21 @@ class InitV21Test(unittest.TestCase):
         for check in ("agents.block", "docs.pointers"):
             self.assertEqual(self.doctor(check).returncode, 0, check)
 
-        # 人工改块（模拟漂移）：未确认 rc=2 零写入；确认后 2→0 且块外字节不变
-        pre, rest = before.split(start, 1)
-        body, post = rest.split(end, 1)
-        drifted = pre + start + body.replace("技能根", "技能根（人工改）", 1) + end + post
-        agents.write_text(drifted, encoding="utf-8")
+        # 人工改编排文件（模拟漂移）：未确认 rc=2 零写入；确认后 2→0
+        drifted = before.replace("技能根", "技能根（人工改）", 1)
+        orch.write_text(drifted, encoding="utf-8")
         self.assertEqual(self.doctor("agents.block").returncode, 1)
 
         code, _ = self.run_init("--refresh-block")
         self.assertEqual(code, 2)
-        self.assertEqual(agents.read_text(encoding="utf-8"), drifted)
+        self.assertEqual(orch.read_text(encoding="utf-8"), drifted)
+        self.assertEqual(agents.read_text(encoding="utf-8"), agents_before)
 
         code, _ = self.run_init("--refresh-block", "--confirm")
         self.assertEqual(code, 0)
-        after = agents.read_text(encoding="utf-8")
-        self.assertEqual(after, before)
+        self.assertEqual(orch.read_text(encoding="utf-8"), before)
+        self.assertEqual(agents.read_text(encoding="utf-8"), agents_before)
         self.assertEqual(sha(cfg_path), cfg_sha)
-        self.assertEqual(after.split(start)[0], before.split(start)[0])
-        self.assertEqual(after.split(end)[1], before.split(end)[1])
         self.assertEqual(self.doctor("agents.block").returncode, 0)
         self.assertEqual(self.doctor("docs.pointers").returncode, 0)
         self.assertEqual(self.doctor("manifest.config").returncode, 0)

@@ -134,6 +134,29 @@ class UpgradeTest(unittest.TestCase):
         self.assertFalse((scripts / "__pycache__").exists())
         self.assertTrue(keep.is_file())
 
+    def test_upgrade_syncs_orchestration_and_regenerates_roles(self):
+        # T189：编排正文落独立文件、AGENTS 只留引用行；角色产物随升级重生
+        composed = self.root / ".claude/agents/crew-builder.md"
+        self.assertTrue(composed.is_file())
+        composed.unlink()
+        agents = (self.root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("@docs/crew/AGENTS-orchestration.md", agents.splitlines())
+        proc = self.upgrade("--apply", "--confirm")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue(composed.is_file())
+        self.assertTrue((self.root / "docs/crew/AGENTS-orchestration.md").is_file())
+        block = [entry for entry in self.manifest()["entries"]
+                 if entry.get("kind") == "block"][0]
+        self.assertEqual(block["path"], "docs/crew/AGENTS-orchestration.md")
+
+    def test_version_only_upgrade_regenerates_roles(self):
+        # FB-121：纯版本戳升级也重生角色产物，不依赖 AGENTS 块状态
+        composed = self.root / ".claude/agents/crew-builder.md"
+        composed.unlink()
+        proc = self.apply_version_only("2.0.1")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue(composed.is_file())
+
     def test_apply_prints_guard_hint_when_absent(self):
         applied = self.apply_version_only()
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)

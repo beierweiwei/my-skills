@@ -20,7 +20,7 @@ INIT = REPO_ROOT / "scripts" / "init.py"
 class T100InitDocsTest(unittest.TestCase):
     def test_agents_block_clarifies_refresh_block_scope(self):
         text = TEMPLATE.read_text(encoding="utf-8")
-        self.assertIn("`--refresh-block` 只刷 AGENTS 块", text)
+        self.assertIn("`--refresh-block` 只刷独立编排文件", text)
         self.assertIn("角色重生 `init --yes`", text)
         self.assertNotIn("（升级后 `--refresh-block --confirm`）", text)
 

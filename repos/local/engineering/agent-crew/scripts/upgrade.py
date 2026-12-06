@@ -4,8 +4,8 @@
 范围（arch-proposal-v1 §8.2）：
 - 受管脚本集合 = 安装源 `scripts/init.py` 的 SCRIPT_MANIFEST ∪ manifest 中
   kind:file 条目（scripts/*.py|*.sh）：源新增脚本会被安装并补登 manifest entries
-  （T34，修复 2.2.14 O1「doctor warn → 只能 upgrade」死路）；不碰 AGENTS 块、
-  项目角色文件、项目文案、规则/验收（项目无副本）。
+  （T34，修复 2.2.14 O1「doctor warn → 只能 upgrade」死路）；编排正文与 AGENTS
+  引用行随升级同步（T189），但不碰项目角色文件、项目文案、规则/验收（项目无副本）。
 - `--diff`：只读列出脚本内容/版本差异；`--apply --confirm`：加锁 → 备份到
   <common>/crew/backups/<UTC>/ + backup-manifest.json（含本版新增脚本 addedFiles）
   → 原子替换 → 复核受管脚本与安装源一致（不一致 rc=1、不写版本）→ 同步 config 的
@@ -225,6 +225,29 @@ def _sync_manifest_file_entries(root: Path, manifest: dict,
     return added
 
 
+def _sync_manifest_block_entry(root: Path, manifest: dict, version: str) -> None:
+    """T189：block 条目改指向独立编排文件；清理旧 AGENTS.md block 条目。"""
+    path = root / init_lib.ORCHESTRATION_REL
+    if not path.is_file():
+        return
+    scan = init_lib.marker_scan(path.read_text(encoding="utf-8"))
+    if scan["state"] != "ok":
+        return
+    rel = init_lib.ORCHESTRATION_REL.as_posix()
+    entries = [entry for entry in manifest.get("entries", [])
+               if isinstance(entry, dict)]
+    entries = [entry for entry in entries
+               if not (entry.get("kind") == "block"
+                       and entry.get("path") in {"AGENTS.md", rel})]
+    entries.append({
+        "kind": "block", "path": rel,
+        "marker": "agent-crew:orchestration",
+        "blockSha256": init_lib.sha256_text(scan["body"]),
+        "renderVersion": version,
+    })
+    manifest["entries"] = entries
+
+
 def _config_skill_version(config_path: Path) -> str | None:
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -320,6 +343,10 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
     backup_paths = [root / "scripts" / name for name in names]
     if config_path.is_file():
         backup_paths.append(config_path)
+    if (root / "AGENTS.md").is_file():
+        backup_paths.append(root / "AGENTS.md")
+    if (root / init_lib.ORCHESTRATION_REL).is_file():
+        backup_paths.append(root / init_lib.ORCHESTRATION_REL)
     before, contents, added_files = _upgrade_collect(root, names, source_dir)
     backup_id = init_lib.create_backup(
         root, "upgrade", backup_paths,
@@ -346,13 +373,24 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
             config["skillVersion"] = version
             init_lib.atomic_write_text(
                 config_path, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    if names:
-        try:
-            manifest["composedAgents"] = init_lib.regenerate_composed_agents(
-                root, skill_root=source_dir)
-        except init_lib.InitError as exc:
-            raise UpgradeError(f"组合基础代理重建失败：{exc}") from exc
+    # T189：编排正文与 AGENTS 引用行随升级一次同步（不依赖 AGENTS 块状态）。
+    # 同步失败不回滚已完成脚本替换；打印单条修复命令，由 init 收敛。
+    try:
+        init_lib.sync_orchestration(root, source_dir, version)
+    except init_lib.InitError as exc:
+        print(
+            f"[警告] 编排文件/AGENTS 引用同步失败：{exc}；"
+            "请运行 python3 scripts/init.py --yes 修复",
+            file=sys.stderr,
+        )
+    # 角色产物一次性重生：纯版本戳升级也重生（T189/FB-121）
+    try:
+        manifest["composedAgents"] = init_lib.regenerate_composed_agents(
+            root, skill_root=source_dir)
+    except init_lib.InitError as exc:
+        raise UpgradeError(f"组合基础代理重建失败：{exc}") from exc
     registered = _sync_manifest_file_entries(root, manifest, source_names)
+    _sync_manifest_block_entry(root, manifest, version)
     _refresh_manifest_hashes(root, manifest)
     manifest["skillVersion"] = version
     _write_manifest(root, manifest)
@@ -371,8 +409,8 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
         ],
         "conflicts": [],
         "result": "ok",
-        "next": ("skillVersion 已自动同步为源版本；如需刷新 AGENTS 编排块，"
-                 "运行 python3 scripts/init.py --refresh-block --confirm"),
+        "next": ("skillVersion 已自动同步为源版本；编排正文与 AGENTS 引用行已同步，"
+                 "如需单独刷新运行 python3 scripts/init.py --refresh-block --confirm"),
     })
     return backup_id, registered, None
 

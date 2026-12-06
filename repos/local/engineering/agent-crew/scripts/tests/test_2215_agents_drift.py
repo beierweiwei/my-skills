@@ -102,7 +102,7 @@ class AgentsDriftTest(unittest.TestCase):
                     if entry.get("kind") == "block"][0]["blockSha256"])
 
     def project_block_sha(self) -> str:
-        text = (self.root / "AGENTS.md").read_text(encoding="utf-8")
+        text = (self.root / "docs/crew/AGENTS-orchestration.md").read_text(encoding="utf-8")
         return init_lib.sha256_text(init_lib.marker_scan(text)["body"])
 
     # ---------- init --check ----------
@@ -146,32 +146,22 @@ class AgentsDriftTest(unittest.TestCase):
         _, report = self.doctor_report("--only", "agents.drift")
         self.assertEqual("warn", self.item(report, "agents.drift")["status"])
 
-    def test_pending_agents_not_reported_and_zero_write(self):
-        # 无标记 pending：先移除受管块并按 init 契约放 pending 文件，再升级模板。
+    def test_missing_ref_returns_2_and_zero_write(self):
+        # T189：无引用时 init --check 返回 2（单条命令修复），且不写文件
         agents = self.root / "AGENTS.md"
         text = agents.read_text(encoding="utf-8")
-        pending_rel = "docs/crew/AGENTS-block.pending.md"
-        pending = self.root / pending_rel
-        agents.write_text(
-            text.split(init_lib.MARK_START, 1)[0]
-            + text.split(init_lib.MARK_END, 1)[1],
-            encoding="utf-8")
-        pending.write_text("# pending\n\n待人工插入。\n", encoding="utf-8")
+        kept = [line for line in text.splitlines(keepends=True)
+                if line.strip() != "@docs/crew/AGENTS-orchestration.md"]
+        agents.write_text("".join(kept), encoding="utf-8")
         agents_before = agents.read_bytes()
-        pending_before = pending.read_bytes()
         self.upgrade_template()
         proc = self.init_check()
         self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("无受管标记（pending）", proc.stdout)
-        self.assertNotIn(DRIFT_MARK, proc.stdout)
-        # 零写入：AGENTS 与 pending 文件均原样
+        self.assertIn("AGENTS.md 未接入编排引用", proc.stdout)
+        # 零写入：AGENTS 原样
         self.assertEqual(agents_before, agents.read_bytes())
-        self.assertEqual(pending_before, pending.read_bytes())
-        # doctor 不把 pending 误报为模板漂移
-        _, report = self.doctor_report(
-            "--only", "agents.drift", "--only", "agents.markers")
-        self.assertEqual("skip", self.item(report, "agents.drift")["status"])
-        self.assertEqual("pending", self.item(report, "agents.markers")["status"])
+        _, report = self.doctor_report("--only", "agents.markers")
+        self.assertEqual("fail", self.item(report, "agents.markers")["status"])
 
     # ---------- doctor ----------
 

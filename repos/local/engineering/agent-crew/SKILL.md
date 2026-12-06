@@ -22,7 +22,7 @@ version: 2.2.74
 | 2 | Captain → 对主 agent 说：「在本项目启用 agent-crew 编排」 | agent 执行 `python3 <skillRoot>/scripts/init.py`；需要定制先改 `.planning/orchestration.json` 再重跑 | init 逐产物标注新建/跳过/冲突；无 ERROR |
 | 3 | Captain：「启动总舵」 | agent 执行 `bash <项目>/scripts/start-helm.sh`（内部走 dispatch） | Herdr 出现总舵 tab，总舵 agent 就绪并首报 |
 
-`init` 行为契约（详见 `--help`）：只读检测 git/worktree、角色目录、脚本、`.planning/`、`AGENTS.md`、术语文档与 python3 版本；只写清单内路径（配置、缺失时的角色 stub、受管脚本、AGENTS 受管块、portfolio 三文件、术语文档骨架）；不写规则/验收/机制副本、第二份角色文件或组合产物。AGENTS 标记块外永远不动，无标记零写入返回 2，多对/嵌套/围栏内/缺半 fail closed；幂等，不一致默认不覆盖并列冲突，`--force` 仅限 `kind:file` 受管文件。
+`init` 行为契约（详见 `--help`）：只读检测 git/worktree、角色目录、脚本、`.planning/`、`AGENTS.md`、术语文档与 python3 版本；只写清单内路径（配置、缺失时的角色 stub、受管脚本、AGENTS 编排引用行、`docs/crew/AGENTS-orchestration.md`、portfolio 三文件、术语文档骨架）；不写规则/验收/机制副本、第二份角色文件或组合产物。编排正文落独立文件，AGENTS.md 只维护一行引用；无引用自动追加、旧受管块原位迁移为引用行（块外字节保留），旧标记多对/嵌套/围栏内/缺半 fail closed；幂等，不一致默认不覆盖并列出冲突，`--force` 仅限 `kind:file` 受管文件。
 
 ## 角色与继承
 
@@ -53,7 +53,7 @@ version: 2.2.74
 
 ## 项目侧布局
 
-项目侧只保留配置、指针与自有文件：`AGENTS.md`（最多一个受管块）、`docs/crew/`、`.planning/`、项目角色 stub 与 `<git-common-dir>/crew/` 运行时状态（可丢弃），完整骨架见 init 产物。项目内**不应存在** `docs/crew-rules.md`、`docs/crew-acceptance.md`、`orchestration-guide.md`、`plan-discipline.md` 等技能源副本；AGENTS/角色只用 `{{skill_root}}` 与技能 references 指针。
+项目侧只保留配置、指针与自有文件：`AGENTS.md`（一行编排引用）、`docs/crew/AGENTS-orchestration.md`（受管正文）、`docs/crew/`、`.planning/`、项目角色 stub 与 `<git-common-dir>/crew/` 运行时状态（可丢弃），完整骨架见 init 产物。项目内**不应存在** `docs/crew-rules.md`、`docs/crew-acceptance.md`、`orchestration-guide.md`、`plan-discipline.md` 等技能源副本；AGENTS/角色只用 `{{skill_root}}` 与技能 references 指针。
 
 ## 环境与已知边界
 

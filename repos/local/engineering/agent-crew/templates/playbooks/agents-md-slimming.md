@@ -5,7 +5,7 @@
 ## 适用与退出条件
 
 - 适用：项目 `AGENTS.md` 体量膨胀或职责混杂（工作约定、交付纪律、决策链、角色动作、进度规则写在同一份常驻文件里），需要诊断并给出「通用约定 + 指针」结构方案。
-- 不适用：单条路径/措辞修正（直接改）；技能 `references/`、角色模板、受管块正文的瘦身（走对应技能维护流）；角色覆盖层/CONTEXT/BOOT 瘦身走 `role-context-slimming.md`。
+- 不适用：单条路径/措辞修正（直接改）；技能 `references/`、角色模板、`docs/crew/AGENTS-orchestration.md` 受管正文的瘦身（走对应技能维护流）；角色覆盖层/CONTEXT/BOOT 瘦身走 `role-context-slimming.md`。
 - 退出：方案（逐条 keep / move / delete + 目标落点 + 预计节省 + 风险）与只读证据交付，交 Captain / 目标项目总舵确认；**本剧本不修改 `AGENTS.md`**，改动需单独授权并另开实施流。
 
 ## Phases
@@ -20,7 +20,7 @@
 ### Phase 2: 分节量化
 - owner: scout
 - [ ] 按 `##` / `###` 标题切节，逐节统计行数、字节与占比，产出分段账本
-- [ ] 区分受管块（技能生成标记区间）与项目自有段，分别汇总字节与占比
+- [ ] AGENTS.md 只保留一行编排引用；受管正文在 `docs/crew/AGENTS-orchestration.md`，不参与本剧本的项目自有段瘦身
 - [ ] 给出可复算命令或脚本，账本数字与命令输出逐项对账（合计 = 文件总量）
 - **Status:** pending
 

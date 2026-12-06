@@ -595,6 +595,11 @@ def check_init(ctx: Context) -> Check:
         return Check("init", PASS, f"init --check 通过（{detail}）"
                      if detail else "init --check 通过")
     if rc == 2:
+        # T189：已安装但 AGENTS 未接入编排引用 → 需脚本修复，不得静默 SKIP
+        if "未接入编排引用" in detail:
+            return Check("init", FAIL,
+                         f"已安装但编排接入待修复（rc=2）：{detail}",
+                         "python3 scripts/init.py --yes（脚本自动补引用行/编排文件）")
         return Check("init", SKIP, f"未安装/待初始化（rc=2）：{detail}",
                      "python3 scripts/init.py --yes")
     return Check("init", FAIL, f"init --check rc={rc}：{detail}",

@@ -15,7 +15,7 @@ agent-crew 生成；init 只换块。
 
 ### 安装升级体检
 
-- 安装 `python3 scripts/init.py`；`--refresh-block` 只刷 AGENTS 块，角色重生 `init --yes`；升级 `python3 scripts/upgrade.py`；体检 `python3 scripts/doctor.py --json`。
+- 安装 `python3 scripts/init.py`；`--refresh-block` 只刷独立编排文件并确保引用行，角色重生 `init --yes`；升级 `python3 scripts/upgrade.py`；体检 `python3 scripts/doctor.py --json`。
 - **必核 guard 存在**：升级/换舵跑 `python3 scripts/doctor.py --only runtime.guard`，pass 且带 pid 算在线，否则 `python3 scripts/crew-guard.py` 复跑，未过不得报完成。
 
 ### 进度与协同

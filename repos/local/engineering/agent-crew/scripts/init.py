@@ -2,14 +2,16 @@
 """init.py — agent-crew v2.2 安装 / bootstrap / 受管块刷新（幂等）。
 
 行为契约（arch-proposal-v1 §7/§8、role-path-contract、impl-plan slice C）：
-- 只安装必要脚本、AGENTS 受管块、配置、项目角色 stub、portfolio/CONTEXT/topology 骨架；
+- 只安装必要脚本、AGENTS 编排引用行、独立编排文件、配置、项目角色 stub、
+  portfolio/CONTEXT/topology 骨架；
   不复制规则/验收/机制/plan 纪律，不安装 crew-lint，不安装第二份角色文件。
 - 项目角色 stub 仅在文件缺失时生成（发现字段 + crew-role 描述符 + 最小正文）；
-  已存在文件永不覆盖，`--force` 对 AGENTS/角色一律拒绝（rc=1、零写入、零新备份）。
-- AGENTS 无标记：零写入 AGENTS，生成 docs/crew/AGENTS-block.pending.md 并返回 2；
-  重复/嵌套/围栏/半对/其他标记行：fail closed（rc=1、零写入）。
-- manifest（docs/crew/manifest.json）只登记 kind:file 受管脚本 + kind:block AGENTS 块
-  + roleStubs + configHash；install-log.jsonl append-only。
+  已存在文件永不覆盖，`--force` 对角色一律拒绝（rc=1、零写入、零新备份）。
+- 编排正文（T189）落 `docs/crew/AGENTS-orchestration.md`；AGENTS.md 只维护一行
+  引用。无引用自动追加，旧受管块原位替换为引用行（幂等、保留块外字节）；
+  旧标记非法：fail closed（rc=1、零写入）。
+- manifest（docs/crew/manifest.json）只登记 kind:file 受管脚本
+  + kind:block 独立编排文件 + roleStubs + configHash；install-log.jsonl append-only。
 - 锁：<common>/crew/init.lock（crew_paths.crew_dir）；并发第二个实例 rc=2 并记 locked。
 - 原子写：同目录 temp + fsync + rename；覆盖受管脚本前备份到
   <common>/crew/backups/<UTC>/ + backup-manifest.json。
@@ -19,9 +21,10 @@
   人工回滚：`cp <crew-dir>/backups/<id>/<相对路径> <项目>/<相对路径>`
   （orchestration.json 亦可用 `upgrade.py --rollback <id>`；upgrade 不还原
   manifest；backup id 见运行输出「写前备份 →」行）。
-- `--refresh-block [--confirm]` 只重渲染 AGENTS 受管块（不重生项目角色；组合角色
-  重生用 `init --yes` 或 `upgrade`）；无 --confirm rc=2 且零写入；
-  --confirm 后块外与 orchestration.json 字节不变，manifest 更新 blockSha256/renderVersion/configHash。
+- `--refresh-block [--confirm]` 只重渲染独立编排文件并确保 AGENTS 引用行
+  （不重生项目角色；组合角色重生用 `init --yes` 或 `upgrade`）；无 --confirm rc=2
+  且零写入；--confirm 后 AGENTS 块外与 orchestration.json 字节不变，
+  manifest 更新 blockSha256/renderVersion/configHash。
 
 退出码：0 成功；1 校验/拒绝；2 待人工（pending/冲突/锁）；3 环境缺失。
 """
@@ -64,6 +67,7 @@ CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
 INSTALL_LOG_REL = Path("docs/crew/install-log.jsonl")
 PENDING_REL = Path("docs/crew/AGENTS-block.pending.md")
+ORCHESTRATION_REL = Path("docs/crew/AGENTS-orchestration.md")
 DEFAULT_TOPOLOGY_REL = Path("docs/orchestration/topology.md")
 BLOCK_LINE_LIMIT = 150
 # 同 action 备份保留份数（参照 crew-model BACKUP_KEEP 口径；FB-063/A2 写前备份）
@@ -459,6 +463,38 @@ def marker_scan(text: str) -> dict:
                 "starts": starts, "ends": ends}
     return {"state": "ok", "body": "\n".join(body_lines) + "\n", "errors": [],
             "starts": starts, "ends": ends}
+
+
+def agents_ref_line(rel: Path = ORCHESTRATION_REL) -> str:
+    """AGENTS.md 中唯一一行编排引用（`@` 导入；T189 正文落独立文件）。"""
+    return f"@{rel.as_posix()}"
+
+
+def has_agents_ref(text: str | None) -> bool:
+    if not text:
+        return False
+    target = agents_ref_line()
+    return any(line.strip() == target for line in text.splitlines())
+
+
+def orchestration_text(section: str) -> str:
+    return section.rstrip("\n") + "\n"
+
+
+def agents_sync_text(current: str | None, scan: dict,
+                     ref: str | None = None) -> str:
+    """确保 AGENTS.md 只含一行编排引用；旧受管块原位替换，其余字节保留。"""
+    line = ref or agents_ref_line()
+    if current is None:
+        return AGENT_SKELETON_HEADER + "\n" + line + "\n"
+    if has_agents_ref(current):
+        return current
+    if scan.get("state") == "ok":
+        pre = current.split(MARK_START, 1)[0]
+        post = current.split(MARK_END, 1)[1]
+        return pre + line + post
+    body = current.rstrip("\n")
+    return body + ("\n\n" if body else "") + line + "\n"
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -929,6 +965,40 @@ def regenerate_composed_agents(root: Path, skill_root: Path | None = None) -> li
     return generated
 
 
+def sync_orchestration(root: Path, source_dir: Path,
+                       skill_version: str) -> list[Item]:
+    """upgrade 已持锁时调用：刷新独立编排文件并确保 AGENTS 引用行（T189）。"""
+    templates = source_dir / "templates"
+    cfg, existing = load_config(root, templates)
+    cfg = prepare_config(root, cfg, existing, skill_version, source_dir=source_dir)
+    ctx = render_context(cfg, root)
+    section = render_agents_section(templates, ctx)
+    agents_path = root / "AGENTS.md"
+    current = (agents_path.read_text(encoding="utf-8")
+               if agents_path.is_file() else None)
+    scan = marker_scan(current) if current is not None else {
+        "state": "missing", "body": "", "errors": []}
+    if scan["state"] == "invalid":
+        raise InitError("AGENTS.md 标记非法，拒绝写入：" + "；".join(scan["errors"]))
+    items: list[Item] = []
+    target = root / ORCHESTRATION_REL
+    text = orchestration_text(section)
+    if not target.is_file() or target.read_text(encoding="utf-8") != text:
+        items.append(Item(ORCHESTRATION_REL, "新建" if not target.is_file() else "覆盖",
+                          "受管编排文件"))
+        atomic_write_text(target, text, mode=0o644)
+    new_agents = agents_sync_text(current, scan)
+    if new_agents != current:
+        items.append(Item(Path("AGENTS.md"),
+                          "新建" if current is None else "覆盖", "编排引用行"))
+        atomic_write_text(agents_path, new_agents)
+    try:
+        (root / PENDING_REL).unlink(missing_ok=True)
+    except OSError:
+        pass
+    return items
+
+
 def role_stub_content(runtime: str, role: str) -> str:
     spec = role_spec(role)
     title = ROLE_TITLES[role]
@@ -1041,39 +1111,12 @@ def rendered_agents_block_body(root: Path, templates: Path, skill_version: str,
         return None
 
 
-def rendered_agents_text(current: str | None, section: str) -> str:
-    if current is None:
-        return AGENT_SKELETON_HEADER + "\n" + section + "\n"
-    pre = current.split(MARK_START, 1)[0]
-    post = current.split(MARK_END, 1)[1]
-    return pre + section + post
-
-
-def pending_text(section: str) -> str:
-    return f"""# AGENTS.md 编排节待插入（pending）
-
-> init 检测到 `AGENTS.md` 存在但没有 agent-crew 受管标记：按契约零写入 AGENTS，只生成本文件。
-> 完成下面三步后重跑 `python3 scripts/init.py`，由 init 接管受管块。
-
-## 第一步：插到哪
-
-- 打开项目根目录 `AGENTS.md`。
-- 选择编排规则应处的位置：通常在项目自有规则之后、文档/命令清单之前；不要插进代码块或已有标记内。
-
-## 第二步：插什么
-
-把下面整段（含 start/end 标记各一行、行首无缩进）插入 `AGENTS.md`：
-
-```markdown
-{section}
-```
-
-## 第三步：插完怎么验
-
-- 重跑 `python3 scripts/init.py --check`：不再提示 pending。
-- 跑 `python3 scripts/doctor.py --root . --only agents.markers --json`：恰好一对标记。
-- 跑 `python3 scripts/doctor.py --root . --only agents.block --json`：块体非空、≤{BLOCK_LINE_LIMIT} 行、无未解析 token。
-"""
+def agents_ref_hint() -> str:
+    """引用缺失/待迁移时给单条可执行命令（T189 零手动）。"""
+    return (
+        "AGENTS.md 未接入编排引用。单条修复：python3 scripts/init.py --yes"
+        f"（自动追加引用行，编排正文落到 {ORCHESTRATION_REL.as_posix()}）"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1163,45 +1206,46 @@ def _refresh_block_hash_only(root: Path, manifest: dict, actual_hash: str,
     except OSError as exc:
         print(f"refresh-block: 写前备份失败，中止写入：{exc}", file=sys.stderr)
         return 1
-    print("refresh-block: 块内容已是最新；已重算 manifest configHash")
+    print("refresh-block: 编排文件与引用已是最新；已重算 manifest configHash")
     return 0
 
 
-def _refresh_block_write(root: Path, agents_path: Path, manifest: dict,
-                         section: str, skill_version: str) -> int:
+def _refresh_block_write(root: Path, manifest: dict, section: str,
+                         skill_version: str) -> int:
+    orchestration = orchestration_text(section)
+    agents_path = root / "AGENTS.md"
     try:
         with init_lock(root):
             current = agents_path.read_text(encoding="utf-8")
             scan = marker_scan(current)
-            if scan["state"] != "ok":
-                print("refresh-block: 锁内复检标记失败", file=sys.stderr)
+            if scan["state"] == "invalid":
+                print("refresh-block: 锁内复检 AGENTS 标记失败", file=sys.stderr)
                 return 1
-            backup_id = _backup_before_write(root, "refresh-block",
-                                             [root / MANIFEST_REL])
-            pre = current.split(MARK_START, 1)[0]
-            post = current.split(MARK_END, 1)[1]
-            atomic_write_text(agents_path, pre + section + post)
-            updated = agents_path.read_text(encoding="utf-8")
-            body = marker_scan(updated)["body"]
+            backup_id = _backup_before_write(
+                root, "refresh-block",
+                [root / MANIFEST_REL, root / ORCHESTRATION_REL, agents_path])
+            atomic_write_text(root / ORCHESTRATION_REL, orchestration, mode=0o644)
+            new_agents = agents_sync_text(current, scan)
+            if new_agents != current:
+                atomic_write_text(agents_path, new_agents)
+            body = marker_scan(orchestration)["body"]
             config_on_disk = json.loads((root / CONFIG_REL).read_text(encoding="utf-8"))
             entries = [entry for entry in manifest.get("entries", [])
                        if isinstance(entry, dict)]
+            entries = [entry for entry in entries
+                       if not (entry.get("kind") == "block"
+                               and entry.get("path") == "AGENTS.md")]
             block_entries = [entry for entry in entries if entry.get("kind") == "block"]
+            payload = {
+                "kind": "block", "path": ORCHESTRATION_REL.as_posix(),
+                "marker": "agent-crew:orchestration",
+                "blockSha256": sha256_text(body),
+                "renderVersion": skill_version,
+            }
             if block_entries:
-                block_entries[0].update({
-                    "path": "AGENTS.md",
-                    "marker": "agent-crew:orchestration",
-                    "blockSha256": sha256_text(body),
-                    "renderVersion": skill_version,
-                })
+                block_entries[0].update(payload)
             else:
-                entries.append({
-                    "kind": "block",
-                    "path": "AGENTS.md",
-                    "marker": "agent-crew:orchestration",
-                    "blockSha256": sha256_text(body),
-                    "renderVersion": skill_version,
-                })
+                entries.append(payload)
             manifest["entries"] = entries
             manifest["configHash"] = config_hash(config_on_disk)
             manifest["skillVersion"] = skill_version
@@ -1217,9 +1261,12 @@ def _refresh_block_write(root: Path, agents_path: Path, manifest: dict,
                 "backupId": backup_id,
                 "root": str(root),
                 "result": "ok",
-                "files": [{"path": "AGENTS.md", "kind": "block", "status": "refreshed",
-                           "beforeSha": sha256_text(scan["body"]),
-                           "afterSha": sha256_bytes(body.encode("utf-8"))}],
+                "files": [{
+                    "path": ORCHESTRATION_REL.as_posix(), "kind": "block",
+                    "status": "refreshed",
+                    "beforeSha": sha256_text(scan["body"]) if scan["body"] else "",
+                    "afterSha": sha256_bytes(body.encode("utf-8")),
+                }],
                 "conflicts": [],
                 "next": "",
             })
@@ -1229,8 +1276,18 @@ def _refresh_block_write(root: Path, agents_path: Path, manifest: dict,
     except OSError as exc:
         print(f"refresh-block: 写前备份失败，中止写入：{exc}", file=sys.stderr)
         return 1
-    print("refresh-block: 已重渲染 AGENTS 受管块（块外未动）")
+    print("refresh-block: 已重渲染独立编排文件并确保 AGENTS 引用行")
     return 0
+
+
+def _render_refresh_section(root: Path, templates: Path,
+                            skill_version: str) -> str:
+    cfg, _ = load_config(root, templates)
+    cfg = prepare_config(root, cfg, None, skill_version,
+                         source_dir=resolve_source(root))
+    if not cfg.get("skillRoot"):
+        raise InitError("配置缺 skillRoot")
+    return render_agents_section(templates, render_context(cfg, root))
 
 
 def refresh_block(root: Path, templates: Path, skill_version: str, confirm: bool) -> int:
@@ -1238,53 +1295,52 @@ def refresh_block(root: Path, templates: Path, skill_version: str, confirm: bool
     if not agents_path.is_file():
         print("refresh-block: AGENTS.md 不存在；先跑 init", file=sys.stderr)
         return 2
+    manifest = read_manifest(root)
+    if manifest is None:
+        print("refresh-block: 缺少 manifest；先跑 init", file=sys.stderr)
+        return 1
     current = agents_path.read_text(encoding="utf-8")
     scan = marker_scan(current)
     if scan["state"] == "invalid":
         print("refresh-block: 标记非法，拒绝写入：" + "；".join(scan["errors"]), file=sys.stderr)
         return 1
-    if scan["state"] == "pending":
-        print("refresh-block: AGENTS.md 无受管标记；先按 pending 指引插入", file=sys.stderr)
-        return 2
-    manifest = read_manifest(root)
-    if manifest is None:
-        print("refresh-block: 缺少 manifest；先跑 init", file=sys.stderr)
-        return 1
     try:
-        cfg, _ = load_config(root, templates)
-        cfg = prepare_config(root, cfg, None, skill_version,
-                             source_dir=resolve_source(root))
-    except InitError as exc:
-        print(f"refresh-block: {exc}", file=sys.stderr)
-        return 1
-    if not cfg.get("skillRoot"):
-        print("refresh-block: 配置缺 skillRoot", file=sys.stderr)
-        return 1
-    ctx = render_context(cfg, root)
-    try:
-        section = render_agents_section(templates, ctx)
+        section = _render_refresh_section(root, templates, skill_version)
     except InitError as exc:
         print(f"refresh-block: {exc}", file=sys.stderr)
         return 1
     new_body = marker_scan(section)["body"]
-    if new_body == scan["body"]:
-        # 块未变仍要重算 manifest configHash（FB-048）：配置文件改动后 doctor
-        # manifest.config warn 的 next 指引即本命令，跳过会让修复路径失效。
+    rendered = orchestration_text(section)
+    orch_path = root / ORCHESTRATION_REL
+    old_text = orch_path.read_text(encoding="utf-8") if orch_path.is_file() else ""
+    old_scan = marker_scan(old_text) if old_text else {"state": "missing", "body": ""}
+    if old_scan["state"] == "invalid":
+        print("refresh-block: 编排文件标记非法，拒绝写入："
+              + "；".join(old_scan["errors"]), file=sys.stderr)
+        return 1
+    needs_ref = not has_agents_ref(current)
+    needs_migrate = scan["state"] == "ok"
+    file_changed = old_text != rendered
+    if not (file_changed or needs_ref or needs_migrate):
+        # 未变仍重算 manifest configHash（FB-048）
         config_on_disk = json.loads((root / CONFIG_REL).read_text(encoding="utf-8"))
         actual_hash = config_hash(config_on_disk)
         if manifest.get("configHash") == actual_hash:
-            print("refresh-block: 块内容已是最新，无需重渲染")
+            print("refresh-block: 编排文件与引用已是最新，无需重渲染")
             return 0
         return _refresh_block_hash_only(root, manifest, actual_hash, skill_version)
     if not confirm:
-        print("refresh-block: 检测到块内容变化（未写入）。确认后重跑 --refresh-block --confirm。")
-        import difflib
-        diff = difflib.unified_diff(
-            scan["body"].splitlines(), new_body.splitlines(),
-            fromfile="AGENTS.md#block(current)", tofile="AGENTS.md#block(rendered)", lineterm="",
-        )
-        for line in list(diff)[:80]:
-            print(line)
+        print("refresh-block: 检测到编排文件/引用变化（未写入）。"
+              "确认后重跑 --refresh-block --confirm。")
+        if old_scan["state"] == "ok":
+            import difflib
+            diff = difflib.unified_diff(
+                old_scan["body"].splitlines(), new_body.splitlines(),
+                fromfile=f"{ORCHESTRATION_REL.as_posix()}#current",
+                tofile=f"{ORCHESTRATION_REL.as_posix()}#rendered", lineterm="",
+            )
+            for line in list(diff)[:80]:
+                print(line)
         return 2
     # T33 假绿防护：旧脚本 + 新技能源时拒绝改 manifest 版本（写入前判定）
     source_mismatches = script_source_mismatches(root, resolve_source(root))
@@ -1303,7 +1359,7 @@ def refresh_block(root: Path, templates: Path, skill_version: str, confirm: bool
         print("[警告] 受管脚本与安装源存在本地差异"
               f"（{len(source_mismatches)} 项，如 {'、'.join(source_mismatches[:3])}）；"
               "请确认是否需要 upgrade 对齐")
-    return _refresh_block_write(root, agents_path, manifest, section, skill_version)
+    return _refresh_block_write(root, manifest, section, skill_version)
 
 def _check_manifest_entries(root: Path, manifest: dict,
                             expected_block_body: str | None) -> dict:
@@ -1356,14 +1412,28 @@ def _check_manifest_entries(root: Path, manifest: dict,
             "template_drift": template_drift, "pending_state": pending_state}
 
 
-def _check_agents_marker(agents_path: Path) -> dict:
+def _check_agents_ref(root: Path) -> dict:
+    """T189：只看 AGENTS.md 引用行 + 独立编排文件是否已接/合法。"""
+    agents_path = root / "AGENTS.md"
     if not agents_path.is_file():
         return {"pending_state": True}
-    scan = marker_scan(agents_path.read_text(encoding="utf-8"))
-    if scan["state"] == "pending":
-        return {"pending_state": True}
+    text = agents_path.read_text(encoding="utf-8")
+    scan = marker_scan(text)
     if scan["state"] == "invalid":
         return {"problems": ["AGENTS.md 标记非法：" + "；".join(scan["errors"])]}
+    if not has_agents_ref(text):
+        # 旧受管块兼容：仍在 AGENTS.md 时视为已接入；下次 init/upgrade 迁移
+        if scan["state"] == "ok":
+            return {}
+        return {"pending_state": True}
+    orch = root / ORCHESTRATION_REL
+    if not orch.is_file():
+        return {"pending_state": True}
+    oscan = marker_scan(orch.read_text(encoding="utf-8"))
+    if oscan["state"] == "invalid":
+        return {"problems": ["编排文件标记非法：" + "；".join(oscan["errors"])]}
+    if oscan["state"] != "ok":
+        return {"pending_state": True}
     return {}
 
 
@@ -1392,8 +1462,8 @@ def _check_hints(root: Path, config_on_disk: dict, template_drift: bool,
     hints: list[str] = []
     if template_drift:
         hints.append(
-            "AGENTS 受管块与当前技能模板渲染不一致（技能模板已升级或渲染配置已变更）；"
-            "下一步：python3 scripts/init.py --refresh-block --confirm 重渲染受管块")
+            "独立编排文件与当前技能模板渲染不一致（技能模板已升级或渲染配置已变更）；"
+            "下一步：python3 scripts/init.py --refresh-block --confirm 重渲染编排文件")
     if source_mismatches and manifest_version == skill_version:
         hints.append(
             "受管脚本与安装源存在本地差异"
@@ -1534,7 +1604,7 @@ def run_check(root: Path, templates: Path, skill_version: str) -> int:
     ok = entries_state["ok"]
     template_drift = entries_state["template_drift"]
     pending_state = entries_state["pending_state"]
-    marker = _check_agents_marker(agents_path)
+    marker = _check_agents_ref(root)
     pending_state = pending_state or marker.get("pending_state", False)
     problems.extend(marker.get("problems", []))
     cfg_problems, cfg_stale, config_on_disk = _check_config_state(
@@ -1560,7 +1630,7 @@ def run_check(root: Path, templates: Path, skill_version: str) -> int:
     if problems:
         return 1
     if pending_state:
-        print("AGENTS.md 无受管标记（pending）：按 docs/crew/AGENTS-block.pending.md 插入后重跑")
+        print(agents_ref_hint())
         return 2
     if stale:
         return 1
@@ -1651,9 +1721,10 @@ def _generate_skeletons(root: Path, templates: Path, cfg: dict, ctx: dict) -> di
                             or DEFAULT_TOPOLOGY_REL))
     topology_tpl = templates / "project" / "topology.md"
     if topology_tpl.exists():
-        # 红线与授权唯一落点是 AGENTS 受管块；topology 只留指针，避免跨文档重复句
+        # 红线与授权唯一落点是独立编排文件；topology 只留指针，避免跨文档重复句
         topology_ctx = dict(ctx)
-        topology_ctx["red_lines"] = "项目红线与授权以 `AGENTS.md` 受管块为准（唯一落点）。"
+        topology_ctx["red_lines"] = (
+            "项目红线与授权以 `docs/crew/AGENTS-orchestration.md` 为准（唯一落点）。")
         products[topology_rel] = apply_template(
             topology_tpl.read_text(encoding="utf-8"), topology_ctx)
     playbooks_readme = templates / "project" / "playbooks-README.md"
@@ -1745,10 +1816,6 @@ def _prepare_apply(root: Path, source_dir: Path, templates: Path,
         if isinstance(stub, dict)
     }
     if force:
-        if scan["state"] == "ok" and scan["body"] != rendered_body:
-            print("错误：--force 不覆盖 AGENTS 受管块（块漂移需人工确认或 --refresh-block --confirm）",
-                  file=sys.stderr)
-            return None, 1
         for runtime in ("qoder", "opencode"):
             for role in ROLE_ORDER:
                 rel = role_stub_path(runtime, role)
@@ -1765,6 +1832,9 @@ def _prepare_apply(root: Path, source_dir: Path, templates: Path,
         "scan": scan,
         "section": section,
         "rendered_body": rendered_body,
+        "agents_new_text": agents_sync_text(current_agents, scan),
+        "orchestration_text": orchestration_text(section),
+        "legacy_block": scan["state"] == "ok",
         "manifest_before": manifest_before,
         "known_stubs": known_stubs,
     }, 0
@@ -1836,21 +1906,36 @@ def _plan_config_and_skeletons(root: Path, templates: Path, actions: list,
                         None if target.exists() else content))
 
 
-def _plan_agents_action(actions: list, scan: dict, section: str,
-                        rendered_body: str, only: set[Path] | None) -> None:
+def _plan_orchestration_actions(actions: list, root: Path, state: dict,
+                                only: set[Path] | None) -> None:
+    """T189：正文写独立编排文件；AGENTS.md 只维护一行引用。"""
+    if only is None or ORCHESTRATION_REL in only:
+        target = root / ORCHESTRATION_REL
+        content = state["orchestration_text"]
+        if target.is_file():
+            try:
+                same = target.read_text(encoding="utf-8") == content
+            except OSError:
+                same = False
+            actions.append((ORCHESTRATION_REL, "跳过" if same else "覆盖",
+                            "受管编排文件一致" if same else "受管编排文件（刷新正文）",
+                            None if same else content))
+        else:
+            actions.append((ORCHESTRATION_REL, "新建", "受管编排文件", content))
     if only is not None and Path("AGENTS.md") not in only:
         return
-    if scan["state"] == "missing":
-        actions.append((Path("AGENTS.md"), "新建", "AGENTS.md（骨架+受管块）",
-                        rendered_agents_text(None, section)))
-    elif scan["state"] == "pending":
-        actions.append((PENDING_REL, "新建", "AGENTS 无标记：生成 pending（AGENTS 零写入）",
-                        pending_text(section)))
-    elif scan["body"] == rendered_body:
-        actions.append((Path("AGENTS.md"), "跳过", "AGENTS 受管块一致", None))
-    else:
-        actions.append((Path("AGENTS.md"), "冲突",
-                        "AGENTS 受管块与渲染不一致（人工确认后 --refresh-block --confirm）", None))
+    agents_path = root / "AGENTS.md"
+    if not agents_path.is_file():
+        actions.append((Path("AGENTS.md"), "新建", "AGENTS.md（骨架+编排引用）",
+                        state["agents_new_text"]))
+        return
+    current = agents_path.read_text(encoding="utf-8")
+    if current == state["agents_new_text"]:
+        actions.append((Path("AGENTS.md"), "跳过", "AGENTS 编排引用已就绪", None))
+        return
+    note = ("AGENTS.md 迁移旧受管块为引用行" if state["legacy_block"]
+            else "AGENTS.md 追加编排引用行")
+    actions.append((Path("AGENTS.md"), "覆盖", note, state["agents_new_text"]))
 
 
 def _build_apply_actions(root: Path, source_dir: Path, templates: Path,
@@ -1861,10 +1946,8 @@ def _build_apply_actions(root: Path, source_dir: Path, templates: Path,
     actions: list[tuple[Path, str, str, str | None]] = []
     _plan_scripts_and_roles(root, source_dir, actions, force, only, report)
     _plan_config_and_skeletons(root, templates, actions, cfg, ctx, only)
-    _plan_agents_action(actions, state["scan"], state["section"],
-                        state["rendered_body"], only)
-    pending = state["scan"]["state"] == "pending"
-    return actions, pending
+    _plan_orchestration_actions(actions, root, state, only)
+    return actions, False
 
 
 def _print_apply_dry_run(root: Path, skill_version: str, actions: list,
@@ -1886,9 +1969,11 @@ def _apply_write_actions(root: Path, actions: list, force: bool,
     if force and any(action[1] == "覆盖" for action in actions):
         backup_id = create_backup(root, "init-force", files)
     else:
-        # 常规 init 写前备份配置类（FB-063/A2）：orchestration.json/manifest.json
+        # 常规 init 写前备份（FB-063/A2）：配置类 + 被改写的 AGENTS/编排文件
         config_targets = [path for path in files
-                          if path.name in ("orchestration.json", "manifest.json")]
+                          if path.name in ("orchestration.json", "manifest.json")
+                          or path == root / "AGENTS.md"
+                          or path == root / ORCHESTRATION_REL]
         if config_targets:
             backup_id = _backup_before_write(root, "init-write", config_targets)
     for rel, status, note, content in actions:
@@ -1896,13 +1981,19 @@ def _apply_write_actions(root: Path, actions: list, force: bool,
         if status == "新建" or status == "覆盖":
             if content is None:
                 continue
-            mode = 0o755 if rel.suffix == ".sh" else None
+            mode = (0o755 if rel.suffix == ".sh"
+                    else 0o644 if rel == ORCHESTRATION_REL else None)
             atomic_write_text(target, content, mode=mode)
             report.add(Item(rel, status, note))
         elif status == "跳过":
             report.add(Item(rel, "跳过", note))
         else:
             report.add(Item(rel, "冲突", note))
+    # T189：成功接入引用后清理旧 pending 文件（不再需要人工插入）
+    try:
+        (root / PENDING_REL).unlink(missing_ok=True)
+    except OSError:
+        pass
     # T120：安装后清理项目 scripts 副本内的 Python/测试缓存（只动副本目录）。
     crew_util.clean_cache_dirs(root / "scripts")
     return backup_id
@@ -1926,7 +2017,7 @@ def _build_apply_manifest(root: Path, final_scan: dict, cfg_on_disk: dict,
                             "sha256": sha256_text(target.read_text(encoding="utf-8"))})
     if final_scan["state"] == "ok":
         entries.append({
-            "kind": "block", "path": "AGENTS.md",
+            "kind": "block", "path": ORCHESTRATION_REL.as_posix(),
             "marker": "agent-crew:orchestration",
             "blockSha256": sha256_text(final_scan["body"]),
             "renderVersion": skill_version,
@@ -1968,17 +2059,17 @@ def _append_init_log(root: Path, cfg_on_disk: dict, skill_version: str,
                   for item in report.items],
         "conflicts": [item.target.as_posix() for item in report.conflicts],
         "result": result,
-        "next": "按 pending 指引插入 AGENTS 块后重跑" if pending else "",
+        "next": "",
     })
 
 
-def _apply_with_lock(root: Path, agents_path: Path, actions: list,
+def _apply_with_lock(root: Path, actions: list,
                      source_dir: Path, skill_version: str, force: bool,
                      pending: bool, report: Report) -> int:
     try:
         with init_lock(root):
             backup_id = _apply_write_actions(root, actions, force, report)
-            final_scan = _scan_agents(agents_path)
+            final_scan = _scan_agents(root / ORCHESTRATION_REL)
             cfg_on_disk = json.loads((root / CONFIG_REL).read_text(encoding="utf-8"))
             manifest = _build_apply_manifest(root, final_scan, cfg_on_disk,
                                              source_dir, skill_version)
@@ -2023,8 +2114,7 @@ def _print_apply_summary(root: Path, skill_version: str, report: Report,
     if hint:
         print(hint)
     if pending:
-        print(f"\nAGENTS.md 无标记：已生成 {PENDING_REL.as_posix()}，AGENTS.md 未写入；"
-              "插入块后重跑 init。")
+        print(f"\n{agents_ref_hint()}")
 
 
 def _run_apply_locked(root: Path, source_dir: Path, templates: Path, skill_version: str,
@@ -2040,7 +2130,7 @@ def _run_apply_locked(root: Path, source_dir: Path, templates: Path, skill_versi
     if dry_run:
         _print_apply_dry_run(root, skill_version, actions, report.warnings)
         return 0
-    code = _apply_with_lock(root, state["agents_path"], actions, source_dir,
+    code = _apply_with_lock(root, actions, source_dir,
                             skill_version, force, pending, report)
     if code:
         return code
@@ -2053,13 +2143,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--templates", help=f"模板目录覆盖（默认 {TEMPLATES}）")
     parser.add_argument("--yes", action="store_true", help="零交互（兼容参数）")
     parser.add_argument("--force", action="store_true",
-                        help="覆盖 kind:file 受管脚本（AGENTS/项目角色永不覆盖）")
+                        help="覆盖 kind:file 受管脚本（项目角色永不覆盖）")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，零写入")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="只读校验安装状态与漂移")
     mode.add_argument("--only-failed", action="store_true", help="只重跑上次冲突/失败项")
     mode.add_argument("--refresh-block", action="store_true",
-                      help="只重渲染 AGENTS 受管块，不重生角色"
+                      help="只重渲染独立编排文件并确保 AGENTS 引用行，不重生角色"
                            "（组合角色重生用 init --yes 或 upgrade；需 --confirm 才写）")
     parser.add_argument("--confirm", action="store_true", help="配合 --refresh-block 确认写入")
     return parser

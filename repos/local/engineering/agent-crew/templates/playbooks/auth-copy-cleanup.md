@@ -12,7 +12,7 @@
 ### Phase 1: 扫描面盘点（先于替换）
 - owner: builder
 - [ ] 生产目录全文扫描：`references/`、`templates/`、`scripts/`，排除 `scripts/tests/` 的反向断言与常量
-- [ ] **清理动作类单扫**；逐文件检查同句是否出现授权语义；关键词：授权、同意、签认、人类负责人明确口令；对象区分：豁免项为 worktree/分支清理；数据清理仍须授权；覆盖 `templates/agents`、`references`、`templates/playbooks`、`templates/skills`、CONTEXT 骨架与 AGENTS 受管块
+- [ ] **清理动作类单扫**；逐文件检查同句是否出现授权语义；关键词：授权、同意、签认、人类负责人明确口令；对象区分：豁免项为 worktree/分支清理；数据清理仍须授权；覆盖 `templates/agents`、`references`、`templates/playbooks`、`templates/skills`、CONTEXT 骨架与 `docs/crew/AGENTS-orchestration.md`
 - [ ] **frontmatter description**：逐角色模板 `templates/agents/<runtime>/*.md` 的 `description:` 行单扫，不与正文共用 pattern
 - [ ] **生成物快照**：`.claude/agents/crew-*.md`、`.qoder/agents/**`、`.opencode/agent/**` 逐文件扫，不只看技能源
 - [ ] 项目侧活文件与配置默认值：`orchestration.json` 的 `captainDecisions`、项目 skills、预检剧本

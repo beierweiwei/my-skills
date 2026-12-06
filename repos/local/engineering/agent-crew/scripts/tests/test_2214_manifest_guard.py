@@ -93,10 +93,10 @@ class ManifestGuardCaseTest(unittest.TestCase):
         return self.run_script(skill / "scripts/init.py", "--refresh-block", *args)
 
     def make_block_stale(self) -> None:
-        """在受管块内插一行，制造「块需重渲染」且标记合法。"""
-        agents = self.root / "AGENTS.md"
-        text = agents.read_text(encoding="utf-8")
-        agents.write_text(
+        """在独立编排文件内插一行，制造「需重渲染」且标记合法。"""
+        orch = self.root / "docs/crew/AGENTS-orchestration.md"
+        text = orch.read_text(encoding="utf-8")
+        orch.write_text(
             text.replace(init_lib.MARK_END, f"stale line\n{init_lib.MARK_END}", 1),
             encoding="utf-8")
 
@@ -126,7 +126,8 @@ class ManifestGuardCaseTest(unittest.TestCase):
             (self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
 
     def snapshot(self) -> dict[str, str]:
-        rels = ["AGENTS.md", ".planning/orchestration.json",
+        rels = ["AGENTS.md", "docs/crew/AGENTS-orchestration.md",
+                ".planning/orchestration.json",
                 "docs/crew/manifest.json", "docs/crew/install-log.jsonl"]
         rels += [f"scripts/{path.name}" for path in (self.root / "scripts").iterdir()]
         return {
@@ -314,7 +315,7 @@ class ManifestGuardCaseTest(unittest.TestCase):
         # 块已最新 → 不写盘，不改既有 rc=0 语义
         proc = self.refresh_from(self.v2, "--confirm")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("块内容已是最新", proc.stdout)
+        self.assertIn("编排文件与引用已是最新", proc.stdout)
         self.assertEqual("2.0.0", self.manifest()["skillVersion"])
 
     def test_refresh_block_after_alignment_stamps_new_version(self):

@@ -111,7 +111,7 @@ class RefreshBlockConfigHashTest(unittest.TestCase):
 
         proc = self.run_init("--refresh-block", "--confirm")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("块内容已是最新", proc.stdout)
+        self.assertIn("编排文件与引用已是最新", proc.stdout)
         self.assertIn("已重算 manifest configHash", proc.stdout)
         self.assertEqual(init_lib.config_hash(self.config()),
                          self.manifest()["configHash"])
@@ -129,7 +129,7 @@ class RefreshBlockConfigHashTest(unittest.TestCase):
         before = self.manifest_bytes()
         proc = self.run_init("--refresh-block", "--confirm")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("块内容已是最新，无需重渲染", proc.stdout)
+        self.assertIn("编排文件与引用已是最新，无需重渲染", proc.stdout)
         self.assertNotIn("已重算", proc.stdout)
         self.assertEqual(before, self.manifest_bytes())
 

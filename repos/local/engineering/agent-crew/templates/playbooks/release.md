@@ -53,7 +53,7 @@
 - [ ] `python3 scripts/init.py --check`（输出并入 `release-evidence.md`「init-check」段）与 `python3 scripts/doctor.py --root . --profile release --strict --json`（机器件落 `evidence/release/doctor-after.json`，不合并）：按当前基线核对通过数/失败数；`--strict` 下 warn 也会使 rc=1（既有语义），判定以 fail=0 为准，warn 计数记录并在证据注明触发原因（含 H2/H3 新增 warn），不得因 warn 停发；仅有未解释的 fail 才停，按输出 `next` 处置
 - [ ] **项目侧使用指南版本行随定版同步**：把 `docs/crew/使用指南-新增技能与编排.md` 顶部 `> 适用版本：<旧版本>` 改为本次版本（一行替换，随项目发布提交）；`test_s6_docs_slim` 在下一合并点校验一致（FB-099）
 - [ ] **项目验证技能版本行随定版同步**：把项目验证技能 `features/*.md`（含 README）顶部的「适用版本」改为本次版本（路径与篇数以项目为准）；改后 `python3 scripts/doctor.py --only verify.version` 应为 pass（其检查口径不含 README，README 需人工一并同步），随项目发布提交（T155）
-- [ ] **项目侧清理措辞校验（T156）**；核对项目 `AGENTS.md` 受管块与 `docs/crew/project-ext/role-ext.md`：worktree/分支清理应为「按流程执行」；删除/清理数据仍须 Captain 授权；发现旧措辞登记去向、随项目发布提交或转项目侧跟进，不擅自改项目自有正文。
+- [ ] **项目侧清理措辞校验（T156）**；核对项目 `docs/crew/AGENTS-orchestration.md` 与 `docs/crew/project-ext/role-ext.md`：worktree/分支清理应为「按流程执行」；删除/清理数据仍须 Captain 授权；发现旧措辞登记去向、随项目发布提交或转项目侧跟进，不擅自改项目自有正文。
 - [ ] 项目仓本地 commit（只提交发布相关改动）
 - **Status:** pending
 

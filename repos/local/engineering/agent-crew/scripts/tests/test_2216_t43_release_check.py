@@ -44,7 +44,10 @@ SKILL_VERSION_FALLBACK = "2.2.16"
 
 if __name__ == "__main__":
     rc = int(os.environ.get("STUB_INIT_RC", "0"))
+    detail = os.environ.get("STUB_INIT_DETAIL", "")
     print(f"init: stub rc={rc}")
+    if detail:
+        print(detail)
     sys.exit(rc)
 '''
 
@@ -69,7 +72,7 @@ print(json.dumps({"summary": summary, "items": items}))
 sys.exit(1 if (fail or warn) else 0)
 '''
 
-CLEAN_ENV = ("STUB_INIT_RC", "STUB_DOCTOR_FAIL", "STUB_DOCTOR_WARN",
+CLEAN_ENV = ("STUB_INIT_RC", "STUB_INIT_DETAIL", "STUB_DOCTOR_FAIL", "STUB_DOCTOR_WARN",
              "STUB_GUARD_STATUS", "STUB_GUARD_DETAIL", "CREW_MY_SKILLS_ROOT")
 
 
@@ -441,6 +444,16 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertEqual("SKIP", status)
         self.assertIn("rc=2", line)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+
+    def test_init_rc2_missing_ref_fails(self):
+        # T189：已安装但编排引用缺失 → FAIL（禁止人工同步静默通过）
+        proc = self.run_check(env={
+            "STUB_INIT_RC": "2",
+            "STUB_INIT_DETAIL": "AGENTS.md 未接入编排引用。单条修复：python3 scripts/init.py --yes",
+        })
+        status, line = self.rows(proc)["init"]
+        self.assertEqual("FAIL", status)
+        self.assertIn("scripts/init.py --yes", line)
 
     def test_doctor_fail_count_reported(self):
         proc = self.run_check(env={"STUB_DOCTOR_FAIL": "2"})

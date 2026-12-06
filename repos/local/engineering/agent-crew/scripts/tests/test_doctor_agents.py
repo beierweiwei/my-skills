@@ -108,13 +108,12 @@ class DoctorAgentsTest(unittest.TestCase):
         self.assertEqual(1, rc, report)
         self.assertIn("{{doc_req}}", self.fx.item(report, "docs.pointers")["detail"])
 
-    def test_agents_markers_pending_and_duplicate(self):
-        (self.fx.root / "docs/crew/AGENTS-block.pending.md").write_text(
-            MARK_START + "\n## 编排\n" + MARK_END + "\n", encoding="utf-8")
+    def test_agents_markers_missing_ref_fails_and_duplicate(self):
         (self.fx.root / "AGENTS.md").write_text("# AGENTS\n\n无标记项目。\n", encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "agents.markers")
-        self.assertEqual(2, rc, report)
-        self.assertEqual("pending", self.fx.item(report, "agents.markers")["status"])
+        self.assertEqual(1, rc, report)
+        self.assertEqual("fail", self.fx.item(report, "agents.markers")["status"])
+        self.assertIn("无编排引用", self.fx.item(report, "agents.markers")["detail"])
 
         self.fx.write_agents(outside="# AGENTS\n\n## 协作编排\n\n## 协作编排\n")
         rc, report = self.fx.doctor_json("--only", "agents.duplicate")

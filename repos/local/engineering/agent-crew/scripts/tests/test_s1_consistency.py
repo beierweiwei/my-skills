@@ -155,7 +155,11 @@ class DecisionListConsistencyTest(unittest.TestCase):
         self.assertIn(".planning/orchestration.json", ext)
         self.assertNotIn("花钱采购", ext)
 
-        agents_block = section(read_project("AGENTS.md"),
+        # T189：编排正文可能在独立文件；AGENTS.md 只留引用行
+        agents_text = read_project("AGENTS.md")
+        if "<!-- agent-crew:orchestration:start -->" not in agents_text:
+            agents_text = read_project("docs/crew/AGENTS-orchestration.md")
+        agents_block = section(agents_text,
                                "必须 Captain 决策：", "项目红线：")
         # T121：受管块在决策清单后追加「收口判定」（A3.5，非 Captain 决策项），
         # 本断言仍只约束 captainDecisions 集合，显式排除该已知非决策条目。

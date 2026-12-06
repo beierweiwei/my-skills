@@ -6,13 +6,13 @@
 
 ## §0 入口与角色继承（非编号动作）
 
-- **普通技能引用**：通用规则/验收/机制/plan 纪律只在技能源一份；项目 `AGENTS.md` 与角色文件用 `{{skill_root}}`/`{{crew_rules}}`/`{{crew_acceptance}}` 指针引用，`skillRoot` 变化用 `init --refresh-block --confirm` 重渲染块。项目内出现规则/验收副本按 doctor `skill.source` 失败处理。
+- **普通技能引用**：通用规则/验收/机制/plan 纪律只在技能源一份；项目 `AGENTS.md` 用一行引用指向 `docs/crew/AGENTS-orchestration.md`，角色文件用 `{{skill_root}}`/`{{crew_rules}}`/`{{crew_acceptance}}` 指针引用，`skillRoot` 变化用 `init --refresh-block --confirm` 重渲染独立编排文件。项目内出现规则/验收副本按 doctor `skill.source` 失败处理。
 - **唯一 dispatcher**：Agent 生命周期与工位变更只走 `dispatch.py`（`start-*.sh` 只是薄包装）。角色文件、项目文档、项目脚本禁止直写 `herdr agent start/prompt/close`、`herdr tab/pane` 变更或 runtime `--agent` 直启；只读 `agent list`/`tab list`/`pane list`/`status` 允许。
 - **跨项目通知（外部 agent）**：向未托管的兄弟项目 agent 发提示只允许 `dispatch.py notify`（只收文件路径，内联拒绝），不 start/close、不动生命周期，禁止直写 `herdr agent prompt`。notify 必须把通知原子写入收件方 `<git-common-dir>/crew/inbox/`（按 `notification_id` 去重）再调 `herdr agent prompt`；解析失败降级为只 prompt，但必须明确「未落收件方 inbox」，不得静默。收件方 `status=pending` 的通知按 R1 文件真源每轮开工与交接必查，处置后 `notify --ack <id>`；notify 目标活跃态判定＝`idle/working`，其余状态拒绝。命令与参数见 [herdr-cheatsheet.md](herdr-cheatsheet.md)。
 - **跨项目回执落点**：`crew-msg.py` 向跨项目 agent 推送回执时，必须同时把回执副本原子写入收件方 `<git-common-dir>/crew/inbox/`（同 `receipt_id` 幂等）；解析失败只报「未落收件方 inbox」，禁止静默。
 - **角色继承与组合**：角色 = 技能基类 + 项目角色文件（`extends: skill:<role>`、`managed: false`）；dispatch 启动时 base 先、项目后 append-only 组合，frontmatter/权限只取基类；受保护标题冲突、残留 token、项目 frontmatter 权限键一律拒绝；组合结果不写项目发现目录。
 - **角色体积预算（T182）**：基类模板只写动作清单 + 判据 + 指针，规则正文留 `references/**`；项目覆盖层只写增量（helm/firstmate ≤1.5KB、其他 ≤1KB）；组合产物 >10KB 由 doctor `role.overlay_budget` warn。体积口径＝组合产物 UTF-8 字节，复测命令 `python3 scripts/tests/test_t182_context_slim.py`（与 compose 同一渲染路径）。迁移按技能 `templates/playbooks/role-context-slimming.md`。
-- **安装 / 升级 / 体检**：`init` 只在缺失时生成项目角色 stub，AGENTS 无标记零写入并生成 pending 文件；受管块只经 `--refresh-block --confirm` 重渲染；`upgrade` 只替换受管脚本并保留逐字节回滚；`doctor` 只读，输出 JSON 证据与可执行 `next`。
+- **安装 / 升级 / 体检**：`init` 只在缺失时生成项目角色 stub；编排正文写 `docs/crew/AGENTS-orchestration.md`，AGENTS.md 自动追加/迁移为一行引用（无引用返回 2 并给单条 `init --yes`）；受管编排文件只经 `--refresh-block --confirm` 重渲染；`upgrade` 替换受管脚本并同步编排正文/引用、一次性重生角色产物，保留逐字节回滚；`doctor` 只读，输出 JSON 证据与可执行 `next`。
 - **AGENTS 块尺寸口径（T101/T182）**：`templates/AGENTS-编排节.md` 的 3584B 上限只约束模板，是 3072→3584 的防回退棘轮（模板现 3581B），不是上下文预算；渲染块=模板+项目配置注入（本项目实测 3895B，其中 captainDecisions/redLines 注入 313B），不参与该上限。受管块渲染后 >6KB 或 CONTEXT >3KB 由 `doctor context.baseline` warn（正文移 docs，只留术语与入口指针）；合计仍由 60KB 与 ≤150 行兜底。
 - **版本与迁移**：技能版本见 `SKILL.md`/`CHANGELOG.md`；安装版本与配置 `skillVersion` 由 doctor 校验。基类升级只改技能源，下次 dispatch 自动生效，项目角色文件不需改。
 
