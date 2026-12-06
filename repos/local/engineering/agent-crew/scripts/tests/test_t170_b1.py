@@ -23,7 +23,7 @@ EXEC_OK = """# 工单：示例执行单
 ## 目标
 生成报告。
 ## 边界
-任务类型：执行；固定输入：输入路径 /data/in.csv，输出期望 OK；停手：30 分钟，ctx 引用 helm.ctxWarn；成本上限：轮次 ≤3、时长 30 分钟、1 工位；能改：scripts/report.py；不能改：其它
+任务类型：执行；固定输入：输入路径 /data/in.csv，输出期望 OK；停手：30 分钟，ctx 引用 helm.ctxWarn；成本上限：轮次 ≤3、时长 30 分钟、1 工位；读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；能改：scripts/report.py；不能改：其它
 ## 验收断言
 报告生成成功；改动类型：bugfix。
 ## 证据落点
@@ -89,7 +89,7 @@ REVIEW_OK = """# 工单：示例复核单
 ## 目标
 复核切片。
 ## 边界
-任务类型：复核；固定输入：评审对象 commit 337ce4f；能改：无；不能改：代码
+任务类型：复核；固定输入：评审对象 commit 337ce4f；读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；能改：无；不能改：代码
 ## 验收断言
 PASS/BLOCK；改动类型：bugfix。
 ## 证据落点
@@ -218,6 +218,47 @@ class T170B1CliTest(unittest.TestCase):
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         data = json.loads(proc.stdout)
         self.assertIn("停手", " ".join(self.scope(data)["errors"]))
+
+    def test_read_budget_semicolon_separated_accepted(self):
+        """T192：读取预算内部用分号分隔也应按完整一行解析，不误报缺项。"""
+        text = EXEC_OK.replace(
+            "读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；",
+            "读取预算：≤10 个文件；≤20 次工具调用；开工前 ctx≤40%，达 60% 停手；")
+        proc = self.run_ticket(text, mode="enforce")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)["task_scope"]["has_read_budget"])
+
+    def test_exec_missing_read_budget_warn_with_hint(self):
+        """T192：执行单缺读取预算 → warn 且有可执行补齐提示。"""
+        bad = EXEC_OK.replace(
+            "读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；", "")
+        proc = self.run_ticket(bad)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        scope = self.scope(json.loads(proc.stdout))
+        self.assertFalse(scope["ok"])
+        self.assertIn("读取预算", " ".join(scope["errors"]))
+        self.assertIn("读取预算", " ".join(scope["hint"]))
+
+    def test_exec_missing_read_budget_enforce_rejected(self):
+        bad = EXEC_OK.replace(
+            "读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；", "")
+        proc = self.run_ticket(bad, mode="enforce")
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["task_scope"]["enforce_block"])
+        self.assertFalse(data["task_scope"]["has_read_budget"])
+
+    def test_read_budget_incomplete_rejected(self):
+        bad = EXEC_OK.replace(
+            "读取预算：≤10 个文件、≤20 次工具调用、开工前 ctx≤40%，达 60% 停手；",
+            "读取预算：≤10 个文件；")
+        proc = self.run_ticket(bad, mode="enforce")
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        errors = " ".join(data["task_scope"]["errors"])
+        self.assertIn("读取预算", errors)
+        self.assertTrue("命令数" in errors or "ctx" in errors, errors)
+        self.assertFalse(data["task_scope"]["has_read_budget"])
 
     def test_placeholder_input_rejected(self):
         proc = self.run_ticket(EXEC_PLACEHOLDER_INPUT, mode="enforce")

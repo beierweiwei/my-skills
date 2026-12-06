@@ -760,7 +760,8 @@ class BlockedSlaTest(GuardTestBase):
              "helmReceiptWakeRepeatMinutes": 10,
              "idleWakeRounds": 0, "wakeMode": "notify",
              "focusedEmptyInject": True,
-             "helmMissingRounds": 3},
+             "helmMissingRounds": 3,
+             "preEditCtxWarn": 0.40},
             cg.load_config(self.root)["guard"],
         )
         cases = (

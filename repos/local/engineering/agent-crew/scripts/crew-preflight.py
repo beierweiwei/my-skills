@@ -95,7 +95,7 @@ TITLES = {
     "claim": "占用声明（O1，T98）",
     "helmname": "helm 名一致性（附项）",
     "parallel": "并行依赖分析",
-    "task_scope": "任务类型与固定输入（T170）",
+    "task_scope": "任务类型/固定输入/读取预算（T170/T192）",
 }
 
 PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)
@@ -111,6 +111,16 @@ SLICE_HEADING_RE = re.compile(r"^##\s+切片\b.*$", re.MULTILINE)
 TASK_SCOPE_HEADING_RE = re.compile(r"^##\s+边界\b.*$", re.MULTILINE)
 TASK_TYPES = ("决策", "分析", "执行", "复核", "其他")
 TASK_SCOPE_MODES = ("warn", "enforce")
+# T192/FB-124：执行/复核工单须写读取预算（文件数/命令数/开工前 ctx 阈值）。
+# 读取预算允许用分号分隔多条（文件数；命令数；ctx 阈值），不能按 `_field_value`
+# 在首个分号处截断。
+READ_BUDGET_LINE_RE = re.compile(r"读取预算[ \t]*[:：][ \t]*([^\n]*)")
+READ_BUDGET_FILE_RE = re.compile(r"(?:≤|<=|不超过|最多)?\s*\d+\s*(?:个)?\s*文件")
+READ_BUDGET_CMD_RE = re.compile(
+    r"(?:≤|<=|不超过|最多)?\s*\d+\s*(?:次)?\s*(?:工具调用|命令|调用)")
+READ_BUDGET_CTX_RE = re.compile(
+    r"(?:ctx|上下文)[^\n；;]{0,20}(?:≤|<=|>=|≥|不超过|低于|达到)\s*\d{1,3}\s*%",
+    re.IGNORECASE)
 STOP_FIELD_ALIASES = ("停手条件", "停手")
 COST_FIELD_ALIASES = ("成本上限", "成本")
 # T179：改动类型读 `## 验收断言` 或 `## 边界`；缺失/非法/feature 误标只告警。
@@ -1270,6 +1280,33 @@ def _has_commit_ref(value: str) -> bool:
     return bool(COMMIT_REF_RE.search(raw))
 
 
+def _read_budget_issues(text: str, task_type: str
+                        ) -> tuple[list[str], list[str], bool]:
+    """T192：执行/复核工单的读取预算校验；返回 (errors, hints, enforce_block)。"""
+    if task_type not in ("执行", "复核"):
+        return [], [], False
+    section = _task_scope_section(text)
+    match = READ_BUDGET_LINE_RE.search(section)
+    value = match.group(1).strip() if match else ""
+    missing: list[str] = []
+    if _is_placeholder(value):
+        missing.append("读取预算")
+    else:
+        if not READ_BUDGET_FILE_RE.search(value):
+            missing.append("文件数")
+        if not READ_BUDGET_CMD_RE.search(value):
+            missing.append("命令数")
+        if not READ_BUDGET_CTX_RE.search(value):
+            missing.append("开工前 ctx 阈值")
+    if not missing:
+        return [], [], False
+    errors = ["缺读取预算要素（" + "、".join(missing) + "）"]
+    hints = [
+        "在 ## 边界 补「读取预算：≤N 个文件；≤N 次工具调用；"
+        "开工前 ctx≤40%，达 60% 停手」"]
+    return errors, hints, True
+
+
 def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
     """校验任务类型/固定输入/停手；返回 (错误清单, 解析结果, 修复提示)。
 
@@ -1331,6 +1368,10 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         hints.append("复核类固定评审对象 commit，只做定向检查")
     else:  # 其他
         hints.append("按验收断言给证据类型，不硬性要求固定输入")
+    read_errors, read_hints, read_block = _read_budget_issues(text, task_type)
+    errors.extend(read_errors)
+    hints.extend(read_hints)
+    enforce_block = enforce_block or read_block
     values = {
         "task_type": task_type,
         "change_type": change_type,
@@ -1338,6 +1379,7 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         "has_fixed_input": not _is_placeholder(fixed),
         "has_stop": not _is_placeholder(stop),
         "has_cost_cap": not _is_placeholder(cost),
+        "has_read_budget": not read_errors,
         "enforce_block": enforce_block,
     }
     return errors, values, hints
@@ -1389,6 +1431,7 @@ def check_task_scope(ticket: Path, mode: str = "warn") -> dict:
         "hint": hints,
         "task_type": values["task_type"],
         "change_type": values["change_type"],
+        "has_read_budget": values["has_read_budget"],
     })
     return item
 
@@ -1581,7 +1624,7 @@ def main(argv: list[str] | None = None) -> int:
             "checks": checks,
             "task_scope": ({key: scope_item.get(key) for key in (
                 "mode", "ok", "applicable", "enforce_block", "errors",
-                "hint", "task_type", "change_type")}
+                "hint", "task_type", "change_type", "has_read_budget")}
                 if scope_item is not None else None),
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))

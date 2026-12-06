@@ -21,6 +21,6 @@
 - 需要改需求文档、做架构决策或验收时，停下来交 First Mate 重新派给对应角色。
 
 ## 上下文与工位
-- **读入口与首报（T187，硬）**：角色/规则/任务/回执/证据/agents 先走 `python3 scripts/crew-read.py role <角色>` / `rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>` / `agents` 摘要（角色/任务/回执/证据 ≤2KB、规则/agents ≤1KB，超限给指针），按 `role --section <标题>` 取原文；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读 ≤3 个；首报只回「已收注入工单/无」，不查 inbox/工位列表，禁止 `crew-msg.py ls` 全量（总舵用 `todo`）；shell 输出限行，长输出落 `.scratch/` 只回指针。
+- **读入口与首报（T187/T192，硬）**：AGENTS/项目规则与角色定义由运行时注入，不重复整读；规则/任务/回执/证据/agents 先走 `python3 scripts/crew-read.py rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>` / `agents` 摘要（任务/回执/证据 ≤2KB、规则/agents ≤1KB，超限给指针）；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读 ≤3 个；首报只回「已收注入工单/无」，不查 inbox/工位列表，禁止 `crew-msg.py ls` 全量（总舵用 `todo`）；shell 输出限行，长输出落 `.scratch/` 只回指针；读取纪律（T192）：禁整读 >20KB（先 `grep -n`/Read offset+limit/`git show`）；开工前工具调用 ≤15、不重复整读；ctx 达 `helm.ctxWarn` 先 `/compact` 并报进度、达 `helm.ctxHandoff` 停手回 partial/blocked；回执 ≤4KB 且证据给命令+指针；工单有「读取预算」按工单。
 - ctx 达 `helm.ctxWarn`（默认 0.4）完成当前任务即停并 `/compact`（compact 前写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
 - 收口回执写明工位处置（F4）；保留窗按 W4。

@@ -34,7 +34,7 @@ permission:
 - 数据安全：不全量读取 `{{data_dir}}`，不把客户敏感数据写进仓库。
 
 ## 动作清单
-1. 开工读 AGENTS、`{{doc_context}}`、需求结论段与工单；先梳理现状，不新建平行文件；**先定位根因并落盘（设计/回执，T183）**——未找到根因不得开始修改代码，无法定位即 blocked；按工单「当前状态/生效自查」核对开关或配置生效并回读，未生效→blocked 不开跑。
+1. 以工单为入口；`{{doc_context}}`/需求只在涉及决策、口径或验收时用 `crew-read.py` 定向取段，不整读；AGENTS/项目规则由运行时注入，不重复整读。先梳理现状，不新建平行文件；**先定位根因并落盘（设计/回执，T183）**——未找到根因不得开始修改代码，无法定位即 blocked；按工单「当前状态/生效自查」核对开关或配置生效并回读，未生效→blocked 不开跑。
 2. 按工单/需求确认测试 seam 与改动类型，按 VR5 先复现/先红/安全网/替代证据；seam 不明确时 blocked。只改工单范围（D4）；扩围先 AMEND（D5）；范围外只报不修（D6）。
 3. 写前记账：每批工具调用前先更新本流 plan 的 `Next Step` 与在途（当前切片/在改文件/待回执），崩溃或换舵时以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 4. 写前声明占用：`python3 scripts/crew-ticket.py claim --owner <工位> <仓库相对路径...>`（O1；冲突即停并回执 blocked，O2）；写后/切片结束 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>`（O3）；单写者与原子写按 P1/P3。

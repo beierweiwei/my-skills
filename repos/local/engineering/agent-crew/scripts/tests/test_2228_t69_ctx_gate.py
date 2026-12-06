@@ -87,6 +87,10 @@ class CtxGateHarness(unittest.TestCase):
                 code = dispatch_mod.main(["--root", str(self.root), *args])
         return code, out.getvalue(), err.getvalue()
 
+    def _prompt_messages(self) -> list[str]:
+        return [call[4] for call in self.calls
+                if call[:3] == ["herdr", "agent", "prompt"]]
+
     def agent_log(self) -> list[dict]:
         path = dispatch_mod.crew_dir(self.root) / "agent-log.jsonl"
         rows = [json.loads(line) for line in
@@ -109,6 +113,49 @@ class CtxGateTest(CtxGateHarness):
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-builder", "--message-file", self._write_msg("hi"), "--json")
         self.assertEqual(0, code, err)
+
+    def test_worker_prompt_appends_read_budget(self):
+        """T192：worker prompt 在 message 正文外附 ≤300B 读取预算块。"""
+        self.pane_text = "ctx 100k/1M"
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder",
+            "--message-file", self._write_msg("工单正文"), "--json")
+        self.assertEqual(0, code, err)
+        message = self._prompt_messages()[-1]
+        self.assertIn("工单正文", message)
+        self.assertIn("【读取预算】", message)
+        budget = next(line for line in message.splitlines()
+                      if line.startswith("【读取预算】"))
+        self.assertLessEqual(len(budget.encode("utf-8")), 300)
+
+    def test_no_read_budget_flag_and_config(self):
+        """T192：--no-read-budget 与 dispatch.readBudget=false 均可关闭。"""
+        self.pane_text = "ctx 100k/1M"
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--no-read-budget",
+            "--message-file", self._write_msg("正文"), "--json")
+        self.assertEqual(0, code, err)
+        self.assertNotIn("【读取预算】", self._prompt_messages()[-1])
+        planning = self.root / ".planning"
+        planning.mkdir(exist_ok=True)
+        (planning / "orchestration.json").write_text(
+            json.dumps({"dispatch": {"readBudget": False}}), encoding="utf-8")
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder",
+            "--message-file", self._write_msg("正文2"), "--json")
+        self.assertEqual(0, code, err)
+        self.assertNotIn("【读取预算】", self._prompt_messages()[-1])
+
+    def test_helm_prompt_skips_read_budget(self):
+        """T192：helm/firstmate 属编排角色，不附读取预算块。"""
+        self.pane_text = "ctx 100k/1M"
+        for agent in ("t69-helm", "t69-fm"):
+            with self.subTest(agent=agent):
+                code, _, err = self.dispatch_main(
+                    "prompt", "--agent", agent,
+                    "--message-file", self._write_msg("正文"), "--json")
+                self.assertEqual(0, code, err)
+                self.assertNotIn("【读取预算】", self._prompt_messages()[-1])
 
     def test_over_40_percent_rejected_with_compact_directive(self):
         self.pane_text = "ctx 450k/1M"
@@ -661,7 +708,9 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.assertIn("builder-1 45%", result["reason"])
         # 2026-11-29：唤醒只留一句话，不再附 compact 指令/清单
         message = self.prompt_calls[0][1]
-        self.assertEqual("guard 叫醒：worker ctx 超阈值：builder-1 45%", message)
+        self.assertEqual(
+            "guard 叫醒：worker ctx 超阈值（开工前口径，按 ctx）："
+            "builder-1 45%（pane pane-builder-1）", message)
         self.assertNotIn("/compact", message)
         self.assertNotIn("保真清单", message)
 
@@ -680,6 +729,37 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         result = guard.run_once()
         self.assertFalse(result["woke"])
         self.assertNotIn("worker ctx 超阈值", result["reason"])
+
+    def test_pre_edit_alert_deduped_once(self):
+        """T192：同一 pane 开工前超线只通知一次，避免每轮刷屏。"""
+        self.agents = [{"name": "builder-1", "agent_status": "working"}]
+        self.pane_text = "ctx 450k/1M"
+        guard = self.make_guard()
+        first = guard.run_once()
+        self.assertTrue(first["woke"])
+        self.assertIn("worker ctx 超阈值", first["reason"])
+        second = guard.run_once()
+        self.assertFalse(second["woke"])
+        self.assertNotIn("worker ctx 超阈值", second["reason"])
+        alerts = self._ctx_alerts()
+        self.assertIn("warn", alerts.get("pane-builder-1", {}))
+
+    def test_pre_edit_ctx_warn_configurable(self):
+        """T192：guard.preEditCtxWarn 可覆盖默认 40%。"""
+        (self.root / ".planning" / "orchestration.json").write_text(
+            json.dumps({"guard": {"wakeMode": "interrupt",
+                                  "wakeDigestMinutes": 0,
+                                  "preEditCtxWarn": 0.50}}),
+            encoding="utf-8")
+        self.agents = [{"name": "builder-1", "agent_status": "working"}]
+        self.pane_text = "ctx 450k/1M"
+        guard = self.make_guard()
+        self.assertFalse(guard.run_once()["woke"])
+        self.pane_text = "ctx 520k/1M"
+        guard = self.make_guard()
+        result = guard.run_once()
+        self.assertTrue(result["woke"])
+        self.assertIn("builder-1 52%", result["reason"])
 
     def test_helm_agent_not_scanned(self):
         self.agents = [{"name": "helm-1", "agent_status": "idle"}]

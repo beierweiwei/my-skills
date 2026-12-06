@@ -324,6 +324,10 @@ CALL_ID_NORMAL_RE = re.compile(r"call_\d")
 # （默认 0.40/0.60，`>=` 语义、等值先判 handoff），告警写独立 kind=firstmate_ctx。
 WORKER_CTX_COMPACT = 0.40
 WORKER_CTX_REBUILD = 0.60
+# T192/FB-124：worker 开工前 ctx 预警线（可配 guard.preEditCtxWarn）。
+DEFAULT_PRE_EDIT_CTX_WARN = 0.40
+PRE_EDIT_CTX_WARN_MIN = 0.05
+PRE_EDIT_CTX_WARN_MAX = 0.95
 # T114（FB-084）：ctx 读取失败告警——多源长窗口读取在 crew_util.read_ctx_k；
 # 失败计数持久化 guard.state.json（跨重启保留），触发条件满足任一即告警：
 # 连续 3 轮 / 最近 10 轮失败 ≥3 次 / 任一失败且最后已知 ctx ≥ 阈值（临近交接线
@@ -617,6 +621,7 @@ def _config_defaults() -> dict:
             "wakeMode": DEFAULT_WAKE_MODE,
             "focusedEmptyInject": DEFAULT_FOCUSED_EMPTY_INJECT,
             "helmMissingRounds": DEFAULT_HELM_MISSING_ROUNDS,
+            "preEditCtxWarn": DEFAULT_PRE_EDIT_CTX_WARN,
         },
     }
 
@@ -670,6 +675,12 @@ def _config_guard(config: dict, guard: dict) -> None:
         value = guard.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             config[key] = max(low, min(high, value))
+    # T192/FB-124：preEditCtxWarn 浮点夹取；非法值回落默认 0.40。
+    pre_edit = guard.get("preEditCtxWarn")
+    if (isinstance(pre_edit, (int, float)) and not isinstance(pre_edit, bool)
+            and 0 < pre_edit <= 1):
+        config["preEditCtxWarn"] = max(
+            PRE_EDIT_CTX_WARN_MIN, min(PRE_EDIT_CTX_WARN_MAX, float(pre_edit)))
     # wakeMode（2.2.34/10-B）：非法/缺失 fail-safe 到 notify，非法原值留给
     # guard 首见记一次日志（不静默吞配置错误）。
     mode = guard.get("wakeMode")
@@ -1304,6 +1315,8 @@ class Guard:
     ctx_read_state: dict[str, dict] = field(default_factory=dict, init=False)
     ctx_read_restored: bool = field(default=False, init=False)
     ctx_last_known: dict[str, float] = field(default_factory=dict, init=False)
+    # T192/FB-124：开工前 ctx 告警按 pane 去重（降到阈值下复位，避免每轮刷屏）。
+    pre_edit_ctx_alerted: set[str] = field(default_factory=set, init=False)
     handoff_wait_rounds: int = field(default=0, init=False)
     handoff_close_rounds: int = field(default=0, init=False)
     # FB-104：上次已记录的等待状态（idle 可达不累计轮次，只在状态变化时记日志）。
@@ -4337,6 +4350,11 @@ class Guard:
         alerts: list[dict] = []
         unresolved: dict[str, list[str]] = {"worker": [], "firstmate": []}
         fm_warn = fm_handoff = None
+        try:
+            pre_edit_warn = float(
+                load_config(self.root)["guard"]["preEditCtxWarn"])
+        except Exception:  # noqa: BLE001 - 配置不可读按默认线
+            pre_edit_warn = DEFAULT_PRE_EDIT_CTX_WARN
         for agent in workers:
             if is_probe_agent(agent):
                 continue
@@ -4351,7 +4369,7 @@ class Guard:
                 cfg_helm = load_config(self.root)["helm"]
                 fm_warn = float(cfg_helm["ctxWarn"])
                 fm_handoff = float(cfg_helm["ctxHandoff"])
-            threshold = fm_warn if is_firstmate else WORKER_CTX_COMPACT
+            threshold = fm_warn if is_firstmate else pre_edit_warn
             role_key = "firstmate" if is_firstmate else "worker"
             pane = self._agent_pane(agent)
             if not pane:
@@ -4375,11 +4393,33 @@ class Guard:
                     name, pane, ratio, fm_warn, fm_handoff)
                 if alert:
                     alerts.append(alert)
-            elif ratio > WORKER_CTX_COMPACT:
-                alerts.append({"name": name, "pane": pane, "ratio": ratio,
-                               "role": "worker"})
+            else:
+                alert = self._pre_edit_ctx_alert(
+                    name, pane, ratio, pre_edit_warn)
+                if alert:
+                    alerts.append(alert)
         self._report_ctx_unresolved(unresolved)
         return alerts
+
+    def _pre_edit_ctx_alert(self, name: str, pane: str, ratio: float,
+                            threshold: float) -> dict | None:
+        """T192：worker 开工前 ctx 达线时告警一次（按 pane 去重，降到线下复位）。
+
+        判定口径：daemon 读不到 worker 工具调用记录，按 ctx 口径近似「开工前」，
+        在告警正文注明；ctx ≥ 阈值即写 ctxalert 并交给 helm 通知。
+        """
+        if ratio < threshold:
+            self.pre_edit_ctx_alerted.discard(pane)
+            return None
+        if pane in self.pre_edit_ctx_alerted:
+            return None
+        self.pre_edit_ctx_alerted.add(pane)
+        line = (f"guard worker ctx 告警：{name}（pane {pane}）"
+                f"ctx {ratio:.0%} ≥ 开工前预警线 {threshold:.0%}"
+                "（按 ctx 口径）")
+        self._update_ctx_alert(pane, kind="warn", line=line, name=name)
+        return {"name": name, "pane": pane, "ratio": ratio,
+                "role": "worker", "action": "pre_edit_warn"}
 
     def _firstmate_ctx_alert(self, name: str, pane: str, ratio: float,
                              warn: float, handoff: float) -> dict | None:
@@ -6022,11 +6062,17 @@ class Guard:
                 f"{self._edge_names(due_edges)}")
         ctx_alerts = self._scan_worker_ctx(ctx["workers"], now)
         if ctx_alerts:
-            for role_key, label in (("firstmate", "firstmate ctx 超阈值"),
-                                    ("worker", "worker ctx 超阈值")):
-                parts = [f"{item['name']} {item['ratio']:.0%}"
-                         for item in ctx_alerts
-                         if item.get("role") == role_key]
+            for role_key, label in (
+                    ("firstmate", "firstmate ctx 超阈值"),
+                    ("worker", "worker ctx 超阈值（开工前口径，按 ctx）")):
+                parts = []
+                for item in ctx_alerts:
+                    if item.get("role") != role_key:
+                        continue
+                    pane = str(item.get("pane") or "")
+                    suffix = (f"（pane {pane}）"
+                              if role_key == "worker" and pane else "")
+                    parts.append(f"{item['name']} {item['ratio']:.0%}{suffix}")
                 if parts:
                     reason_parts.append(label + "：" + "；".join(parts))
         return "；".join(reason_parts), ctx_alerts

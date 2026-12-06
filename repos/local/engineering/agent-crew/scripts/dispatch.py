@@ -1379,6 +1379,12 @@ CLAIM_LINE = ("写项目文件前先 `python3 scripts/crew-ticket.py claim --own
               "<仓库相对路径...>` 声明占用、完成后 `release`（O1/O3，见 "
               "references/receipts.md）。")
 CLAIM_REMINDER_SKIP_ROLES = frozenset({"helm", "firstmate", "reviewer", "scout"})
+# T192/FB-124：worker 派单默认附读取预算（≤300B）；编排角色不附。
+READ_BUDGET_LINE = (
+    "【读取预算】禁整读>20KB；先 grep -n/Read offset+limit；"
+    "开工前≤15次工具调用；ctx≥40%先 compact 并报进度；"
+    "≥60%停手 partial/blocked；回执≤4KB")
+READ_BUDGET_SKIP_ROLES = frozenset({"helm", "firstmate"})
 GENERATION_RE = re.compile(r"-(\d+)$")
 
 # —— T69①：worker ctx 硬性限制（Captain 2026-11-13 口径：>40% compact、≥60% 关闭重建；
@@ -2279,25 +2285,27 @@ CLAUDE_PERMISSION_MODE_ALIASES = {
 # T111/FB-082：首报后必须执行已收工单——新工位派单会先入队，首报后由 guard
 # 或总舵 `prompt --flush` 重投；角色不得把「首报前不接新活」延伸成「首报后等确认」。
 CLAUDE_FIRST_INJECT_TEMPLATE = (
-    "你是新任 {name}（{role} 角色，claude 交互工位）。第一动作（本轮完成）：\n"
+    "你是新任 {name}（{role} 角色，claude 交互工位）。启动以工单与已注入内容为入口，"
+    "缺什么补什么：\n"
     "{read_entry}\n"
-    "禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读文件 ≤3 个。\n"
+    "AGENTS/CLAUDE 与角色定义已注入，不重复整读；禁止直接 Read 未指定文件或目录，"
+    "单文件 >20KB 禁 Read，首报前直读文件 ≤3 个。\n"
     "工单在本次注入消息中；首报只回「已收工单/无」，无需读收件箱/工位列表；"
     "禁止跑 `crew-msg.py ls` 全量。shell 输出限行，长输出落文件只回指针。\n"
     "读完完成首报（角色/职责/当前待办），首报前不接新活；首报后必须执行已收工单，"
     "工单要素已明确则直接实施，不等待二次确认；{dialog_rule}"
 )
-# T187：启动只注入脚本摘要（角色摘要 + 任务表），不注入完整角色/规则；
-# 摘要注入失败时退回「先跑脚本」指令，保证仍不直读整份角色文件。
+# T187/T192：启动只注入脚本摘要（角色摘要 + 任务表），不注入完整角色/规则；
+# 摘要注入失败时只读角色摘要，不整读角色文件。
 CLAUDE_READ_ENTRY = (
-    "先跑 `python3 scripts/crew-read.py role {role} --json` 读角色摘要（≤2KB）与章节索引，"
-    "再跑 `python3 scripts/crew-read.py task` 读任务三视图；摘要不足时按章节索引用 "
-    "`crew-read.py role {role} --section <标题>` 定向取片段（原文 `{agent_rel}`）。"
+    "启动摘要注入失败时，跑 `python3 scripts/crew-read.py role {role} --json` 只读角色摘要"
+    "（≤2KB），再跑 `python3 scripts/crew-read.py task` 读任务三视图；不整读角色文件，"
+    "摘要不足用 `crew-read.py rule <编号|关键词>` 或定向读文件片段。"
 )
 CLAUDE_READ_ENTRY_INJECTED = (
-    "上方【启动摘要】已含角色摘要与任务三视图；需要更多细节时按章节索引用 "
-    "`crew-read.py role {role} --section <标题>` 或 `crew-read.py rule <编号|关键词>` "
-    "定向取片段（原文 `{agent_rel}`）。"
+    "上方【启动摘要】已含角色摘要与任务三视图；角色定义已注入，不重复整读；"
+    "需要规则细节用 `crew-read.py rule <编号|关键词>`，需要文件内容用 `grep -n` / "
+    "`git show <ref>:<path>` / Read offset+limit 定向取段。"
 )
 FIRST_INJECT_SUMMARY_TIMEOUT = 10.0
 FIRST_INJECT_SUMMARY_MAX_BYTES = 6 * 1024
@@ -3341,13 +3349,46 @@ def _with_claim_line(message: str, receipt_required: bool) -> str:
     return f"{body}\n{CLAIM_LINE}"
 
 
+def _read_budget_applies(info: dict | None) -> bool:
+    """T192：worker 角色默认附读取预算；helm/firstmate 不附。"""
+    role = str((info or {}).get("role") or "").strip().lower()
+    return bool(role) and role not in READ_BUDGET_SKIP_ROLES
+
+
+def _read_budget_enabled(root: Path, args: argparse.Namespace) -> bool:
+    """T192：`dispatch.readBudget`（bool 或 {enabled:false}）关闭；默认开启。"""
+    if getattr(args, "no_read_budget", False):
+        return False
+    try:
+        dispatch_cfg = load_config(root).get("dispatch")
+    except Exception:  # noqa: BLE001 - 配置不可读按默认开启
+        return True
+    value = dispatch_cfg.get("readBudget") if isinstance(dispatch_cfg, dict) else None
+    if value is False:
+        return False
+    return not (isinstance(value, dict) and value.get("enabled") is False)
+
+
+def _with_read_budget(message: str, receipt_required: bool) -> str:
+    """在回执行之前插入读取预算块（已含则不重复；回执行保持末行）。"""
+    if READ_BUDGET_LINE in message:
+        return message
+    body = message.rstrip("\n")
+    if receipt_required and body.endswith(RECEIPT_LINE):
+        body = body[:-len(RECEIPT_LINE)].rstrip("\n")
+        return f"{body}\n{READ_BUDGET_LINE}\n{RECEIPT_LINE}"
+    return f"{body}\n{READ_BUDGET_LINE}"
+
+
 def _prompt_message(args: argparse.Namespace,
-                    info: dict | None = None) -> tuple[str, bool]:
+                    info: dict | None = None,
+                    root: Path | None = None) -> tuple[str, bool]:
     """返回 (message, receipt_required)。
 
     T144/FB-092：`--compact` 固定投递裸 /compact（补救命令不能带回执行，
     否则会被当成命令参数）；与 --message/--message-file 互斥。
     T98/FB-076：切片角色默认追加 CLAIM_LINE（O1 占用提示）。
+    T192/FB-124：worker 默认追加 READ_BUDGET_LINE（≤300B，可配置/参数关闭）。
     """
     if getattr(args, "compact", False):
         if args.message or getattr(args, "message_file", None):
@@ -3357,6 +3398,9 @@ def _prompt_message(args: argparse.Namespace,
     message, receipt_required = _message_with_receipt(args)
     if _claim_reminder_applies(info):
         message = _with_claim_line(message, receipt_required)
+    if (root is not None and _read_budget_applies(info)
+            and _read_budget_enabled(root, args)):
+        message = _with_read_budget(message, receipt_required)
     return message, receipt_required
 
 
@@ -3402,7 +3446,7 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
                 "不接受对整批排队消息套用豁免", 1)
         return _prompt_flush(args, root, info)
     if _prompt_is_first_report_pending(root, args.agent, info):
-        message, receipt_required = _prompt_message(args, info)
+        message, receipt_required = _prompt_message(args, info, root)
         if not getattr(args, "compact", False):
             _precheck_taskstate(args, root, args.agent, message, args.task)
         enqueue_prompt(root, args.agent, message, receipt_required, args.task,
@@ -3429,7 +3473,7 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
             print(f"已排队（首报后重投）：{args.agent}")
         return 0
     ctx_note = _prompt_check_ctx(args, info, root)
-    message, receipt_required = _prompt_message(args, info)
+    message, receipt_required = _prompt_message(args, info, root)
     if not getattr(args, "compact", False):
         _precheck_taskstate(args, root, args.agent, message, args.task)
     focused_empty = _prompt_check_focus(
@@ -4829,6 +4873,8 @@ def _add_prompt_parser(sub) -> None:
              "并落 agent-log compact=1；≥60%% 不豁免；与 --message/--message-file 互斥")
     prompt_p.add_argument("--no-require-receipt", action="store_true",
                           help="不自动追加回执要求行（与 notify 同名参数）")
+    prompt_p.add_argument("--no-read-budget", action="store_true",
+                          help="不追加读取预算块（T192；worker 默认追加 ≤300B）")
     prompt_p.add_argument(
         "--flush", action="store_true",
         help="首报后重投：注入 prompt-queue 中该 agent 的排队消息并清队列（"

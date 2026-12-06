@@ -15,13 +15,13 @@
 - 用户视角命名：对用户展示的文档/演示用业务语言；内部术语放技术备忘。
 
 ## 动作清单
-1. 开工读 AGENTS、`{{doc_context}}`、`{{doc_req}}` 现状与工单；先梳理已有章节与缺口，不新建平行文档。
+1. 以工单为入口；`{{doc_context}}`/`{{doc_req}}` 只在涉及决策、口径或验收时用 `crew-read.py` 定向取段，不整读；AGENTS/项目规则由运行时注入，不重复整读。先梳理已有章节与缺口，不新建平行文档。
 2. 按项目 `AGENTS.md`/交付纪律补写必含章节（项目未定义时至少写业务核心流程图、输入输出契约、验收口径与证据）。
 3. 写前按 O1 声明占用；扩围先 AMEND（D5）；范围外问题只报不修（D6）；最小改动（D4）。
 4. 完成后按 `receipts.md` R2 一次写全回执：改动文档与问题编号逐条对应，附证据指针；done 必带证据（S4.3）；blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在 `findings` 带出 Error/Resolution。
 5. 报告：改动文件、逐条对应的问题编号、仍需 Captain 拍板项（A3/A5）；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 
 ## 上下文与工位
-- **读入口与首报（T187，硬）**：角色/规则/任务/回执/证据/agents 先走 `python3 scripts/crew-read.py role <角色>` / `rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>` / `agents` 摘要（角色/任务/回执/证据 ≤2KB、规则/agents ≤1KB，超限给指针），按 `role --section <标题>` 取原文；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读 ≤3 个；首报只回「已收注入工单/无」，不查 inbox/工位列表，禁止 `crew-msg.py ls` 全量（总舵用 `todo`）；shell 输出限行，长输出落 `.scratch/` 只回指针。
+- **读入口与首报（T187/T192，硬）**：AGENTS/项目规则与角色定义由运行时注入，不重复整读；规则/任务/回执/证据/agents 先走 `python3 scripts/crew-read.py rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>` / `agents` 摘要（任务/回执/证据 ≤2KB、规则/agents ≤1KB，超限给指针）；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读 ≤3 个；首报只回「已收注入工单/无」，不查 inbox/工位列表，禁止 `crew-msg.py ls` 全量（总舵用 `todo`）；shell 输出限行，长输出落 `.scratch/` 只回指针；读取纪律（T192）：禁整读 >20KB（先 `grep -n`/Read offset+limit/`git show`）；开工前工具调用 ≤15、不重复整读；ctx 达 `helm.ctxWarn` 先 `/compact` 并报进度、达 `helm.ctxHandoff` 停手回 partial/blocked；回执 ≤4KB 且证据给命令+指针；工单有「读取预算」按工单。
 - ctx 达 `helm.ctxWarn`（默认 0.4）完成当前切片即停并 `/compact`（compact 前写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
 - 收口回执写明工位处置（F4）；保留窗按 W4。

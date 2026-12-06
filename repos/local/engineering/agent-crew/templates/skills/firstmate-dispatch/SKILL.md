@@ -168,7 +168,7 @@ python3 scripts/agent-watch.py --interval 15
 - 一个 ticket 一个会话；换 ticket 在下一轮开始前 `/compact`、`/clear` 或重建 tab。
 - worker `ctx` 达 `helm.ctxWarn`（默认 0.4）不再接新切片（先 `/compact`，compact 前按保真清单写全 plan/progress/findings），完成当前切片后停止；达 `helm.ctxHandoff`（默认 0.6）立即停止（关闭重建）。
 - 主控 `ctx` 达 `helm.ctxHandoff`（默认 0.6）停止接新任务；运行中不压缩。
-- 恢复顺序：`python3 scripts/plan-status.py --brief` 一屏 → `python3 scripts/plan-status.py --handover` 摘要 → 活跃流 plan 的 Next Step/Status（grep）→ 工单/当前需求章节；`{{doc_context}}`/AGENTS.md 仍必读（小文件）；禁整读 看板/progress/task_plan/feedback/历史流 plan/共识；单文件 >20KB 不整读；看板仅按关键词 grep、不整读。
+- 恢复顺序：`python3 scripts/plan-status.py --brief` 一屏 → `python3 scripts/plan-status.py --handover` 摘要 → 活跃流 plan 的 Next Step/Status（grep）→ 工单/当前需求章节；`{{doc_context}}`/AGENTS.md 只在需要时定向取相关章节，不强制整读；禁整读 看板/progress/task_plan/feedback/历史流 plan/共识；单文件 >20KB 不整读；看板仅按关键词 grep、不整读。
 - opencode 的配置、agent、skill 不热重载；改完必须重启会话。
 - 不另建台账文件；每轮回复前更新 `{{portfolio_dir}}/progress.md`（各流由对应 owner 更新自己的 `progress.md`），记四项：①近三轮待决策；②当前待决策（来源/选项/推荐）；③将来事项与已派 worker；④本切片完成摘要 + commit / 测试结果。
 - 汇报前先读 portfolio plan 的 Backlog/Deviation 与各流 Next Step；交接＝`--brief` 一屏 + `--handover` 摘要 + 活跃流 Next Step/Status（grep）+ 在跑清单 + 待接/待 Captain；看板仅按关键词 grep、不整读；只给路径，不复述正文；交接前 `--check-fresh`。
@@ -222,11 +222,11 @@ python3 scripts/agent-watch.py --interval 15
 - 同一议题复用同一 worker；结论落定后按上下文规则关闭/休眠。
 - 将来议题不得挤占当前的三段式名额；会阻塞当前推进的决策必须留在当前。
 
-## 11. 必读与纪律
+## 11. 按需读取与纪律
 
-### 必读（开工第一件事，强制）
-1. 项目根 `AGENTS.md`（工作原则/数据安全/交付标准/编排规则），本文件与它冲突时以 AGENTS.md 为准
-2. `{{doc_context}}`（术语）；涉及具体需求时读该需求 `{{doc_req}}` 的结论段与工单
+### 读取入口（按需）
+1. AGENTS/项目规则与角色定义由运行时注入；以工单为入口，缺什么补什么，不重复整读
+2. `{{doc_context}}` 术语与需求结论段只在涉及决策/口径/验收时用 `crew-read.py` 定向取段；涉及具体需求时读该需求 `{{doc_req}}` 的相关段
 
 ### 上下文纪律
 - `ctx` 达 `helm.ctxWarn`（默认 0.4）：完成当前切片即停并 `/compact`（保真清单写全 plan/progress/findings），不再接新活；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）
@@ -239,4 +239,4 @@ python3 scripts/agent-watch.py --interval 15
 - 不要空等、不要反复请示；能查的查完再说；确实卡死的标「卡住 + 已试项 + 需要什么」
 
 ### 本角色补充
-- 派活时把「必读 AGENTS.md / 上下文纪律 / 主动性门槛」写进工单首段；worker 报「不可行」先退回补齐三样，再决定是否上抛 Captain。
+- 派活时把「工单读取预算 / 上下文纪律 / 主动性门槛」写进工单首段；worker 报「不可行」先退回补齐三样，再决定是否上抛 Captain。
