@@ -44,6 +44,8 @@
 - 一次性写全；已发回执不改写，发现错误另发更正并说明作废（FB-068）。
 - **写入口脚本化与证据校验（T186）**：回执/证据/任务状态/plan 段落等关键写入一律走脚本入口（`crew-msg.py write`、`crew-write.py`、`crew-claude.py`、`plan-status.py`），直写不合规。`crew-msg.py write` 校验 `evidence[]`：必须是文件/命令/`commit:`/`receipt:`/`report:`/`changelog:` 指针；标准写法另含 `cross:<项目>:<ID>`、`review-commit:<sha>`、`fingerprint:<值>`、`<path>`、`<命令 -> 结果>`（如 `test_x 9 OK`），`commit:` 后可附说明；空值、公式化（无/待补/同上等）拒收；重复项自动去重；路径不存在或 commit/receipt 非法拒收。
 
+- **回执体积硬上限（T191）**：单条回执落盘 JSON（indent=2）≤4096 字节，`crew-msg.py write` 超限拒收（rc=1，不静默截断，schema 不变）；投递审计字段也不得把回执推过上限。回执只写「结论 + 指针」：summary 写结论/下一步；长文、全量文件清单、命令原始输出放 `.planning/<task>/evidence/` 等报告文件，evidence 用 `report:<path>` / `commit:<sha>` 指针；changed_files 只列关键文件；findings/evidence 每项一行。超限提示会列出主要字段（含闸门 gate）字节占用与精简方向；存量历史回执不追溯。
+
 ## 状态语义与判定表摘要
 
 - `done`：完成；`blocked`：卡住，必须带 `missing[]`；`captain`：⏸ 待 Captain 决策。

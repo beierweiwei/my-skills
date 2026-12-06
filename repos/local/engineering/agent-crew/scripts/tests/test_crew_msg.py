@@ -148,6 +148,90 @@ class ReceiptWriteTest(CrewDirTestBase):
             cm.read_receipt(self.crew, "../evil")
 
 
+class ReceiptSizeCapTest(CrewDirTestBase):
+    """T191：单条回执 ≤4096 字节硬上限（边界通过、超限拒收、投递字段不越界）。"""
+
+    def _receipt_of_size(self, size: int, receipt_id: str) -> dict:
+        receipt = make_receipt(receipt_id=receipt_id, summary="x")
+        base = cm.receipt_size_bytes(receipt)
+        receipt["summary"] = "x" * (1 + size - base)
+        self.assertEqual(cm.receipt_size_bytes(receipt), size)
+        return receipt
+
+    def test_exact_4096_writes_and_4097_rejected(self):
+        with mock.patch.object(cm, "receipt_gate", None):
+            ok = self._receipt_of_size(cm.RECEIPT_MAX_BYTES, "r-cap-ok")
+            result = cm.write_receipt(self.crew, ok, push=False)
+            written = Path(result["path"])
+            self.assertEqual(written.stat().st_size, cm.RECEIPT_MAX_BYTES)
+            self.assertEqual(
+                json.loads(written.read_text(encoding="utf-8"))["receipt_id"],
+                "r-cap-ok")
+
+            bad = self._receipt_of_size(cm.RECEIPT_MAX_BYTES + 1, "r-cap-bad")
+            with self.assertRaises(cm.CrewMsgError) as ctx:
+                cm.write_receipt(self.crew, bad, push=False)
+            self.assertIn(str(cm.RECEIPT_MAX_BYTES), str(ctx.exception))
+            self.assertIn("report:", str(ctx.exception))
+            self.assertFalse(
+                (cm.inbox_dir(self.crew) / "r-cap-bad.json").exists())
+
+    def test_multibyte_summary_sizes_match_disk_bytes(self):
+        with mock.patch.object(cm, "receipt_gate", None):
+            receipt = make_receipt(receipt_id="r-cap-utf8",
+                                   summary="中文摘要多字节" * 20)
+            expected = len(
+                (json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
+                .encode("utf-8"))
+            escaped = len(
+                (json.dumps(receipt, ensure_ascii=True, indent=2) + "\n")
+                .encode("utf-8"))
+            # ensure_ascii=True 会把中文转义成 \uXXXX 而高估；必须按落盘 UTF-8 计长。
+            self.assertLess(expected, escaped)
+            self.assertEqual(cm.receipt_size_bytes(receipt), expected)
+            result = cm.write_receipt(self.crew, receipt, push=False)
+            self.assertEqual(Path(result["path"]).stat().st_size, expected)
+
+    def test_gate_field_pushed_over_cap_is_rejected(self):
+        receipt = self._receipt_of_size(
+            cm.RECEIPT_MAX_BYTES - 100, "r-cap-gate")
+
+        class _FakeGate:
+            @staticmethod
+            def attach_gate(rcpt, **_kwargs):
+                rcpt["gate"] = {"result": "warn", "padding": "g" * 300}
+
+        with mock.patch.object(cm, "receipt_gate", _FakeGate):
+            with self.assertRaises(cm.CrewMsgError) as ctx:
+                cm.write_receipt(self.crew, receipt, push=False)
+        self.assertIn("gate=", str(ctx.exception))
+        self.assertFalse(
+            (cm.inbox_dir(self.crew) / "r-cap-gate.json").exists())
+
+    def test_cli_oversize_returns_rc1_with_hint(self):
+        code, _out, err = self._run([
+            "write", "--crew-dir", str(self.crew), "--from", "builder-1",
+            "--runtime", "claude", "--task", "T-1", "--status", "done",
+            "--summary", "x" * 5000, "--receipt-id", "r-cap-cli",
+        ])
+        self.assertEqual(code, 1)
+        self.assertIn("4096", err)
+        self.assertIn("report:", err)
+        self.assertFalse((cm.inbox_dir(self.crew) / "r-cap-cli.json").exists())
+
+    def test_delivery_record_does_not_push_receipt_over_cap(self):
+        with mock.patch.object(cm, "receipt_gate", None):
+            receipt = self._receipt_of_size(
+                cm.RECEIPT_MAX_BYTES - 10, "r-cap-delivery")
+            result = cm.write_receipt(self.crew, receipt, push=False)
+        ok, error = cm.record_delivery(
+            self.crew, "r-cap-delivery", "notification", True)
+        self.assertFalse(ok)
+        self.assertIn(str(cm.RECEIPT_MAX_BYTES), error)
+        self.assertLessEqual(
+            Path(result["path"]).stat().st_size, cm.RECEIPT_MAX_BYTES)
+
+
 class OpencodeDeliveryTest(CrewDirTestBase):
     def test_request_method_path_and_queue_delivery(self):
         self.write_registry(

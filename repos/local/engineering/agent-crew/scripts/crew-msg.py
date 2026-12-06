@@ -133,6 +133,8 @@ TODO_MAX_LINES = 10
 TODO_MAX_BYTES = 2048
 DIGEST_MAX_LINES = 10
 DIGEST_MAX_BYTES = 2048
+# T191：单条回执落盘 JSON 硬上限；超限拒收并提示精简（不静默截断，schema 不变）。
+RECEIPT_MAX_BYTES = 4096
 RECEIPT_FIELDS = (
     "receipt_id",
     "from",
@@ -335,6 +337,39 @@ def validate_receipt(receipt: dict) -> None:
     validate_receipt_id(receipt["receipt_id"])
     if receipt["status"] not in STATUSES:
         raise CrewMsgError(f"回执 status 非法: {receipt['status']!r}")
+
+
+def receipt_size_bytes(receipt: dict) -> int:
+    """回执按落盘格式（indent=2 + 末尾换行）计算 UTF-8 字节数（T191）。"""
+    text = json.dumps(receipt, ensure_ascii=False, indent=2) + "\n"
+    return len(text.encode("utf-8"))
+
+
+def _receipt_field_bytes(receipt: dict) -> str:
+    """超限提示用：列出主要字段（含闸门 gate）的 JSON 字节占用。"""
+    parts = []
+    for key in ("summary", "changed_files", "findings", "evidence",
+                "missing", "remaining", "gate"):
+        value = receipt.get(key)
+        if value is None:
+            continue
+        text = value if isinstance(value, str) else json.dumps(
+            value, ensure_ascii=False)
+        parts.append(f"{key}={len(text.encode('utf-8'))}")
+    return " ".join(parts)
+
+
+def _enforce_receipt_size(receipt: dict) -> None:
+    """T191：单条回执 >4096 字节即拒收，给出可执行精简建议。"""
+    size = receipt_size_bytes(receipt)
+    if size <= RECEIPT_MAX_BYTES:
+        return
+    raise CrewMsgError(
+        f"回执体积 {size} 字节 > 上限 {RECEIPT_MAX_BYTES} 字节（T191），未写入。\n"
+        "精简：summary 只写结论/下一步；长文、全量文件清单与命令原始输出放报告"
+        "文件，evidence 用 report:<path> / commit:<sha> 指针；changed_files 只列"
+        "关键文件。\n"
+        f"字段占用（字节）：{_receipt_field_bytes(receipt)}")
 
 
 def atomic_write_json(path: Path, data: dict) -> None:
@@ -1380,6 +1415,11 @@ def record_delivery(crew_dir: Path, receipt_id: str, delivery: str,
     data["delivery"] = delivery
     if notified is not None:
         data["delivery_notified"] = bool(notified)
+    # T191：审计字段不得把回执推过上限；超限则不写回，回执本体仍有效。
+    if receipt_size_bytes(data) > RECEIPT_MAX_BYTES:
+        return False, (
+            f"附加投递审计字段后超过 {RECEIPT_MAX_BYTES} 字节上限，"
+            "未写回 delivery（回执本体仍有效）")
     try:
         atomic_write_json(path, data)
     except OSError as exc:
@@ -1416,6 +1456,8 @@ def write_receipt(
             "push": None,
             "delivery_record": None,
         }
+    # T191：先按最终落盘字节判上限（闸门字段附加后再复核一次），超限不落文件。
+    _enforce_receipt_size(receipt)
     # W3：闸门只观测——附 gate 字段 + 写 gate.log；任何异常都不得改变 rc/拒绝写入
     if receipt_gate is not None:
         try:
@@ -1423,6 +1465,7 @@ def write_receipt(
                 receipt, crew_dir=crew_dir, gate_root=gate_root, to=to)
         except Exception:  # noqa: BLE001  fail-open：观测失败不影响回执成立
             pass
+        _enforce_receipt_size(receipt)
     atomic_write_json(path, receipt)
     result = None
     delivery_record = None
@@ -2012,6 +2055,8 @@ changed_files[] / evidence[] / work_slot / findings[] / summary / ts；to（可�
 --to 落进回执留存，guard 兜底桶据此精确归属收件工位）；phase / decisions_needed[]
 （可选，2.2.34：旧回执无该字段同样可读，供 plan-status --reports 派生）。
 status=captain 表示 ⏸ 待 Captain。回执先原子落盘，推送失败不影响回执成立。
+体积上限（T191）：单条回执落盘 JSON ≤4096 字节；超限拒收（rc=1，不静默截断），
+提示按字段精简——summary 只写结论，长文/全量清单放报告文件并用 report:<path> 指针。
 回执即报告（2.2.34）：status=done 默认不向目标 pane 注入（只落 inbox + Herdr 通知，
 delivery=notification）；显式 --via herdr 保留注入；blocked/captain 维持注入。
 
