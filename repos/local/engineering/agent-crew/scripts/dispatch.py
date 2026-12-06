@@ -3279,7 +3279,8 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     first_message_text: str | None = None
     first_receipt_required = False
     if getattr(args, "message_file", None):
-        first_message_text, first_receipt_required = _message_with_receipt(args)
+        first_message_text, first_receipt_required = _start_first_message(
+            args, args.role, root)
         _precheck_taskstate(args, root, name, first_message_text,
                             getattr(args, "task", None))
     code = _start_helm_tab_gate(args, root, config)  # T118：worker 不得落总舵 tab
@@ -3427,6 +3428,16 @@ def _prompt_message(args: argparse.Namespace,
             and _read_budget_enabled(root, args)):
         message = _with_read_budget(message, receipt_required)
     return message, receipt_required
+
+
+def _start_first_message(args: argparse.Namespace, role: str,
+                         root: Path) -> tuple[str, bool]:
+    """T194：start --message-file 入队前按角色补 claim/读取预算。
+
+    与 prompt 路径共用 `_prompt_message`，保证 start/flush 语义一致；
+    flush 重投已入队原文，不会重复补（T192/batch-190-194 P1-1）。
+    """
+    return _prompt_message(args, {"role": role}, root)
 
 
 def _precheck_taskstate(args: argparse.Namespace, root: Path, target: str,
