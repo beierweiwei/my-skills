@@ -1410,8 +1410,8 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         enforce_block = enforce_block or scope_block
     elif task_type == "分析":
         hints.append(
-            "分析类（取证/调研）→ Scout 或调查剧本；内部业务判断 → "
-            "helm/planner，不派执行位")
+            "分析类（取证/调研/诊断）→ Scout/runner 诊断任务；"
+            "worker 自检项同此路由；内部业务判断 → helm/planner，不派执行位")
     elif task_type == "决策":
         hints.append("决策类 → helm/planner 拍板，不派执行位")
     elif task_type == "复核":
