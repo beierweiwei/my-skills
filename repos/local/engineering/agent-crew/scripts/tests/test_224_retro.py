@@ -147,8 +147,8 @@ class TemplateLayerTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version_225_in_three_places(self):
-        self.assertIn("version: 2.2.78", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.78"', read(INIT))
+        self.assertIn("version: 2.2.79", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.79"', read(INIT))
         self.assertIn("## 2.2.34", read(CHANGELOG))
 
 

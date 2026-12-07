@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.79 — 2026-12-07
+
+T200/T201/T202；合并点全量 `Ran 3520 tests, OK (skipped=43)`。
+
+- **T201 既有流程索引/派单前置/plan 边界**：digest/BOOT 固定「既有流程索引」段（`.planning/portfolio/process-index.md`，≤2KB 超限只给指针）；preflight 对调研/评估类缺「已查既有流程」warn/enforce 拒派；plan 只写状态/决策/待办，preflight `plan_boundary` warn；在途凭据缺失标「待识别」。
+- **T200 P2 收尾**：guard 泛化分支排除发送方、多实例按实例去重唤醒；firstmate registry 缺 role 回退名字推导并显式告警；收件人解析缓存消除每条回执 git 子进程；组合产物体积口径统一 `composed_body_bytes`（不含 frontmatter）。
+- **T202 工位复用/评审循环**：新增 `dispatch.py reuse --task <id> [--role] [--json]`（只提示不自动发送，≤2KB；r2 后缀归一、角色/在途/占用/ctx/同项目过滤）；reviewer 元数据 `lifecycle: review-loop`，一次评审任务＝同一 artefact 连续 rounds，r2/r3 复用同一工位到 PASS。
+
 ## 2.2.78 — 2026-12-07
 
 T199 泛化收件人统一解析 + T198 P2 收尾；合并点全量 `Ran 3495 tests, OK (skipped=43)`。
