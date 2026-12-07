@@ -57,7 +57,7 @@ CORE_LIFECYCLE = {
     "firstmate": "persistent",
     "builder": "keep-until",
     "planner": "one-shot",
-    "reviewer": "one-shot",
+    "reviewer": "review-loop",
     "runner": "one-shot",
     "scout": "one-shot",
 }

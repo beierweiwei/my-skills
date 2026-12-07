@@ -84,6 +84,11 @@ def _read_receipts(crew_dir: Path) -> list[dict]:
     return receipts
 
 
+def receipts(crew_dir: Path) -> list[dict]:
+    """公开只读入口：inbox 回执列表（复用候选查询等不重复实现扫描）。"""
+    return _read_receipts(crew_dir)
+
+
 def _task_key(value: object) -> str:
     return str(value or "").strip().casefold()
 

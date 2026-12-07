@@ -4,7 +4,7 @@ description: 编排体系中的 Reviewer（crew）：对 diff 做 Standards / Sp
 disallowedTools: [Write, Edit, SendMessage]
 ---
 <!-- crew-role
-{"id":"reviewer","runtime":"qoder","extends":null,"managed":true,"capabilities":["read","report"],"gates":["report-only"],"lifecycle":"one-shot","prompt":"templates/agents/qoder/reviewer.md"}
+{"id":"reviewer","runtime":"qoder","extends":null,"managed":true,"capabilities":["read","report"],"gates":["report-only"],"lifecycle":"review-loop","prompt":"templates/agents/qoder/reviewer.md"}
 -->
 # Reviewer
 

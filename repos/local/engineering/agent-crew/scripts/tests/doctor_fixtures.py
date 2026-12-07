@@ -40,7 +40,7 @@ CORE_CAPS = {
 }
 CORE_LIFECYCLE = {
     "helm": "persistent", "firstmate": "persistent", "builder": "keep-until",
-    "planner": "one-shot", "reviewer": "one-shot", "runner": "one-shot",
+    "planner": "one-shot", "reviewer": "review-loop", "runner": "one-shot",
     "scout": "one-shot",
 }
 

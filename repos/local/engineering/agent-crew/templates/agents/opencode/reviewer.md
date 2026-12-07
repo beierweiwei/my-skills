@@ -12,7 +12,7 @@ permission:
   external_directory: ask
 ---
 <!-- crew-role
-{"id":"reviewer","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","report"],"gates":["report-only"],"lifecycle":"one-shot","prompt":"templates/agents/opencode/reviewer.md"}
+{"id":"reviewer","runtime":"opencode","extends":null,"managed":true,"capabilities":["read","report"],"gates":["report-only"],"lifecycle":"review-loop","prompt":"templates/agents/opencode/reviewer.md"}
 -->
 # Reviewer
 

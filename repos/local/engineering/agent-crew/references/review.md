@@ -39,6 +39,7 @@
 
 ## 评审循环工位复用（T193）
 
+- 定义：一次评审任务 = 同一 artefact 的连续 rounds；r2/r3 复用同一 reviewer 工位到 PASS，仅在①换评审对象、②ctx 超限、③需独立对抗评审时新开。reviewer 元数据 `lifecycle: review-loop`。
 - 同一评审对象 ≤3 轮内 reviewer 工位保留不关；复审用 `dispatch.py prompt --agent <reviewer> --message-file <复审单>` 同一工位，PASS 或轮次到顶后关闭。
 - 容量告警时先回收 one-shot builder/runner；评审循环中的 reviewer 工位不动。guard/dispatch/preflight 容量提示按此口径。
 

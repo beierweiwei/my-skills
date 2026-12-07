@@ -56,6 +56,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # spec 加载时保 cr
 import crew_capacity  # noqa: E402  # 2.2.31 工单 07B：容量计数/配置共用
 import crew_config  # noqa: E402  # T169：helm ctx 阈值默认/校验口径
 import crew_taskstate  # noqa: E402  # T185：派单前任务状态查重
+import crew_identity  # noqa: E402  # T202：复用候选角色推导
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 from template_include import IncludeError, expand_includes  # noqa: E402  # include 唯一实现（R4）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
@@ -138,7 +139,8 @@ CORE_ROLES: dict[str, dict] = {
     "reviewer": {
         "capabilities": ["read", "report"],
         "gates": ["three-human-gates", "report-only"],
-        "lifecycle": "one-shot",
+        # T202：一次评审任务 = 同一 artefact 连续 rounds；r2/r3 复用同一工位。
+        "lifecycle": "review-loop",
     },
     "runner": {
         "capabilities": ["read", "run-commands"],
@@ -4880,6 +4882,153 @@ def cmd_pane(args: argparse.Namespace, root: Path) -> int:
 
 
 # ---------------------------------------------------------------------------
+# T202：复用已完成工位查询（只提示，不自动发送）
+# ---------------------------------------------------------------------------
+
+REUSE_MAX_BYTES = 2 * 1024
+
+
+def _reuse_latest_receipt(receipts: list[dict], agent: str,
+                          task: str) -> dict | None:
+    latest = None
+    for receipt in receipts:
+        if str(receipt.get("from") or "") != agent:
+            continue
+        if str(receipt.get("status") or "") != "done":
+            continue
+        if not crew_taskstate.task_matches(receipt.get("task"), task):
+            continue
+        if latest is None or str(receipt.get("ts") or "") > str(latest.get("ts") or ""):
+            latest = receipt
+    return latest
+
+
+def _reuse_ctx(crew: Path, pane: str) -> float | None:
+    try:
+        state = json.loads((crew / "guard.state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    section = state.get("ctxRead") if isinstance(state, dict) else None
+    record = section.get(pane) if isinstance(section, dict) else None
+    if not isinstance(record, dict):
+        return None
+    try:
+        return float(record.get("lastKnownCtx")) / 1000.0
+    except (TypeError, ValueError):
+        return None
+
+
+def _reuse_occupancy(crew: Path) -> set[str]:
+    try:
+        raw = json.loads((crew / "occupancy.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    files = raw.get("files") if isinstance(raw, dict) and isinstance(raw.get("files"), dict) else raw
+    if not isinstance(files, dict):
+        return set()
+    return {str(owner) for owner in files.values() if isinstance(owner, str)}
+
+
+def _reuse_busy(crew: Path) -> set[str]:
+    try:
+        rows = crew_taskstate.in_flight(crew)
+    except Exception:  # noqa: BLE001 - 查询失败按无在途，候选仍由状态/占用兜底
+        rows = []
+    return {str(row.get("agent") or "") for row in rows if row.get("agent")}
+
+
+def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
+    cfg = load_config(root)
+    warn = float((cfg.get("helm") or {}).get("ctxWarn", crew_config.CTX_WARN))
+    crew = crew_dir(root)
+    registry = load_registry(root)
+    receipts = crew_taskstate.receipts(crew)
+    busy = _reuse_busy(crew) | _reuse_occupancy(crew)
+    roots = crew_capacity.project_roots(root)
+    wanted = (role or "").strip().lower()
+    candidates: list[dict] = []
+    excluded: list[dict] = []
+    for agent in herdr_agents():
+        name = str(agent.get("name") or "").strip()
+        if not name:
+            continue
+        status = str(agent.get("agent_status") or agent.get("status") or "").strip().lower()
+        if status not in ("idle", "done"):
+            continue
+        info = registry.get(name) if isinstance(registry, dict) else None
+        info = info if isinstance(info, dict) else {}
+        agent_role = (str(info.get("role") or "").strip().lower()
+                      or crew_identity.derive_role(name))
+        if wanted and agent_role != wanted:
+            continue
+        if not crew_capacity._cwd_in_project(agent, roots):  # noqa: SLF001
+            continue
+        if name in busy:
+            excluded.append({"agent": name, "reason": "在途或有占用"})
+            continue
+        receipt = _reuse_latest_receipt(receipts, name, task)
+        if receipt is None:
+            continue
+        pane = str(agent.get("pane_id") or info.get("pane") or "")
+        ratio = _reuse_ctx(crew, pane) if pane else None
+        if ratio is not None and ratio >= warn:
+            excluded.append({"agent": name,
+                             "reason": f"ctx {ratio:.0%} ≥ {warn:.0%}"})
+            continue
+        candidates.append({
+            "agent": name,
+            "pane": pane,
+            "role": agent_role,
+            "last_receipt": str(receipt.get("ts") or ""),
+            "receipt_task": str(receipt.get("task") or ""),
+            "ctx": "未知" if ratio is None else f"{ratio:.0%}",
+            "suggestion": (f"python3 scripts/dispatch.py prompt --agent {name} "
+                           f"--message-file <工单文件> --task {task} --force"),
+        })
+    candidates.sort(key=lambda item: item["last_receipt"], reverse=True)
+    return {"task": task, "normalized": crew_taskstate.normalize_task(task),
+            "role": wanted or None, "candidates": candidates, "excluded": excluded}
+
+
+def _reuse_text(data: dict) -> str:
+    candidates = data["candidates"]
+    lines = [f"可复用工位（task={data['task']}，归一={data['normalized']}，"
+             f"role={data['role'] or '不限'}）：{len(candidates)}"]
+    if not candidates:
+        lines.append("- 无候选：先 `dispatch.py start` 新建，或确认目标 idle/done、"
+                     "无在途/占用、ctx 未超阈；可放宽 --role 重查")
+    for item in candidates[:6]:
+        lines.append(
+            f"- agent={item['agent']} role={item['role']} pane={item['pane']} "
+            f"最近回执={item['last_receipt']} ctx={item['ctx']}")
+        lines.append(f"  建议：{item['suggestion']}")
+    if data["excluded"]:
+        names = "；".join(f"{item['agent']}（{item['reason']}）"
+                          for item in data["excluded"][:3])
+        lines.append(f"- 已排除 {len(data['excluded'])}：{names}")
+    lines.append("- 仅提示不自动发送；确认后人工执行建议命令")
+    out: list[str] = []
+    size = 0
+    for line in lines:
+        length = len(line.encode("utf-8")) + 1
+        if size + length > REUSE_MAX_BYTES:
+            out.append("- …（超出 2KB，用 --json 查看全量）")
+            break
+        out.append(line)
+        size += length
+    return "\n".join(out) + "\n"
+
+
+def cmd_reuse(args: argparse.Namespace, root: Path) -> int:
+    data = _reuse_candidates(root, args.task, args.role)
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        sys.stdout.write(_reuse_text(data))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -5076,6 +5225,15 @@ def _add_pane_parser(sub) -> None:
     pane_close.set_defaults(func=cmd_pane)
 
 
+def _add_reuse_parser(sub) -> None:
+    reuse_p = sub.add_parser(
+        "reuse", help="查询可复用的已完成工位（只提示，不自动发送，T202）")
+    reuse_p.add_argument("--task", required=True)
+    reuse_p.add_argument("--role")
+    reuse_p.add_argument("--json", action="store_true")
+    reuse_p.set_defaults(func=cmd_reuse)
+
+
 def _add_worktree_parser(sub) -> None:
     wt_p = sub.add_parser(
         "worktree",
@@ -5104,7 +5262,7 @@ def _add_worktree_parser(sub) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dispatch.py",
-        description="唯一派单入口：compose/start/prompt/close/notify/status/list/tab/pane/worktree",
+        description="唯一派单入口：compose/start/prompt/close/notify/status/list/tab/pane/reuse/worktree",
     )
     parser.add_argument("--root", default=".", help="项目仓根（默认 cwd）")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -5118,6 +5276,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_list_parser(sub)
     _add_tab_parser(sub)
     _add_pane_parser(sub)
+    _add_reuse_parser(sub)
     _add_worktree_parser(sub)
     return parser
 

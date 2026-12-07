@@ -54,6 +54,7 @@ LIFECYCLE = {
     "helm": "persistent",
     "firstmate": "persistent",
     "builder": "keep-until",
+    "reviewer": "review-loop",
 }
 HARD_RULE = "禁止使用交互式选择框、提问工具或「请确认后继续」式等待"
 NO_ASK_RULE = "不明确时立即 blocked 回执上报，不原地提问/等待"
