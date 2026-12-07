@@ -526,8 +526,8 @@ class FlushDedupeTest(unittest.TestCase):
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
         run.assert_not_called()
 
-    def test_flush_skips_queued_delivery_record(self):
-        """C 场景：窗口内已有 queued（已延迟投递）记录，flush 跳过。"""
+    def test_flush_delivers_queued_record_without_delivery(self):
+        """T197/FB-129：queued 记录不是实际送达，flush 不得据此跳过。"""
         run = self.patches()
         self.write_queue("同样的工单正文", task="T135")
         with (self.crew / "agent-log.jsonl").open("a", encoding="utf-8") as fh:
@@ -537,7 +537,9 @@ class FlushDedupeTest(unittest.TestCase):
                 "message_digest": d.message_digest("同样的工单正文"),
                 "result": "queued"}, ensure_ascii=False) + "\n")
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_not_called()
+        run.assert_called_once()
+        self.assertFalse(any(row.get("result") == "dedupe-skip"
+                             for row in self.log_rows()))
 
     def test_flush_delivers_enqueue_queued_row_not_lost(self):
         """防丢单：enqueue 自身排队行（source=enqueue）不参与去重，flush 照常投递。"""

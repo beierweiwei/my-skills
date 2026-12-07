@@ -2341,9 +2341,9 @@ def recent_prompt_digests(root: Path, agent: str,
     """窗口内该 agent 已到达工位的工单摘要 → 已投 task 集合。
 
     T139：去重键 = 正文摘要相同且（任一方 task 为空或 task 相同）。纯 digest
-    会让不同 task 的同文派单（如多条「继续」）互相吞掉；纳入 `result=queued`
-    的「已延迟投递」记录；enqueue 自身的排队记录（source=enqueue）不算已投，
-    避免首报窗口内的工单被 flush 误跳过而丢单。
+    会让不同 task 的同文派单（如多条「继续」）互相吞掉。
+    T197/FB-129：只收实际送达记录；enqueue / start-message 及 delivery=queued
+    的排队行不算已投，避免首报窗口内的工单被 flush 误跳过而丢单。
     """
     path = crew_dir(root) / "agent-log.jsonl"
     cutoff = (now if now is not None else time.time()) - PROMPT_DEDUPE_WINDOW_SECONDS
@@ -2363,7 +2363,12 @@ def recent_prompt_digests(root: Path, agent: str,
             continue
         if row.get("result") not in ("ok", "queued"):
             continue
-        if row.get("source") == "enqueue":
+        if row.get("source") in ("enqueue", "start-message"):
+            continue
+        delivery = str(row.get("delivery") or "").strip().lower()
+        if delivery in ("queued", "none"):
+            continue
+        if row.get("result") == "queued" and not delivery:
             continue
         ts = parse_iso_ts(row.get("ts"))
         if ts is None:
@@ -2438,11 +2443,21 @@ def _flush_deliver_one(args: argparse.Namespace, info: dict, ctx_note: str,
     message = str(item["message"])
     task = item.get("task")
     digest = message_digest(message)
-    if _digest_task_match(seen.get(digest), task):
+    matched = _digest_task_match(seen.get(digest), task)
+    if matched and not getattr(args, "force", False):
         _log_prompt_dedupe_skip(root, args.agent, task, digest, info)
         print(f"跳过重复派单（窗口内已投）：{args.agent} task={task}",
               file=sys.stderr)
         return False
+    if matched:
+        append_log(root, {
+            "ts": utc_now(), "action": "prompt", "agent": args.agent,
+            "role": info.get("role"), "runtime": info.get("runtime"),
+            "delivery": "none", "focus": "dedupe-force",
+            "sender": sender_agent_name(), "task": task,
+            "message_digest": digest, "result": "dedupe-force",
+            "reason": "flush --force 显式放行窗口内同 task+正文",
+        })
     receipt_required = bool(item.get("receipt_required", True))
     _prompt_deliver(args, info, ctx_note, receipt_required, root, message,
                     focused_empty=focused_empty, task=task, queued_flush=True,
@@ -2471,9 +2486,10 @@ def parse_iso_ts(value: object) -> float | None:
 def _prompt_is_first_report_pending(root: Path, agent: str, info: dict) -> bool:
     """目标是否处于「新工位首报未完成」窗口。
 
-    判定只看 agent-log（dispatch 生命周期真源）：同 agent 最近一条 start 在窗口内，
-    且其后没有 result=ok 的 prompt；helm/firstmate 长驻角色不排队。时钟/日志异常
-    一律返回 False（回退既有直投行为，不阻塞派单）。
+    判定只看 agent-log（dispatch 生命周期真源）：取最近一次 start 事件簇的
+    首次出现时间（同一次 start 可能落多行，含末尾 baseRef 行，按 60s 时间簇
+    归并），其后出现 result=ok 的 prompt 即视为首报完成。时钟/日志异常一律
+    返回 False（回退既有直投行为，不阻塞派单）。
     """
     role = str((info or {}).get("role") or "").strip().lower()
     if role in ("helm", "firstmate"):
@@ -2483,25 +2499,36 @@ def _prompt_is_first_report_pending(root: Path, agent: str, info: dict) -> bool:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return False
-    started = None
-    for line in reversed(lines):
+    start_ts: list[float] = []
+    last_ok_ts: float | None = None
+    for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             continue
         if not isinstance(row, dict) or row.get("agent") != agent:
             continue
-        if row.get("action") == "prompt" and row.get("result") == "ok":
-            return False
+        ts = parse_iso_ts(row.get("ts"))
+        if ts is None:
+            continue
         if row.get("action") == "start":
-            started = row
-            break
-    if started is None:
+            start_ts.append(ts)
+        elif row.get("action") == "prompt" and row.get("result") == "ok":
+            last_ok_ts = ts if last_ok_ts is None else max(last_ok_ts, ts)
+    if not start_ts:
         return False
-    ts = parse_iso_ts(started.get("ts"))
-    if ts is None:
+    # 同一次 start 的中间行与末尾 baseRef 行可能被首报 prompt/ok 隔开；
+    # 按时间簇归并，取最近一簇的首次出现时间作为窗口起点。
+    start_ts.sort()
+    episode_first = start_ts[0]
+    previous = start_ts[0]
+    for ts in start_ts[1:]:
+        if ts - previous > 60:
+            episode_first = ts
+        previous = ts
+    if last_ok_ts is not None and last_ok_ts >= episode_first:
         return False
-    age = time.time() - ts
+    age = time.time() - episode_first
     return 0 <= age <= FIRST_REPORT_QUEUE_SECONDS
 
 
