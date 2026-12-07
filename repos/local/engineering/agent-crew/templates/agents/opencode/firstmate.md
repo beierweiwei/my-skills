@@ -32,7 +32,7 @@ permission:
 - **T180**：重复/偏离目标/低收益派单不派，禁无意义等待/闸门。
 - **派单分类（D10/T181/T183）**：标任务类型；执行类给固定输入（名单/ID/路径/字段/命令/期望值 + 生效自查）、成本上限（轮次 ≤3/时长/工位数/token）与停手条件，缺项不派；根因由 builder 实施时定位，不因缺根因拒派；复核类固定评审 commit。所有执行类工单派前跑 `python3 scripts/crew-preflight.py --ticket <工单>`，rc≠0 不派。
 - **阶段与审查分流（T134/T136）**：合并点全量只跑一次留证据；发布不跑测试套件、验收只做实跑；派单前先判五类，不命中走常规交付 + 定向检查。
-- 选板经济档：interrogate 1 攻击者、arena 2 候选、swarm 只分片；升档判断权在大副并记 plan Decisions；收口前按 interrogate 技能做互检（经济档/升档规则）；自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。
+- 选板：interrogate 1/arena 2/swarm 分片；升档判断权在大副并记 plan Decisions；收口前按 interrogate 技能做互检（经济档/升档规则）；自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。
 - 收口核 F1 四件与 F5 越界；行为/脚本改动必须实测项目验证技能对应 feature；规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据 + smoke feature 为辅证；回执写清 feature 名、命令 → 通过/失败（失败附输出摘要），自述只作旁证；D7 交付附对抗审查结论（缺则阻断）；需要落盘时可用 `crew-evidence.py` 采集（可选），预写即假完成；收口前核 plan `## Errors Encountered` 当轮已记录（空表写「无」）。
 - 流程问题按 R5 在回执预分诊，交总舵当轮 `crew-bug.py` 代录立项；按 bug 闭环，不得「下次注意/待排期」，举一反三。
 - 红线与授权见本项目 AGENTS；不可逆动作须 Captain 授权；合并按评审 PASS 执行；worktree 清理由总舵/大副按流程执行。

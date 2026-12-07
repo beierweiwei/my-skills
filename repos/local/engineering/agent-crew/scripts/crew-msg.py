@@ -1692,11 +1692,19 @@ def _ls_since_cutoff(value: str | None) -> float | None:
         raise CrewMsgError(f"--since 只收 24h/7d/30m 或 ISO 时间：{value}") from exc
 
 
-def _receipt_relevant(receipt: dict, agent: str, pane: str) -> bool:
-    """本工位相关＝发给我的（to）或路由到我 pane 的（work_slot），不含自己发出的回执。"""
+def _receipt_relevant(receipt: dict, agent: str, pane: str,
+                      crew_dir: Path) -> bool:
+    """本工位相关＝发给我的（to）或路由到我 pane 的（work_slot），不含自己发出的回执。
+
+    T199：`to=helm/firstmate` 泛化名经 `crew_identity.resolve_recipient_names`
+    解析为当前实例，与 guard 归属同源。
+    """
     to = str(receipt.get("to") or "").strip()
     if to:
-        return to == agent
+        if to == agent:
+            return True
+        return agent in crew_identity.resolve_recipient_names(
+            _project_root_from_crew(crew_dir), to)
     work_slot = str(receipt.get("work_slot") or "").strip()
     return bool(work_slot and pane and work_slot == pane)
 
@@ -1792,7 +1800,7 @@ def _filter_default_ls(receipts: list[dict], crew_dir: Path,
         if getattr(args, "unread", False) and not unread:
             continue
         if not getattr(args, "all", False):
-            if scoped and not _receipt_relevant(receipt, agent, pane):
+            if scoped and not _receipt_relevant(receipt, agent, pane, crew_dir):
                 continue
             stamp = _receipt_ts_value(receipt)
             if scoped and not unread and stamp is not None and cutoff is not None \

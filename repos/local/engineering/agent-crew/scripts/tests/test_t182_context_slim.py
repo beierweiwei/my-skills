@@ -36,6 +36,8 @@ RUNTIMES = ("qoder", "claude", "opencode")
 ROLES = ("helm", "firstmate", "builder", "planner", "reviewer", "runner", "scout")
 HELM_FIRSTMATE_MAX = 10 * 1024
 ROLE_MAX = 10 * 1024
+# T198：helm/firstmate 组合产物留 ≥100B 余量，防小改即破线。
+HELM_FIRSTMATE_HEADROOM = 100
 
 
 class RoleArtifactSizeTest(unittest.TestCase):
@@ -57,7 +59,9 @@ class RoleArtifactSizeTest(unittest.TestCase):
                     self.assertLessEqual(size, limit,
                                          f"{runtime}/{role} 组合 {size}B > {limit}B")
                     if role in ("helm", "firstmate"):
-                        self.assertLessEqual(size, 10 * 1024)
+                        self.assertLessEqual(
+                            size, HELM_FIRSTMATE_MAX - HELM_FIRSTMATE_HEADROOM,
+                            f"{runtime}/{role} 余量不足 {HELM_FIRSTMATE_HEADROOM}B：{size}B")
 
     def test_shared_bodies_keep_rule_pointers(self):
         for role in ("helm", "firstmate"):

@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
@@ -138,6 +139,39 @@ class FlushDoneSkipTest(unittest.TestCase):
         ])
         self.assertEqual(1, delivered)
         self.assertEqual(["T-done"], self.delivered)
+
+
+class FlushForceDedupeTest(unittest.TestCase):
+    """T198：flush --force 命中 seen 仍投递并记 dedupe-force。"""
+
+    def _run(self, force: bool):
+        item = {"message": "继续 T-1", "task": "T-1", "receipt_required": False}
+        digest = dispatch.message_digest(item["message"])
+        seen = {digest: {"T-1"}}
+        delivered: list[str] = []
+        logs: list[dict] = []
+        args = SimpleNamespace(agent="worker-1", force=force)
+        with mock.patch.object(
+                dispatch, "_prompt_deliver",
+                side_effect=lambda *a, **k: delivered.append(a[5])), \
+                mock.patch.object(
+                    dispatch, "append_log",
+                    side_effect=lambda _root, row: logs.append(row)):
+            ok = dispatch._flush_deliver_one(
+                args, {}, "ctx 12%", Path("/tmp"), item, False, seen)
+        return ok, delivered, logs
+
+    def test_force_seen_delivers_and_logs(self):
+        ok, delivered, logs = self._run(force=True)
+        self.assertTrue(ok)
+        self.assertEqual(["继续 T-1"], delivered)
+        self.assertTrue(any(row.get("result") == "dedupe-force" for row in logs))
+
+    def test_no_force_seen_skips(self):
+        ok, delivered, logs = self._run(force=False)
+        self.assertFalse(ok)
+        self.assertEqual([], delivered)
+        self.assertFalse(any(row.get("result") == "dedupe-force" for row in logs))
 
 
 if __name__ == "__main__":

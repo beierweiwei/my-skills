@@ -103,6 +103,45 @@ def derive_role(agent_name: str) -> str:
     return ""
 
 
+GENERIC_RECIPIENT_ROLES = frozenset({"helm", "firstmate"})
+
+
+def resolve_recipient_names(root: Path | None, recipient: str,
+                            registry: dict | None = None) -> set[str]:
+    """T199：收件人解析唯一实现（ls 未读范围与 guard 归属共用）。
+
+    具体实例名原样返回；泛化 `helm`/`firstmate` 解析为当前实例集合
+    （配置 `helm.agentName` + dispatch 注册表同 role 条目）。解析不到返回空集。
+    """
+    name = str(recipient or "").strip()
+    if not name:
+        return set()
+    if name not in GENERIC_RECIPIENT_ROLES:
+        return {name}
+    if registry is None:
+        base = Path(root) if root is not None else Path.cwd()
+        loaded, _error = _load_registry(default_registry_path(base))
+        registry = loaded or {}
+    names = {
+        str(key) for key, info in registry.items()
+        if isinstance(info, dict)
+        and str(info.get("role") or "").strip().lower() == name
+    } if isinstance(registry, dict) else set()
+    if name == "helm":
+        base = Path(root) if root is not None else Path.cwd()
+        try:
+            config = json.loads(
+                (base / ".planning" / "orchestration.json").read_text(
+                    encoding="utf-8"))
+        except (OSError, ValueError):
+            config = {}
+        helm = config.get("helm") if isinstance(config, dict) else None
+        configured = str((helm or {}).get("agentName") or "").strip()
+        if configured:
+            names.add(configured)
+    return names
+
+
 def default_registry_path(root: Path) -> Path:
     """`<git-common-dir>/crew/dispatch-agents.json`；非 git 回退 `<root>/.git/...`。"""
     root = Path(root)

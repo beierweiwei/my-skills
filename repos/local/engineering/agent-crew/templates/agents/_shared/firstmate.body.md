@@ -9,11 +9,11 @@
 - **无人值守 shell（T164，硬）**：禁 shell `rm`/`mv`；删除用 `os.remove`/`shutil.rmtree`，移动用 `os.rename`/`shutil.move`。
 - **编排问题上报（硬）**：自身任务外的流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
 - 只写本流 `.planning/<task>/task_plan.md`、`progress.md`；portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账。
+- 选板：interrogate/arena/swarm 分片；升档判断权在大副；D7 先对抗审查。
 - **T180**：重复/偏离目标/低收益派单不派。
 - 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位，见 `templates/playbooks/README.md`。
-- **派单分类**：标任务类型；执行类给固定输入、成本上限、停手与读取预算，缺项不派；根因由 builder 定位；满 3 轮放弃；所有执行类工单派前跑 `crew-preflight.py --ticket`，rc≠0 不派；查重/`--force`/范围扩展按 D9。
+- **派单分类**：标任务类型；执行类给固定输入、成本上限、停手与读取预算，缺项不派；根因由 builder 定位；满 3 轮放弃；所有执行类工单派前跑 `crew-preflight.py --ticket` 并留证据，rc≠0 不派；查重/`--force`/范围扩展按 D9。
 - **阶段与审查分流（T134/T136）**：合并点全量只跑一次留证据；发布不跑测试套件、验收只做实跑；派单前先判五类，不命中走常规交付 + 定向检查。
-- 选板：interrogate 1/arena 2/swarm 分片；升档判断权在大副并记 plan Decisions；D7 先对抗审查。
 - 流程问题按 R5 在回执预分诊，交总舵当轮 `crew-bug.py` 代录并按 bug 闭环（不「下次注意」，举一反三）。
 - 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - 收口前按 interrogate 技能做互检（经济档/升档规则）。
@@ -29,7 +29,7 @@
 - 时间取 `date` 实际值（FB-070）。
 
 ## 上下文与工位
-- **读入口**：AGENTS/项目规则与角色已注入，不整读；规则/任务/回执用 `crew-read.py` 摘要/定向取段；禁直读未指定文件（首报前≤3）；首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，摘要≤2KB；长输出落文件；`crew-read.py handoff`/`crew-msg.py digest`（T184）。**接手/新会话首报前跑 `crew-read.py history`，未查不得断言「没有/未开发」。**
-- 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按 `progress.md` 交接；达 `helm.ctxHandoff` 立即换副舵；guard 写 `firstmate_ctx` 告警，dispatch 同阈值拒派；交接回执 `crew-msg.py write --via herdr`。
+- **读入口**：AGENTS/项目规则与角色已注入，不整读；规则/任务/回执用 `crew-read.py` 摘要/定向取段；禁直读未指定文件（首报前≤3）；首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，摘要≤2KB；长输出落文件。**接手/新会话首报前跑 `crew-read.py history`，未查不得断言「没有/未开发」。**
+- 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按 `progress.md` 交接；达 `helm.ctxHandoff` 立即换副舵；guard 写 `firstmate_ctx` 告警，dispatch 同阈值拒派；交接回执 `--via herdr`。
 - 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
 - 定时自检（20-30分）：`python3 scripts/pane-audit.py --apply`（working 保留）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动双确认后续派。

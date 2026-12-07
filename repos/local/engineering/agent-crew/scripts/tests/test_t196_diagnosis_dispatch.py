@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,12 @@ SKILL = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from doctor_fixtures import ProjectFixture, dispatch_mod  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    "preflight_t196", SKILL / "scripts/crew-preflight.py")
+preflight = importlib.util.module_from_spec(_spec)
+sys.modules["preflight_t196"] = preflight
+_spec.loader.exec_module(preflight)
 
 
 def read(rel: str) -> str:
@@ -77,10 +84,14 @@ class HelmInvestigationBoundaryTest(unittest.TestCase):
             self.assertIn(phrase, text)
 
     def test_preflight_analysis_hint_routes_diagnosis(self):
-        text = read("scripts/crew-preflight.py")
+        text = ("# 工单\n## 目标\n诊断跨系统问题。\n## 边界\n"
+                "任务类型：分析；改动类型：bugfix\n## 验收断言\n通过。\n")
+        errors, _values, hints = preflight.validate_task_scope(text)
+        self.assertEqual([], errors)
+        joined = " ".join(hints)
         for phrase in ("分析类（取证/调研/诊断）", "Scout/runner 诊断任务",
                        "worker 自检项同此路由"):
-            self.assertIn(phrase, text)
+            self.assertIn(phrase, joined)
 
 
 if __name__ == "__main__":

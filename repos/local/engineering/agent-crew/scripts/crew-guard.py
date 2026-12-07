@@ -170,6 +170,7 @@ try:  # 审批等待检测器缺失时仍保留旧值守能力（fail-soft，启
 except Exception:  # noqa: BLE001
     pending_approvals = None
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
+import crew_identity  # noqa: E402  # T199：收件人解析唯一实现
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
@@ -2371,14 +2372,23 @@ class Guard:
             unread: list[dict]) -> tuple[dict, set[str]]:
         candidates: dict[str, list[tuple[str, str]]] = {}
         matched_keys: set[str] = set()
+        try:
+            registry_roles = self._dispatch_registry()
+        except Exception:  # noqa: BLE001 - 注册表不可读按精确匹配
+            registry_roles = {}
         for receipt in unread[:UNCONSUMED_QUEUE_MAX]:
             # T86：已 herdr 直投的回执不再列入未消费清单（避免重复提醒）
             if str(receipt.get("delivery") or "") == "herdr":
                 continue
             rid = str(receipt.get("receipt_id") or "")
+            to = str(receipt.get("to") or "").strip()
             for agent in agents:
                 name = str(agent.get("name") or "")
-                if name and self._match_unconsumed_owner(receipt, name):
+                matched = self._match_unconsumed_owner(receipt, name)
+                if not matched and to in crew_identity.GENERIC_RECIPIENT_ROLES:
+                    matched = name in crew_identity.resolve_recipient_names(
+                        self.root, to, registry_roles)
+                if name and matched:
                     key = f"receipt|{rid}"
                     matched_keys.add(key)
                     candidates.setdefault(name, []).append(
@@ -2454,10 +2464,8 @@ class Guard:
             return False
         if target == self.helm:
             return True
-        info = ((registry_roles or {}).get(target)
-                if isinstance(registry_roles, dict) else None)
-        return (isinstance(info, dict)
-                and str(info.get("role") or "").strip().lower() == "helm")
+        return self.helm in crew_identity.resolve_recipient_names(
+            self.root, target, registry_roles)
 
     @staticmethod
     def _receipt_wake_age(receipt: dict, now: float) -> float | None:
