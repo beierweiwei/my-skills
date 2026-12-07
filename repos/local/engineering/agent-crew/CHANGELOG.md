@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.78 — 2026-12-07
+
+T199 泛化收件人统一解析 + T198 P2 收尾；合并点全量 `Ran 3495 tests, OK (skipped=43)`。
+
+- **T199 泛化收件人（FB-020/T24）**：`crew_identity.resolve_recipient_names` 为唯一解析——`to=helm` 解析为配置 `helm.agentName` + 注册表 `role=helm`，`to=firstmate` 解析为注册表 `role=firstmate`，具体实例名原样；`crew-msg.py ls --unread` 与 guard 未读/归属同源，mark-read 后 guard 停止，不双计不漏读。
+- **T198 P2 收尾**：flush `--force` 命中 `seen` 的行为用例（投递并记 `dedupe-force`）；T197 证据提交对齐实际分支；共享模板恢复「并留证据」；helm/firstmate 组合产物留 ≥100B 余量并加 `test_t182` 门禁；preflight 分析提示改行为测试。
+
 ## 2.2.77 — 2026-12-07
 
 T196 总舵调查边界与诊断任务派单（FB-128）+ T197 首报窗口/flush 去重 P0 修复（FB-129）；合并点全量 `Ran 3486 tests, OK (skipped=43)`。

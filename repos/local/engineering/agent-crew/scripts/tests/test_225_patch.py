@@ -137,11 +137,11 @@ class Nf003CheatsheetDispatchTest(unittest.TestCase):
 
 class Version225Test(unittest.TestCase):
     def test_version_synced(self):
-        self.assertIn("version: 2.2.77", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.77"', read(INIT))
+        self.assertIn("version: 2.2.78", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.78"', read(INIT))
         self.assertIn("## 2.2.32", read(CHANGELOG))
-        self.assertIn('"2.2.77"', read(TEST_CREW_LINT))
-        self.assertIn("2.2.77", read(TEST_220))
+        self.assertIn('"2.2.78"', read(TEST_CREW_LINT))
+        self.assertIn("2.2.78", read(TEST_220))
 
 
 if __name__ == "__main__":
