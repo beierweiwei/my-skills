@@ -29,6 +29,7 @@ def _load(name: str, filename: str):
 ps = _load("ps_t201", "plan-status.py")
 pc = _load("pc_t201", "plan_checks.py")
 pf = _load("pf_t201", "crew-preflight.py")
+pd = _load("pd_t201", "plan_digest.py")
 identity = _load("identity_t200", "crew_identity.py")
 dispatch = _load("dispatch_t200", "dispatch.py")
 
@@ -78,6 +79,29 @@ class ProcessIndexDigestTest(unittest.TestCase):
             out = _digest(root)
             self.assertIn("## 既有流程索引", out)
             self.assertIn("未配置", out)
+
+    def test_boot_digest_includes_index_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _portfolio(root, "# 既有流程索引\n\n- 发版：`scripts/release.sh`\n")
+            proc = subprocess.run(
+                [sys.executable, str(_SCRIPTS / "plan-status.py"), "--digest",
+                 "--boot", "--root", str(root)],
+                text=True, capture_output=True, check=False, timeout=60)
+            self.assertIn("## 0. BOOT", proc.stdout)
+            self.assertIn("## 既有流程索引", proc.stdout)
+            self.assertIn("scripts/release.sh", proc.stdout)
+
+    def test_boot_fit_trim_keeps_pointer(self):
+        pd.bind(ps)
+        pd._ensure()
+        lines = [
+            "# 交接 digest", "## 0. BOOT", "- 读取预算",
+            "## 既有流程索引", "- 长行 " + "x" * 200, "- 第二行 " + "y" * 200,
+        ]
+        out = pd._boot_fit(lines, 10)
+        self.assertTrue(any("已裁" in line for line in out), out)
+        self.assertTrue(any("--handover" in line for line in out), out)
 
 
 RESEARCH_TICKET = """# 工单：调研发版流程
@@ -134,14 +158,33 @@ class PlanBoundaryTest(unittest.TestCase):
             plan.write_text("# 流\n\n## Next Step\n- [ ] 做\n", encoding="utf-8")
             self.assertEqual([], pc.rule_sections(root))
 
+    def test_phase_title_with_rule_keyword_not_flagged(self):
+        """T203：阶段标题含「规则补强」是结构行，不按规则正文告警。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = root / ".planning" / "s1" / "task_plan.md"
+            plan.parent.mkdir(parents=True)
+            plan.write_text(
+                "# 流\n\n## Phases\n\n### Phase 8: 规则补强\n"
+                "- [ ] 补规则\n\n**Status:** pending\n",
+                encoding="utf-8")
+            self.assertEqual([], pc.rule_sections(root))
+
 
 class InflightCredentialTest(unittest.TestCase):
     def test_missing_credential_marked(self):
         line = "- **s1** Next Step：在途等回执"
         self.assertTrue(ps._annotate_inflight(line).endswith("（凭据待识别）"))
 
+    def test_bare_hex_not_treated_as_credential(self):
+        """T203：裸 hex/数字不再当作 commit，仍标凭据待识别。"""
+        for text in ("- 在途 1234567", "- 在途 deadbeef"):
+            self.assertTrue(
+                ps._annotate_inflight(text).endswith("（凭据待识别）"), text)
+
     def test_receipt_or_commit_kept(self):
-        for text in ("- 在途 receipt:r-123", "- 在途 commit:abcdef1"):
+        for text in ("- 在途 receipt:r-123", "- 在途 commit:abcdef1",
+                     "- 在途 sha=abcdef1", "- 在途 abcdef1 提交"):
             self.assertEqual(text, ps._annotate_inflight(text))
 
 

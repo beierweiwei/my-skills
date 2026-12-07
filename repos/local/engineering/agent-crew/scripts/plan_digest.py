@@ -236,10 +236,12 @@ def _boot_stream_lines(streams) -> list[str]:
         return ["- 活跃流：无"]
     lines = [f"- 活跃流 {len(streams)}："]
     for name, plan in streams:
+        # T203/P2-6：先 clip 再标注，避免长 Next Step 把「凭据待识别」截掉。
+        next_step = _clip(_next_step_pick(plan), BOOT_STREAM_NEXT_MAX)
         lines.append(
             f"  - {_clip(cell(name), BOOT_STREAM_NAME_MAX)}（`{plan.rel}`）"
             f"阶段={_clip(cell(current_phase(plan)), BOOT_STREAM_NAME_MAX)}；"
-            f"Next Step={_clip(_annotate_inflight(_next_step_pick(plan)), BOOT_STREAM_NEXT_MAX)}")
+            f"Next Step={_annotate_inflight(next_step)}")
     return lines
 
 
@@ -315,7 +317,9 @@ def _boot_runtime_lines(root, cfg) -> list[str]:
             lines.append("- guard.wake：无待处理叫醒")
         else:
             state = "待处理" if wake.get("ok") else "过期/需关注"
-            body = _boot_first_line(wake.get("detail") or "")
+            # T205：过期 wake 不再展示旧正文，只标注状态与生成时间。
+            body = (_boot_first_line(wake.get("detail") or "")
+                    if wake.get("ok") else "")
             suffix = f"；正文首行：{body}" if body else ""
             lines.append(
                 f"- guard.wake：{state}（{_clip(value, BOOT_WAKE_VALUE_MAX)}）{suffix}")

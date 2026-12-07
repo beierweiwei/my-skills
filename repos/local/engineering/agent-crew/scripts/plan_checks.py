@@ -324,6 +324,8 @@ def _hygiene_phase_body(line_no: int, stripped: str, st: _HygieneState, add) -> 
 
 # --- T201：plan 写入边界扫描（规则正文不写进 plan） ---
 DEFAULT_PLAN_RULE_KEYWORDS = ("规则", "规范", "SOP", "流程模板")
+# T203：阶段标题（`### Phase 8: 规则补强`）是结构行，不按规则正文告警。
+PHASE_HEADING_RE = re.compile(r"^###\s*Phase\s+\d+\b", re.IGNORECASE)
 
 
 def rule_sections(root: Path, keywords=None) -> list[str]:
@@ -354,6 +356,9 @@ def rule_sections(root: Path, keywords=None) -> list[str]:
             continue
         rel = path.relative_to(root).as_posix()
         for number, line in enumerate(lines, 1):
-            if pattern.match(line.strip()):
-                issues.append(f"{rel}:{number}: {line.strip()}")
+            heading = line.strip()
+            if PHASE_HEADING_RE.match(heading):
+                continue
+            if pattern.match(heading):
+                issues.append(f"{rel}:{number}: {heading}")
     return issues

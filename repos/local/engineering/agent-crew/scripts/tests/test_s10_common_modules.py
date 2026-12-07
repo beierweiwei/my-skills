@@ -10,6 +10,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -195,8 +196,10 @@ class PreflightJsonTest(unittest.TestCase):
                 json.dumps({"helm": {"ctxWarn": 0.4}}), encoding="utf-8")
             crew = root / ".git" / "crew"
             crew.mkdir(parents=True)
+            fresh = datetime.now(timezone.utc).replace(
+                microsecond=0).isoformat().replace("+00:00", "Z")
             (crew / "guard.wake").write_text(
-                "generated_at: 2026-11-28T00:00:00Z\n叫醒正文-JSON\n", encoding="utf-8")
+                f"generated_at: {fresh}\n叫醒正文-JSON\n", encoding="utf-8")
 
             def fake_run(cmd, **_kwargs):
                 args = [str(part) for part in cmd]

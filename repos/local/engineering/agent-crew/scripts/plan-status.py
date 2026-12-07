@@ -1580,9 +1580,11 @@ def _unsettled_decisions(streams: list[tuple[str, Plan]]) -> list[str]:
 
 _INFLIGHT_RE = re.compile(r"在途|待回执|待核收")
 _INFLIGHT_CRED_RE = re.compile(
+    # T203：裸 hex 不再当作 commit（如「在途 1234567」）；需 commit/receipt
+    # 前缀，或 7–40 位 hex 紧跟「提交/commit/sha」上下文。
     r"(?:receipt(?:_id)?\s*[:：=]?\s*[\w./-]+"
-    r"|commit\s*[:：=]?\s*[0-9a-f]{7,40}"
-    r"|\b[0-9a-f]{7,40}\b)", re.IGNORECASE)
+    r"|(?:commit|sha|提交|版本)\s*[:：=]?\s*[0-9a-f]{7,40}(?![0-9a-f])"
+    r"|[0-9a-f]{7,40}(?![0-9a-f])\s*(?:提交|commit|sha))", re.IGNORECASE)
 
 
 def _annotate_inflight(line: str) -> str:

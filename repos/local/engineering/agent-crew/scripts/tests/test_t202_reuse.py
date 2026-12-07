@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -146,6 +148,33 @@ class ReuseCandidateTest(ReuseFixture):
         self.agent("builder-a", "builder", "p1", status="working")
         self.receipt("r1", "builder-a", "T202")
         self.assertEqual([], self.query()["candidates"])
+
+    def test_ctx_unknown_annotated_not_excluded(self):
+        """T203：ctx 未知不排除，候选标注并提示 fail-closed 放行参数。"""
+        self.agent("builder-a", "builder", "p1")
+        self.receipt("r1", "builder-a", "T202")
+        data = self.query()
+        self.assertEqual(1, len(data["candidates"]))
+        item = data["candidates"][0]
+        self.assertEqual("未知", item["ctx"])
+        self.assertTrue(item["ctx_unknown"])
+        self.assertIn("--allow-unknown-ctx", item["suggestion"])
+        text = d._reuse_text(data)
+        self.assertIn("ctx 未知", text)
+
+    def test_reuse_busy_exception_warns_not_silent(self):
+        """T203：在途查询异常必须留痕，不再静默按无在途。"""
+        self.agent("builder-a", "builder", "p1")
+        self.receipt("r1", "builder-a", "T202")
+        stderr = io.StringIO()
+        with mock.patch.object(
+                d.crew_taskstate, "in_flight",
+                side_effect=RuntimeError("boom")), \
+                contextlib.redirect_stderr(stderr):
+            data = self.query()
+        self.assertIn("在途查询失败", stderr.getvalue())
+        self.assertIn("boom", stderr.getvalue())
+        self.assertEqual(1, len(data["candidates"]))
 
 
 if __name__ == "__main__":

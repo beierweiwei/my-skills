@@ -231,7 +231,9 @@ class WakeModeBehaviorTest(GuardHarness):
     def test_notify_escalation_respects_helm_focus(self):
         """P0-2：注入尝试受 T37 聚焦守卫——聚焦时保留通知并记日志。"""
         self.write_fixture(pending=False)
-        self.write_guard_config(wakeMode="notify", pendingHeartbeatMinutes=5)
+        # helmReceiptWakeMinutes 抬高，隔离本用例要验证的 notify 升级通道。
+        self.write_guard_config(wakeMode="notify", pendingHeartbeatMinutes=5,
+                                helmReceiptWakeMinutes=60)
         self.agents = [
             {"name": "helm-1", "focused": True, "agent_status": "idle"},
             {"name": "worker-1", "agent_status": "idle"},
@@ -294,6 +296,7 @@ class WakeModeBehaviorTest(GuardHarness):
         receipt = {
             "receipt_id": receipt_id,
             "from": "other-builder",
+            "to": "helm-1",  # T205：未读计数只认 to=现役 helm
             "runtime": "qoder",
             "task": "other-flow",
             "status": status,
@@ -340,6 +343,7 @@ class FocusedEmptyInjectTest(GuardHarness):
         inbox.mkdir(parents=True, exist_ok=True)
         (inbox / f"{receipt_id}.json").write_text(json.dumps({
             "receipt_id": receipt_id, "from": "other-builder",
+            "to": "helm-1",  # T205：未读计数只认 to=现役 helm
             "runtime": "qoder", "task": "other-flow", "status": "done",
             "summary": "完成", "commit": "", "changed_files": [],
             "evidence": [], "work_slot": "builder·other", "findings": [],

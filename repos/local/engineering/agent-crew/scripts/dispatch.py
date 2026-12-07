@@ -4932,7 +4932,10 @@ def _reuse_occupancy(crew: Path) -> set[str]:
 def _reuse_busy(crew: Path) -> set[str]:
     try:
         rows = crew_taskstate.in_flight(crew)
-    except Exception:  # noqa: BLE001 - 查询失败按无在途，候选仍由状态/占用兜底
+    except Exception as exc:  # noqa: BLE001 - 查询失败按无在途，但必须留痕
+        # T203：异常不静默；状态/占用仍兜底，提示用户结果可能不完整。
+        print(f"dispatch: 警告：reuse 在途查询失败（按无在途继续）："
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
         rows = []
     return {str(row.get("agent") or "") for row in rows if row.get("agent")}
 
@@ -4982,8 +4985,13 @@ def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
             "last_receipt": str(receipt.get("ts") or ""),
             "receipt_task": str(receipt.get("task") or ""),
             "ctx": "未知" if ratio is None else f"{ratio:.0%}",
+            # T203：ctx 未知不排除，但标注；dispatch 默认 fail-closed，人工确认后
+            # 才用 --allow-unknown-ctx 放行。
+            "ctx_unknown": ratio is None,
             "suggestion": (f"python3 scripts/dispatch.py prompt --agent {name} "
-                           f"--message-file <工单文件> --task {task} --force"),
+                           f"--message-file <工单文件> --task {task} --force"
+                           + (" --allow-unknown-ctx"
+                              if ratio is None else "")),
         })
     candidates.sort(key=lambda item: item["last_receipt"], reverse=True)
     return {"task": task, "normalized": crew_taskstate.normalize_task(task),
@@ -5006,6 +5014,9 @@ def _reuse_text(data: dict) -> str:
         names = "；".join(f"{item['agent']}（{item['reason']}）"
                           for item in data["excluded"][:3])
         lines.append(f"- 已排除 {len(data['excluded'])}：{names}")
+    if any(item.get("ctx_unknown") for item in candidates):
+        lines.append("- 注意：存在 ctx 未知候选；dispatch 默认 fail-closed，"
+                     "派单前人工确认（必要时 --allow-unknown-ctx）")
     lines.append("- 仅提示不自动发送；确认后人工执行建议命令")
     out: list[str] = []
     size = 0

@@ -2351,9 +2351,23 @@ class Guard:
         return total > 0 and unread == 0
 
     def _unread_done_receipts(self) -> list[dict]:
-        """未读 `status=done` 回执（silent 档「未读完成 N」与升级判定口径）。"""
-        return [receipt for receipt in self._unread_inbox_receipts()
-                if str(receipt.get("status") or "") == "done"]
+        """未读 `status=done` 且收件方为现役 helm 的回执（T205）。
+
+        精确匹配 `to=现役 helm`（复用 `resolve_recipient_names`，泛化 `helm`
+        解析为当前实例），排除 `from=自己` 与旧代际 helm 名；无 `to` 的回执
+        不再计入（此前会误含旧舵/自发回执）。silent 档「未读完成 N」与升级
+        判定共用本口径。
+        """
+        try:
+            registry_roles = self._dispatch_registry()
+        except Exception:  # noqa: BLE001 - 注册表不可读按配置名兜底
+            registry_roles = {}
+        return [
+            receipt for receipt in self._unread_inbox_receipts()
+            if str(receipt.get("status") or "") == "done"
+            and str(receipt.get("from") or "").strip() != self.helm
+            and self._receipt_targets_helm(receipt, registry_roles)
+        ]
 
     @staticmethod
     def _match_unconsumed_owner(receipt: dict, name: str) -> bool:
@@ -2606,16 +2620,75 @@ class Guard:
             due.append((key, receipt, age))
         return due
 
+    def _helm_wake_message(self, receipts: list[dict]) -> str:
+        """T148/T205：helm 未读回执叫醒正文（写 guard.wake 与刷新共用）。"""
+        ids = ", ".join(str(receipt.get("receipt_id") or "?")
+                        for receipt in receipts)
+        return (f"guard 叫醒：你名下有 {len(receipts)} 项未消费回执"
+                f" | worker=- | receipt={ids}\n"
+                "请逐条 `crew-msg.py read --mark-read <id>` 核收并标读；"
+                "被拒派单明细见 agent-log.jsonl 的 result=refused 行"
+                "（重投：`dispatch.py prompt --message-file <文件>`）。")
+
+    @staticmethod
+    def _wake_receipt_ids(text: str) -> set[str]:
+        """从 guard.wake 正文提取 `receipt=<id, ...>` 集合（T205）。"""
+        match = re.search(r"receipt=([^\n|]+)", text)
+        if not match:
+            return set()
+        return {part.strip() for part in match.group(1).split(",")
+                if part.strip()}
+
+    def _sync_helm_wake_file(self, receipts: list[dict]) -> None:
+        """T205：未读集合变化/清空时重写或删除 helm 回执类 guard.wake。
+
+        只处理本链写出的正文（`guard 叫醒：你名下有 …`），其他叫醒理由的
+        wake 原样保留；集合一致不触碰，避免每轮重写。
+        """
+        path = self.crew_dir / WAKE_FILE_NAME
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            self.log(f"guard.wake 读取失败，跳过回执文案同步：{exc}")
+            return
+        body = "\n".join(text.splitlines()[1:])
+        if not body.startswith("guard 叫醒：你名下有"):
+            return
+        actionable = [
+            receipt for receipt in receipts
+            if str(receipt.get("status") or "").strip().lower()
+            in HELM_RECEIPT_WAKE_STATUSES
+            and str(receipt.get("from") or "").strip() != self.helm
+        ]
+        current = {str(receipt.get("receipt_id"))
+                   for receipt in actionable if receipt.get("receipt_id")}
+        if current == self._wake_receipt_ids(body):
+            return
+        if not current:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                return
+            except OSError as exc:
+                self.log(f"guard.wake 回执文案清空失败：{exc}")
+                return
+            self._audit_agent_log("wake-receipt-clear-wake", self.helm)
+            self.log(f"未消费唤醒（helm {self.helm}）：未读集合已清空，"
+                     "删除旧 guard.wake 文案")
+            return
+        self._write_wake_file(self._helm_wake_message(actionable))
+        self._audit_agent_log(
+            "wake-receipt-rewrite", self.helm, count=len(current))
+        self.log(f"未消费唤醒（helm {self.helm}）：未读集合变化，"
+                 f"guard.wake 改写为 {len(current)} 项")
+
     def _deliver_helm_wake(self, due: list[tuple[str, dict, float | None]],
                            agents: list[dict], now: float) -> bool:
         """T148：对 due 批次走 `_wake` 并记 wake-receipt；失败保留待下一轮。"""
-        ids = ", ".join(str(receipt.get("receipt_id") or "?")
-                        for _key, receipt, _age in due)
-        message = (f"guard 叫醒：你名下有 {len(due)} 项未消费回执"
-                   f" | worker=- | receipt={ids}\n"
-                   "请逐条 `crew-msg.py read --mark-read <id>` 核收并标读；"
-                   "被拒派单明细见 agent-log.jsonl 的 result=refused 行"
-                   "（重投：`dispatch.py prompt --message-file <文件>`）。")
+        message = self._helm_wake_message(
+            [receipt for _key, receipt, _age in due])
         try:
             outcome = self._wake(message, agents, now)
         except Exception as exc:  # noqa: BLE001 - 失败保留待下一轮
@@ -2657,6 +2730,8 @@ class Guard:
         age_limit, repeat = self._helm_wake_settings()
         helm_receipts, keys = self._helm_target_receipts(unread, registry_roles)
         self._clear_stale_helm_wakes(keys)
+        # T205：未读集合变化/清空时同步 guard.wake 旧文案（先于早退）。
+        self._sync_helm_wake_file(helm_receipts)
         if not keys:
             return keys
         helm_agent = self._find_agent(agents, self.helm)
@@ -5649,7 +5724,8 @@ class Guard:
             self.silent_notified = True  # prompt 已升级，不再补通知
             minutes = int(age // 60)
             message = (
-                f"guard 静默升级：{len(unread)} 条完成回执未读已 {minutes} 分钟"
+                f"guard 静默升级：{len(unread)} 条完成回执未读（to=现役 helm）"
+                f"已 {minutes} 分钟"
                 f"（wakeMode=silent），请查收 `python3 scripts/crew-msg.py ls --unread`；"
                 f"最早 {oldest.get('receipt_id') or '?'}。")
             try:
@@ -5663,7 +5739,7 @@ class Guard:
             minutes = int(age // 60)
             self._notify_logged(
                 "guard 静默未读提醒",
-                f"{len(unread)} 条完成回执未读 {minutes} 分钟"
+                f"{len(unread)} 条完成回执未读（to=现役 helm）{minutes} 分钟"
                 "（wakeMode=silent；`crew-msg.py ls --unread`）",
                 "静默未读")
             self.log(f"静默未读提醒（未读完成 {len(unread)} 条，{minutes} 分钟）通知一次")
@@ -5714,7 +5790,8 @@ class Guard:
             self.notify_escalate_prompted = True
             self.notify_escalate_notified = True  # 注入尝试已升级，不再补通知
             message = (
-                f"guard 升级：{len(unread)} 条完成回执未读已 {minutes} 分钟"
+                f"guard 升级：{len(unread)} 条完成回执未读（to=现役 helm）"
+                f"已 {minutes} 分钟"
                 f"（wakeMode=notify），仍未核收；请查收 "
                 f"`python3 scripts/crew-msg.py ls --unread`；最早 "
                 f"{oldest.get('receipt_id') or '?'}。")
@@ -5729,7 +5806,7 @@ class Guard:
             self.notify_escalate_notified = True
             self._notify_logged(
                 "guard 未读提醒",
-                f"{len(unread)} 条完成回执未读 {minutes} 分钟仍未核收"
+                f"{len(unread)} 条完成回执未读（to=现役 helm）{minutes} 分钟仍未核收"
                 "（wakeMode=notify；`crew-msg.py ls --unread`）",
                 "notify 升级")
             self.log(f"notify 升级（未读完成 {len(unread)} 条，{minutes} 分钟）"
@@ -5742,7 +5819,7 @@ class Guard:
         if mode != "interrupt" and not urgent:
             if mode == "silent":
                 unread = len(self._unread_done_receipts())
-                message = (f"{message}\n未读完成：{unread} 条"
+                message = (f"{message}\n未读完成（to=现役 helm）：{unread} 条"
                            "（`python3 scripts/crew-msg.py ls --unread`）")
                 self._write_wake_file(message)
                 self.log(f"叫醒（wakeMode=silent，写 guard.wake，不注入/不通知；"

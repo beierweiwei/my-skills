@@ -236,7 +236,9 @@ def check_wake(crew: Path | None, ttl: int = DEFAULT_WAKE_TTL_SECONDS,
         "wake", available=True, ok=not expired,
         value=(f"{'过期' if expired else '新鲜'}（generated_at={stamp}，"
                f"age={age}s，TTL={ttl}s）"),
-        source=source, detail=body[:500])
+        source=source,
+        detail=(body[:500] if not expired
+                else "（已过期，正文已忽略；如需追溯见 guard.log）"))
 
 
 def _read_legacy_ctxalert(crew: Path) -> tuple[dict | None, list[str]]:
@@ -1666,10 +1668,13 @@ def render_text(root: Path, crew: Path | None, crew_error: str,
         lines.append(
             f"{mark} {title}：[{available}；{health}] "
             f"值={value}；来源={source}")
-        if wake_exists:
+        if wake_exists and item["ok"]:
             body = _detail_first_line(item.get("detail", ""))
             if body and body not in value:
                 lines.append(f"   叫醒正文：{body}")
+        elif wake_exists:
+            # T205：过期 wake 只标注生成时间与过期状态，不再展示旧叫醒正文。
+            lines.append("   叫醒正文：已忽略（guard.wake 已过期）")
         elif (check_id == "ctxalert" and item["available"]
               and not value.startswith("缺失")):
             body = _detail_first_line(item.get("detail", ""))
