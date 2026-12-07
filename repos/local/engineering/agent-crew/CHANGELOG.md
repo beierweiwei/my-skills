@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.77 — 2026-12-07
+
+T196 总舵调查边界与诊断任务派单（FB-128）+ T197 首报窗口/flush 去重 P0 修复（FB-129）；合并点全量 `Ran 3486 tests, OK (skipped=43)`。
+
+- **T196 调查边界（FB-128）**：helm 模板限制入口确认 ≤2 条；跨 ≥2 系统/多源取证转 worker 诊断任务，工单写目标/验收断言/证据/成本/停手，总舵只聚合上抛；D10、G5、派单前置剧本、preflight 提示同步；项目 helm 覆盖层压缩至三栈组合产物 ≤10240B。
+- **T197 队列 P0（FB-129）**：首报判定按 start 时间簇与首报 ok 比较，末行 baseRef 不再误判 pending；flush `seen` 只收实际送达，排除 start-message/enqueue/queued，支持 `--force`；新增 `test_t197_prompt_flush` 4 例。
+
 ## 2.2.76 — 2026-12-06
 
 T195 新舵/新会话历史感知（`b7e88d3` + 模板回归修复 `175f062`）；合并点全量 `Ran 3476 tests, OK (skipped=43)`。
