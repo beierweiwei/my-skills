@@ -111,6 +111,22 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual("unknown", current.source)
         self.assertIn("不在 registry/agent list", current.reason)
 
+    def test_assume_rejects_non_helm_role(self):
+        registry = {"worker": {"role": "builder", "pane": "w12:p1",
+                               "startedAt": "2026-11-12T09:00:00Z"}}
+        current = helm.resolve_current_helm(
+            {}, registry, self.snap, assume="worker")
+        self.assertEqual("unknown", current.source)
+        self.assertIn("role≠helm", current.reason)
+
+    def test_empty_newtab_resolves_from_agent(self):
+        handoff = {"phase": "done", "result": "ok", "old": "helm-old",
+                   "oldPane": "w12:p1", "oldTab": "tGS",
+                   "new": "helm-new", "newPane": "w12:p3", "newTab": ""}
+        current = helm.resolve_current_helm(handoff, {}, self.snap)
+        self.assertEqual("handoff:new", current.source)
+        self.assertEqual("tGY", current.tab)
+
     def test_registry_tie_still_unknown(self):
         registry = {
             "a": registry_entry("w12:p1", "2026-11-12T09:00:00Z"),
@@ -268,6 +284,29 @@ class GuardSyncTest(unittest.TestCase):
         self.assertEqual(0, guard.handoff_stale_rounds)
         self.assertEqual([], guard.written)
 
+    def test_heal_without_agents_clears_newtab(self):
+        # P1-1：list_agents 异常时 newTab 必须写空，不能沿用旧 helm 的 tab。
+        guard = self._make("helm-old")
+        guard._sync_handoff_registry()
+        def boom():
+            raise RuntimeError("herdr down")
+        guard.list_agents = boom
+        guard._sync_handoff_registry()
+        self.assertEqual(1, len(guard.written))
+        self.assertEqual("", guard.written[0]["newTab"])
+        self.assertEqual("w1", guard.written[0]["newPane"])
+
+    def test_heal_without_unique_match_clears_newtab(self):
+        guard = self._make("helm-old")
+        guard._sync_handoff_registry()
+        guard.list_agents = lambda: [
+            {"name": "helm-new", "tab_id": "t1"},
+            {"name": "helm-new", "tab_id": "t2"},
+        ]
+        guard._sync_handoff_registry()
+        self.assertEqual(1, len(guard.written))
+        self.assertEqual("", guard.written[0]["newTab"])
+
 
 class DoctorRegistrationTest(unittest.TestCase):
     """D：doctor 检查注册。"""
@@ -312,6 +351,30 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("20 项告警", text)
         self.assertIn("另有 15 项", text)
         self.assertLessEqual(len(text.encode("utf-8")), 2048)
+
+    def test_preflight_summary_truncation_counts_suffix(self):
+        # P2-1：截断后缀计入 2KB 预算。
+        checks = [{"id": f"x{i}", "available": True, "ok": False,
+                   "detail": "坏" * 300} for i in range(20)]
+        text = self.preflight.render_summary(checks, None)
+        self.assertLessEqual(len(text.encode("utf-8")), 2048)
+        self.assertIn("已截断", text)
+
+    def test_audit_summary_truncation_counts_suffix(self):
+        # P2-1：下调预算强制触发截断，验证后缀计入预算、总长不超过预算。
+        old = self.audit.AUDIT_SUMMARY_MAX_BYTES
+        self.audit.AUDIT_SUMMARY_MAX_BYTES = 500
+        try:
+            findings = [
+                self.audit.Finding("empty-tab", f"t{i}", "l" * 100,
+                                   "多余空 tab", "tab", "可关闭")
+                for i in range(20)
+            ]
+            text = self.audit.render_audit_summary(findings, {})
+        finally:
+            self.audit.AUDIT_SUMMARY_MAX_BYTES = old
+        self.assertLessEqual(len(text.encode("utf-8")), 500)
+        self.assertIn("已截断", text)
 
 
 if __name__ == "__main__":

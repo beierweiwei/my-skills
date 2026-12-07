@@ -1734,9 +1734,11 @@ def render_summary(checks: list[dict], crew_error: str | None) -> str:
     if not failed:
         lines.append("- 全部通过")
     text = "\n".join(lines) + "\n"
+    suffix = "\n〔已截断〕\n"
+    budget = SUMMARY_MAX_BYTES - len(suffix.encode("utf-8"))
     if len(text.encode("utf-8")) > SUMMARY_MAX_BYTES:
-        text = text.encode("utf-8")[:SUMMARY_MAX_BYTES].decode(
-            "utf-8", "ignore") + "\n〔已截断〕\n"
+        # P2-1：截断后缀计入 2KB 预算，先预留后缀再切正文。
+        text = text.encode("utf-8")[:budget].decode("utf-8", "ignore") + suffix
     return text
 
 

@@ -4844,10 +4844,14 @@ class Guard:
                 f"与 handoff.new={handoff_new or '(空)'} 不一致"
                 f"（连续 {self.handoff_stale_rounds} 轮，暂不改写）")
             return
-        updates: dict[str, object] = {"new": registry_helm.name, "time": utc_now()}
-        pane = str(registry_helm.info.get("pane") or "").strip()
-        if pane:
-            updates["newPane"] = pane
+        # P1-1：newTab 必须显式写空（不能沿用旧 helm 的 tab），唯一匹配时再填；
+        # newPane 缺失时同样留空，由读侧回退 agent/pane list。
+        updates: dict[str, object] = {
+            "new": registry_helm.name,
+            "time": utc_now(),
+            "newPane": str(registry_helm.info.get("pane") or "").strip(),
+            "newTab": "",
+        }
         try:
             matches = [a for a in self.list_agents()
                        if str(a.get("name") or "") == registry_helm.name]
@@ -4855,7 +4859,10 @@ class Guard:
                 tab_id = str(matches[0].get("tab_id") or "").strip()
                 if tab_id:
                     updates["newTab"] = tab_id
-        except Exception:  # noqa: BLE001 - 拿不到 tab 时仍更新 new/newPane
+                agent_pane = str(matches[0].get("pane_id") or "").strip()
+                if not updates["newPane"] and agent_pane:
+                    updates["newPane"] = agent_pane
+        except Exception:  # noqa: BLE001 - 拿不到 tab 时 newTab 保持空，读侧回退
             pass
         self._write_handoff(**updates)
         self.log(

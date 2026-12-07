@@ -199,7 +199,11 @@ def _resolve_assumed(
     panes_by_id: dict[str, dict],
     tab_ids: set[str],
 ) -> CurrentHelm:
-    """T204：`--assume-current-helm` 显式指定现役；校验在册，失败即 unknown。"""
+    """T204：`--assume-current-helm` 显式指定现役；校验在册且 role=helm。
+
+    非法（不在 registry/agent list、registry role≠helm、多同名、定位不到 tab）
+    一律 unknown，且 assume 分支本身不产生任何关闭动作（与 B 路径回收口径分离）。
+    """
     name = name.strip()
     info = registry.get(name) if isinstance(registry.get(name), dict) else {}
     matches = agents_by_name.get(name, [])
@@ -207,6 +211,11 @@ def _resolve_assumed(
         return CurrentHelm(
             source="unknown",
             reason=f"assume-current-helm {name or '(空)'} 不在 registry/agent list，拒绝",
+        )
+    if info and str(info.get("role") or "") != "helm":
+        return CurrentHelm(
+            source="unknown",
+            reason=f"assume-current-helm {name} 的 registry role≠helm，拒绝",
         )
     if len(matches) > 1:
         return CurrentHelm(

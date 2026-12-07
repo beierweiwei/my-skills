@@ -1791,9 +1791,11 @@ def render_audit_summary(findings: list[Finding], snapshot: dict) -> str:
     if len(findings) > 5:
         lines.append(f"…另有 {len(findings) - 5} 项（--json 或去掉 --summary 看全量）")
     text = "\n".join(lines) + "\n"
+    suffix = "\n〔已截断〕\n"
+    budget = AUDIT_SUMMARY_MAX_BYTES - len(suffix.encode("utf-8"))
     if len(text.encode("utf-8")) > AUDIT_SUMMARY_MAX_BYTES:
-        text = text.encode("utf-8")[:AUDIT_SUMMARY_MAX_BYTES].decode(
-            "utf-8", "ignore") + "\n〔已截断〕\n"
+        # P2-1：截断后缀计入 2KB 预算，先预留后缀再切正文。
+        text = text.encode("utf-8")[:budget].decode("utf-8", "ignore") + suffix
     return text
 
 
