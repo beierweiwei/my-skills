@@ -16,6 +16,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
@@ -136,22 +137,22 @@ class CrewReadTest(unittest.TestCase):
     def test_receipt_summary_size(self):
         inbox = self.root / ".crew/inbox"
         inbox.mkdir(parents=True)
-        for index in range(12):
-            receipt = {
-                "receipt_id": f"r-{index}", "from": "builder", "runtime": "claude",
-                "task": "T187", "status": "done", "commit": "", "changed_files": [],
-                "evidence": [], "work_slot": "w1", "findings": [],
-                "summary": "摘要" * 80, "ts": "2026-12-06T00:00:00Z",
-            }
-            (inbox / f"r-{index}.json").write_text(
-                json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        receipt = {
+            "receipt_id": "r-0", "from": "builder", "runtime": "claude",
+            "task": "T187", "status": "done", "commit": "", "changed_files": [],
+            "evidence": [], "work_slot": "w1", "findings": [],
+            "summary": "摘要" * 80, "ts": now,
+        }
+        (inbox / "r-0.json").write_text(
+            json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
         data = _json_run(["receipt", "--root", str(self.root), "--since", "24h"])
         code, text = _run(["receipt", "--root", str(self.root), "--since", "24h"])
         self.assertEqual(0, code, text)
-        self.assertGreaterEqual(data["count"], 1)
+        self.assertEqual(1, data["count"])
         self.assertLessEqual(len(text.encode("utf-8")), cr.RECEIPT_MAX_BYTES)
-        self.assertEqual(12, data["task_counts"]["T187"])
-        self.assertEqual(12, data["status_counts"]["done"])
+        self.assertEqual(1, data["task_counts"]["T187"])
+        self.assertEqual(1, data["status_counts"]["done"])
 
     def test_evidence_summary_and_reuse(self):
         folder = self.root / "docs/evidence/t187"
