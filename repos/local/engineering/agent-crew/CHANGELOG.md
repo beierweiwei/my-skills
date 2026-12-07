@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.80 — 2026-12-07
+
+T204 handoff/registry 权威分层 + helm 交接成本收敛（FB-136）；按文件全量 `Ran 3534 tests, failed=0`（`/tmp/release2280_perfile_summary.txt`）。
+
+- **T204-A 读侧权威分层（P0）**：reaper 在 `phase=done` 且 registry 唯一最新 helm 时以 registry 为权威（`source=registry:<name>`，`handoff_stale` 留痕）；started/warn 冲突仍保守 unknown；新增 `--assume-current-helm`（校验 `role=helm`，非法即 unknown 且不产生关闭动作）。
+- **T204-B 冲突仍回收（P0）**：unknown 不再整段跳过，仅回收 `done/closed` 旧 helm；`handoff.new` 纳入旧 helm 候选；working/blocked/idle 不动。
+- **T204-C 写侧自愈（P1）**：guard 周期内 done 后连续 ≥2 轮发现 registry 前进才改写 handoff，显式写空 `newTab`/`newPane`，保持单写者。
+- **T204-D 门禁（P1）**：doctor 新增 `handoff.registry` 一致性检查（不一致 warn + 排查命令）。
+- **T204-E 交接成本收敛（P1）**：preflight/pane-audit `--summary`（≤2KB，截断后缀计入预算）、`crew-read.py handoff --with-boot`、guard.log 嵌 JSON ≤500 字符截断、helm 模板收敛口径并守住 10KB 门禁。
+
 ## 2.2.79 — 2026-12-07
 
 T200/T201/T202；合并点全量 `Ran 3520 tests, OK (skipped=43)`。
