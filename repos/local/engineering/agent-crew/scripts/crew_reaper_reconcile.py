@@ -256,8 +256,10 @@ def _reconcile_helm_tabs(
             protected_tabs[tab_id] = view.reason
             continue
         if unknown:
-            view.reason = f"现役总舵无法判定（{current.reason}），只报告"
-            protected_tabs[tab_id] = view.reason
+            # T204-B：unknown 不再整段跳过；tab 只报告，但已关闭（done/closed）
+            # 的旧 helm agent 仍由 _reconcile_old_helm 按名字回收。
+            view.reason = (f"现役总舵无法判定（{current.reason}），tab 只报告；"
+                           "已关闭旧 helm 仍按名字回收")
             continue
         if not workspace:
             view.reason = "workspace=unknown（无法定位现役总舵 workspace），只报告"
@@ -297,6 +299,8 @@ def _reconcile_old_helm(
     planned_panes: set[str],
     tab_candidates: dict[str, str],
     actions: list[Action],
+    *,
+    allow_idle: bool = True,
 ) -> None:
     for name in sorted(stale_helm_names(handoff, registry, current.agent)):
         for agent in agents_by_name.get(name, []):
@@ -334,7 +338,13 @@ def _reconcile_old_helm(
             if not pane_id:
                 finding.reason = "registry 缺 pane，无法关闭"
                 continue
-            if status not in pa.IDLE_AGENT_STATUSES:
+            if allow_idle:
+                closeable_status = status in pa.IDLE_AGENT_STATUSES
+            else:
+                # T204-B：现役 unknown 时只回收已结束（done/closed）的工位，
+                # idle 可能是真实现役，working/blocked 一律不动。
+                closeable_status = status in ("done", "closed")
+            if not closeable_status:
                 finding.reason = f"agent 状态 {status or 'unknown'}，不自动关闭"
                 continue
             if pane_id in planned_panes:
@@ -387,8 +397,9 @@ def reconcile(
     whitelist_prefixes: tuple[str, ...],
     helm_labels: tuple[str, ...],
     empty_probe=None,
+    assume: str = "",
 ) -> Report:
-    current = resolve_current_helm(handoff, registry, snapshot)
+    current = resolve_current_helm(handoff, registry, snapshot, assume=assume)
     unknown = current.source == "unknown"
     report = Report(current=current)
 
@@ -411,12 +422,14 @@ def reconcile(
         actions, planned_panes,
     )
 
-    # ② 旧 helm agent 残留（workspace 未定位时整段跳过：无法证明 pane 属于本项目）
-    if not unknown and workspace:
+    # ② 旧 helm agent 残留。workspace 已定位时走完整口径；现役 unknown 时
+    # 仍回收已结束（done/closed）的旧 helm，working/blocked/idle 不动（T204-B）。
+    if (not unknown and workspace) or unknown:
         _reconcile_old_helm(
             report, handoff, registry, current, agents_by_name, pane_by_id,
             tab_by_id, panes_by_tab, whitelist_prefixes, protected_tabs,
             planned_panes, tab_candidates, actions,
+            allow_idle=not unknown,
         )
 
     # ③ tab 关闭统一排到所有 pane 关闭之后（先 pane 后 tab）

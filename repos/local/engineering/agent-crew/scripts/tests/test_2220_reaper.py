@@ -445,7 +445,9 @@ class UnknownCurrentHelmTest(ReaperCliBase):
         self.assertEqual("unknown", payload["source"])
         self.assertIn("并列", payload["current_helm"]["reason"])
 
-    def test_handoff_registry_contradiction_unknown(self):
+    def test_handoff_registry_contradiction_resolves_registry(self):
+        # T204-A：phase=done 后 handoff 可能冻结，registry 唯一最新为权威；
+        # 旧 handoff.new 记 handoff_stale，旧 helm 仍回收，working 现役不动。
         registry = {
             "helm-old": registry_entry("w12:p1", "2026-11-10T08:00:00Z"),
             "helm-other": registry_entry("w12:p3", "2026-11-12T10:00:00Z"),
@@ -455,9 +457,14 @@ class UnknownCurrentHelmTest(ReaperCliBase):
             handoff=CASE_HANDOFF, registry=registry, extra=["--apply"],
         )
         self.assertEqual(rc, 0, err)
-        self.assertEqual([], calls)
-        self.assertEqual("unknown", payload["source"])
-        self.assertIn("矛盾", payload["current_helm"]["reason"])
+        self.assertEqual("registry:helm-other", payload["source"])
+        self.assertEqual("helm-new", payload["current_helm"]["handoff_stale"])
+        self.assertIn(
+            ["pane", "close", "--pane", "w12:p1", "--caller", "crew-reaper"],
+            calls)
+        self.assertNotIn(
+            ["pane", "close", "--pane", "w12:p3", "--caller", "crew-reaper"],
+            calls)
 
     def test_failed_handoff_unknown_not_registry_successor(self):
         registry = {

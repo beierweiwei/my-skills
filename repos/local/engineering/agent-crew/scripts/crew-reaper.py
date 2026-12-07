@@ -192,6 +192,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         help="配合 --prune-compose：每角色保留最新 N 份（默认 3）",
     )
     parser.add_argument(
+        "--assume-current-helm", metavar="NAME", default="",
+        help="T204：显式指定现役总舵（校验 NAME 在 registry/agent list；"
+             "仅在 handoff/registry 冲突无法判定时使用，来源记为 assume:<name>）",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="输出机器可读 JSON（current_helm/source/findings/actions）",
@@ -285,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
         whitelist_prefixes=prefixes,
         helm_labels=helm_labels,
         empty_probe=empty_probe,
+        assume=args.assume_current_helm,
     )
     if args.apply:
         execute_actions(report, lambda command: run_dispatch(root, command))

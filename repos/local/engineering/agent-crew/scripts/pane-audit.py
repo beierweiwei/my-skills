@@ -1751,6 +1751,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         "--crew-dir",
         help="运行时状态目录（默认 crew_paths.crew_dir(--root)；读取其 inbox/*.json 回执）",
     )
+    parser.add_argument(
+        "--summary", action="store_true",
+        help="T204-E：只输出计数+前 5 条+指针（≤2KB，不改变 --apply 行为）",
+    )
+    parser.add_argument(
+        "--max-findings", type=int, default=0, metavar="N",
+        help="逐条输出最多 N 条（0=全部；不影响判定与 --apply）",
+    )
     return parser
 
 
@@ -1762,6 +1770,46 @@ def resolve_crew_dir_arg(root: str, explicit: str | None) -> Path | None:
         return resolve_crew_dir(root)
     except (RuntimeError, OSError):  # CrewPathsError / ~ 展开失败：不报错，跳过 blocked 巡检
         return None
+
+
+AUDIT_SUMMARY_MAX_BYTES = 2048
+
+
+def render_audit_summary(findings: list[Finding], snapshot: dict) -> str:
+    """T204-E：pane-audit 摘要，计数+前 5 条，硬封顶 2KB。"""
+    closable = sum(1 for finding in findings if finding.action)
+    kinds: dict[str, int] = {}
+    for finding in findings:
+        kinds[finding.kind] = kinds.get(finding.kind, 0) + 1
+    lines = [
+        f"# pane-audit 摘要：{len(findings)} 项告警，可自动关闭 {closable}"
+    ]
+    for kind, count in sorted(kinds.items()):
+        lines.append(f"- {kind}: {count}")
+    for finding in findings[:5]:
+        lines.append(f"- {format_finding(finding).splitlines()[0][:180]}")
+    if len(findings) > 5:
+        lines.append(f"…另有 {len(findings) - 5} 项（--json 或去掉 --summary 看全量）")
+    text = "\n".join(lines) + "\n"
+    if len(text.encode("utf-8")) > AUDIT_SUMMARY_MAX_BYTES:
+        text = text.encode("utf-8")[:AUDIT_SUMMARY_MAX_BYTES].decode(
+            "utf-8", "ignore") + "\n〔已截断〕\n"
+    return text
+
+
+def _emit_findings(findings: list[Finding], args) -> None:
+    """T204-E：逐条/摘要输出；--summary 与 --max-findings 只影响展示。"""
+    if args.summary:
+        sys.stdout.write(render_audit_summary(findings, {}))
+        return
+    max_findings = args.max_findings if args.max_findings > 0 else None
+    shown = findings[:max_findings]
+    for finding in shown:
+        print(format_finding(finding), flush=True)
+    rest = len(findings) - len(shown)
+    if rest > 0:
+        print(f"…另有 {rest} 项（--summary 或去掉 --max-findings 看全量）",
+              flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1815,8 +1863,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    for finding in findings:
-        print(format_finding(finding), flush=True)
+    _emit_findings(findings, args)
 
     closable = [finding for finding in findings if finding.action]
     if not args.apply:

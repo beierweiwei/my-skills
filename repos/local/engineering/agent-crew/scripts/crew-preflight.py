@@ -1707,10 +1707,37 @@ def build_parser() -> argparse.ArgumentParser:
         "--full", action="store_true",
         help="展开 inbox 未读全量明细（默认只展示前 3 条并折叠计数）")
     parser.add_argument(
+        "--summary", action="store_true",
+        help="T204-E：只输出失败项+计数（≤2KB），完整结果用 --json 或默认模式")
+    parser.add_argument(
         "--ticket", metavar="工单",
         help="派单前置检查：校验 `## 并行依赖分析` 与任务类型/固定输入/"
              "停手（并行不合法恒 rc=1；任务范围默认 warn，可切 enforce）")
     return parser
+
+
+SUMMARY_MAX_BYTES = 2048
+
+
+def render_summary(checks: list[dict], crew_error: str | None) -> str:
+    """T204-E：preflight 摘要，只列失败项+计数，硬封顶 2KB。"""
+    failed = [item for item in checks
+              if not item.get("available") or not item.get("ok")]
+    lines = [f"# preflight 摘要：{len(checks)} 项，失败 {len(failed)}"]
+    if crew_error:
+        lines.append(f"- crew-dir：{str(crew_error)[:160]}")
+    for item in failed[:8]:
+        detail = str(item.get("detail") or "不可用").replace("\n", " ")[:160]
+        lines.append(f"- {item.get('id')}：{detail}")
+    if len(failed) > 8:
+        lines.append(f"…另有 {len(failed) - 8} 项失败（--json 看全量）")
+    if not failed:
+        lines.append("- 全部通过")
+    text = "\n".join(lines) + "\n"
+    if len(text.encode("utf-8")) > SUMMARY_MAX_BYTES:
+        text = text.encode("utf-8")[:SUMMARY_MAX_BYTES].decode(
+            "utf-8", "ignore") + "\n〔已截断〕\n"
+    return text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1732,7 +1759,9 @@ def main(argv: list[str] | None = None) -> int:
                    if item.get("id") not in ("capacity", "session", "claim",
                                              "helmname", "task_scope"))
                and not scope_blocked)
-    if args.json:
+    if args.summary:
+        sys.stdout.write(render_summary(checks, crew_error))
+    elif args.json:
         payload = {
             "generated_at": utc_now(),
             "root": str(root),

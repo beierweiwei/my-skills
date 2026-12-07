@@ -22,8 +22,11 @@ class CurrentHelm:
     agent: str = ""
     pane: str = ""
     tab: str = ""
-    source: str = "unknown"  # handoff:new / handoff:old / registry:<agent> / unknown
+    # handoff:new / handoff:old / registry:<agent> / assume:<agent> / unknown
+    source: str = "unknown"
     reason: str = ""  # 仅 unknown 时给出原因
+    # T204：phase=done 且 registry 权威时，记录被判定为过期的 handoff.new
+    handoff_stale: str = ""
 
 
 def _is_failed_handoff(handoff: dict[str, str]) -> bool:
@@ -189,12 +192,54 @@ def _resolve_from_registry(
     return CurrentHelm(name, pane, tab, f"registry:{name}")
 
 
+def _resolve_assumed(
+    name: str,
+    registry: dict,
+    agents_by_name: dict[str, list[dict]],
+    panes_by_id: dict[str, dict],
+    tab_ids: set[str],
+) -> CurrentHelm:
+    """T204：`--assume-current-helm` 显式指定现役；校验在册，失败即 unknown。"""
+    name = name.strip()
+    info = registry.get(name) if isinstance(registry.get(name), dict) else {}
+    matches = agents_by_name.get(name, [])
+    if not info and not matches:
+        return CurrentHelm(
+            source="unknown",
+            reason=f"assume-current-helm {name or '(空)'} 不在 registry/agent list，拒绝",
+        )
+    if len(matches) > 1:
+        return CurrentHelm(
+            source="unknown",
+            reason=f"agent list 中同名 helm {name} 多条，无法判定",
+        )
+    if matches and not str(info.get("pane") or "").strip():
+        info = {**info, "pane": str(matches[0].get("pane_id") or "")}
+    resolved = _resolve_from_registry(
+        RegistryHelm(name, info), "", "done", {},
+        agents_by_name, panes_by_id, tab_ids)
+    if resolved.source == "unknown":
+        return resolved
+    return CurrentHelm(resolved.agent, resolved.pane, resolved.tab,
+                       f"assume:{name}")
+
+
 def resolve_current_helm(
     handoff: dict[str, str], registry: dict, snapshot: dict,
+    assume: str = "",
 ) -> CurrentHelm:
-    """handoff 优先、registry 次选；两源矛盾/字段不一致/多候选 → unknown。"""
+    """handoff 优先、registry 次选；两源矛盾/字段不一致/多候选 → unknown。
+
+    T204：phase=done 表示交接已完成，handoff 可能冻结在旧值；此时 registry
+    的唯一最新 helm 为权威（source=registry:<name>），并记录 handoff_stale。
+    phase=started/warn 表示交接进行中，冲突仍保守 unknown。
+    `assume` 非空时跳过上述推断，按显式指定的现役判定。
+    """
     panes_by_id, tab_ids, agents_by_name = _helm_index(snapshot)
     phase = str(handoff.get("phase") or "").strip()
+    if assume:
+        return _resolve_assumed(
+            assume, registry, agents_by_name, panes_by_id, tab_ids)
     if _is_failed_handoff(handoff):
         # 失败继任可能已 dispatch start 进 registry：不信任 registry 次选，直接只报告。
         return CurrentHelm(
@@ -206,6 +251,21 @@ def resolve_current_helm(
         return error
     registry_helm, registry_note = pick_registry_helm(registry)
     if handoff_name:
+        if phase == "done" and registry_helm is not None \
+                and registry_helm.name != handoff_name:
+            # T204-A：done 后 registry 已前进、handoff 仍旧 → registry 权威。
+            resolved = _resolve_from_registry(
+                registry_helm, "", phase, handoff,
+                agents_by_name, panes_by_id, tab_ids)
+            if resolved.source != "unknown":
+                return CurrentHelm(
+                    resolved.agent, resolved.pane, resolved.tab,
+                    resolved.source, handoff_stale=handoff_name)
+            return CurrentHelm(
+                source="unknown",
+                reason=(f"{resolved.reason}；handoff stale: {handoff_name}"
+                        "（registry 权威但无法定位现役）"),
+            )
         return _resolve_from_handoff(
             handoff_name, pane, tab, source, registry_helm,
             agents_by_name, panes_by_id, tab_ids)
@@ -219,11 +279,17 @@ def stale_helm_names(
 ) -> set[str]:
     """旧 helm 身份：handoff.old + registry 中非现役的 role=helm 记录。"""
     names: set[str] = set()
-    if handoff.get("phase") in ("started", "done", "warn") \
-            and not _is_failed_handoff(handoff):
+    phase = handoff.get("phase")
+    if phase in ("started", "done", "warn") and not _is_failed_handoff(handoff):
         old = str(handoff.get("old") or "").strip()
         if old:
             names.add(old)
+        # T204-B：done/started 时 handoff.new 可能是已被 registry 取代的旧 helm
+        # （不再等于现役）；warn 时 new 是待继任，不能当旧 helm 回收。
+        if phase in ("started", "done"):
+            new = str(handoff.get("new") or "").strip()
+            if new:
+                names.add(new)
     for name, info in registry.items():
         if str(info.get("role") or "") == "helm":
             names.add(name)

@@ -1213,6 +1213,59 @@ def resolve_guard_helm(root: Path, crew_dir: Path, explicit: str | None) -> str:
     return current
 
 
+def _clip_embedded_json(message: str, limit: int = 500) -> str:
+    """T204-E：把日志行里超过 limit 的 JSON 片段截断，避免单行撑爆上下文。"""
+    if limit <= 0 or len(message) <= limit:
+        return message
+    out: list[str] = []
+    i, n = 0, len(message)
+    while i < n:
+        if message[i] not in "{[":
+            out.append(message[i])
+            i += 1
+            continue
+        opener = message[i]
+        closer = "}" if opener == "{" else "]"
+        depth, j, in_str, escape = 0, i, False, False
+        while j < n:
+            ch = message[j]
+            if in_str:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if j >= n:  # 未闭合：按普通文本处理
+            out.append(message[i])
+            i += 1
+            continue
+        fragment = message[i:j + 1]
+        if len(fragment) > limit:
+            out.append(fragment[:limit] + f"…(JSON截断{len(fragment) - limit}字符)")
+        else:
+            out.append(fragment)
+        i = j + 1
+    return "".join(out)
+
+
+def _clip_log_message(message: str, json_limit: int = 500,
+                      line_limit: int = 1200) -> str:
+    text = _clip_embedded_json(message, json_limit)
+    if len(text) > line_limit:
+        text = text[:line_limit] + f"…(行截断{len(text) - line_limit}字符)"
+    return text
+
+
 @dataclass
 class Guard:
     root: Path
@@ -1326,6 +1379,8 @@ class Guard:
     handoff_idle_rounds: int = field(default=0, init=False)
     handoff_idle_notified: bool = field(default=False, init=False)
     reaper_rounds: int = field(default=0, init=False)
+    # T204-C：phase=done 后 handoff.new 与 registry 最新 helm 不一致的连续轮数。
+    handoff_stale_rounds: int = field(default=0, init=False)
     # 2.2.31 工单 07B：容量叫醒签名（清单不变不重复叫醒）+ >hard 首见时间戳；
     # 工单 08 B-2：升级通知按签名一次性（同 episode 不重发，签名变化复位）。
     capacity_wake_signature: str = field(default="", init=False)
@@ -1347,7 +1402,7 @@ class Guard:
             path = self.crew_dir / "guard.log"
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{utc_now()} {message}\n")
+                handle.write(f"{utc_now()} {_clip_log_message(message)}\n")
         except OSError:
             pass
 
@@ -4754,6 +4809,60 @@ class Guard:
         elif "建议交接时 --rotate" in output:
             self.log(f"plan-status --write 体量告警：{output}")
 
+    def _sync_handoff_registry(self) -> None:
+        """T204-C：done 后 registry 前进而 handoff 仍旧 → guard 单写者自愈。
+
+        只在 phase=done/result=ok 时生效；连续 ≥2 轮观察到 registry 唯一最新
+        helm 与 handoff.new 不一致，才把 handoff 改写为 registry 权威，避免
+        瞬时竞态。dispatch.start 仍只写 registry，handoff 由本方法下一轮同步，
+        保持 handoff 单写者。
+        """
+        try:
+            state = self._read_handoff()
+        except Exception:  # noqa: BLE001 - 自愈失败不影响值守
+            return
+        if state.get("phase") != "done" or state.get("result") != "ok":
+            self.handoff_stale_rounds = 0
+            return
+        try:
+            registry = self._dispatch_registry()
+        except Exception:  # noqa: BLE001
+            return
+        from crew_identity import pick_registry_helm
+        registry_helm, _note = pick_registry_helm(registry)
+        if registry_helm is None:
+            self.handoff_stale_rounds = 0
+            return
+        handoff_new = str(state.get("new") or "").strip()
+        if registry_helm.name == handoff_new:
+            self.handoff_stale_rounds = 0
+            return
+        self.handoff_stale_rounds += 1
+        if self.handoff_stale_rounds < 2:
+            self.log(
+                f"handoff stale 观察：registry={registry_helm.name} "
+                f"与 handoff.new={handoff_new or '(空)'} 不一致"
+                f"（连续 {self.handoff_stale_rounds} 轮，暂不改写）")
+            return
+        updates: dict[str, object] = {"new": registry_helm.name, "time": utc_now()}
+        pane = str(registry_helm.info.get("pane") or "").strip()
+        if pane:
+            updates["newPane"] = pane
+        try:
+            matches = [a for a in self.list_agents()
+                       if str(a.get("name") or "") == registry_helm.name]
+            if len(matches) == 1:
+                tab_id = str(matches[0].get("tab_id") or "").strip()
+                if tab_id:
+                    updates["newTab"] = tab_id
+        except Exception:  # noqa: BLE001 - 拿不到 tab 时仍更新 new/newPane
+            pass
+        self._write_handoff(**updates)
+        self.log(
+            f"handoff 自愈：registry 权威 {registry_helm.name}"
+            f"（原 handoff.new={handoff_new or '(空)'}）")
+        self.handoff_stale_rounds = 0
+
     def _maybe_run_reaper(self) -> None:
         """D-7：按固定轮次间隔调用 `crew-reaper.py --apply --json`。
 
@@ -5718,6 +5827,7 @@ class Guard:
             promise_drifts = []
         self._consume_stale_wake(now)
         self._periodic_write(now)
+        self._sync_handoff_registry()
         self._maybe_run_reaper()
         # 2.2.33/A4/FB-063：破坏性 git 操作观测（只观测不阻断；import 失败静默降级）。
         try:

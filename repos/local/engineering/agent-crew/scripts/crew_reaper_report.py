@@ -31,6 +31,14 @@ def report_payload(report: Report, applied: bool) -> dict:
             "decision": "report",
             "reason": report.current.reason or "现役总舵无法判定",
         })
+    if report.current.handoff_stale:
+        findings.append({
+            "kind": "handoff-stale",
+            "target": "current",
+            "decision": "report",
+            "reason": (f"handoff.new={report.current.handoff_stale} 已过期；"
+                       f"registry 权威现役={report.current.agent}"),
+        })
     if report.workspace_note:
         findings.append({
             "kind": "workspace-unknown",
@@ -66,6 +74,8 @@ def report_payload(report: Report, applied: bool) -> dict:
     }
     if report.current.reason:
         current_payload["reason"] = report.current.reason
+    if report.current.handoff_stale:
+        current_payload["handoff_stale"] = report.current.handoff_stale
     return {
         "current_helm": current_payload,
         "source": report.current.source,
@@ -92,6 +102,9 @@ def print_report(report: Report, applied: bool) -> None:
     else:
         print(f"现役总舵：{current.agent}（pane {current.pane or '-'}，"
               f"tab {current.tab or '-'}；来源 {current.source}）", flush=True)
+    if current.handoff_stale:
+        print(f"[只报告] handoff.new={current.handoff_stale} 已过期；"
+              f"registry 权威现役={current.agent}", flush=True)
     if report.workspace_note:
         print(f"[只报告] {report.workspace_note}", flush=True)
     if report.helm_tabs:

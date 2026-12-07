@@ -709,6 +709,20 @@ def _handoff_in_flight(root: Path) -> list[str]:
     return [f"{row.get('task')} @ {row.get('agent')}" for row in rows]
 
 
+def _boot_digest_text(root: Path) -> str:
+    """T204-E：同一入口内取 plan-status --digest --boot（≤8KB）。"""
+    script = Path(__file__).resolve().parent / "plan-status.py"
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), "--digest", "--boot", "--root", str(root)],
+            capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return "（plan-status 启动摘要不可用）\n"
+    if proc.returncode != 0:
+        return f"（plan-status 退出码 {proc.returncode}）\n"
+    return proc.stdout
+
+
 def _cmd_handoff(args, root: Path) -> int:
     """T184：≤2KB 交接包（活跃流/待处置回执/在途/guard/未决）。"""
     try:
@@ -728,12 +742,20 @@ def _cmd_handoff(args, root: Path) -> int:
     lines.append("## 未决")
     lines += [f"- {_clip_chars(line, TASK_LINE_CHARS)}" for line in captain] or ["- 无"]
     text, truncated = _cap_lines(lines, HANDOFF_MAX_BYTES, HANDOFF_POINTER)
+    boot = (_boot_digest_text(root)
+            if getattr(args, "with_boot", False) else "")
     if args.json:
-        print(json.dumps({"kind": "handoff", "text": text,
-                          "output_bytes": _text_bytes(text),
-                          "truncated": truncated}, ensure_ascii=False, indent=2))
+        payload = {"kind": "handoff", "text": text,
+                   "output_bytes": _text_bytes(text),
+                   "truncated": truncated}
+        if boot:
+            payload["boot"] = boot
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         sys.stdout.write(text)
+        if boot:
+            sys.stdout.write("\n## 启动摘要（plan-status --digest --boot）\n")
+            sys.stdout.write(boot)
     return 0
 
 
@@ -898,6 +920,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     handoff = sub.add_parser("handoff", parents=[common],
                              help="交接包（活跃流/待处置回执/在途/guard/未决，≤2KB）")
+    handoff.add_argument(
+        "--with-boot", action="store_true",
+        help="T204-E：在同一命令内追加 plan-status.py --digest --boot（≤8KB）")
     handoff.set_defaults(func=_cmd_handoff)
 
     history = sub.add_parser("history", parents=[common],

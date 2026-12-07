@@ -2597,6 +2597,49 @@ class Doctor:
                       f"{checked} 条 registry 记录 runtime 与配置一致"
                       f"（共 {len(registry)} 条，未配置 backend 的角色跳过）")
 
+    def check_handoff_registry(self) -> Result:
+        """T204-D：guard.handoff（phase=done）与 registry 最新 helm 一致性。"""
+        crew = self.crew()
+        if crew is None:
+            return Result("handoff.registry", "env", self._crew_error)
+        handoff_text = read_text(crew / "guard.handoff")
+        if handoff_text is None:
+            return Result("handoff.registry", "skip", "无 guard.handoff（未交接）")
+        fields: dict[str, str] = {}
+        for line in handoff_text.splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                fields[key.strip()] = value.strip()
+        phase = fields.get("phase") or ""
+        if phase != "done":
+            return Result("handoff.registry", "pass",
+                          f"handoff phase={phase or '—'}（交接进行中/未完成，不比较）")
+        handoff_new = fields.get("new") or ""
+        registry_text = read_text(crew / "dispatch-agents.json")
+        if registry_text is None:
+            return Result("handoff.registry", "skip", "无 dispatch 注册表")
+        try:
+            registry = json.loads(registry_text)
+        except ValueError:
+            return Result("handoff.registry", "warn",
+                          "dispatch 注册表 JSON 无法解析")
+        if not isinstance(registry, dict):
+            return Result("handoff.registry", "warn", "dispatch 注册表格式非法")
+        helm, note = crew_identity.pick_registry_helm(registry)
+        if helm is None:
+            return Result("handoff.registry", "skip",
+                          f"registry 无唯一最新 helm：{note}")
+        if helm.name == handoff_new:
+            return Result("handoff.registry", "pass",
+                          f"handoff.new={handoff_new} 与 registry 一致")
+        return Result(
+            "handoff.registry", "warn",
+            f"handoff.new={handoff_new or '(空)'} 与 registry 最新 "
+            f"helm={helm.name} 不一致",
+            evidence={"handoff_new": handoff_new, "registry_helm": helm.name},
+            next="guard 下一轮巡检会自愈；可先 "
+                 "`python3 scripts/crew-reaper.py --json` 核对两源")
+
     def check_runtime_capacity(self) -> Result:
         """运行时工位容量（2.2.31 工单 08 建议 2）：>warn=warn、>hard=fail。
 
@@ -3107,7 +3150,7 @@ CHECKS = [
     "role.runtime-direct",
     "role.orphan",
     "runtime.dir", "runtime.state", "runtime.names", "runtime.helm_tab",
-    "runtime.lock", "runtime.guard",
+    "runtime.lock", "runtime.guard", "handoff.registry",
     "runtime.helm_name", "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
     "ctx.helm", "claim.coverage",
     "registry.runtime", "verify.version", "evidence.budget", "evidence.format",
@@ -3162,6 +3205,7 @@ METHODS = {
     "runtime.helm_tab": "check_runtime_helm_tab",
     "runtime.lock": "check_runtime_lock",
     "runtime.guard": "check_runtime_guard",
+    "handoff.registry": "check_handoff_registry",
     "runtime.helm_name": "check_runtime_helm_name",
     "ctx.helm": "check_ctx_helm",
     "runtime.capacity": "check_runtime_capacity",
