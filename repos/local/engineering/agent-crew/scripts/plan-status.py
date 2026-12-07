@@ -1578,6 +1578,22 @@ def _unsettled_decisions(streams: list[tuple[str, Plan]]) -> list[str]:
     return items
 
 
+_INFLIGHT_RE = re.compile(r"在途|待回执|待核收")
+_INFLIGHT_CRED_RE = re.compile(
+    r"(?:receipt(?:_id)?\s*[:：=]?\s*[\w./-]+"
+    r"|commit\s*[:：=]?\s*[0-9a-f]{7,40}"
+    r"|\b[0-9a-f]{7,40}\b)", re.IGNORECASE)
+
+
+def _annotate_inflight(line: str) -> str:
+    """T201：在途/待核收项缺回执 id 或 commit 时标「凭据待识别」。"""
+    if not line or not _INFLIGHT_RE.search(line):
+        return line
+    if _INFLIGHT_CRED_RE.search(line):
+        return line
+    return f"{line}（凭据待识别）"
+
+
 def _handover_streams(root: Path, cfg: dict, portfolio: Plan | None,
                       plans: list[Plan], max_streams: int,
                       now: datetime | None = None) -> tuple[list[str], dict[str, str]]:
@@ -1589,13 +1605,13 @@ def _handover_streams(root: Path, cfg: dict, portfolio: Plan | None,
     for name, target in ordered:
         name_by_rel[target.rel] = name
         next_step = _next_step_pick(target)
-        active.append(
+        active.append(_annotate_inflight(
             f"- **{_clip(cell(name), HANDOVER_STREAM_NAME_MAX)}**"
             f"（`{target.rel}`）"
             f"— 当前阶段：{_clip(cell(current_phase(target)), HANDOVER_STREAM_NAME_MAX)}；"
             f"Next Step：{_clip(next_step, HANDOVER_STREAM_NEXT_STEP_MAX)}；"
             f"待 Captain：{_stream_captain_count(target)}"
-        )
+        ))
     if len(active) > max_streams:
         more = len(active) - max_streams
         active = active[:max_streams] + [f"- …另有 {more} 个活跃流（见看板流表）"]

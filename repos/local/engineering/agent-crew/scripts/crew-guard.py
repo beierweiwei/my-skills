@@ -2382,17 +2382,24 @@ class Guard:
                 continue
             rid = str(receipt.get("receipt_id") or "")
             to = str(receipt.get("to") or "").strip()
+            sender = str(receipt.get("from") or "").strip()
             for agent in agents:
                 name = str(agent.get("name") or "")
                 matched = self._match_unconsumed_owner(receipt, name)
-                if not matched and to in crew_identity.GENERIC_RECIPIENT_ROLES:
+                if (not matched and to in crew_identity.GENERIC_RECIPIENT_ROLES
+                        and sender != name):
+                    # P2-1：泛化收件人也不唤醒发送方，防自我唤醒。
                     matched = name in crew_identity.resolve_recipient_names(
                         self.root, to, registry_roles)
                 if name and matched:
-                    key = f"receipt|{rid}"
-                    matched_keys.add(key)
+                    match_key = f"receipt|{rid}"
+                    matched_keys.add(match_key)
+                    # P2-3：多实例泛化按实例去重唤醒——同一回执对每个归属实例
+                    # 各叫一次；唤醒状态键带实例名，避免首实例 done 后其余
+                    # 实例被全局 key 吞掉。
                     candidates.setdefault(name, []).append(
-                        (key, f"回执 {rid}（task={receipt.get('task') or '—'}）"))
+                        (f"{match_key}|{name}",
+                         f"回执 {rid}（task={receipt.get('task') or '—'}）"))
         for row in self._refused_prompts()[:UNCONSUMED_QUEUE_MAX]:
             target = str(row.get("agent") or "")
             if not target:

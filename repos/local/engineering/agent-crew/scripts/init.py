@@ -1778,6 +1778,10 @@ def _generate_skeletons(root: Path, templates: Path, cfg: dict, ctx: dict) -> di
     feedback_tpl = templates / "project" / "portfolio-feedback.md"
     if feedback_tpl.exists():
         products[portfolio / "feedback.md"] = feedback_tpl.read_text(encoding="utf-8")
+    process_index_tpl = templates / "project" / "process-index.md"
+    if process_index_tpl.exists():
+        products[portfolio / "process-index.md"] = apply_template(
+            process_index_tpl.read_text(encoding="utf-8"), ctx)
     context_tpl = templates / "CONTEXT-骨架.md"
     if context_tpl.exists():
         products[Path("CONTEXT.md")] = apply_template(

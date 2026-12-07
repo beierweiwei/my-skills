@@ -21,6 +21,7 @@ _OWN_NAMES = {"_HELPERS", "bind", "_ensure", "_OWN_NAMES", "__name__",
               "_boot_captain_lines", "_boot_receipt_lines", "_boot_runtime_lines",
               "_boot_notice_lines", "_boot_first_line", "_boot_sections", "_boot_fit",
               "_boot_cap", "BOOT_BUDGET_LINE", "BOOT_RECEIPT_SHOW",
+              "_digest_process_index", "PROCESS_INDEX_MAX_BYTES", "PROCESS_INDEX_NAME",
               "BOOT_STREAM_NAME_MAX", "BOOT_STREAM_NEXT_MAX",
               "BOOT_CAPTAIN_LINE_MAX", "BOOT_WAKE_VALUE_MAX", "BOOT_ITEM_MAX",
               "BOOT_TRIM_MARK"}
@@ -38,6 +39,10 @@ BOOT_WAKE_VALUE_MAX = 80
 BOOT_ITEM_MAX = 120
 BOOT_RECEIPT_SHOW = 5
 BOOT_TRIM_MARK = "- 〔已裁：详见 --handover / grep plan〕"
+
+# T201：既有流程索引固定段（项目层可覆盖；超限只给指针）。
+PROCESS_INDEX_MAX_BYTES = 2 * 1024
+PROCESS_INDEX_NAME = "process-index.md"
 
 
 def _ensure() -> None:
@@ -234,8 +239,34 @@ def _boot_stream_lines(streams) -> list[str]:
         lines.append(
             f"  - {_clip(cell(name), BOOT_STREAM_NAME_MAX)}（`{plan.rel}`）"
             f"阶段={_clip(cell(current_phase(plan)), BOOT_STREAM_NAME_MAX)}；"
-            f"Next Step={_clip(_next_step_pick(plan), BOOT_STREAM_NEXT_MAX)}")
+            f"Next Step={_clip(_annotate_inflight(_next_step_pick(plan)), BOOT_STREAM_NEXT_MAX)}")
     return lines
+
+
+def _digest_process_index(root, cfg, out: list) -> None:
+    """T201：固定「既有流程索引」段（≤2KB；超限只给指针）。"""
+    pdir = str(cfg.get("portfolioDir") or ".planning/portfolio").rstrip("/")
+    header = "## 既有流程索引"
+    path = Path(root) / pdir / PROCESS_INDEX_NAME
+    try:
+        data = path.read_text(encoding="utf-8")
+    except OSError:
+        out += [header,
+                f"- 未配置：`{pdir}/{PROCESS_INDEX_NAME}`（列发版/部署/重启/风控/"
+                "打包等脚本与文档指针；≤2KB）"]
+        return
+    size = len(data.encode("utf-8"))
+    if size > PROCESS_INDEX_MAX_BYTES:
+        out += [header, f"- 超 {PROCESS_INDEX_MAX_BYTES}B（{size}B），只给指针："
+                        f"`{pdir}/{PROCESS_INDEX_NAME}`"]
+        return
+    lines = [line.rstrip() for line in data.splitlines()]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    # 不走 `##` 标题，避免把固定段拆成多个 digest 段。
+    body = [line for line in lines
+            if line.strip() and not line.lstrip().startswith(("#", ">"))]
+    out += [header, f"- 来源：`{pdir}/{PROCESS_INDEX_NAME}`", *(body or ["- （空）"])]
 
 
 def _boot_captain_lines(cfg, plans, portfolio, streams) -> list[str]:
@@ -441,6 +472,7 @@ def digest(root: Path, cfg: dict, plans: list[Plan], boot: bool = False) -> int:
                       if fnmatch.fnmatch(p.path.parent.name, pattern)), None)
     pdir = str(cfg.get("portfolioDir") or ".planning/portfolio").rstrip("/")
     out = [f"# 交接 digest（{now.strftime('%Y-%m-%d %H:%M')}）"]
+    _digest_process_index(root, cfg, out)
     ordered_streams = _digest_brief_handover(
         root, cfg, plans, portfolio, pdir, now, out)
     _digest_receipts_guard(root, out)

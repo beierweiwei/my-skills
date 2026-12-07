@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""轮次预检：一次输出默认十一项开工检查；缺失或命令失败一律标注「不可用/未知」，
+"""轮次预检：一次输出默认十二项开工检查；缺失或命令失败一律标注「不可用/未知」，
 不崩、不误报（检查器语义）。
 
-编号按默认渲染（附项：⑧ 容量、⑨ 会话、⑩ 占用声明、⑪ helm 名）：
+编号按默认渲染（附项：⑧ 容量、⑨ 会话、⑩ 占用声明、⑪ plan 边界、⑫ helm 名）：
   ① guard.wake 新鲜度：有无 / 首行 generated_at / 是否超过 TTL（默认 7200s）
   ② guard.ctxalert（T114）：ctx 告警/交接预警独立留痕，与 wake 并列展示
   ③ 未读回执：inbox 文件；T42 已读游标（inbox-read-cursor.json）就绪时按其扣减，
@@ -58,6 +58,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
 import crew_config  # noqa: E402  # helm.ctxWarn 默认值唯一来源
+import plan_checks  # noqa: E402  # plan 写入边界扫描（T201）
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_identity  # noqa: E402  # T102/P2：registry 最新 helm 选主唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / flock 探测唯一实现
@@ -96,6 +97,7 @@ TITLES = {
     "helmname": "helm 名一致性（附项）",
     "parallel": "并行依赖分析",
     "task_scope": "任务类型/固定输入/读取预算（T170/T192）",
+    "plan_boundary": "plan 写入边界（规则类段落，T201）",
 }
 
 PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)
@@ -1362,6 +1364,25 @@ def _read_budget_issues(text: str, task_type: str
     return errors, hints, True
 
 
+RESEARCH_TICKET_RE = re.compile(r"调研|评估")
+PROCESS_INDEX_FIELD = "已查既有流程"
+
+
+def _has_process_index_field(text: str) -> bool:
+    return not _is_placeholder(_field_value(text, PROCESS_INDEX_FIELD))
+
+
+def _process_index_issue(text: str, task_type: str) -> tuple[str, str]:
+    """T201：调研/评估类缺「已查既有流程」时返回 (error, hint)。"""
+    if (task_type in ("", "分析") and RESEARCH_TICKET_RE.search(text)
+            and not _has_process_index_field(text)):
+        return (
+            "调研/评估类缺「已查既有流程：<指针/无命中>」",
+            "先查 `.planning/portfolio/process-index.md`（digest「既有流程索引」段）；"
+            "已有流程直接派执行，不派调研")
+    return "", ""
+
+
 def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
     """校验任务类型/固定输入/停手；返回 (错误清单, 解析结果, 修复提示)。
 
@@ -1423,6 +1444,10 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         hints.append("复核类固定评审对象 commit，只做定向检查")
     else:  # 其他
         hints.append("按验收断言给证据类型，不硬性要求固定输入")
+    process_error, process_hint = _process_index_issue(text, task_type)
+    if process_error:
+        errors.append(process_error); hints.append(process_hint)
+        enforce_block = True
     read_errors, read_hints, read_block = _read_budget_issues(text, task_type)
     errors.extend(read_errors)
     hints.extend(read_hints)
@@ -1438,6 +1463,43 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         "enforce_block": enforce_block,
     }
     return errors, values, hints
+
+
+def _plan_boundary_settings(root: Path) -> tuple[str, tuple[str, ...] | None]:
+    """`preflight.planBoundary.mode`（warn|off）与关键词；非法回落 warn。"""
+    try:
+        preflight = crew_config.load_config(root).get("preflight") or {}
+        section = preflight.get("planBoundary") if isinstance(preflight, dict) else None
+    except (OSError, TypeError, ValueError):
+        return "warn", None
+    if not isinstance(section, dict):
+        return "warn", None
+    mode = str(section.get("mode") or "warn").strip().lower()
+    if mode not in ("warn", "off"):
+        mode = "warn"
+    raw = section.get("keywords")
+    keywords = None
+    if isinstance(raw, list):
+        cleaned = tuple(str(item).strip() for item in raw if str(item).strip())
+        keywords = cleaned or None
+    return mode, keywords
+
+
+def check_plan_boundary(root: Path) -> dict:
+    """T201：plan 中规则类段落 warn（可配置 `preflight.planBoundary`）。"""
+    source = f"{root}/.planning/*/task_plan.md"
+    mode, keywords = _plan_boundary_settings(root)
+    if mode == "off":
+        return _check("plan_boundary", available=True, ok=True,
+                      value="关闭（preflight.planBoundary.mode=off）", source=source)
+    issues = plan_checks.rule_sections(root, keywords)
+    if not issues:
+        return _check("plan_boundary", available=True, ok=True,
+                      value="通过（plan 无规则类段落）", source=source)
+    return _check(
+        "plan_boundary", available=True, ok=False,
+        value=f"{len(issues)} 处规则类段落（plan 只写状态/决策/待办）",
+        source=source, detail="\n".join(issues[:20]))
 
 
 def _task_scope_mode(root: Path) -> str:
@@ -1525,7 +1587,9 @@ def collect_checks(root: Path, wake_ttl: int,
     if ticket is not None:  # S3：⑪ 并行依赖分析；T170 B1：⑫ 任务范围
         items.append(check_parallel_analysis(ticket))
         items.append(check_task_scope(ticket, _task_scope_mode(root)))
-    # T102：⑪ helm 名一致性（warn 附项；--ticket 时顺延为第 13 个）
+    # T201：plan 写入边界（warn 附项）
+    items.append(check_plan_boundary(root))
+    # T102：⑪ helm 名一致性（warn 附项；--ticket 时顺延）
     items.append(check_helm_name(root, crew, crew_error))
     return items, crew, crew_error
 
@@ -1627,7 +1691,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="crew-preflight.py",
         description="轮次预检：一次输出 guard.wake/guard.ctxalert/未读回执/agent+ctx/"
                     "总舵 tab 工位/看板新鲜度/guard pid/容量/会话读量/占用声明/"
-                    "helm 名一致性（默认十一项）；--ticket 追加并行依赖分析"
+                    "helm 名一致性（默认十二项）；--ticket 追加并行依赖分析"
                     "与任务范围校验（至十三项）。",
     )
     parser.add_argument(

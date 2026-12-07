@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # noqa: E402
@@ -118,17 +119,21 @@ def resolve_recipient_names(root: Path | None, recipient: str,
         return set()
     if name not in GENERIC_RECIPIENT_ROLES:
         return {name}
+    base = Path(root) if root is not None else Path.cwd()
     if registry is None:
-        base = Path(root) if root is not None else Path.cwd()
-        loaded, _error = _load_registry(default_registry_path(base))
+        loaded, _error = _load_registry_cached(default_registry_path(base))
         registry = loaded or {}
-    names = {
-        str(key) for key, info in registry.items()
-        if isinstance(info, dict)
-        and str(info.get("role") or "").strip().lower() == name
-    } if isinstance(registry, dict) else set()
+    names: set[str] = set()
+    if isinstance(registry, dict):
+        for key, info in registry.items():
+            if not isinstance(info, dict):
+                continue
+            stored = str(info.get("role") or "").strip().lower()
+            # P2-2：registry 缺 role 时按名字推导（firstmate 无 config 回退，
+            # 只认 role 字段会静默漏读）。
+            if (stored or derive_role(str(key))) == name:
+                names.add(str(key))
     if name == "helm":
-        base = Path(root) if root is not None else Path.cwd()
         try:
             config = json.loads(
                 (base / ".planning" / "orchestration.json").read_text(
@@ -139,12 +144,14 @@ def resolve_recipient_names(root: Path | None, recipient: str,
         configured = str((helm or {}).get("agentName") or "").strip()
         if configured:
             names.add(configured)
+    if not names:
+        _warn_missing_recipient(name)
     return names
 
 
-def default_registry_path(root: Path) -> Path:
-    """`<git-common-dir>/crew/dispatch-agents.json`；非 git 回退 `<root>/.git/...`。"""
-    root = Path(root)
+@lru_cache(maxsize=64)
+def _default_registry_path_cached(root_key: str) -> str:
+    root = Path(root_key)
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
@@ -155,12 +162,47 @@ def default_registry_path(root: Path) -> Path:
         common = Path(proc.stdout.strip())
         if not common.is_absolute():
             common = root / common
-        return common.joinpath(*REGISTRY_REL)
-    return root.joinpath(".git", *REGISTRY_REL)
+        return str(common.joinpath(*REGISTRY_REL))
+    return str(root.joinpath(".git", *REGISTRY_REL))
+
+
+def default_registry_path(root: Path) -> Path:
+    """`<git-common-dir>/crew/dispatch-agents.json`；非 git 回退 `<root>/.git/...`。
+
+    P2-4：同一进程内按仓根缓存 `git rev-parse` 结果，避免每条泛化回执重起
+    子进程；注册表内容变化由 `_load_registry_cached` 按 mtime/size 失效。
+    """
+    return Path(_default_registry_path_cached(str(Path(root))))
 
 
 def _fail(reason: str, detail: str = "") -> IdentityResult:
     return IdentityResult(ok=False, reason=reason, detail=detail)
+
+
+@lru_cache(maxsize=32)
+def _registry_snapshot(path_key: str, mtime_ns: int, size: int):
+    return _load_registry(Path(path_key))
+
+
+def _load_registry_cached(path: Path) -> tuple[dict | None, str]:
+    """按 (path, mtime_ns, size) 缓存注册表读取（P2-4）；文件一变即失效。"""
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return _load_registry(path)
+    return _registry_snapshot(str(path), stat.st_mtime_ns, stat.st_size)
+
+
+_WARNED_MISSING: set[str] = set()
+
+
+def _warn_missing_recipient(name: str) -> None:
+    """P2-2：泛化收件人解析为空时显式告警一次，不静默漏读（仍 fail-closed）。"""
+    if name in _WARNED_MISSING:
+        return
+    _WARNED_MISSING.add(name)
+    print(f"warning: 收件人泛化 {name} 未解析到实例（registry 无 role={name}）；"
+          "按 fail-closed 处理", file=sys.stderr)
 
 
 def _load_registry(path: Path) -> tuple[dict | None, str]:

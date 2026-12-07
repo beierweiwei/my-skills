@@ -136,6 +136,11 @@
 
 > 段级归档执行器：`python3 scripts/plan-archive.py --task <slug> [--apply --owner <名>]`（默认 dry-run）——流 task_plan/progress 超限段归档（Next Step 已完成/最近完成 >10；progress ≥40KB 或 ≥100 条），flock + sha256 守恒 + 归档头 + 同日追加分段；与本表安全口径等效的替代实现（flock+sha256 TOCTOU 复核替代活动 worker 检测；静默窗口 apply、禁 `--task all --apply`、归档与 live 同一 commit 不变；portfolio progress 仍归 `--rotate`）。用法见脚本头注释。
 
+### 5.4 plan 写入边界（T201）
+
+- plan 只写状态、决策、待办与证据指针；流程规则、派单模板、角色规则正文写入技能源 `references/`/`templates/` 或项目 `AGENTS.md`，或走评审/Captain，不写进 plan 正文。
+- `preflight.planBoundary`（默认 warn，`mode=off` 关闭，可配 `keywords`）与 `crew-preflight.py` 对 plan 中「规则/规范/SOP/流程模板」类标题告警；告警不阻断，但须把规则迁到上述唯一落点。
+
 ### 5.3 feedback 生命周期
 
 - **信箱边界**：只收编排/流程/提示词问题；四路分诊、复盘与去向纪律见 [receipts.md](receipts.md) R5，本节省表结构与归档口径。

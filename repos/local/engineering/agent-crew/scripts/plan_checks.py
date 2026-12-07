@@ -320,3 +320,40 @@ def _hygiene_phase_body(line_no: int, stripped: str, st: _HygieneState, add) -> 
             add(line_no, "样板残留",
                 f"Phase 项疑似样板占位「{clip(body, 30)}」；删除或改 "
                 "`- [ ] ⏸ …（待 Captain）`")
+
+
+# --- T201：plan 写入边界扫描（规则正文不写进 plan） ---
+DEFAULT_PLAN_RULE_KEYWORDS = ("规则", "规范", "SOP", "流程模板")
+
+
+def rule_sections(root: Path, keywords=None) -> list[str]:
+    """扫描活跃 plan 中「规则/规范/SOP/流程模板」类标题，返回 `rel:line: 标题`。
+
+    plan 只写状态/决策/待办/证据指针；规则正文落技能源 references/templates
+    或项目 AGENTS.md（T201）。空列表＝无命中。
+    """
+    words = tuple(keywords or DEFAULT_PLAN_RULE_KEYWORDS)
+    if not words:
+        return []
+    # 只认标题开头附近的规则词（如「## 规则」「## 派单规则」），避免把
+    # 「### Phase 8: …规则补强」这类阶段标题误报。
+    pattern = re.compile(
+        r"^#{2,6}\s*[^#\n]{0,12}(?:"
+        + "|".join(re.escape(word) for word in words) + ")")
+    root = Path(root)
+    planning = root / ".planning"
+    if not planning.is_dir():
+        return []
+    issues: list[str] = []
+    for path in sorted(planning.glob("*/task_plan.md")):
+        if "_archive" in path.parts:
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        rel = path.relative_to(root).as_posix()
+        for number, line in enumerate(lines, 1):
+            if pattern.match(line.strip()):
+                issues.append(f"{rel}:{number}: {line.strip()}")
+    return issues

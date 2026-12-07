@@ -802,6 +802,11 @@ class ComposeOutcome:
     def ok(self) -> bool:
         return not self.errors
 
+    @property
+    def composed_body_bytes(self) -> int:
+        """组合产物体积唯一口径：运行时注入正文（UTF-8，不含 frontmatter）。"""
+        return len(self.composed_body.encode("utf-8"))
+
 
 def base_template_path(skill_root: Path, runtime: str, base_role: str) -> Path:
     return skill_root / "templates" / "agents" / runtime / f"{base_role}.md"

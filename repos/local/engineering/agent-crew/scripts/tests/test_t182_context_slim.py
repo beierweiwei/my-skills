@@ -53,7 +53,9 @@ class RoleArtifactSizeTest(unittest.TestCase):
                 outcome = dispatch_mod.build_compose(self.fx.root, role, runtime)
                 with self.subTest(runtime=runtime, role=role):
                     self.assertTrue(outcome.ok, outcome.report.get("errors"))
-                    size = len(outcome.composed_body.encode("utf-8"))
+                    # 口径统一（T200 P2-6）：门禁只测运行时注入正文，不含
+                    # frontmatter；原始产物文件体积（含 frontmatter）不参与。
+                    size = outcome.composed_body_bytes
                     limit = (HELM_FIRSTMATE_MAX if role in ("helm", "firstmate")
                              else ROLE_MAX)
                     self.assertLessEqual(size, limit,
@@ -116,7 +118,7 @@ class DoctorBudgetWarnTest(unittest.TestCase):
         for _ in range(2):
             outcome = dispatch_mod.build_compose(self.fx.root, "builder", "qoder")
             self.assertTrue(outcome.ok, outcome.errors)
-            current = len(outcome.composed_body.encode("utf-8"))
+            current = outcome.composed_body_bytes
             delta = 10 * 1024 + 1 - current
             if delta == 0:
                 break

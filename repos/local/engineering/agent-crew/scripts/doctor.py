@@ -1746,7 +1746,7 @@ class Doctor:
             if not outcome.ok:
                 errors.append(f"{role_id}: 组合失败")
                 continue
-            sizes.append((role_id, len(outcome.composed_body.encode("utf-8"))))
+            sizes.append((role_id, outcome.composed_body_bytes))
         return sizes, errors
 
     def check_role_overlay_budget(self) -> Result:
@@ -1777,6 +1777,7 @@ class Doctor:
                                 or "不可用")
             + f"；阈值：helm/firstmate {ROLE_OVERLAY_HELM_FIRSTMATE_MAX}B、"
               f"其他 {ROLE_OVERLAY_OTHER_MAX}B、组合产物 {ROLE_COMPOSED_MAX_BYTES}B"
+              f"（口径＝组合正文，不含 frontmatter）"
         )
         if compose_errors:
             detail += "；组合异常：" + "；".join(compose_errors[:5]) + "（由 role.compose 负责）"
@@ -1784,7 +1785,8 @@ class Doctor:
             return Result("role.overlay_budget", "warn",
                           detail + "；触发：" + "、".join(triggers),
                           evidence={"overlays": {rel: size for rel, _, size, _ in overlays},
-                                    "composed": dict(composed)},
+                                    "composed": dict(composed),
+                                    "metric": "composed_body_utf8"},
                           next="覆盖层只保留项目增量（规则正文留技能源 references/），"
                                "迁移按 `templates/playbooks/role-context-slimming.md`；"
                                "项目独有扩展迁入 docs/crew/project-ext/role-ext.md")

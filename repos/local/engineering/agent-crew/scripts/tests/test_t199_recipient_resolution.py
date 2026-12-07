@@ -47,8 +47,9 @@ class RecipientFixture(unittest.TestCase):
             "builder-1": {"role": "builder", "pane": "w1:p3"},
         }), encoding="utf-8")
 
-    def write_receipt(self, rid: str, to: str, status: str = "done") -> dict:
-        data = {"receipt_id": rid, "from": "builder-1", "to": to,
+    def write_receipt(self, rid: str, to: str, status: str = "done",
+                      sender: str = "builder-1") -> dict:
+        data = {"receipt_id": rid, "from": sender, "to": to,
                 "status": status, "task": "T199", "summary": "x"}
         (self.crew / "inbox" / f"{rid}.json").write_text(
             json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -139,8 +140,41 @@ class GuardResolutionTest(RecipientFixture):
             _match_unconsumed_owner=guard.Guard._match_unconsumed_owner)
         candidates, keys = guard.Guard._collect_unconsumed_candidates(
             ns, [{"name": "fm-1"}], [receipt])
-        self.assertEqual(["receipt|r-fm"], [key for key, _ in candidates["fm-1"]])
+        self.assertEqual(["receipt|r-fm|fm-1"],
+                         [key for key, _ in candidates["fm-1"]])
         self.assertEqual({"receipt|r-fm"}, keys)
+
+    def test_generic_firstmate_broadcasts_per_instance(self):
+        receipt = self.write_receipt("r-fm2", "firstmate")
+        ns = SimpleNamespace(
+            root=self.root, crew_dir=self.crew,
+            _dispatch_registry=lambda: json.loads(
+                (self.crew / "dispatch-agents.json").read_text(encoding="utf-8")),
+            _refused_prompts=lambda: [],
+            _match_unconsumed_owner=guard.Guard._match_unconsumed_owner)
+        registry = (self.crew / "dispatch-agents.json").read_text(encoding="utf-8")
+        data = json.loads(registry)
+        data["fm-2"] = {"role": "firstmate", "pane": "p2", "startedAt": "2026-12-07T00:00:01Z"}
+        (self.crew / "dispatch-agents.json").write_text(
+            json.dumps(data), encoding="utf-8")
+        candidates, keys = guard.Guard._collect_unconsumed_candidates(
+            ns, [{"name": "fm-1"}, {"name": "fm-2"}], [receipt])
+        self.assertEqual({"receipt|r-fm2|fm-1", "receipt|r-fm2|fm-2"},
+                         {key for key, _ in candidates["fm-1"] + candidates["fm-2"]})
+        self.assertEqual({"receipt|r-fm2"}, keys)
+
+    def test_generic_branch_excludes_sender(self):
+        receipt = self.write_receipt("r-self", "firstmate", sender="fm-1")
+        ns = SimpleNamespace(
+            root=self.root, crew_dir=self.crew,
+            _dispatch_registry=lambda: json.loads(
+                (self.crew / "dispatch-agents.json").read_text(encoding="utf-8")),
+            _refused_prompts=lambda: [],
+            _match_unconsumed_owner=guard.Guard._match_unconsumed_owner)
+        candidates, keys = guard.Guard._collect_unconsumed_candidates(
+            ns, [{"name": "fm-1"}], [receipt])
+        self.assertNotIn("fm-1", candidates)
+        self.assertEqual(set(), keys)
 
 
 if __name__ == "__main__":
