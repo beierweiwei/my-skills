@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.81 — 2026-12-08
+
+T205 guard.wake/未读计数 + T203 复核 P2 收尾；合并点全量 `Ran 3556 tests, OK (skipped=43)`。
+
+- **T205 guard.wake 旧文案与未读计数（P1）**：未读集合变化/清空时重写或删除 helm 回执类 `guard.wake`；preflight/boot 不展示过期 wake 旧正文（保留 generated_at 与过期标注）。未读 done 计数只认 `to=现役 helm`（复用 `resolve_recipient_names`），排除 `from=自己` 与旧代际 helm 名；silent/notify 升级文案标注口径。
+- **T203 复核 P2 收尾（P2）**：`plan_checks` 阶段标题（如 `### Phase 8: 规则补强`）不再误报规则正文；`plan-status` 裸 hex 不再当 commit 凭据（需 `commit/receipt` 前缀或提交上下文）；`dispatch.py reuse` ctx 未知保留候选并标注 fail-closed 放行参数、`_reuse_busy` 异常留痕；boot 先 clip 后标注、截断保留指针；补三类边界测试。
+- **发布维护**：`premerge_baseline.json` 按 2.2.80 现状刷新（本版未压缩代码；共 13 项，主要文件 cap 见证据）。
+
 ## 2.2.80 — 2026-12-07
 
 T204 handoff/registry 权威分层 + helm 交接成本收敛（FB-136）；按文件全量 `Ran 3534 tests, failed=0`（`/tmp/release2280_perfile_summary.txt`）。

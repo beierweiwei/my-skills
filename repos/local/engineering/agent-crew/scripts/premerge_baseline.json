@@ -4,61 +4,61 @@
       "path": "scripts/crew-guard.py",
       "kind": "file",
       "name": "",
-      "cap": 6513
+      "cap": 6769
     },
     {
       "path": "scripts/crew-msg.py",
       "kind": "file",
       "name": "",
-      "cap": 2344
+      "cap": 2346
     },
     {
       "path": "scripts/crew-preflight.py",
       "kind": "file",
       "name": "",
-      "cap": 1603
+      "cap": 1801
     },
     {
       "path": "scripts/dispatch.py",
       "kind": "file",
       "name": "",
-      "cap": 5023
+      "cap": 5314
     },
     {
       "path": "scripts/doctor.py",
       "kind": "file",
       "name": "",
-      "cap": 3333
+      "cap": 3474
     },
     {
       "path": "scripts/init.py",
       "kind": "file",
       "name": "",
-      "cap": 2107
+      "cap": 2271
     },
     {
       "path": "scripts/pane-audit.py",
       "kind": "file",
       "name": "",
-      "cap": 1855
+      "cap": 1904
     },
     {
       "path": "scripts/plan-status.py",
       "kind": "file",
       "name": "",
-      "cap": 3350
+      "cap": 3368
     },
     {
       "path": "scripts/tests/test_2228_t69_ctx_gate.py",
       "kind": "file",
       "name": "",
-      "cap": 1031
+      "cap": 1111
     },
     {
       "path": "scripts/tests/test_crew_guard.py",
       "kind": "file",
       "name": "",
-      "cap": 3483
+      "cap": 3484
     },
     {
       "path": "scripts/tests/test_crew_state.py",
