@@ -132,7 +132,7 @@ def write_file(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-# 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本文件回归的是注入通道机制，
+# 2.2.34/10-B：叫醒统一 interrupt（T208）；本文件回归的是注入通道机制，
 # 夹具统一钉 interrupt 档，避免既有叫醒语义测试被静默档改变。缺省档位与
 # silent/notify 行为由 test_2234_wakemode.py 覆盖。
 # 2.2.34/13：多数用例只放 worker、不模拟总舵；helmMissingRounds 拉高避免多轮
@@ -758,7 +758,7 @@ class BlockedSlaTest(GuardTestBase):
              "wakeDigestMinutes": 5,
              "helmReceiptWakeMinutes": 5,
              "helmReceiptWakeRepeatMinutes": 10,
-             "idleWakeRounds": 0, "wakeMode": "notify",
+             "idleWakeRounds": 0, "wakeMode": "interrupt",
              "focusedEmptyInject": True,
              "helmMissingRounds": 3,
              "preEditCtxWarn": 0.40},

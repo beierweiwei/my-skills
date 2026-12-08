@@ -59,7 +59,7 @@ DEFAULT_CONFIG: dict = {
         "helmReceiptWakeMinutes": HELM_RECEIPT_WAKE_MINUTES,
         "helmReceiptWakeRepeatMinutes": HELM_RECEIPT_WAKE_REPEAT_MINUTES,
         "idleWakeRounds": IDLE_WAKE_ROUNDS,
-        "wakeMode": "notify",
+        "wakeMode": "interrupt",
         "focusedEmptyInject": True,
         "helmMissingRounds": HELM_MISSING_ROUNDS,
     },

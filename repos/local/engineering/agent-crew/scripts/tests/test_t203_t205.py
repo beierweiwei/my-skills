@@ -54,7 +54,8 @@ class WakeSyncFixture(unittest.TestCase):
             helm="helm-1",
             clock=lambda: self.now[0],
             list_agents=lambda: [],
-            list_panes=lambda: [{"pane_id": "pane-1", "focused": False}],
+            list_panes=lambda: [{"pane_id": "pane-1",
+                                 "focused": getattr(self, "helm_focused", False)}],
             prompt=lambda _name, _message: True,
             notify=lambda title, body: (
                 self.notify_calls.append((title, body)) or True),
@@ -117,6 +118,11 @@ class UnreadCountTest(WakeSyncFixture):
 
 
 class WakeFileSyncTest(WakeSyncFixture):
+    def setUp(self):
+        super().setUp()
+        # 聚焦 + focusedEmptyInject 默认关 → 走 guard.wake 回退，验证文件同步。
+        self.helm_focused = True
+
     def test_wake_removed_after_unread_cleared(self):
         self.receipt("r-1")
         self.receipt("r-2")

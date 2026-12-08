@@ -94,7 +94,7 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
         (self.root / ".planning" / "orchestration.json").write_text(
             json.dumps({"helm": {"agentName": "helm-1", "ctxWarn": 0.4,
                                  "ctxHandoff": 0.6},
-                        "guard": {"wakeMode": "notify",
+                        "guard": {"wakeMode": "interrupt",
                                   "helmMissingRounds": 60}},
                        ensure_ascii=False), encoding="utf-8")
         self.crew = base / "crew"

@@ -328,7 +328,7 @@ class GuardHarness(unittest.TestCase):
         self.prompt_ok = True
         self.approvals: list[dict] = []
         self.approval_fn = None
-        # 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本文件回归注入/安全矩阵
+        # 2.2.34/10-B：叫醒统一 interrupt（T208）；本文件回归注入/安全矩阵
         # 语义，夹具钉 interrupt 档（缺省档与 silent/notify 见 test_2234_wakemode）。
         # 2.2.34/13：多数用例只放 worker、不模拟总舵；把 helmMissingRounds 拉高
         # 避免多轮 run_once 触发退出收敛（真退出行为见 test_2234_guard_helm_exit）。

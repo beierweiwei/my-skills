@@ -372,7 +372,8 @@ class UnconsumedWakeTest(unittest.TestCase):
         agents = [self.agent("crew-helm-live")]
         # 生产调用形态：workers 不含总舵，all_agents 含总舵。
         guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
-        self.assertEqual(1, len(self.notify_calls))  # notify 档：写 wake + 通知
+        self.assertEqual(1, len(self.prompt_calls))  # 统一 inject
+        self.assertIn("r-b2-helm", self.prompt_calls[0][1])
         self.assertTrue(
             any("未消费唤醒（helm crew-helm-live）" in line for line in self.logs),
             self.logs)
@@ -393,10 +394,10 @@ class UnconsumedWakeTest(unittest.TestCase):
         guard = self.make_guard()
         agents = [self.agent("crew-helm-live")]
         guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
-        self.assertEqual([], self.notify_calls)
+        self.assertEqual([], self.prompt_calls)
         self.now[0] += 240  # 龄期达 5 分钟
         guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
-        self.assertEqual(1, len(self.notify_calls))
+        self.assertEqual(1, len(self.prompt_calls))
 
     def test_helm_receipt_status_filter(self):
         """T148：未读 done/blocked/captain 叫醒；processed 等非行动态忽略。"""
@@ -407,8 +408,8 @@ class UnconsumedWakeTest(unittest.TestCase):
         guard = self.make_guard()
         agents = [self.agent("crew-helm-live")]
         guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
-        self.assertEqual(1, len(self.notify_calls))
-        body = self.notify_calls[0][1]
+        self.assertEqual(1, len(self.prompt_calls))
+        body = self.prompt_calls[0][1]
         for rid in ("r-t148-done", "r-t148-blocked", "r-t148-captain"):
             self.assertIn(rid, body)
         self.assertNotIn("r-t148-proc", body)
@@ -429,9 +430,9 @@ class UnconsumedWakeTest(unittest.TestCase):
         agents = [self.agent("crew-helm-live")]
         guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
         guard._scan_unconsumed_wake([], self.now[0] + 599, all_agents=agents)
-        self.assertEqual(1, len(self.notify_calls))  # 退避内不重叫
+        self.assertEqual(1, len(self.prompt_calls))  # 退避内不重叫
         guard._scan_unconsumed_wake([], self.now[0] + 600, all_agents=agents)
-        self.assertEqual(2, len(self.notify_calls))  # 退避期满重叫
+        self.assertEqual(2, len(self.prompt_calls))  # 退避期满重叫
 
     def test_helm_receipt_stops_after_read(self):
         """T148：回执标读后停止叫醒，agent-log 记 clear。"""
@@ -443,7 +444,7 @@ class UnconsumedWakeTest(unittest.TestCase):
             json.dumps({"read": {"r-t148-stop": "2026-12-01T00:00:00Z"}}),
             encoding="utf-8")
         guard._scan_unconsumed_wake([], self.now[0] + 700, all_agents=agents)
-        self.assertEqual(1, len(self.notify_calls))
+        self.assertEqual(1, len(self.prompt_calls))
         self.assertIn("wake-receipt-clear", self.agent_log_actions())
 
     def test_helm_receipt_wake_logs_agent_log(self):

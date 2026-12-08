@@ -217,7 +217,7 @@ class GuardClaudeRunsTest(unittest.TestCase):
         plan = self.root / ".planning/flow/task_plan.md"
         plan.parent.mkdir(parents=True, exist_ok=True)
         plan.write_text(PLAN, encoding="utf-8")
-        # 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本用例回归注入通道，
+        # 2.2.34/10-B：叫醒统一 interrupt（T208）；本用例回归注入通道，
         # 夹具钉 interrupt 档（缺省/silent/notify 见 test_2234_wakemode.py）。
         (self.root / ".planning/orchestration.json").write_text(
             json.dumps({"guard": {"wakeMode": "interrupt",

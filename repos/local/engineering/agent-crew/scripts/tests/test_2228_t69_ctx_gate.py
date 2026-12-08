@@ -663,7 +663,7 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
                     "# T\n\n## Phases\n")
         self._write(self.root / ".planning" / "portfolio" / "task_plan.md",
                     "# P\n\n## Backlog\n\n| # | 目标 | P | 依赖 | 阻塞 |\n|---|---|---|---|---|\n")
-        # 2.2.34/10-B：wakeMode 缺省 notify（不注入）；本用例回归注入通道，
+        # 2.2.34/10-B：叫醒统一 interrupt（T208）；本用例回归注入通道，
         # 夹具钉 interrupt 档（缺省/silent/notify 见 test_2234_wakemode.py）。
         self._write(self.root / ".planning" / "orchestration.json",
                     json.dumps({"guard": {"wakeMode": "interrupt", "wakeDigestMinutes": 0}}))

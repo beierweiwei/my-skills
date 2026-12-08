@@ -110,21 +110,20 @@ class GuardWiringTest(unittest.TestCase):
             "approvalRepeatMinutes": 30,
         }
 
-    def test_window_holds_then_notifies_once(self):
+    def test_window_holds_then_injects_once(self):
         guard = self.make_guard()
-        guard.wake_mode = "notify"
         result = {"woke": False}
         guard._wake_or_skip(result, self.ctx(), "worker 完成待核收（1 条）", [],
                             self.guard_cfg(), [], self.now[0])
-        self.assertEqual([], self.notify_calls)
+        self.assertEqual([], self.prompt_calls)
         self.assertFalse(result["woke"])
         self.now[0] += 300
         result2 = {"woke": False}
         guard._wake_or_skip(result2, self.ctx(), "worker 完成待核收（1 条）", [],
                             self.guard_cfg(), [], self.now[0])
-        self.assertEqual(1, len(self.notify_calls))
+        self.assertEqual(1, len(self.prompt_calls))
         self.assertTrue(result2["woke"])
-        self.assertIn("1 条事件", self.notify_calls[0][1])
+        self.assertIn("1 条事件", self.prompt_calls[0][1])
 
     def test_urgent_clears_buffer(self):
         guard = self.make_guard()
