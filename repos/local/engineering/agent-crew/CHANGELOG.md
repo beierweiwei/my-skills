@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.82 — 2026-12-08
+
+T207 派单纯度 + T208 去 notify + T209 叫醒投递；合并点全量 `Ran 3569 tests, OK (skipped=43)`。
+
+- **T207 派单只写目标+真源指针（P0）**：D2/工单模板/三栈 helm 禁写实现方式与结论式做法（附 ic_auth 反例）；builder/runner/scout 红线优先 blocked；preflight 新增 `ticket_wording` warn（关键词可配、可关）。
+- **T208 叫醒统一 inject（P1）**：`DEFAULT_WAKE_MODE=interrupt`；notify/silent 旧值与非法值迁移为 interrupt；移除 30 分钟兜底与 notify 档。
+- **T209 叫醒投递（P1）**：注入附 ≤2KB 回执摘要（`guard.wakeDigest` 可关）；按 receipt_id 去重；安全门延后保留 pending 每轮重试、无冷却；defer 日志 10 分钟节流。
+- **复核 P2**：恢复 FB-023「每动作1条，notify即止」；helm 组合 ≤10240B 且余量 ≥100B；`ticket.md` 标题只留标识。
+
 ## 2.2.81 — 2026-12-08
 
 T205 guard.wake/未读计数 + T203 复核 P2 收尾；合并点全量 `Ran 3556 tests, OK (skipped=43)`。
