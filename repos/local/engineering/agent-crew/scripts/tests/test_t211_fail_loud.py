@@ -43,18 +43,21 @@ def _load_module(name: str, filename: str):
 
 
 def make_update_all_fixture(tmp_path: Path, update_rc: int = 1,
-                            skill: str = "agent-crew") -> Path:
+                            skill: str = "agent-crew",
+                            install_body: str | None = None,
+                            local_md: str | None = None) -> Path:
     root = tmp_path / "proj"
     (root / "scripts").mkdir(parents=True)
     shutil.copy(MY_SKILLS / "scripts/update-all.sh", root / "scripts/update-all.sh")
     _write(root / "skills/engineering" / skill / "SKILL.md",
-           f"---\nname: {skill}\nversion: 2.2.82\n---\n")
+           local_md if local_md is not None
+           else f"---\nname: {skill}\nversion: 2.2.82\n---\n")
     _write(root / "scripts/update-skills.sh", f"""#!/usr/bin/env bash
 echo "update stub ran"
 echo "Completed with failures: {skill}" >&2
 exit {update_rc}
 """)
-    _write(root / "scripts/install-skills.sh", """#!/usr/bin/env bash
+    _write(root / "scripts/install-skills.sh", install_body or """#!/usr/bin/env bash
 echo "install stub ran"
 dest="${INSTALL_DEST:?}"
 name="agent-crew"
@@ -145,6 +148,105 @@ class T211UpdateAllTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, out)
         self.assertIn("版本核验通过：1 项", out)
         self.assertTrue((root / "installed/agent-crew/SKILL.md").is_file())
+
+    def test_missing_installed_skill_md_fails(self):
+        install_body = """#!/usr/bin/env bash
+dest="${INSTALL_DEST:?}"
+mkdir -p "$dest/agent-crew"
+printf '→ %s\\n' "$dest"
+printf '  + engineering/agent-crew\\n'
+exit 0
+"""
+        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
+        proc = run_update_all(root, ["--offline", "--skill", "agent-crew"])
+        out = _output(proc)
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("FAIL: 无法核版本 engineering/agent-crew", out)
+        self.assertIn("实际=未知", out)
+        self.assertNotIn("版本核验通过", out)
+
+    def test_body_only_version_is_not_parseable(self):
+        install_body = """#!/usr/bin/env bash
+dest="${INSTALL_DEST:?}"
+mkdir -p "$dest/agent-crew"
+printf 'name: agent-crew\\nversion: 2.2.82\\n' > "$dest/agent-crew/SKILL.md"
+printf '→ %s\\n' "$dest"
+printf '  + engineering/agent-crew\\n'
+exit 0
+"""
+        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
+        proc = run_update_all(root, ["--offline", "--skill", "agent-crew"])
+        out = _output(proc)
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("FAIL: 无法核版本 engineering/agent-crew", out)
+
+    def test_zero_verified_fails(self):
+        install_body = """#!/usr/bin/env bash
+dest="${INSTALL_DEST:?}"
+printf '→ %s\\n' "$dest"
+exit 0
+"""
+        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
+        proc = run_update_all(root, ["--offline"])
+        out = _output(proc)
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("FAIL: 版本核验 0 项", out)
+
+    def test_requested_skill_missing_from_output_fails(self):
+        install_body = """#!/usr/bin/env bash
+dest="${INSTALL_DEST:?}"
+mkdir -p "$dest/other"
+printf -- '---\\nname: other\\nversion: 1.0.0\\n---\\n' > "$dest/other/SKILL.md"
+printf '→ %s\\n' "$dest"
+printf '  + engineering/other\\n'
+exit 0
+"""
+        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
+        proc = run_update_all(root, ["--offline", "--skill", "agent-crew"])
+        out = _output(proc)
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("FAIL: 安装输出未包含请求技能 agent-crew", out)
+
+    def test_unmanaged_skill_warns_and_managed_passes(self):
+        install_body = """#!/usr/bin/env bash
+dest="${INSTALL_DEST:?}"
+mkdir -p "$dest/agent-crew" "$dest/extra"
+printf -- '---\\nname: agent-crew\\nversion: 2.2.82\\n---\\n' > "$dest/agent-crew/SKILL.md"
+printf -- '---\\nname: extra\\nversion: 1.0.0\\n---\\n' > "$dest/extra/SKILL.md"
+printf '→ %s\\n' "$dest"
+printf '  + engineering/agent-crew\\n'
+printf '  + engineering/extra\\n'
+exit 0
+"""
+        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
+        proc = run_update_all(
+            root, ["--offline", "--skill", "agent-crew,extra"])
+        out = _output(proc)
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("WARN: 非受管技能 engineering/extra", out)
+        self.assertIn("版本核验通过：1 项", out)
+
+    def test_body_version_does_not_override_frontmatter(self):
+        local_md = "---\nname: agent-crew\nversion: 2.2.82\n---\n\nversion: 9.9.9\n"
+        root = make_update_all_fixture(self.tmp_path, local_md=local_md)
+        proc = run_update_all(root, ["--offline", "--skill", "agent-crew"])
+        out = _output(proc)
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("OK: engineering/agent-crew v2.2.82", out)
+
+    def test_dry_run_skips_version_verification(self):
+        install_body = """#!/usr/bin/env bash
+dest="${INSTALL_DEST:?}"
+printf '→ %s\\n' "$dest"
+printf '  + engineering/agent-crew\\n'
+exit 0
+"""
+        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
+        proc = run_update_all(
+            root, ["--offline", "--dry-run", "--skill", "agent-crew"])
+        out = _output(proc)
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("跳过版本核验", out)
 
 
 class T211DriftGateTest(unittest.TestCase):

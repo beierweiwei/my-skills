@@ -82,11 +82,30 @@ skill_available() {
   [[ -n "$(skill_md_path "$1")" ]]
 }
 
-# 读取 SKILL.md frontmatter 的 version（无则返回空串）
+# 读取 SKILL.md 首个 frontmatter 区块内的 version（无则返回空串；正文不参与）
 skill_version_of() {
   local md="$1"
   [[ -f "$md" ]] || { printf ''; return 0; }
-  sed -n 's/^version:[[:space:]]*//p' "$md" | head -n 1 | tr -d "\"'"
+  awk '
+    { sub(/\r$/, "") }
+    NR == 1 && $0 != "---" { exit }
+    NR == 1 { in_fm = 1; next }
+    in_fm && $0 == "---" { exit }
+    in_fm && $0 ~ /^version:[[:space:]]*/ {
+      sub(/^version:[[:space:]]*/, "")
+      print
+      exit
+    }
+  ' "$md" | tr -d "\"'"
+}
+
+# --dry-run 只预览不写入，目标 SKILL.md 不存在属预期，不参与版本核验
+is_dry_run() {
+  local arg
+  for arg in "${INSTALL_ARGS[@]}"; do
+    [[ "$arg" == "--dry-run" ]] && return 0
+  done
+  return 1
 }
 
 # 回退时逐技能标注本地缓存版本（用户必须能看到装的是哪一版）
@@ -138,6 +157,13 @@ run_install() {
 verify_installed_versions() {
   local log="$1" dest="" line rel layer name expected actual
   local mismatch=0 verified=0
+  local -A installed=()
+
+  if is_dry_run; then
+    printf 'WARN: --dry-run 未写入目标，跳过版本核验\n' >&2
+    return 0
+  fi
+
   while IFS= read -r line; do
     line="${line%$'\r'}"
     case "$line" in
@@ -148,11 +174,18 @@ verify_installed_versions() {
         [[ "$rel" == */* ]] || continue
         layer="${rel%%/*}"
         name="${rel#*/}"
+        installed["$name"]=1
         expected="$(skill_version_of "$(skill_md_path "$name")")"
+        if [[ -z "$expected" ]]; then
+          printf 'WARN: 非受管技能 %s/%s（本地库无 version），跳过\n' \
+            "$layer" "$name" >&2
+          continue
+        fi
         actual="$(skill_version_of "$dest/$name/SKILL.md")"
-        if [[ -z "$expected" || -z "$actual" ]]; then
-          printf 'WARN: 无法核版本 %s/%s（期望=%s 实际=%s），跳过\n' \
-            "$layer" "$name" "${expected:-未知}" "${actual:-未知}" >&2
+        if [[ -z "$actual" ]]; then
+          printf 'FAIL: 无法核版本 %s/%s（期望=%s 实际=未知：目标 SKILL.md 缺失或无可解析 version）\n' \
+            "$layer" "$name" "$expected" >&2
+          mismatch=1
           continue
         fi
         verified=$((verified + 1))
@@ -166,7 +199,21 @@ verify_installed_versions() {
         ;;
     esac
   done < "$log"
+
+  # 请求技能必须都出现在安装输出，避免安装器静默漏装
+  for name in "${PICK_SKILLS[@]}"; do
+    [[ -n "$name" ]] || continue
+    if [[ -z "${installed[$name]:-}" ]]; then
+      printf 'FAIL: 安装输出未包含请求技能 %s\n' "$name" >&2
+      mismatch=1
+    fi
+  done
+
   ((mismatch)) && return 1
+  if ((verified == 0)); then
+    printf 'FAIL: 版本核验 0 项（安装输出无受管技能版本），不能判定通过\n' >&2
+    return 1
+  fi
   printf '版本核验通过：%d 项\n' "$verified"
   return 0
 }
