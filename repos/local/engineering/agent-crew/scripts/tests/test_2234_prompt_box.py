@@ -3,7 +3,8 @@
 
 覆盖：
 ① 主判据夹具：空 / 单行草稿 / 多行粘贴 / working / blocked / 菜单 / 字段缺失 /
-   preview 截断 / region_bytes 异常 / explain 异常 / manifest 版本变化；
+   preview 截断 / region_bytes 异常 / explain 异常 / manifest 版本不参与判定；
+   T210：qodercli（无 live_prompt_box 规则）与未知 agent 类型走读屏降级；
 ② 交叉校验：pane visible body 非空 → content；边框缺失 → unknown；提示词 → unknown；
 ③ 双采样：两采均空且状态序号不变 → empty；序号变化 → unknown；第二采非空 → content；
 ④ 配置开关默认 false、严格布尔；审计字段落盘；漂移告警一次性。
@@ -26,6 +27,17 @@ AGENTS = [{"name": "helm-x", "pane_id": "wR:pX",
            "revision": 1, "state_change_seq": 5}]
 EMPTY_SCREEN = "历史输出\n────\n❯\n────\n  status bar\n"
 DRAFT_SCREEN = "历史输出\n────\n❯ 正在写的内容\n────\n  status bar\n"
+# T210：qoder TUI 实测结构——上边框带标题，提示行在框外，输入标记为 `*`。
+QODER_EMPTY_SCREEN = (
+    "历史输出\n"
+    "─────────────────────────────────────\n"
+    " YOLO 按 Shift+Tab 切换到自动模式\n"
+    "──────────────── helm-x ─\n"
+    " *   输入消息或 @path/to/file\n"
+    "─────────────────────────────────────\n"
+    " [status] ctx 1k/1M\n")
+QODER_DRAFT_SCREEN = QODER_EMPTY_SCREEN.replace(
+    " *   输入消息或 @path/to/file", " * 草稿内容")
 
 
 def explain(**over) -> dict:
@@ -41,6 +53,7 @@ def explain(**over) -> dict:
         },
     }
     data = {
+        "agent": over.pop("agent", "claude"),
         "manifest_version": over.pop("manifest", MANIFEST),
         "state": over.pop("state", "idle"),
         "matched_rule": {"id": rule["id"], "priority": rule["priority"],
@@ -53,6 +66,19 @@ def explain(**over) -> dict:
     }
     data.update(over)
     return data
+
+
+def qoder_explain() -> dict:
+    """qodercli 实测结构：无 live_prompt_box 规则、matched_rule 为 null。"""
+    return {
+        "agent": "qodercli",
+        "manifest_version": "2026.06.10.1",
+        "cached_remote_version": "2026.06.10.1",
+        "state": "idle",
+        "matched_rule": None,
+        "evaluated_rules": [],
+        "fallback_reason": "default_known_agent_idle_fallback",
+    }
 
 
 def state(data=None, screen=EMPTY_SCREEN, agents=None) -> dict:
@@ -96,10 +122,10 @@ class VerdictFixturesTest(unittest.TestCase):
         self.assertEqual("unknown", out["verdict"])
         self.assertIn("hint", out["reason"])
 
-    def test_schema_missing_fields_unknown(self):
+    def test_schema_missing_degrades_to_screen_verdict(self):
         out = state({"state": "idle"})
-        self.assertEqual("unknown", out["verdict"])
-        self.assertIn("schema_", out["reason"])
+        self.assertEqual("empty", out["verdict"])
+        self.assertEqual("schema_missing", out["evidence"]["degraded_from"])
 
     def test_preview_truncated_but_bytes_over_is_content(self):
         out = state(explain(preview="❯ …", region_bytes=120),
@@ -122,10 +148,50 @@ class VerdictFixturesTest(unittest.TestCase):
         self.assertEqual("unknown", out["verdict"])
         self.assertIn("explain_error", out["reason"])
 
-    def test_manifest_version_change_unknown(self):
+    def test_manifest_version_not_gating(self):
         out = state(explain(manifest="2099.1.1"))
+        self.assertEqual("empty", out["verdict"])
+        self.assertEqual("2099.1.1", out["evidence"]["manifest_version"])
+
+    def test_qoder_explain_degrades_and_judges_screen(self):
+        empty = state(qoder_explain(), screen=QODER_EMPTY_SCREEN)
+        self.assertEqual("empty", empty["verdict"])
+        self.assertEqual("2026.06.10.1", empty["evidence"]["manifest_version"])
+        self.assertEqual("qodercli", empty["evidence"]["agent"])
+        self.assertEqual("schema_missing", empty["evidence"]["degraded_from"])
+        draft = state(qoder_explain(), screen=QODER_DRAFT_SCREEN)
+        self.assertEqual("content", draft["verdict"])
+        tail = state(qoder_explain(), screen="历史输出\n *\n")
+        self.assertEqual("empty", tail["verdict"])
+        self.assertIn("degraded_last_line_empty",
+                      tail["evidence"]["cross_check"])
+        placeholder = state(
+            qoder_explain(), screen="历史输出\n *   输入消息或 @path/to/file\n")
+        self.assertEqual("empty", placeholder["verdict"])
+        self.assertIn("placeholder", placeholder["evidence"]["cross_check"])
+
+    def test_unknown_agent_kind_degrades(self):
+        out = state(explain(agent="mysterycli"), screen=DRAFT_SCREEN)
+        self.assertEqual("content", out["verdict"])
+        self.assertEqual("agent_unknown:mysterycli",
+                         out["evidence"]["degraded_from"])
+
+    def test_degraded_content_never_injects(self):
+        out = state({"state": "idle"}, screen=DRAFT_SCREEN)
+        self.assertEqual("content", out["verdict"])
+        self.assertIn("content", out["reason"])
+
+    def test_degraded_last_line_only_empty(self):
+        out = state({"state": "idle"}, screen="历史输出\n❯\n")
+        self.assertEqual("empty", out["verdict"])
+        self.assertIn("degraded_last_line_empty",
+                      out["evidence"]["cross_check"])
+
+    def test_degraded_unparseable_defers_with_reason(self):
+        out = state({"state": "idle"}, screen="纯输出\n没有输入区标记\n")
         self.assertEqual("unknown", out["verdict"])
-        self.assertEqual("manifest_version_changed", out["reason"])
+        self.assertEqual(pb.DEGRADED_UNKNOWN_REASON, out["reason"])
+        self.assertEqual("schema_missing", out["evidence"]["degraded_from"])
 
     def test_cross_check_content_disagrees(self):
         out = state(screen=DRAFT_SCREEN)
@@ -225,17 +291,30 @@ class ConfigAndAuditTest(unittest.TestCase):
 
     def test_audit_fields_and_drift_once(self):
         crew = self.root / ".git/crew"
-        verdict = state(explain(manifest="2099.1.1"))
+        verdict = state({"state": "idle"}, screen="纯输出\n没有输入区标记\n")
         pb.audit(crew, "helm-x", verdict, "skip")
         rows = (crew / pb.AUDIT_NAME).read_text(encoding="utf-8").splitlines()
         row = json.loads(rows[-1])
-        for key in ("manifest_version", "state", "matched_rule",
-                    "region_bytes", "preview", "verdict", "action"):
+        for key in ("manifest_version", "degraded_from", "state",
+                    "matched_rule", "region_bytes", "preview", "verdict",
+                    "action"):
             self.assertIn(key, row)
         self.assertEqual("skip", row["action"])
+        self.assertEqual(pb.DEGRADED_UNKNOWN_REASON, row["reason"])
         first = pb.drift_warning(crew, verdict)
         self.assertIsNotNone(first)
         self.assertIsNone(pb.drift_warning(crew, verdict))  # 一次性
+
+    def test_audit_records_legacy_manifest_version(self):
+        crew = self.root / ".git/crew"
+        verdict = state(qoder_explain())
+        pb.audit(crew, "helm-x", verdict, "inject")
+        rows = (crew / pb.AUDIT_NAME).read_text(encoding="utf-8").splitlines()
+        row = json.loads(rows[-1])
+        self.assertEqual("2026.06.10.1", row["manifest_version"])
+        self.assertEqual("qodercli", row["agent"])
+        self.assertEqual("schema_missing", row["degraded_from"])
+        self.assertEqual("empty", row["verdict"])
 
     def test_prefix_idempotent(self):
         self.assertEqual("[guard 叫醒] hi", pb.prefixed("hi"))

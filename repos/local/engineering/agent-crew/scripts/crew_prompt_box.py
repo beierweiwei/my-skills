@@ -9,9 +9,19 @@
         and live_prompt_box.matched is True
         and 去掉首个 `❯` 与 NBSP/空白后 region_preview 为空
         and region_bytes <= EMPTY_REGION_MAX_BYTES
-        and manifest_version == EXPECTED_MANIFEST_VERSION
+        （manifest_version 不参与放行/拒绝，仅记录到审计）
 `herdr pane read --source visible` 只做交叉校验（最后两条边框之间的 body），
 不一致/不可解析一律 unknown（不注入）。任一异常/格式漂移 → unknown，不注入。
+
+T210 兼容/降级：判定只看 agent 类型与 explain 结构，不看 manifest 版本——
+claude（如 2026.10.11.1）explain 含 live_prompt_box 正常判定；qodercli
+（如 2026.06.10.1）explain 无 live_prompt_box 规则，结构不可用；未知 agent
+类型同样不信任 explain。结构可用（state/matched_rule 齐全且类型已知）即用；
+结构缺失/类型不识别不再直接 unknown 阻塞，改走 `_degraded_state`——同一模块内
+用 pane visible 的输入区做可验证判定（边框内 body 优先，其次末行 `❯`）：
+空 → 允许注入（reason=degraded_*），非空 → 不注入；仍无法解析 → unknown
+（reason=schema_unknown_degraded，可区分、不静默）。
+失焦 pane 由调用方直接注入（无输入被覆盖风险），不进入本检测。
 
 `focused_empty_inject` 做双采样（默认间隔 1.5s）+ agent 状态序号不变校验；
 调用方只在「配置开关开、pane 聚焦、审批硬门已过」时调用（T132 起不再限 helm）。
@@ -28,7 +38,12 @@ from pathlib import Path
 
 import crew_config
 
-EXPECTED_MANIFEST_VERSION = "2026.10.11.1"
+EXPECTED_MANIFEST_VERSION = "2026.10.11.1"  # 仅兼容导出；T210 起不参与判定
+# T210：explain 结构/检测按 agent runtime 类型区分；manifest_version 只进审计。
+KNOWN_AGENT_KINDS = frozenset({"claude", "qodercli"})
+# 输入框占位文案（qoder 空输入框显示提示语，不能当作用户草稿）。
+INPUT_PLACEHOLDER_PREFIXES = ("输入消息或@", "type your message")
+DEGRADED_UNKNOWN_REASON = "schema_unknown_degraded"
 EMPTY_REGION_MAX_BYTES = 8
 DOUBLE_SAMPLE_DELAY_SECONDS = 1.5
 PROMPT_PREFIX = "[guard 叫醒]"
@@ -37,6 +52,10 @@ PROMPT_HINTS = ("esc to cancel", "enter to select", "tab/arrow keys",
 AUDIT_NAME = "prompt-box-audit.jsonl"
 DRIFT_MARKER = "prompt-box-drift.json"
 _BORDER_RE = re.compile(r"^\s*─{3,}\s*$")
+# T210：qoder TUI 输入框上边框带标题（`──── helm-x ─`），区域边界按宽松边框识别。
+_BORDERISH_RE = re.compile(r"^\s*─{3,}")
+# 输入框提示标记：claude `❯`、qoder `*`，兼容 `>`。
+_BORDER_OR_MARKER_RE = re.compile(r"^\s*([❯*>])(?=\s|$)")
 _PANE_ID_RE = re.compile(r"^[A-Za-z0-9]+:p[A-Za-z0-9]+$")
 
 
@@ -66,10 +85,18 @@ def _preview_summary(text: str, limit: int = 120) -> str:
 
 
 def _normalize_region(text: str) -> str:
-    """去掉首个 `❯`、NBSP 与全部空白，用于判空。"""
+    """去掉行首输入标记（❯ / qoder `*` / `>`）、NBSP 与空白，用于判空。"""
     raw = str(text or "").replace(" ", " ")
-    raw = raw.replace("❯", "", 1)
-    return "".join(raw.split())
+    kept = [_BORDER_OR_MARKER_RE.sub("", line, count=1)
+            for line in raw.splitlines() or [raw]]
+    return "".join("".join(kept).split())
+
+
+def _is_placeholder(normalized: str) -> bool:
+    """归一化后的 region 是否为输入框占位文案（空输入的等价形态）。"""
+    folded = str(normalized or "").casefold()
+    return any(folded.startswith(prefix.casefold())
+               for prefix in INPUT_PLACEHOLDER_PREFIXES)
 
 
 def _extract_rule(data: dict) -> dict | None:
@@ -90,6 +117,7 @@ def _base_evidence(data: dict, rule: dict | None) -> dict:
     matched = data.get("matched_rule")
     matched = matched if isinstance(matched, dict) else {}
     return {
+        "agent": str(data.get("agent") or ""),
         "manifest_version": str(data.get("manifest_version") or ""),
         "state": str(data.get("state") or ""),
         "matched_rule": str(matched.get("id") or ""),
@@ -111,7 +139,8 @@ def _verdict(verdict: str, reason: str, evidence: dict, **extra) -> dict:
 def _visible_body_state(text: str) -> tuple[str, str]:
     """交叉校验：最后两条 `─` 边框之间的 body 判空；返回 (verdict, reason)。"""
     lines = str(text or "").splitlines()
-    borders = [index for index, line in enumerate(lines) if _BORDER_RE.match(line)]
+    borders = [index for index, line in enumerate(lines)
+               if _BORDERISH_RE.match(line)]
     if len(borders) < 2:
         return "unknown", "cross_check_borders_missing"
     body = "\n".join(lines[borders[-2] + 1:borders[-1]])
@@ -119,8 +148,60 @@ def _visible_body_state(text: str) -> tuple[str, str]:
     for hint in PROMPT_HINTS:
         if hint in folded:
             return "unknown", f"cross_check_hint:{hint}"
-    return ("content", "cross_check_content") if _normalize_region(body) \
-        else ("empty", "cross_check_empty")
+    normalized = _normalize_region(body)
+    if not normalized:
+        return "empty", "cross_check_empty"
+    if _is_placeholder(normalized):
+        return "empty", "cross_check_placeholder"
+    return "content", "cross_check_content"
+
+
+def _last_line_state(text: str) -> tuple[str, str]:
+    """降级兜底：pane 末行 `❯` 提示行判空（边框缺失时用）。"""
+    lines = [line for line in str(text or "").splitlines() if line.strip()]
+    if not lines:
+        return "unknown", "degraded_no_visible"
+    last = lines[-1]
+    match = _BORDER_OR_MARKER_RE.match(last)
+    if match is None:
+        return "unknown", "degraded_no_prompt_mark"
+    tail = _normalize_region(last[match.end():])
+    if not tail:
+        return "empty", "degraded_last_line_empty"
+    if _is_placeholder(tail):
+        return "empty", "degraded_placeholder_empty"
+    return "content", "degraded_last_line_content"
+
+
+def _degraded_state(target: str, degraded_from: str, evidence: dict, *,
+                    agents_fn, pane_read_fn) -> dict:
+    """manifest 未知/schema 缺失时的唯一降级判定（T210）。
+
+    只读 pane visible：有边框按边框内 body 判空（与正常交叉校验同口径），
+    否则按末行 `❯` 判空；仍不可解析 → unknown(schema_unknown_degraded)。
+    """
+    evidence = dict(evidence)
+    evidence["degraded_from"] = degraded_from
+    pane = _resolve_pane(target, agents_fn=agents_fn)
+    if not pane:
+        return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
+    try:
+        visible = pane_read_fn(pane)
+    except Exception:  # noqa: BLE001 - 读屏失败按无法判定处理
+        return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
+    verdict, reason = _visible_body_state(visible)
+    evidence["cross_check"] = f"degraded:{reason}"
+    if verdict == "content":
+        return _verdict("content", reason, evidence)
+    if verdict == "empty":
+        return _verdict("empty", reason, evidence)
+    verdict, reason = _last_line_state(visible)
+    evidence["cross_check"] = f"degraded:{reason}"
+    if verdict == "content":
+        return _verdict("content", reason, evidence)
+    if verdict == "empty":
+        return _verdict("empty", reason, evidence)
+    return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
 
 
 def _resolve_pane(target: str, *, agents_fn) -> str:
@@ -156,9 +237,14 @@ def prompt_box_state(target: str, timeout: float = 5.0, *,
     rule = _extract_rule(data)
     evidence = _base_evidence(data, rule)
     if not evidence["state"] or not evidence["matched_rule"]:
-        return _verdict("unknown", "schema_missing", evidence)
-    if evidence["manifest_version"] != EXPECTED_MANIFEST_VERSION:
-        return _verdict("unknown", "manifest_version_changed", evidence)
+        return _degraded_state(target, "schema_missing", evidence,
+                               agents_fn=agents_fn,
+                               pane_read_fn=pane_read_fn)
+    agent_kind = evidence["agent"]
+    if agent_kind and agent_kind not in KNOWN_AGENT_KINDS:
+        return _degraded_state(target, f"agent_unknown:{agent_kind}", evidence,
+                               agents_fn=agents_fn,
+                               pane_read_fn=pane_read_fn)
     if evidence["state"] != "idle":
         return _verdict("unknown", f"state_{evidence['state']}", evidence)
     if evidence["matched_rule"] != "live_prompt_box":
@@ -261,6 +347,8 @@ def audit(crew_dir: Path, target: str, result: dict, action: str,
         "reason": result.get("reason"),
         "samples": result.get("samples"),
         "manifest_version": evidence.get("manifest_version"),
+        "agent": evidence.get("agent"),
+        "degraded_from": evidence.get("degraded_from"),
         "state": evidence.get("state"),
         "matched_rule": evidence.get("matched_rule"),
         "region_bytes": evidence.get("region_bytes"),
