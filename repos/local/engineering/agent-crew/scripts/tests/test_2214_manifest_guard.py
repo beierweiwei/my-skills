@@ -165,7 +165,7 @@ class ManifestGuardCaseTest(unittest.TestCase):
         proc = self.init_from(self.v2, "--check")
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         self.assertIn("受管脚本与安装源不一致", proc.stdout)
-        self.assertIn(UPGRADE_HINT, proc.stdout)
+        self.assertIn("修复：python3 scripts/upgrade.py --apply --confirm", proc.stdout)
 
     def test_init_refuses_and_writes_nothing(self):
         before = self.snapshot()
@@ -337,9 +337,9 @@ class ManifestGuardCaseTest(unittest.TestCase):
         self.assertNotIn(UPGRADE_HINT, proc.stdout + proc.stderr)
         self.assertEqual("2.0.0", self.manifest()["skillVersion"])
 
-    # ---------- CASE 3：同版本本地差异仅提示 ----------
+    # ---------- CASE 3：同版本本地差异也判失败（T211 硬 FAIL） ----------
 
-    def test_same_version_local_drift_only_warns(self):
+    def test_same_version_local_drift_fails(self):
         self.align_scripts()
         self.assertEqual(0, self.init_from(self.v2, "--yes").returncode)
         drifted = self.root / "scripts/crew-state.py"
@@ -357,7 +357,9 @@ class ManifestGuardCaseTest(unittest.TestCase):
         self.assertNotIn(UPGRADE_HINT, proc.stdout + proc.stderr)
 
         check = self.init_from(self.v2, "--check")
-        self.assertIn(f"[风险提示] {DRIFT_WARNING}", check.stdout)
+        self.assertNotEqual(0, check.returncode, check.stdout)
+        self.assertIn("[缺失/失败]", check.stdout)
+        self.assertIn("受管脚本与安装源不一致", check.stdout)
         self.assertNotIn(UPGRADE_HINT, check.stdout)
 
     # ---------- CASE 4：全新项目不拦截 ----------
