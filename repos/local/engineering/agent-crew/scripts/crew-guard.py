@@ -128,11 +128,11 @@ rotate 失败或异常只写 guard.log 告警，继续原交接流程（不阻�
 不叫醒、不改 plan、不阻断、不删回执；--once --json 输出 `rework` 数组。
 helm 未读回执叫醒（T148/FB-096）：每轮扫 helm 收件箱，未读且
 status ∈ {done,blocked,captain}、龄期 ≥ `guard.helmReceiptWakeMinutes`（默认
-5，夹取 1–60）、非 helm 自身发出的回执，在总舵 idle/done 时写 wake + 通知
-叫醒；同一批未读重复叫醒退避 ≥ `guard.helmReceiptWakeRepeatMinutes`（默认
-10，夹取 10–240，退避期只记一次 `wake-receipt-skip`）；叫醒成功后更新全局
-冷却（与空闲兜底同轮去重），回执标读后停止；叫醒/退避/停止均落 agent-log
-（`wake-receipt` / `wake-receipt-skip` / `wake-receipt-clear`）。
+5，夹取 1–60）、非 helm 自身发出的回执，在总舵 idle/done 时注入叫醒；
+注入内容附 ≤2KB 回执摘要（T209，`guard.wakeDigest` 可关）。按 receipt_id
+成功注入一次即止；安全门延后/失败保留 pending，下一轮继续重试，不设退避
+或冷却；回执标读后停止。叫醒/延后/停止均落 agent-log
+（`wake-receipt` / `wake-receipt-defer` / `wake-receipt-clear`）。
 
 用法：
   python3 scripts/crew-guard.py                 # 零参数长驻：helm 取配置
@@ -238,8 +238,8 @@ DEFAULT_WAKE_DIGEST_MINUTES = 5
 WAKE_DIGEST_MINUTES_MIN = 0
 WAKE_DIGEST_MINUTES_MAX = 60
 # T148/FB-096：helm 未读回执叫醒。回执龄期达到阈值才叫（避开正常回合间隙），
-# 同一批未读重复叫醒退避 ≥10 分钟防刷屏；两值均可经 orchestration.json 的
-# guard.helmReceiptWakeMinutes / guard.helmReceiptWakeRepeatMinutes 覆盖。
+# T209：按 receipt_id 成功注入一次即止；pending 每轮重试，不设退避/冷却。
+# 龄期阈值可经 orchestration.json 的 guard.helmReceiptWakeMinutes 覆盖。
 DEFAULT_HELM_RECEIPT_WAKE_MINUTES = 5
 HELM_RECEIPT_WAKE_MINUTES_MIN = 1
 HELM_RECEIPT_WAKE_MINUTES_MAX = 60
@@ -251,6 +251,12 @@ HELM_RECEIPT_WAKE_STATUSES = ("done", "blocked", "captain")
 # 一律按 interrupt 执行，guard.log 记一次迁移告警（不再有 30 分钟兜底注入）。
 DEFAULT_WAKE_MODE = "interrupt"
 WAKE_MODES = ("interrupt",)
+# T209：叫醒注入附带 ≤2KB 回执摘要；inbox 仍为真源，摘要只作提醒。
+DEFAULT_WAKE_DIGEST = True
+WAKE_DIGEST_MAX_BYTES = 2048
+WAKE_DIGEST_SUMMARY_BYTES = 80
+WAKE_DIGEST_EVIDENCE_BYTES = 60
+WAKE_DIGEST_IDS_BYTES = 400
 # D7 2026-11-28 / T132：目标 pane 聚焦且输入区为空才注入（独立全局开关，默认开；
 # 不复用/新增 wakeMode 语义）。判定实现唯一在 crew_prompt_box。
 DEFAULT_FOCUSED_EMPTY_INJECT = True
@@ -611,6 +617,7 @@ def _config_defaults() -> dict:
                 DEFAULT_HELM_RECEIPT_WAKE_REPEAT_MINUTES),
             "idleWakeRounds": DEFAULT_IDLE_WAKE_ROUNDS,
             "wakeMode": DEFAULT_WAKE_MODE,
+            "wakeDigest": DEFAULT_WAKE_DIGEST,
             "focusedEmptyInject": DEFAULT_FOCUSED_EMPTY_INJECT,
             "helmMissingRounds": DEFAULT_HELM_MISSING_ROUNDS,
             "preEditCtxWarn": DEFAULT_PRE_EDIT_CTX_WARN,
@@ -680,6 +687,12 @@ def _config_guard(config: dict, guard: dict) -> None:
         config["wakeMode"] = mode.strip().lower()
     elif "wakeMode" in guard:
         config["wakeModeInvalid"] = mode
+    # T209：wakeDigest 严格布尔；缺失/非法回落默认开（只关不误伤）。
+    digest = guard.get("wakeDigest")
+    if isinstance(digest, bool):
+        config["wakeDigest"] = digest
+    elif "wakeDigest" in guard:
+        config["wakeDigest"] = DEFAULT_WAKE_DIGEST
     # P0（D7 2026-11-28 / T132）：聚焦且输入区空才注入的全局开关；只认严格布尔，
     # 缺失默认开。非法值 fail-closed 按关闭处理（与 crew_prompt_box 一致），并留
     # 标记供 guard 首见记一次日志（不静默吞配置错误）。
@@ -1296,6 +1309,8 @@ class Guard:
     last_pending_wake_at: float | None = field(default=None, init=False)
     # T208：叫醒恒 interrupt（旧值迁移后模式不再变化）。
     wake_mode: str = field(default="", init=False)
+    # T209：注入附回执摘要（默认开；wakeDigest=false 只回计数）。
+    wake_digest: bool = field(default=DEFAULT_WAKE_DIGEST, init=False)
     # D7 2026-11-28 / T132：聚焦且输入区空才注入（每轮从配置热读；默认开）。
     focused_empty_inject: bool = field(default=False, init=False)
     focused_empty_invalid_logged: set[str] = field(default_factory=set, init=False)
@@ -2533,18 +2548,14 @@ class Guard:
             return None
         return max(0.0, now - stamp)
 
-    def _helm_wake_settings(self) -> tuple[float, float]:
-        """T148：helm 未读回执叫醒的龄期阈值与重复退避（秒）。"""
+    def _helm_wake_settings(self) -> float:
+        """T148/T209：helm 未读回执叫醒的龄期阈值（秒）；不设重试冷却。"""
         try:
             guard_cfg = load_config(self.root)["guard"]
         except Exception:  # noqa: BLE001 - 配置不可读用默认值
             guard_cfg = _config_defaults()["guard"]
-        age_limit = float(guard_cfg.get(
+        return float(guard_cfg.get(
             "helmReceiptWakeMinutes", DEFAULT_HELM_RECEIPT_WAKE_MINUTES)) * 60
-        repeat = float(guard_cfg.get(
-            "helmReceiptWakeRepeatMinutes",
-            DEFAULT_HELM_RECEIPT_WAKE_REPEAT_MINUTES)) * 60
-        return age_limit, repeat
 
     def _helm_target_receipts(self, unread: list[dict],
                               registry_roles: dict) -> tuple[list[dict], set[str]]:
@@ -2570,9 +2581,12 @@ class Guard:
                      "核收，停止重叫")
 
     def _helm_wake_due(self, helm_receipts: list[dict], now: float,
-                       age_limit: float,
-                       repeat: float) -> list[tuple[str, dict, float | None]]:
-        """T148：按 status/龄期/退避筛出本轮应叫醒的回执（退避期记一次 skip）。"""
+                       age_limit: float) -> list[tuple[str, dict, float | None]]:
+        """T148/T209：按 status/龄期筛出本轮应叫醒的回执。
+
+        已成功注入（done）的不再重叫；安全门延后的 pending 每轮重试，
+        不设退避/冷却（Captain 2026-12-08：投递可靠性优先）。
+        """
         due: list[tuple[str, dict, float | None]] = []
         for receipt in helm_receipts:
             rid = receipt.get("receipt_id")
@@ -2587,30 +2601,92 @@ class Guard:
             if age is not None and age < age_limit:
                 continue
             key = f"receipt|{rid}"
-            entry = self.unconsumed_woken.get(key) or {}
-            last_at = entry.get("at")
-            if (entry.get("via") == "helm-receipt"
-                    and isinstance(last_at, (int, float))
-                    and now - float(last_at) < repeat):
-                if not entry.get("skipLogged"):
-                    entry["skipLogged"] = True
-                    self._audit_agent_log(
-                        "wake-receipt-skip", self.helm, receipt_id=rid,
-                        reason="backoff",
-                        nextInSeconds=int(repeat - (now - float(last_at))))
-                continue
+            if (self.unconsumed_woken.get(key) or {}).get("done"):
+                continue  # 每 receipt_id 只成功注入一次
             due.append((key, receipt, age))
         return due
 
+    @staticmethod
+    def _clip_digest(value: object, limit: int) -> str:
+        """按字节截断摘要字段（不切坏 UTF-8），超限加省略号。"""
+        data = str(value or "").replace("\n", " ").strip().encode("utf-8")
+        if len(data) <= limit:
+            return data.decode("utf-8", "ignore")
+        return data[:limit].decode("utf-8", "ignore").rstrip() + "…"
+
+    def _helm_wake_digest(self, receipts: list[dict], budget: int) -> str:
+        """T209：≤budget 字节的回执摘要（时间倒序、receipt_id 去重）。"""
+        seen: set[str] = set()
+        ordered: list[tuple[str, dict]] = []
+        for receipt in sorted(
+                receipts,
+                key=lambda item: _promise_stamp(str(item.get("ts") or "")) or 0,
+                reverse=True):
+            rid = str(receipt.get("receipt_id") or "").strip()
+            if not rid or rid in seen:
+                continue
+            seen.add(rid)
+            ordered.append((rid, receipt))
+        if not ordered:
+            return ""
+        intro = "回执摘要（时间倒序，inbox 为真源）：\n"
+        used = len(intro.encode("utf-8"))
+        lines: list[str] = []
+        omitted = 0
+        for index, (rid, receipt) in enumerate(ordered):
+            status = self._clip_digest(receipt.get("status"), 12) or "?"
+            sender = self._clip_digest(receipt.get("from"), 40) or "?"
+            task = self._clip_digest(receipt.get("task"), 40) or "—"
+            summary = self._clip_digest(
+                receipt.get("summary"), WAKE_DIGEST_SUMMARY_BYTES) or "—"
+            evidence = receipt.get("evidence")
+            evidence = evidence if isinstance(evidence, list) else []
+            ev_text = self._clip_digest(
+                "; ".join(str(item) for item in evidence[:2]),
+                WAKE_DIGEST_EVIDENCE_BYTES)
+            line = f"- [{status}] {sender} | task={task} | {summary}"
+            if ev_text:
+                line += f" | 证据={ev_text}"
+            line += f" | id={rid}\n"
+            if used + len(line.encode("utf-8")) > budget:
+                omitted = len(ordered) - index
+                break
+            lines.append(line)
+            used += len(line.encode("utf-8"))
+        note = ""
+        if omitted:
+            note = (f"…另有 {omitted} 条见 inbox"
+                    "（`crew-msg.py ls --unread`）。\n")
+            while lines and used + len(note.encode("utf-8")) > budget:
+                used -= len(lines.pop().encode("utf-8"))
+                omitted += 1
+                note = (f"…另有 {omitted} 条见 inbox"
+                        "（`crew-msg.py ls --unread`）。\n")
+        if used + len(note.encode("utf-8")) > budget:
+            return ""
+        return intro + "".join(lines) + note
+
     def _helm_wake_message(self, receipts: list[dict]) -> str:
-        """T148/T205：helm 未读回执叫醒正文（写 guard.wake 与刷新共用）。"""
-        ids = ", ".join(str(receipt.get("receipt_id") or "?")
-                        for receipt in receipts)
-        return (f"guard 叫醒：你名下有 {len(receipts)} 项未消费回执"
-                f" | worker=- | receipt={ids}\n"
-                "请逐条 `crew-msg.py read --mark-read <id>` 核收并标读；"
-                "被拒派单明细见 agent-log.jsonl 的 result=refused 行"
-                "（重投：`dispatch.py prompt --message-file <文件>`）。")
+        """T148/T205/T209：helm 未读回执叫醒正文（写 guard.wake 与刷新共用）。"""
+        ids_all = [str(receipt.get("receipt_id") or "?")
+                   for receipt in receipts]
+        ids = ", ".join(ids_all)
+        ids_data = ids.encode("utf-8")
+        if len(ids_data) > WAKE_DIGEST_IDS_BYTES:
+            ids = (ids_data[:WAKE_DIGEST_IDS_BYTES]
+                   .decode("utf-8", "ignore").rstrip(" ,") + "…")
+        header = (f"guard 叫醒：你名下有 {len(receipts)} 项未消费回执"
+                  f" | worker=- | receipt={ids}\n")
+        footer = ("请逐条 `crew-msg.py read --mark-read <id>` 核收并标读；"
+                  "被拒派单明细见 agent-log.jsonl 的 result=refused 行"
+                  "（重投：`dispatch.py prompt --message-file <文件>`）。"
+                  "inbox 仍真源，本摘要只作提醒。")
+        if not self.wake_digest:
+            return header + footer
+        budget = WAKE_DIGEST_MAX_BYTES - len((header + footer).encode("utf-8"))
+        if budget <= 0:
+            return header + footer
+        return header + self._helm_wake_digest(receipts, budget) + footer
 
     @staticmethod
     def _wake_receipt_ids(text: str) -> set[str]:
@@ -2668,7 +2744,11 @@ class Guard:
 
     def _deliver_helm_wake(self, due: list[tuple[str, dict, float | None]],
                            agents: list[dict], now: float) -> bool:
-        """T148：对 due 批次走 `_wake` 并记 wake-receipt；失败保留待下一轮。"""
+        """T148/T209：对 due 批次走 `_wake`；成功才标 done，延后保留 pending。
+
+        成功以 `_wake` 返回 prompt 为准（herdr 返回 + agent-log）。
+        安全门延后/注入失败不丢弃、不记冷却，下一轮继续重试。
+        """
         message = self._helm_wake_message(
             [receipt for _key, receipt, _age in due])
         try:
@@ -2676,20 +2756,37 @@ class Guard:
         except Exception as exc:  # noqa: BLE001 - 失败保留待下一轮
             self.log(f"未消费唤醒（helm {self.helm}）叫醒失败："
                      f"{type(exc).__name__}: {exc}")
-            return False
-        self.last_wake_at = now
+            outcome = "error"
+        delivered = outcome == "prompt"
+        if delivered:
+            self.last_wake_at = now
+        defer_reason = ""
+        if not delivered:
+            helm_agent = self._find_agent(agents, self.helm)
+            defer_reason = (
+                self._unconsumed_defer_reason(helm_agent, now)
+                if helm_agent is not None else "helm-missing") or "safety-gate"
+            if outcome == "error":
+                defer_reason = "inject-error"
         for key, receipt, age in due:
             entry = self.unconsumed_woken.setdefault(key, {})
-            entry.update({"done": True, "at": now, "via": "helm-receipt",
-                          "skipLogged": False})
+            entry.update({"via": "helm-receipt", "pending": not delivered})
+            if delivered:
+                entry.update({"done": True, "at": now, "skipLogged": False})
+            else:
+                entry.pop("done", None)
+                entry.pop("at", None)
+                entry.pop("skipLogged", None)
             self._audit_agent_log(
-                "wake-receipt", self.helm, receipt_id=receipt.get("receipt_id"),
+                "wake-receipt" if delivered else "wake-receipt-defer",
+                self.helm, receipt_id=receipt.get("receipt_id"),
                 count=len(due),
                 ageMinutes=(int(age // 60) if age is not None else None),
-                outcome=outcome)
+                outcome=outcome, reason=(defer_reason or None))
         self.log(f"未消费唤醒（helm {self.helm}）：{len(due)} 条 to=helm "
-                 f"未读回执，outcome={outcome}")
-        return True
+                 f"未读回执，outcome={outcome}"
+                 + ("" if delivered else f"，延后原因={defer_reason}"))
+        return delivered
 
     def _wake_helm_unconsumed(self, agents: list[dict], unread: list[dict],
                               now: float) -> set[str]:
@@ -2698,18 +2795,18 @@ class Guard:
         只认配置总舵名 / dispatch 注册表 role=helm；排除 helm 自身发出的回执与
         herdr 直投回执。actionable = status ∈ {done,blocked,captain} 且龄期 ≥
         `guard.helmReceiptWakeMinutes`（默认 5 分钟；ts 不可解析按已到龄）。
-        helm 非 idle/done（working 等）延后本轮。同一批未读重复叫醒退避
-        ≥ `guard.helmReceiptWakeRepeatMinutes`（默认 10 分钟），退避期只记一次
-        `wake-receipt-skip`。叫醒走 `_wake`（聚焦/审批安全矩阵
-        不变），成功后更新全局冷却 `last_wake_at`（与空闲兜底同轮去重），
-        agent-log 记 `wake-receipt`（receipt_id/count/ageMinutes）；回执标读或
-        离开收件集合后清理记账并记 `wake-receipt-clear`。
+        helm 非 idle/done（working 等）延后并记原因，下一轮继续。按
+        receipt_id 成功注入一次即止；安全门延后/失败保留 pending、不设冷却。
+        叫醒走 `_wake`（聚焦/审批安全矩阵不变），成功以 prompt 返回为准并更新
+        全局冷却 `last_wake_at`；agent-log 记 `wake-receipt`（成功）或
+        `wake-receipt-defer`（延后，含原因）；回执标读或离开收件集合后清理
+        记账并记 `wake-receipt-clear`。
         """
         try:
             registry_roles = self._dispatch_registry()
         except Exception:  # noqa: BLE001 - 注册表不可读按配置名兜底
             registry_roles = {}
-        age_limit, repeat = self._helm_wake_settings()
+        age_limit = self._helm_wake_settings()
         helm_receipts, keys = self._helm_target_receipts(unread, registry_roles)
         self._clear_stale_helm_wakes(keys)
         # T205：未读集合变化/清空时同步 guard.wake 旧文案（先于早退）。
@@ -2717,10 +2814,15 @@ class Guard:
         if not keys:
             return keys
         helm_agent = self._find_agent(agents, self.helm)
-        if (helm_agent is None
-                or str(helm_agent.get("agent_status") or "") not in ("idle", "done")):
+        if helm_agent is None:
+            self.log(f"未消费唤醒（helm {self.helm}）延后：helm 不存在，下一轮重试")
             return keys
-        due = self._helm_wake_due(helm_receipts, now, age_limit, repeat)
+        status = str(helm_agent.get("agent_status") or "")
+        if status not in ("idle", "done"):
+            self.log(f"未消费唤醒（helm {self.helm}）延后：helm 状态={status}，"
+                     "下一轮重试")
+            return keys
+        due = self._helm_wake_due(helm_receipts, now, age_limit)
         if due:
             self._deliver_helm_wake(due, agents, now)
         return keys
@@ -5762,6 +5864,7 @@ class Guard:
         """每轮前置：配置/巡检/清理，返回 (guard_cfg, rework, promises, agents, error)。"""
         guard_cfg = load_config(self.root)["guard"]  # 每轮重读（wakeMode 热切换）
         self._apply_wake_mode(guard_cfg)
+        self.wake_digest = guard_cfg.get("wakeDigest") is not False
         self.focused_empty_inject = guard_cfg.get("focusedEmptyInject") is True
         if "focusedEmptyInjectInvalid" in guard_cfg:
             raw = json.dumps(guard_cfg.get("focusedEmptyInjectInvalid"),
@@ -6452,9 +6555,9 @@ interrupt 档注入失败按心跳重试、3 次后按通知契约落 helm inbox
 blocked 与 awaiting_approval 单独叫醒；pending 真 idle 按
 guard.pendingHeartbeatMinutes 心跳；helm 未读回执叫醒（T148/FB-096）：未读
 status∈{done,blocked,captain} 的回执龄期 ≥ guard.helmReceiptWakeMinutes
-（默认 5 分钟）时写 wake + 通知叫醒，重复退避
-guard.helmReceiptWakeRepeatMinutes（默认 10 分钟），agent-log 记
-wake-receipt / wake-receipt-skip / wake-receipt-clear；
+（默认 5 分钟）时注入叫醒（附 ≤2KB 回执摘要，`guard.wakeDigest` 可关）；
+按 receipt_id 成功一次即止，安全门延后保留 pending 下轮重试、无退避；
+agent-log 记 wake-receipt / wake-receipt-defer / wake-receipt-clear；
 空闲兜底（2.2.26 T63，2.2.31 改版）：idleWakeRounds=0（默认）为状态变化驱动——
 仅兜底盲区两桶（Backlog 暂停 ⏸/⛔ 与排队到期）逐轮集合 diff（指纹落
 <crew-dir>/guard.state.json），安静期（idle_quiet）下变化 → 下一轮叫醒一次只含
@@ -6506,7 +6609,8 @@ guard.pendingHeartbeatMinutes（默认 15，夹取 1–240）重复叫醒，受�
 叫醒统一 inject（guard.wakeMode 仅接受 interrupt）：
 每 120s 一轮，忙/安全门（working、审批中、聚焦且输入区非空、聚焦未知）不注入，
 延后到下一轮；空闲即注入。旧值 notify/silent 与非法值按 interrupt 执行并记一次
-迁移告警；blocked/等待审批恒注入，不受配置影响。
+迁移告警；blocked/等待审批恒注入，不受配置影响。注入附 ≤2KB 回执摘要
+（`guard.wakeDigest=false` 仅回计数）；安全门延后保留 pending，下一轮重试，无冷却。
 
 自动交接：每轮多源读取总舵 pane（recent×3 → visible → detection → recent，
 总延迟 ≥4s；不可观测告警写 guard.ctxalert 并持久化计数）解析 `ctx`，兼容

@@ -26,6 +26,7 @@
     "helm.ctxWarn": "总舵 ctx 预警阈值（默认 0.4；写 guard.handoff phase=warn）",
     "helm.ctxHandoff": "总舵 ctx 自动交接阈值（默认 0.6；须大于 ctxWarn）",
     "guard.wakeMode": "叫醒档位；仅接受 interrupt（默认；notify/silent 旧值按 interrupt 迁移）",
+    "guard.wakeDigest": "叫醒注入附 ≤2KB 回执摘要（from/task/status/summary/证据/receipt_id；默认 true，false 只回计数）",
     "guard.focusedEmptyInject": "目标 pane 聚焦且输入区为空时允许注入（所有注入入口；默认 true；非法值按关闭处理；需 herdr explain manifest 2026.10.11.1）",
     "guard.helmMissingRounds": "连续 N 轮找不到总舵即退出（默认 3，夹取 1–60；换舵窗口豁免）",
     "topic": "{{topic}}（工单主题 slug 模板；未配置时渲染为字面 <topic>）"
@@ -82,6 +83,7 @@
   },
   "guard": {
     "wakeMode": "interrupt",
+    "wakeDigest": true,
     "focusedEmptyInject": true,
     "helmMissingRounds": 3
   },

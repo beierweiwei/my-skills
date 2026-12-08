@@ -758,7 +758,7 @@ class BlockedSlaTest(GuardTestBase):
              "wakeDigestMinutes": 5,
              "helmReceiptWakeMinutes": 5,
              "helmReceiptWakeRepeatMinutes": 10,
-             "idleWakeRounds": 0, "wakeMode": "interrupt",
+             "idleWakeRounds": 0, "wakeMode": "interrupt", "wakeDigest": True,
              "focusedEmptyInject": True,
              "helmMissingRounds": 3,
              "preEditCtxWarn": 0.40},

@@ -221,7 +221,7 @@ DEFAULT_CONFIG: dict = {
     # T208：guard 叫醒统一 inject；wakeMode 仅接受 interrupt，notify/silent
     # 旧值按 interrupt 迁移。
     # 2.2.34/13：连续 N 轮找不到总舵即退出（夹取 1–60，缺省 3）。
-    "guard": {"wakeMode": "interrupt", "helmMissingRounds": 3},
+    "guard": {"wakeMode": "interrupt", "wakeDigest": True, "helmMissingRounds": 3},
     # 工位容量硬检查（2.2.31 工单 07B，Captain 直令 7/10）：warn 警告、
     # hard 强制回收+拒建；夹取 warn≥1、hard≥warn；doctor >warn=warn >hard=fail
     "capacity": {"warn": 7, "hard": 10},

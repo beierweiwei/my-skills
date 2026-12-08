@@ -423,16 +423,15 @@ class UnconsumedWakeTest(unittest.TestCase):
         guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
         self.assertEqual([], self.notify_calls)
 
-    def test_helm_receipt_repeat_backoff(self):
-        """T148：同一未读回执重复叫醒退避 ≥10 分钟；到点重叫。"""
+    def test_helm_receipt_injects_once_per_receipt_id(self):
+        """T209：同一 receipt_id 成功注入一次后不再重叫（无退避重投）。"""
         self.write_receipt("r-t148-rep", to="crew-helm-live")
         guard = self.make_guard()
         agents = [self.agent("crew-helm-live")]
         guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
         guard._scan_unconsumed_wake([], self.now[0] + 599, all_agents=agents)
-        self.assertEqual(1, len(self.prompt_calls))  # 退避内不重叫
         guard._scan_unconsumed_wake([], self.now[0] + 600, all_agents=agents)
-        self.assertEqual(2, len(self.prompt_calls))  # 退避期满重叫
+        self.assertEqual(1, len(self.prompt_calls))
 
     def test_helm_receipt_stops_after_read(self):
         """T148：回执标读后停止叫醒，agent-log 记 clear。"""
