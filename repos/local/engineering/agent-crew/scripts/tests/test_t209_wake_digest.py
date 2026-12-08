@@ -66,7 +66,8 @@ class WakeDigestTest(GuardHarness):
         message = guard._helm_wake_message([receipt("r-1")])
         self.assertIn("1 项未消费回执", message)
         self.assertNotIn("回执摘要", message)
-        self.assertNotIn("任务=", message)
+        self.assertNotIn("receipt=", message)
+        self.assertNotIn("r-1", message)
 
     def test_delivered_once_not_reinjected(self):
         guard = self.guard()
@@ -95,6 +96,13 @@ class WakeDigestTest(GuardHarness):
         entry = guard.unconsumed_woken["receipt|r-1"]
         self.assertTrue(entry["pending"])
         self.assertNotIn("done", entry)
+        # P1-1：同一延后状态下一轮重试不重复写日志。
+        p1b, p2b = (mock.patch.object(cg.crew_prompt_box, "focused_empty_inject",
+                                      return_value=CONTENT),
+                    mock.patch.object(cg.crew_prompt_box, "audit"))
+        with p1b, p2b:
+            guard._deliver_helm_wake(due, self.agents, self.now[0] + 60)
+        self.assertEqual(1, len([line for line in self.logs if "延后" in line]))
         # 安全门放行后下一轮重试成功，且不再 pending。
         p3, p4 = (mock.patch.object(cg.crew_prompt_box, "focused_empty_inject",
                                     return_value=EMPTY),

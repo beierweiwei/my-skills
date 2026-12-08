@@ -20,9 +20,8 @@ BLOCKED_REPEAT_MINUTES = 15
 BLOCKED_GRACE_MINUTES = 30
 WAKE_COOLDOWN_MINUTES = 10
 PENDING_HEARTBEAT_MINUTES = 15
-# T148/FB-096：helm 未读回执叫醒（龄期阈值 / 同批重复退避，分钟）。
+# T148/FB-096/T209：helm 未读回执叫醒龄期阈值（分钟；无重复退避）。
 HELM_RECEIPT_WAKE_MINUTES = 5
-HELM_RECEIPT_WAKE_REPEAT_MINUTES = 10
 APPROVAL_WAIT_MINUTES = 15
 APPROVAL_REPEAT_MINUTES = 30
 APPROVAL_GRACE_MINUTES = 60
@@ -57,7 +56,6 @@ DEFAULT_CONFIG: dict = {
         "wakeCooldownMinutes": WAKE_COOLDOWN_MINUTES,
         "pendingHeartbeatMinutes": PENDING_HEARTBEAT_MINUTES,
         "helmReceiptWakeMinutes": HELM_RECEIPT_WAKE_MINUTES,
-        "helmReceiptWakeRepeatMinutes": HELM_RECEIPT_WAKE_REPEAT_MINUTES,
         "idleWakeRounds": IDLE_WAKE_ROUNDS,
         "wakeMode": "interrupt",
         "wakeDigest": True,

@@ -757,7 +757,6 @@ class BlockedSlaTest(GuardTestBase):
              "wakeCooldownMinutes": 10, "pendingHeartbeatMinutes": 15,
              "wakeDigestMinutes": 5,
              "helmReceiptWakeMinutes": 5,
-             "helmReceiptWakeRepeatMinutes": 10,
              "idleWakeRounds": 0, "wakeMode": "interrupt", "wakeDigest": True,
              "focusedEmptyInject": True,
              "helmMissingRounds": 3,
@@ -785,21 +784,13 @@ class BlockedSlaTest(GuardTestBase):
         self.assertEqual(30, cg.load_config(self.root)["guard"]["blockedGraceMinutes"])
 
     def test_load_config_helm_receipt_wake_clamps(self):
-        """T148：龄期阈值夹取 1–60，重复退避夹取 10–240（保证退避 ≥10 分钟）。"""
+        """T148/T209：helm 未读回执龄期阈值夹取 1–60（重复退避已移除）。"""
         self.write_guard_config(helmReceiptWakeMinutes=999)
         self.assertEqual(
             60, cg.load_config(self.root)["guard"]["helmReceiptWakeMinutes"])
         self.write_guard_config(helmReceiptWakeMinutes=0)
         self.assertEqual(
             1, cg.load_config(self.root)["guard"]["helmReceiptWakeMinutes"])
-        self.write_guard_config(helmReceiptWakeRepeatMinutes=5)
-        self.assertEqual(
-            10,
-            cg.load_config(self.root)["guard"]["helmReceiptWakeRepeatMinutes"])
-        self.write_guard_config(helmReceiptWakeRepeatMinutes=999)
-        self.assertEqual(
-            240,
-            cg.load_config(self.root)["guard"]["helmReceiptWakeRepeatMinutes"])
 
     def test_focused_empty_inject_invalid_values_fail_closed(self):
         """T132/P1-1：非布尔非法值 guard 与 prompt_box 一致 fail-closed（False）。"""
