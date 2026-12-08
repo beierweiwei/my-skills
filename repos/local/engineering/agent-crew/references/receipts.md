@@ -90,6 +90,7 @@
 - **不弹框、走 blocked（T154）**：非总舵角色禁用交互式选择框、提问工具与「请确认后继续」式等待；需要人工决策、授权或权限时立即停止当前动作，以 `blocked` 回执（`missing[]` 写清事实/授权/数据/环境）上报总舵——blocked 回执是唯一上报通道。
 - **S4.3 不假完成**：`status=done` 必须带 `changed_files[]` 与可复验 `evidence[]`；缺证据不得报完成。
 - **worktree 切片**：开工前跑 `worktree-watch.py --whereami --expect-path <树> --expect-branch <分支>`；只写工单指定路径；不写 `.planning/**`；回执在任意树内执行都落 common-dir。
+- **红线优先（硬，T207）**：工单要求与 `references/` 红线（如 `login.md` 禁跨会话复用/复制 cookie）或项目数据安全冲突时，**红线优先**：停止执行，按 `blocked` 回执引用条款与冲突事实，不得照单执行。
 - **红线与凭据**：项目红线以项目 `AGENTS.md` 为准；凭据/会话文件只放 `.scratch/`（0600）或平台 env，涉凭据上抛 Captain。
 
 ## 收口（F4、W4）

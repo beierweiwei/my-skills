@@ -31,6 +31,10 @@
   第 12 项任务范围（T170 B1）：校验「任务类型/固定输入/停手」；执行类缺固定输入
      或停手、复核类缺评审 commit、任务类型缺失/非法即不通过。默认 warn 只告警；
      配置 `preflight.taskScope.mode=enforce` 时 rc=1。旧工单缺字段只告警不崩。
+  第 13 项工单措辞（T207，warn 附项）：执行类工单出现「导出到/复制到/改为/
+     执行以下步骤」等实现式措辞时告警，提示改为目标+真源指针；排除验收断言节、
+     禁止语境与代码块。配置 `preflight.ticketWording.mode=off` 关闭，`keywords`
+     可替换默认关键词；不改变退出码语义。
 
 每项输出「值 / 来源 / 是否可用」；`--json` 输出同一结构。
 退出码：0 检查完成（默认检查器语义）；`--strict` 时任一检查不可用或不健康 → 1
@@ -97,6 +101,7 @@ TITLES = {
     "helmname": "helm 名一致性（附项）",
     "parallel": "并行依赖分析",
     "task_scope": "任务类型/固定输入/读取预算（T170/T192）",
+    "ticket_wording": "工单措辞（执行类，T207）",
     "plan_boundary": "plan 写入边界（规则类段落，T201）",
 }
 
@@ -113,6 +118,13 @@ SLICE_HEADING_RE = re.compile(r"^##\s+切片\b.*$", re.MULTILINE)
 TASK_SCOPE_HEADING_RE = re.compile(r"^##\s+边界\b.*$", re.MULTILINE)
 TASK_TYPES = ("决策", "分析", "执行", "复核", "其他")
 TASK_SCOPE_MODES = ("warn", "enforce")
+# T207：执行类工单实现式措辞（warn 附项，可配关键词/关闭）
+TICKET_WORDING_MODES = ("warn", "off")
+TICKET_WORDING_DEFAULT_KEYWORDS = (
+    "导出到", "复制到", "拷贝到", "移动到", "改为", "改成",
+    "执行以下步骤", "按以下步骤", "依次执行", "具体做法",
+)
+TICKET_WORDING_EXEMPT_RE = re.compile(r"禁止|禁写|不得|勿|避免|反例|不能|不可")
 # T192/FB-124：执行/复核工单须写读取预算（文件数/命令数/开工前 ctx 阈值）。
 # 读取预算允许用分号分隔多条（文件数；命令数；ctx 阈值），不能按 `_field_value`
 # 在首个分号处截断。
@@ -1555,6 +1567,88 @@ def check_task_scope(ticket: Path, mode: str = "warn") -> dict:
     return item
 
 
+def _ticket_wording_settings(root: Path) -> tuple[str, tuple[str, ...]]:
+    """`preflight.ticketWording`（warn|off + keywords）；缺失/非法回落默认。"""
+    section = None
+    try:
+        preflight = crew_config.load_config(root).get("preflight") or {}
+        section = preflight.get("ticketWording") if isinstance(preflight, dict) else None
+    except (OSError, TypeError, ValueError):
+        section = None
+    if not isinstance(section, dict):
+        return "warn", TICKET_WORDING_DEFAULT_KEYWORDS
+    mode = str(section.get("mode") or "warn").strip().lower()
+    if mode not in TICKET_WORDING_MODES:
+        mode = "warn"
+    raw = section.get("keywords")
+    keywords = TICKET_WORDING_DEFAULT_KEYWORDS
+    if isinstance(raw, list):
+        cleaned = tuple(str(item).strip() for item in raw if str(item).strip())
+        if cleaned:
+            keywords = cleaned
+    return mode, keywords
+
+
+def _ticket_wording_scan(text: str,
+                         keywords: tuple[str, ...]) -> tuple[bool, list[str]]:
+    """执行类工单的实现式措辞扫描；返回 (是否适用, 命中行)。
+
+    排除验收断言节（避免误伤正常断言）、代码块与禁止/反例语境行。
+    """
+    section = _task_scope_section(text)
+    if _clean_task_type(_field_value(section, "任务类型")) != "执行":
+        return False, []
+    hits: list[str] = []
+    in_fence = False
+    in_acceptance = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if stripped.startswith("## "):
+            in_acceptance = bool(ACCEPTANCE_HEADING_RE.match(stripped))
+            continue
+        if in_acceptance or not stripped or TICKET_WORDING_EXEMPT_RE.search(stripped):
+            continue
+        found = [kw for kw in keywords if kw in stripped]
+        if found:
+            hits.append(f"L{lineno} 命中「{'/'.join(found)}」：{stripped[:80]}")
+    return True, hits
+
+
+def check_ticket_wording(ticket: Path, root: Path) -> dict:
+    """⑬ 执行类工单实现式措辞（仅 --ticket；warn 只告警，可配关）。"""
+    source = str(ticket)
+    mode, keywords = _ticket_wording_settings(root)
+    if mode == "off":
+        item = _check("ticket_wording", available=True, ok=True,
+                      value="关闭（preflight.ticketWording.mode=off）",
+                      source=source)
+        item.update({"mode": mode, "applicable": True})
+        return item
+    try:
+        text = ticket.read_text(encoding="utf-8")
+    except OSError as exc:
+        return _unavailable("ticket_wording", f"工单不可读：{exc}", source)
+    applicable, hits = _ticket_wording_scan(text, keywords)
+    if not applicable:
+        item = _check("ticket_wording", available=True, ok=True,
+                      value="不适用（非执行类）", source=source)
+    elif not hits:
+        item = _check("ticket_wording", available=True, ok=True,
+                      value="通过（执行类工单无实现式措辞）", source=source)
+    else:
+        item = _check(
+            "ticket_wording", available=True, ok=False,
+            value=f"{len(hits)} 处实现式措辞（改为目标+真源指针，D2）",
+            source=source, detail="\n".join(hits[:DETAIL_ITEMS_MAX]))
+    item.update({"mode": mode, "applicable": applicable})
+    return item
+
+
 def collect_checks(root: Path, wake_ttl: int,
                    full: bool = False,
                    ticket: Path | None = None) -> tuple[list[dict], Path | None, str]:
@@ -1586,9 +1680,10 @@ def collect_checks(root: Path, wake_ttl: int,
     # T98/O1：占用声明覆盖（warn 附项，与 doctor claim.coverage 同口径）
     claim_check = check_claim(root, crew, crew_error)
     items = [*checks, capacity_check, session_check, claim_check]
-    if ticket is not None:  # S3：⑪ 并行依赖分析；T170 B1：⑫ 任务范围
+    if ticket is not None:  # S3：⑪ 并行依赖分析；T170 B1：⑫ 任务范围；T207：⑬ 措辞
         items.append(check_parallel_analysis(ticket))
         items.append(check_task_scope(ticket, _task_scope_mode(root)))
+        items.append(check_ticket_wording(ticket, root))
     # T201：plan 写入边界（warn 附项）
     items.append(check_plan_boundary(root))
     # T102：⑪ helm 名一致性（warn 附项；--ticket 时顺延）
@@ -1696,8 +1791,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="crew-preflight.py",
         description="轮次预检：一次输出 guard.wake/guard.ctxalert/未读回执/agent+ctx/"
                     "总舵 tab 工位/看板新鲜度/guard pid/容量/会话读量/占用声明/"
-                    "helm 名一致性（默认十二项）；--ticket 追加并行依赖分析"
-                    "与任务范围校验（至十三项）。",
+                    "helm 名一致性（默认十二项）；--ticket 追加并行依赖分析、"
+                    "任务范围与工单措辞校验（至十五项）。",
     )
     parser.add_argument(
         "--root", help="目标仓根（默认脚本所在仓，即 scripts/ 的上一级）")
@@ -1716,8 +1811,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="T204-E：只输出失败项+计数（≤2KB），完整结果用 --json 或默认模式")
     parser.add_argument(
         "--ticket", metavar="工单",
-        help="派单前置检查：校验 `## 并行依赖分析` 与任务类型/固定输入/"
-             "停手（并行不合法恒 rc=1；任务范围默认 warn，可切 enforce）")
+        help="派单前置检查：校验 `## 并行依赖分析`、任务类型/固定输入/"
+             "停手与执行类工单措辞（并行不合法恒 rc=1；任务范围/措辞"
+             "默认 warn，任务范围可切 enforce，措辞可关）")
     return parser
 
 
@@ -1764,7 +1860,8 @@ def main(argv: list[str] | None = None) -> int:
                          and scope_item.get("enforce_block"))
     healthy = (all(item["available"] and item["ok"] for item in checks
                    if item.get("id") not in ("capacity", "session", "claim",
-                                             "helmname", "task_scope"))
+                                             "helmname", "task_scope",
+                                             "ticket_wording"))
                and not scope_blocked)
     if args.summary:
         sys.stdout.write(render_summary(checks, crew_error))
@@ -1781,6 +1878,11 @@ def main(argv: list[str] | None = None) -> int:
                 "mode", "ok", "applicable", "enforce_block", "errors",
                 "hint", "task_type", "change_type", "has_read_budget")}
                 if scope_item is not None else None),
+            "ticket_wording": ({
+                key: next((item for item in checks
+                           if item.get("id") == "ticket_wording"), {}).get(key)
+                for key in ("mode", "ok", "applicable", "value", "detail")}
+                if ticket is not None else None),
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:

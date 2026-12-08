@@ -24,6 +24,7 @@
 - [ ] **compact 保真清单（Captain 硬要求，compact 前确保 plan/progress/findings 写全）**：目标、当前 Phase、Next Step、Decisions、Deviation、在途任务三时间戳、待回执/待核收、不可复跑现场入口（如有）、占用/工位、验收断言；compact 后先读回 plan/progress/findings 再继续
 - [ ] **compact 操作口径**：worker 不能自 compact（CLI 命令需外部注入）——由 firstmate/helm 经 `dispatch.py prompt --agent <worker> --compact` 注入（T144/FB-092：实测 worker ctx 超过 `helm.ctxWarn` 时 ctx 门连 `/compact` 投递也拒，补救无入口；现 `--compact` 在超过 `helm.ctxWarn` 时豁免 ctx 门并落 agent-log `compact=1`，达 `helm.ctxHandoff` 不豁免、仍关闭重建；投递内容固定为裸 `/compact`，不追加回执行、不产生 R1 回执、不接受 `--message/--message-file`）；流程=compact 前 handoff/plan 保真落盘 → 注入 → 复核 ctx 读数（pane 读 + agent-log `compact=1` 行）确认压缩生效（仍超 `helm.ctxWarn`/达 `helm.ctxHandoff` 则关闭重建）→ 读回 handoff/plan → 再派下一片
 - [ ] 工单要素完整：目标/现状线索（根因由 builder 定位，T183）/边界/验收断言（含改动类型与对应证据类型/层级）/**回执要求（R1 文件回执段必写——dispatch prompt 自动附加回执行（2.2.28 FB-057②），`--no-require-receipt` 可显式关闭）**/证据要求
+- [ ] **派单只写目标+真源指针（T207）**：执行类工单无「导出到/复制到/改为/执行以下步骤」等实现式措辞；改写成目标 + 「以 X 为准」；preflight 第 13 项 `ticket_wording` warn（`preflight.ticketWording.mode=off` 可关）
 - [ ] **工单默认端到端（T194）**：内部 gate 自行推进；仅业务行为变更/需新增授权/轮次到顶才 blocked；禁止「做完第一段等指令」式分片。启动可用 `dispatch.py start --message-file <工单>` 一次完成组合+启动+首单入队，首报后 guard 自动重投。
 - [ ] 执行/修复/性能类现状含「当前状态」：目标功能是否已实现、开关/配置是否生效（自查命令→回读）、期望值与实测回读；不适用写理由（T179）
 - [ ] 调研/评估类已写「已查既有流程：<指针/无命中>」并先查 `process-index.md`；已有流程直接派执行，不派调研（T201）
