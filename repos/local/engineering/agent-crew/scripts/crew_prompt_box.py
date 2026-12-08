@@ -177,11 +177,20 @@ def _degraded_state(target: str, degraded_from: str, evidence: dict, *,
                     agents_fn, pane_read_fn) -> dict:
     """manifest 未知/schema 缺失时的唯一降级判定（T210）。
 
-    只读 pane visible：有边框按边框内 body 判空（与正常交叉校验同口径），
-    否则按末行 `❯` 判空；仍不可解析 → unknown(schema_unknown_degraded)。
+    降级路径同样执行 state/visible 硬门（T210 返工）：explain 明示非 idle 或
+    blocker/working 为真时一律 defer，不读屏、不得判 empty。读屏时有边框按
+    边框内 body 判空（与正常交叉校验同口径）；仅「无边框 + state 明确 idle +
+    无菜单/审批提示」时才允许末行 `❯` 兜底；仍不可解析 →
+    unknown(schema_unknown_degraded)。
     """
     evidence = dict(evidence)
     evidence["degraded_from"] = degraded_from
+    state = str(evidence.get("state") or "")
+    if state and state != "idle":
+        return _verdict("unknown", f"state_{state}", evidence)
+    if (evidence.get("visible_blocker") is True
+            or evidence.get("visible_working") is True):
+        return _verdict("unknown", "visible_gate", evidence)
     pane = _resolve_pane(target, agents_fn=agents_fn)
     if not pane:
         return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
@@ -195,12 +204,15 @@ def _degraded_state(target: str, degraded_from: str, evidence: dict, *,
         return _verdict("content", reason, evidence)
     if verdict == "empty":
         return _verdict("empty", reason, evidence)
-    verdict, reason = _last_line_state(visible)
-    evidence["cross_check"] = f"degraded:{reason}"
-    if verdict == "content":
-        return _verdict("content", reason, evidence)
-    if verdict == "empty":
-        return _verdict("empty", reason, evidence)
+    folded = str(visible).casefold()
+    if (reason == "cross_check_borders_missing" and state == "idle"
+            and not any(hint in folded for hint in PROMPT_HINTS)):
+        verdict, reason = _last_line_state(visible)
+        evidence["cross_check"] = f"degraded:{reason}"
+        if verdict == "content":
+            return _verdict("content", reason, evidence)
+        if verdict == "empty":
+            return _verdict("empty", reason, evidence)
     return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
 
 

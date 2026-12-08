@@ -193,6 +193,51 @@ class VerdictFixturesTest(unittest.TestCase):
         self.assertEqual(pb.DEGRADED_UNKNOWN_REASON, out["reason"])
         self.assertEqual("schema_missing", out["evidence"]["degraded_from"])
 
+    # T210 返工（P1）：降级路径同样执行 state/visible 硬门，不得判 empty。
+    def test_degraded_blocked_state_never_empty(self):
+        out = state({"state": "blocked"}, screen=EMPTY_SCREEN)
+        self.assertEqual("unknown", out["verdict"])
+        self.assertIn("state_blocked", out["reason"])
+
+    def test_degraded_working_state_never_empty(self):
+        out = state({"state": "working"}, screen="历史输出\n❯\n")
+        self.assertEqual("unknown", out["verdict"])
+        self.assertIn("state_working", out["reason"])
+
+    def test_degraded_visible_gate_never_empty(self):
+        out = state({"state": "idle", "visible_blocker": True},
+                    screen=EMPTY_SCREEN)
+        self.assertEqual("unknown", out["verdict"])
+        self.assertEqual("visible_gate", out["reason"])
+        out = state({"state": "idle", "visible_working": True},
+                    screen="历史输出\n❯\n")
+        self.assertEqual("unknown", out["verdict"])
+
+    def test_qoder_blocked_explain_never_empty(self):
+        # 合成 explain：qodercli 在 blocked 状态下无 live_prompt_box 规则。
+        data = dict(qoder_explain(), state="blocked")
+        out = state(data, screen=QODER_EMPTY_SCREEN)
+        self.assertEqual("unknown", out["verdict"])
+        self.assertIn("state_blocked", out["reason"])
+
+    def test_degraded_idle_gate_false_still_empty(self):
+        out = state({"state": "idle", "visible_blocker": False,
+                     "visible_working": False}, screen=EMPTY_SCREEN)
+        self.assertEqual("empty", out["verdict"])
+
+    # T210 返工（P2）：菜单/审批提示不得被末行兜底覆盖成 empty。
+    def test_degraded_menu_hint_not_fallback_empty(self):
+        out = state({"state": "idle"},
+                    screen="历史输出\n❯\n esc to cancel\n")
+        self.assertEqual("unknown", out["verdict"])
+        self.assertEqual(pb.DEGRADED_UNKNOWN_REASON, out["reason"])
+
+    def test_degraded_bordered_menu_hint_unknown(self):
+        out = state({"state": "idle"},
+                    screen="────\n❯\n enter to select\n────\n")
+        self.assertEqual("unknown", out["verdict"])
+        self.assertIn("hint", out["evidence"]["cross_check"])
+
     def test_cross_check_content_disagrees(self):
         out = state(screen=DRAFT_SCREEN)
         self.assertEqual("content", out["verdict"])
