@@ -1076,14 +1076,14 @@ def script_source(name: str, source_dir: Path | None = None) -> Path:
     return (source_dir or SKILL_DIR) / "scripts" / name
 
 
-def script_source_mismatches(root: Path, source_dir: Path) -> list[str]:
-    """受管脚本磁盘内容与安装源不一致的相对路径（T33 假绿防护）。
+def script_source_mismatch_details(root: Path, source_dir: Path) -> list[dict]:
+    """受管脚本磁盘内容与安装源不一致的明细（T211：漂移必须可定位）。
 
-    只比较两侧都存在的受管脚本：项目缺失（init 会新建）或源缺失（不可判定）
-    不计入；upgrade 复制后复核复用本函数。比较口径与 manifest 一致（sha256_text：
-    CRLF 归一化 + 补尾换行），仅换行差异不误报；任一侧读/解码失败跳过。
+    每项含 path / expected（源 sha256_text）/ actual（项目 sha256_text），
+    供 init --check 直接输出修复所需证据；比较口径与 manifest 一致
+    （sha256_text：CRLF 归一化 + 补尾换行），仅换行差异不误报。
     """
-    mismatches: list[str] = []
+    rows: list[dict] = []
     for name in SCRIPT_MANIFEST:
         rel = Path("scripts") / name
         project = root / rel
@@ -1095,9 +1095,39 @@ def script_source_mismatches(root: Path, source_dir: Path) -> list[str]:
             source_text = source.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        if sha256_text(project_text) != sha256_text(source_text):
-            mismatches.append(rel.as_posix())
-    return mismatches
+        actual = sha256_text(project_text)
+        expected = sha256_text(source_text)
+        if actual != expected:
+            rows.append({"path": rel.as_posix(),
+                         "expected": "sha256:" + expected,
+                         "actual": "sha256:" + actual})
+    return rows
+
+
+def script_source_mismatches(root: Path, source_dir: Path) -> list[str]:
+    """受管脚本磁盘内容与安装源不一致的相对路径（T33 假绿防护）。
+
+    只比较两侧都存在的受管脚本：项目缺失（init 会新建）或源缺失（不可判定）
+    不计入；upgrade 复制后复核复用本函数。
+    """
+    return [row["path"] for row in script_source_mismatch_details(root, source_dir)]
+
+
+def source_mismatch_problem(details: list[dict], manifest_version: str,
+                            skill_version: str) -> str:
+    """init --check 的漂移失败消息：path/期望/实际 hash + 单条修复命令。"""
+    shown = "；".join(
+        f"{row['path']} 期望 {row['expected']} 实际 {row['actual']}"
+        for row in details[:10])
+    more = f"；另有 {len(details) - 10} 项" if len(details) > 10 else ""
+    version_note = (
+        f"manifest 版本 {manifest_version}→{skill_version}；"
+        if manifest_version != skill_version else "")
+    return (
+        f"受管脚本与安装源不一致（{len(details)} 项）：{shown}{more}；"
+        f"{version_note}"
+        "修复：python3 scripts/upgrade.py --apply --confirm，"
+        "再重跑 python3 scripts/init.py --check")
 
 
 def render_agents_section(templates: Path, ctx: dict) -> str:
@@ -1522,19 +1552,12 @@ def _check_config_state(root: Path, config_path: Path, manifest: dict,
     return problems, stale, config_on_disk
 
 
-def _check_hints(root: Path, config_on_disk: dict, template_drift: bool,
-                 source_mismatches: list[str], manifest_version: str,
-                 skill_version: str) -> list[str]:
+def _check_hints(root: Path, config_on_disk: dict, template_drift: bool) -> list[str]:
     hints: list[str] = []
     if template_drift:
         hints.append(
             "独立编排文件与当前技能模板渲染不一致（技能模板已升级或渲染配置已变更）；"
             "下一步：python3 scripts/init.py --refresh-block --confirm 重渲染编排文件")
-    if source_mismatches and manifest_version == skill_version:
-        hints.append(
-            "受管脚本与安装源存在本地差异"
-            f"（{len(source_mismatches)} 项，如 {'、'.join(source_mismatches[:3])}）；"
-            "请确认是否需要 upgrade 对齐")
     skill_root_raw = config_on_disk.get("skillRoot")
     if isinstance(skill_root_raw, str) and skill_root_raw.strip():
         try:
@@ -1658,12 +1681,11 @@ def run_check(root: Path, templates: Path, skill_version: str) -> int:
     problems: list[str] = []
     stale: list[str] = []
     modified: list[str] = []
-    if manifest_version != skill_version and source_mismatches:
-        problems.append(
-            "受管脚本与安装源不一致"
-            f"（{len(source_mismatches)} 项，如 {'、'.join(source_mismatches[:3])}）；"
-            f"manifest 版本 {manifest_version}→{skill_version}；"
-            "请先运行 python3 scripts/upgrade.py --apply --confirm，再重跑 init")
+    # T211：漂移不再只是风险提示——版本号一致也必须判失败（版本一致 ≠ 文件一致）
+    if source_mismatches:
+        problems.append(source_mismatch_problem(
+            script_source_mismatch_details(root, source_dir),
+            manifest_version, skill_version))
     entries_state = _check_manifest_entries(root, manifest, expected_block_body)
     problems.extend(entries_state["problems"])
     stale.extend(entries_state["stale"])
@@ -1677,8 +1699,7 @@ def run_check(root: Path, templates: Path, skill_version: str) -> int:
         root, config_path, manifest, skill_version)
     problems.extend(cfg_problems)
     stale.extend(cfg_stale)
-    hints = _check_hints(root, config_on_disk, template_drift,
-                         source_mismatches, manifest_version, skill_version)
+    hints = _check_hints(root, config_on_disk, template_drift)
     stub_problems, stub_modified, stub_ok = _check_role_stubs(root, manifest)
     problems.extend(stub_problems)
     modified.extend(stub_modified)

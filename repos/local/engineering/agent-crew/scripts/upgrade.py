@@ -175,9 +175,16 @@ def print_diff(report: dict) -> None:
     print(f"版本：installed={version['installed']} source={version['source']}")
     for row in report["scripts"]:
         mark = {"same": "=", "changed": "~", "missing": "+"}[row["status"]]
-        print(f"[{mark}] {row['path']}")
+        if row["status"] == "changed":
+            print(f"[{mark}] {row['path']} 实际={row['installedSha256']} "
+                  f"期望={row['sourceSha256']}")
+        else:
+            print(f"[{mark}] {row['path']}")
     if not report["changed"]:
         print("受管脚本已是最新。")
+    else:
+        print(f"发现 {len(report['changed'])} 项受管脚本差异；"
+              "修复：python3 scripts/upgrade.py --apply --confirm")
 
 
 def _load_manifest(root: Path) -> dict:
@@ -267,7 +274,7 @@ def _upgrade_check(root: Path, confirm: bool, version: str, source_dir: Path,
     missing = missing_source_scripts(source_dir, source_names)
     if missing:
         print(
-            f"upgrade 中止：安装源缺失受管脚本 {len(missing)} 项"
+            f"FAIL: upgrade 中止：安装源缺失受管脚本 {len(missing)} 项"
             f"（{names_preview(missing)}）；未写入版本 {version}。请修复技能源后重试。",
             file=sys.stderr)
         return None, None, None, None, 1
@@ -358,9 +365,9 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
     mismatches = _upgrade_alignment(root, source_dir, source_names, manifest)
     if mismatches:
         print(
-            "upgrade 复核失败：受管脚本与安装源仍不一致"
+            "FAIL: upgrade 复核失败：受管脚本与安装源仍不一致"
             f"（{len(mismatches)} 项，如 {'、'.join(mismatches[:3])}）；"
-            f"未写入版本 {version}。请检查安装源/写入权限后重试。",
+            f"未写入版本 {version}。修复：检查安装源/写入权限后重试。",
             file=sys.stderr)
         return None, [], 1
     # 版本戳同步（值更新，不改其他配置）；回滚时按备份逐字节还原

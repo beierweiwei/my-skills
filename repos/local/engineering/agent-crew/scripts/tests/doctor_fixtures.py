@@ -234,8 +234,11 @@ class ProjectFixture:
         self.write_agents()
         self.script = self.root / "scripts/dispatch.py"
         self.script.parent.mkdir(parents=True)
-        self.script.write_text("#!/usr/bin/env python3\n# managed dispatcher\n",
-                               encoding="utf-8")
+        # T211：最小项目必须与安装源一致；用真实受管脚本内容，避免夹具自带
+        # 伪漂移把 init --check 的漂移门禁测试变成噪音。
+        self.script.write_text(
+            (SKILL_DIR / "scripts/dispatch.py").read_text(encoding="utf-8"),
+            encoding="utf-8")
         self.write_manifest()
         (self.root / "docs/crew/install-log.jsonl").parent.mkdir(parents=True, exist_ok=True)
         (self.root / "docs/crew/install-log.jsonl").write_text(

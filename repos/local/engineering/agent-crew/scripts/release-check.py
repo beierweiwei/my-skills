@@ -86,6 +86,7 @@ class Check:
     status: str
     value: str
     next: str = "-"
+    waived: bool = False
 
 
 @dataclass
@@ -577,7 +578,8 @@ def check_upgrade(ctx: Context) -> Check:
         return Check("upgrade", FAIL, "；".join(problems),
                      "python3 scripts/upgrade.py --apply --confirm")
     return Check("upgrade", PASS,
-                 f"已是最新（manifest=源={source_version}，无待升级脚本）")
+                 f"已是最新（manifest=源={source_version}，无待升级脚本；"
+                 "版本一致不替代文件一致，文件哈希见 install.project_source）")
 
 
 def check_init(ctx: Context) -> Check:
@@ -590,7 +592,13 @@ def check_init(ctx: Context) -> Check:
     if rc is None:
         return Check("init", FAIL, f"init --check 执行失败：{stderr.strip()[:200]}",
                      "检查 scripts/init.py 可执行性后重跑")
-    detail = last_line(stdout) or last_line(stderr)
+    fail_lines = [
+        line.strip() for line in stdout.splitlines()
+        if line.startswith(("[缺失/失败]", "[过期]"))
+    ]
+    # T211：fail 必须列清单，不能只取最后一行被 guard 提示等淹没
+    detail = preview(fail_lines[:5]) if fail_lines else (
+        last_line(stdout) or last_line(stderr))
     if rc == 0:
         return Check("init", PASS, f"init --check 通过（{detail}）"
                      if detail else "init --check 通过")
@@ -793,12 +801,33 @@ def render_table(ctx: Context, checks: list[Check], exit_code: int,
           f"source={ctx.source or '不可用'}（{ctx.source_note}）")
     print(f"{'CHECK':<22} {'RESULT':<6} VALUE | NEXT")
     for check in checks:
-        print(f"{check.id:<22} {check.status.upper():<6} {check.value} | next={check.next}")
+        result = check.status.upper()
+        if check.waived:
+            result = "WAIVED"
+        print(f"{check.id:<22} {result:<6} {check.value} | next={check.next}")
+    # T211：任何 fail 必须逐条列出，不允许被表格/汇总掩盖
+    for check in checks:
+        if check.status == FAIL:
+            tag = "WAIVED（--waive 显式留痕）" if check.waived else "FAIL"
+            print(f"{tag}: {check.id} — {check.value}")
     if snapshot is not None:
         print(snapshot_line(snapshot))
     summary = summarize(checks)
+    waived = sum(1 for check in checks if check.waived)
     print(f"summary: pass={summary['pass']} fail={summary['fail']} "
-          f"skip={summary['skip']} -> rc={exit_code}")
+          f"waived={waived} skip={summary['skip']} -> rc={exit_code}")
+
+
+def apply_waivers(checks: list[Check], waived_ids: set[str]) -> tuple[list[Check], list[Check]]:
+    """显式豁免：只对命中的 fail 生效，返回 (checks, 仍阻断的 fail 列表)。
+
+    未命中的 id 由调用方报错（不得静默吞掉拼写错误）；豁免必须显示留痕。
+    """
+    for check in checks:
+        if check.id in waived_ids and check.status == FAIL:
+            check.waived = True
+    blocking = [check for check in checks if check.status == FAIL and not check.waived]
+    return checks, blocking
 
 
 def build_report(ctx: Context, checks: list[Check], exit_code: int,
@@ -811,9 +840,11 @@ def build_report(ctx: Context, checks: list[Check], exit_code: int,
         "dryRun": True,
         "checks": [
             {"id": check.id, "status": check.status,
-             "value": check.value, "next": check.next}
+             "value": check.value, "next": check.next,
+             "waived": check.waived}
             for check in checks
         ],
+        "waived": sorted(check.id for check in checks if check.waived),
         "summary": summarize(checks),
         "exitCode": exit_code,
     }
@@ -838,6 +869,10 @@ def build_parser() -> argparse.ArgumentParser:
              "目录并写 config-snapshot.json（sha256+ts；FB-063 证据固定；"
              "相对路径按 --root 解析）")
     parser.add_argument("--json", action="store_true", help="输出机读 JSON")
+    parser.add_argument(
+        "--waive", action="append", metavar="ID[,ID]",
+        help="显式豁免指定 fail 检查（可重复/逗号分隔）；输出与 JSON 均记 waive 留痕，"
+             "未列出的 fail 仍阻断发布")
     parser.add_argument("--timeout", type=int, default=120,
                         help="init/doctor 子进程超时秒数（默认 120）")
     return parser
@@ -879,8 +914,21 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # noqa: BLE001 - 单检查异常不得打崩聚合器
             checks.append(Check(check_id, FAIL,
                                 f"检查异常：{type(exc).__name__}: {exc}"))
+    waived_ids = {
+        part.strip()
+        for raw in (args.waive or [])
+        for part in raw.split(",")
+        if part.strip()
+    }
+    known_ids = {check.id for check in checks}
+    unknown = sorted(waived_ids - known_ids)
+    if unknown:
+        print(f"release-check: 未知豁免 id：{', '.join(unknown)}"
+              f"（可选：{', '.join(sorted(known_ids))}）", file=sys.stderr)
+        return 2
+    checks, blocking = apply_waivers(checks, waived_ids)
     summary = summarize(checks)
-    exit_code = 1 if summary["fail"] else 0
+    exit_code = 1 if blocking else 0
     if args.json:
         print(json.dumps(build_report(ctx, checks, exit_code, snapshot),
                          ensure_ascii=False, indent=2))
