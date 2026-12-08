@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.83 — 2026-12-08
+
+T210 prompt-box 判定 + T211 失败必须响；合并点全量 `Ran 3600 tests, OK (skipped=43)`。
+
+- **T210 prompt-box 按 agent 类型判定并支持降级（P1）**：manifest_version 只记 audit，不参与放行/拒绝；explain 缺失或未知 agent 类型改走读屏降级（边框内 body / 末行标记），兼容 qodercli `*` 输入标记、带标题边框与占位文案；失焦 pane 维持直接注入，聚焦不可判定安全延后；降级前补 state/visible 硬门（非 idle/blocker/working 一律 defer），末行兜底仅限无边框 + idle + 无菜单/审批提示。
+- **T211 更新/升级失败必须响（P1）**：`update-all` 更新失败默认非零 + FAIL 汇总，回退仅 `--allow-cache-fallback` 并标注缓存版本，安装后逐技能核版本；`init --check` 受管脚本漂移一律 FAIL（path / 期望与实际 hash / 修复命令）；`upgrade` 输出实际与期望 hash，复核失败带 FAIL；`release-check` fail 逐条列出，`--waive` 显式豁免留痕，未知 id rc=2；版本核验零项/缺失版本判失败，仅 dry-run 豁免。
+- **复核收尾**：两处过期断言对齐硬 FAIL 新行为（`init --check` 修复命令串、同版本本地漂移 rc≠0）；不回退 T211 硬 FAIL。
+
 ## 2.2.82 — 2026-12-08
 
 T207 派单纯度 + T208 去 notify + T209 叫醒投递；合并点全量 `Ran 3569 tests, OK (skipped=43)`。
