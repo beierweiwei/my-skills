@@ -5981,8 +5981,12 @@ class Guard:
 
     def _content_wake_pending(self, ctx: dict, agents: list[dict],
                               reason: str, ctx_alerts: list[dict],
-                              now: float) -> tuple[bool, str]:
-        """复用叫醒待办口径：helm 未读回执 / pending_idle / due_edges / ctx 告警。"""
+                              now: float) -> tuple[bool, str, set[str]]:
+        """复用叫醒待办口径：helm 未读回执 / pending_idle / due_edges / ctx 告警。
+
+        第三个返回值是 helm 回执待叫醒 key：兜底注入成功后要标 done，避免下一轮
+        同一 pending 再次触发重复 prompt（P1-1）。
+        """
         try:
             registry = self._dispatch_registry()
         except Exception:  # noqa: BLE001 - 注册表不可读按配置名兜底
@@ -5993,7 +5997,8 @@ class Guard:
         due = self._helm_wake_due(receipts, now, self._helm_wake_settings())
         if due:
             return True, self._helm_wake_message(
-                [receipt for _key, receipt, _age in due])
+                [receipt for _key, receipt, _age in due]), {
+                    key for key, _receipt, _age in due}
         if ctx.get("pending_idle") or ctx.get("due_edges") or ctx_alerts:
             if not reason:
                 parts = []
@@ -6007,8 +6012,8 @@ class Guard:
                     parts.append("worker ctx 超阈值")
                 reason = "；".join(parts)
             return True, self._wake_message(
-                ctx, reason or "guard 兜底叫醒", ctx_alerts, now)
-        return False, ""
+                ctx, reason or "guard 兜底叫醒", ctx_alerts, now), set()
+        return False, "", set()
 
     def _content_fallback_step(self, ctx: dict, guard_cfg: dict,
                                agents: list[dict], reason: str,
@@ -6035,7 +6040,7 @@ class Guard:
         if status not in ("idle", "done"):
             self._content_reset("helm-status")
             return False
-        pending, message = self._content_wake_pending(
+        pending, message, receipt_keys = self._content_wake_pending(
             ctx, agents, reason, ctx_alerts, now)
         if not pending:
             self._content_reset("no-pending")
@@ -6082,25 +6087,17 @@ class Guard:
                                       reason="window-expired")
                 state = {}
         return self._content_accumulate(
-            state, message, helm_agent, guard_cfg, pane, now)
+            state, message, helm_agent, guard_cfg, pane, now, receipt_keys)
 
     def _content_accumulate(self, state: dict, message: str,
                             helm_agent: dict, guard_cfg: dict, pane: str,
-                            now: float) -> bool:
+                            now: float, receipt_keys: set[str]) -> bool:
         """retry_pending 优先重试；否则采样计数，达阈值交给触发。"""
         if state and state.get("retry_pending"):
-            verdict = self._content_sample()
-            if verdict.get("verdict") == "empty":
-                # 清空成功后的重试：绕过冷却直接 prompt，不再清空。
-                return self._content_retry_inject(
-                    state, message, helm_agent, guard_cfg, now)
-            if verdict.get("verdict") != "content":
-                self._save_content_streak(None)
-                self._audit_agent_log(
-                    "content-streak-reset", self.helm,
-                    reason=f"retry-verdict-{verdict.get('verdict')}")
-                return False
-            state.update({"retry_pending": False, "attempts": 0})
+            # P0-1：清空成功后输入可能仍被误判 content。retry 轮不看 verdict、
+            # 不再清空、不清零 attempts，直接 prompt 一次（绕过冷却）。
+            return self._content_retry_inject(
+                state, message, helm_agent, guard_cfg, now, receipt_keys)
         verdict = self._content_sample()
         if verdict.get("verdict") != "content":
             self._content_reset(f"verdict-{verdict.get('verdict')}")
@@ -6125,11 +6122,11 @@ class Guard:
         if count < threshold:
             return False
         return self._content_fallback_trigger(
-            state, message, helm_agent, guard_cfg, now)
+            state, message, helm_agent, guard_cfg, now, receipt_keys)
 
     def _content_fallback_trigger(self, state: dict, message: str,
                                   helm_agent: dict, guard_cfg: dict,
-                                  now: float) -> bool:
+                                  now: float, receipt_keys: set[str]) -> bool:
         count = int(state.get("count") or 0)
         pane = str(state.get("pane_id") or "")
         if guard_cfg.get("focusedContentFallbackDryRun"):
@@ -6187,10 +6184,12 @@ class Guard:
                 self._save_content_streak(state)
             return True
         state["clear_failures"] = 0
-        return self._content_prompt_after_clear(state, message, now)
+        return self._content_prompt_after_clear(
+            state, message, now, receipt_keys)
 
     def _content_prompt_after_clear(self, state: dict, message: str,
-                                    now: float) -> bool:
+                                    now: float,
+                                    receipt_keys: set[str]) -> bool:
         try:
             prompted = bool(self.prompt(
                 self.helm, crew_prompt_box.prefixed(message)))
@@ -6198,7 +6197,7 @@ class Guard:
             prompted = False
             self.log(f"content 兜底注入异常：{type(exc).__name__}: {exc}")
         if prompted:
-            self._content_success(state, message, now)
+            self._content_success(state, message, now, receipt_keys)
             return True
         attempts = int(state.get("attempts") or 0) + 1
         state.update({"retry_pending": True, "attempts": attempts,
@@ -6216,8 +6215,8 @@ class Guard:
 
     def _content_retry_inject(self, state: dict, message: str,
                               helm_agent: dict, guard_cfg: dict,
-                              now: float) -> bool:
-        """清空后的重试：输入已空，只 prompt；不重复清空。"""
+                              now: float, receipt_keys: set[str]) -> bool:
+        """清空后的重试：不看 verdict，只 prompt 一次；不重复清空。"""
         focused, _reason = self._pane_focus_state(helm_agent)
         if focused is not True or self._helm_has_pending_ask(helm_agent, now):
             self._save_content_streak(state)
@@ -6229,7 +6228,7 @@ class Guard:
             prompted = False
             self.log(f"content 兜底重试注入异常：{type(exc).__name__}: {exc}")
         if prompted:
-            self._content_success(state, message, now)
+            self._content_success(state, message, now, receipt_keys)
             return True
         attempts = int(state.get("attempts") or 0) + 1
         state.update({"retry_pending": True, "attempts": attempts,
@@ -6244,9 +6243,19 @@ class Guard:
             self._save_content_streak(state)
         return True
 
-    def _content_success(self, state: dict, message: str, now: float) -> None:
+    def _content_success(self, state: dict, message: str, now: float,
+                         receipt_keys: set[str]) -> None:
         self._save_content_streak(None)
         self.last_wake_at = now
+        # P1-1：兜底注入成功即视为这批 helm 回执已送达，标 done 持久化，
+        # 否则下一轮 _helm_wake_due 仍 due，会对同一 pending 重复 prompt。
+        for key in receipt_keys:
+            entry = self.unconsumed_woken.setdefault(key, {})
+            entry.update({"via": "helm-receipt", "pending": False,
+                          "done": True, "at": now, "skipLogged": False,
+                          "deferReason": None})
+        if receipt_keys:
+            self._persist_unconsumed()
         try:
             (self.crew_dir / WAKE_FILE_NAME).unlink()
         except FileNotFoundError:
@@ -6255,7 +6264,8 @@ class Guard:
             self.log(f"content 兜底成功但 guard.wake 删除失败：{exc}")
         self._audit_agent_log(
             "content-clear-inject", self.helm,
-            count=state.get("count"), pane_id=state.get("pane_id"))
+            count=state.get("count"), pane_id=state.get("pane_id"),
+            receipt_keys=len(receipt_keys))
         self.log("content 兜底：清空输入并注入叫醒成功"
                  f"：{message.splitlines()[0] if message else ''}")
 
@@ -6789,10 +6799,13 @@ class Guard:
             handoff = {"action": "none"}
         result["handoff"] = handoff
         if self._track_helm_missing(agents, handoff_phase, guard_cfg):
+            self._content_reset("handoff")
             result["guardExit"] = True
             result["helmMissingRounds"] = self.helm_missing_rounds
             return True
         if handoff.get("action") in ("started", "wait", "done"):
+            # P1-2：换舵是明确 episode 边界，旧 helm 的 content streak 必须清零。
+            self._content_reset("handoff")
             result["reason"] = handoff.get("reason", "")
             return True
         return False

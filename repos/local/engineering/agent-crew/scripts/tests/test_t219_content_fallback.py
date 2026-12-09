@@ -312,6 +312,107 @@ class ContentFallbackTest(GuardTestBase):
         self.assertEqual(self.state()["count"], 1)
         self.assertIsNone(self.state().get("paused_at"))
 
+    # P0-1：retry_pending 轮不看 verdict、不再清空、不清零 attempts
+    def test_retry_bypasses_clear_even_when_content(self):
+        self.use_threshold(3)
+        self.setup_helm()
+        self.prompt_plan = [False, False, False]
+        guard = self.make_guard_with_seams()
+        self.run_rounds(guard, 2)
+        self.verdict_queue = [CONTENT, EMPTY]
+        self.now[0] += 120
+        guard.run_once()
+        self.assertEqual(len(self.send_keys_calls), 1)
+        self.assertEqual(len(self.prompt_calls), 1)
+        self.assertEqual(self.state()["attempts"], 1)
+        self.assertTrue(self.state()["retry_pending"])
+
+        # retry 轮输入仍被误判 content：直接 prompt，不再清空
+        self.verdict = dict(CONTENT)
+        for expected in (2, 3):
+            self.now[0] += 120
+            guard.run_once()
+            self.assertEqual(len(self.send_keys_calls), 1)
+            self.assertEqual(len(self.prompt_calls), expected)
+
+        rows = self.audit_rows("content-inject-failed")
+        self.assertEqual([row["attempts"] for row in rows], [1, 2, 3])
+        state = self.state()
+        self.assertIsNotNone(state.get("paused_at"))
+        self.assertEqual(state["attempts"], 0)
+
+    # P1-1：兜底注入成功要把 helm 回执标 done，下一轮不重复叫醒
+    def test_success_marks_receipt_done_no_duplicate_next_round(self):
+        self.use_threshold(3, stream=EMPTY_STREAM,
+                           portfolio=EMPTY_PORTFOLIO)
+        self.setup_helm()
+        self.now[0] = 1_800_000_000.0
+        write_file(
+            self.crew / "inbox" / "r1.json",
+            json.dumps({"receipt_id": "r1", "from": "builder-1",
+                        "to": "helm-1", "status": "done", "kind": "receipt",
+                        "ts": "2026-01-01T00:00:00Z"}))
+        guard = self.make_guard_with_seams()
+        self.run_rounds(guard, 2)
+        self.verdict_queue = [CONTENT, EMPTY]
+        self.now[0] += 120
+        guard.run_once()
+        self.assertEqual(len(self.prompt_calls), 1)
+        self.assertEqual(len(self.send_keys_calls), 1)
+
+        self.now[0] += 120
+        guard.run_once()
+        self.assertEqual(len(self.prompt_calls), 1)
+        self.assertEqual(len(self.send_keys_calls), 1)
+        self.assertEqual(self.state(), {})
+        self.assertTrue(guard.unconsumed_woken["receipt|r1"]["done"])
+
+    # P1-2：handoff 是 episode 边界，旧 streak 清零
+    def test_handoff_resets_streak(self):
+        self.use_threshold(5)
+        self.setup_helm()
+        self.now[0] = 1_000.0
+        write_file(
+            self.crew / cg.CONTENT_STREAK_FILE,
+            json.dumps({"helm": "helm-1", "pane_id": "pane-helm-1",
+                        "count": 3, "last_at": 990.0}))
+        guard = self.make_guard_with_seams()
+        guard._check_handoff = lambda _agents: {
+            "action": "wait", "reason": "换舵窗口"}
+        guard.run_once()
+        self.assertEqual(self.state(), {})
+        self.assertTrue(any(
+            row.get("reason") == "handoff"
+            for row in self.audit_rows("content-streak-reset")))
+
+    # P1-3：interval > 360 时窗口按 3×interval 放大
+    def test_interval_over_360_extends_window(self):
+        self.use_threshold(5)
+        self.setup_helm()
+        self.now[0] = 10_000.0
+        write_file(
+            self.crew / cg.CONTENT_STREAK_FILE,
+            json.dumps({"helm": "helm-1", "pane_id": "pane-helm-1",
+                        "count": 3, "last_at": 9_500.0}))
+        guard = self.make_guard_with_seams(interval=600)
+        guard.run_once()
+        self.assertEqual(self.state()["count"], 4)
+        latest = self.audit_rows("content-streak")[-1]
+        self.assertEqual(latest["interval"], 600)
+
+        self.now[0] += 2_000
+        guard.run_once()
+        self.assertEqual(self.state()["count"], 1)
+
+    # P1-3：focusedEmptyInject=false 时不累积
+    def test_focused_empty_inject_off_does_not_accumulate(self):
+        self.use_threshold(3, focusedEmptyInject=False)
+        self.setup_helm()
+        guard = self.make_guard_with_seams()
+        self.run_rounds(guard, 5)
+        self.assertEqual(self.state(), {})
+        self.assertEqual(self.send_keys_calls, [])
+
     # m：helm 未读回执也算 wake_pending
     def test_helm_receipt_counts_as_wake_pending(self):
         self.use_threshold(3, stream=EMPTY_STREAM,
