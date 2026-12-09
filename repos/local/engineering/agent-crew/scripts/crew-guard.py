@@ -133,6 +133,14 @@ status ∈ {done,blocked,captain}、龄期 ≥ `guard.helmReceiptWakeMinutes`（
 成功注入一次即止；安全门延后/失败保留 pending，下一轮继续重试，不设退避
 或冷却；回执标读后停止。叫醒/延后/停止均落 agent-log
 （`wake-receipt` / `wake-receipt-defer` / `wake-receipt-clear`）。
+连续 content 强制兜底（T219）：qoder 聚焦空输入偶被误判 content 时，guard 在
+存在待送达叫醒（helm 未读回执 / pending_idle / due_edges / ctx 告警）且目标聚焦
+的前提下每轮独立采样 helm 输入区；连续 `guard.focusedContentFallbackRounds`
+（默认 10，interval=120 → 约 20–25 分钟）均判 content 且审批/working 等安全门
+全过时，先写 guard.wake 保底，再 `herdr pane send-keys <pane> ctrl+a ctrl+k`，
+读屏确认 empty 后注入叫醒。仅 `outcome=prompt` 清零；清空后注入失败持久化
+retry_pending 绕过冷却重试，连续 3 次失败暂停（TTL 或下个待办 episode 恢复）。
+状态文件 `guard.content_streak.json`；首版仅 qodercli，审计只落长度/哈希。
 
 用法：
   python3 scripts/crew-guard.py                 # 零参数长驻：helm 取配置
@@ -272,6 +280,24 @@ IDLE_WAKE_ROUNDS_MAX = 240
 DEFAULT_HELM_MISSING_ROUNDS = 3
 HELM_MISSING_ROUNDS_MIN = 1
 HELM_MISSING_ROUNDS_MAX = 60
+# T219：qoder 聚焦空输入被误判 content 时，guard 每轮独立采样。连续 N 次 content
+# （默认 10，interval=120 → 约 20–25 分钟）且安全门全过时，强制清空输入框并注入
+# 叫醒；失败路径见 retry_pending/暂停。首版仅 qodercli。
+CONTENT_STREAK_FILE = "guard.content_streak.json"
+DEFAULT_CONTENT_FALLBACK = True
+DEFAULT_CONTENT_FALLBACK_ROUNDS = 10
+CONTENT_FALLBACK_ROUNDS_MIN = 3
+CONTENT_FALLBACK_ROUNDS_MAX = 60
+DEFAULT_CONTENT_CLEAR_RETRIES = 2
+CONTENT_CLEAR_RETRIES_MAX = 3
+DEFAULT_CONTENT_STREAK_MAX_GAP = 360
+CONTENT_STREAK_GAP_MIN = 120
+CONTENT_STREAK_GAP_MAX = 1800
+CONTENT_FALLBACK_SUPPORTED_AGENTS = ("qodercli",)
+CONTENT_FALLBACK_CLEAR_KEYS = ("ctrl+a", "ctrl+k")
+# 连续 3 次清空/注入失败后的暂停窗；下一个 wake_pending episode 或 TTL 到期恢复。
+CONTENT_FALLBACK_PAUSE_SECONDS = 3600
+CONTENT_FALLBACK_MAX_FAILURES = 3
 # 2.2.31 状态变化驱动：指纹/待补发增量落 <crew-dir>/guard.state.json（原子写，
 # 跨进程/重启可比较）；安静期每 30 轮写 guard.log 存活心跳行（存活证明=看板 mtime
 # 300s 心跳 + 本心跳行 + doctor pid 判活，不新建 cron）。
@@ -619,6 +645,13 @@ def _config_defaults() -> dict:
             "focusedEmptyInject": DEFAULT_FOCUSED_EMPTY_INJECT,
             "helmMissingRounds": DEFAULT_HELM_MISSING_ROUNDS,
             "preEditCtxWarn": DEFAULT_PRE_EDIT_CTX_WARN,
+            "focusedContentFallback": DEFAULT_CONTENT_FALLBACK,
+            "focusedContentFallbackRounds": DEFAULT_CONTENT_FALLBACK_ROUNDS,
+            "focusedContentFallbackAgents":
+                list(CONTENT_FALLBACK_SUPPORTED_AGENTS),
+            "focusedContentClearRetries": DEFAULT_CONTENT_CLEAR_RETRIES,
+            "contentStreakMaxGapSeconds": DEFAULT_CONTENT_STREAK_MAX_GAP,
+            "focusedContentFallbackDryRun": False,
         },
     }
 
@@ -651,6 +684,32 @@ def _config_retro(config: dict, retro: dict) -> None:
         config["periodDays"] = max(1, min(30, period))
 
 
+def _config_content_fallback(config: dict, guard: dict) -> None:
+    """T219：破坏性兜底的开关只认严格布尔（非法值 fail-closed）；白名单只收窄。"""
+    fallback = guard.get("focusedContentFallback")
+    if isinstance(fallback, bool):
+        config["focusedContentFallback"] = fallback
+    elif "focusedContentFallback" in guard:
+        config["focusedContentFallback"] = False
+        config["focusedContentFallbackInvalid"] = fallback
+    dry_run = guard.get("focusedContentFallbackDryRun")
+    if isinstance(dry_run, bool):
+        config["focusedContentFallbackDryRun"] = dry_run
+    elif "focusedContentFallbackDryRun" in guard:
+        config["focusedContentFallbackDryRun"] = True
+        config["focusedContentFallbackDryRunInvalid"] = dry_run
+    # 首版仅 qodercli；配置可缩小但不能放宽（claude/opencode 待 E2E 后再开）。
+    agents_cfg = guard.get("focusedContentFallbackAgents")
+    if isinstance(agents_cfg, list):
+        names = {
+            str(item).strip().lower() for item in agents_cfg
+            if isinstance(item, str) and str(item).strip()}
+        config["focusedContentFallbackAgents"] = sorted(
+            names & set(CONTENT_FALLBACK_SUPPORTED_AGENTS))
+    elif "focusedContentFallbackAgents" in guard:
+        config["focusedContentFallbackAgents"] = []
+
+
 def _config_guard(config: dict, guard: dict) -> None:
     for key, low, high in (
         ("blockedRepeatMinutes", BLOCKED_MINUTES_MIN, BLOCKED_MINUTES_MAX),
@@ -666,6 +725,11 @@ def _config_guard(config: dict, guard: dict) -> None:
          HELM_RECEIPT_WAKE_MINUTES_MAX),
         ("idleWakeRounds", 0, IDLE_WAKE_ROUNDS_MAX),
         ("helmMissingRounds", HELM_MISSING_ROUNDS_MIN, HELM_MISSING_ROUNDS_MAX),
+        ("focusedContentFallbackRounds", CONTENT_FALLBACK_ROUNDS_MIN,
+         CONTENT_FALLBACK_ROUNDS_MAX),
+        ("focusedContentClearRetries", 0, CONTENT_CLEAR_RETRIES_MAX),
+        ("contentStreakMaxGapSeconds", CONTENT_STREAK_GAP_MIN,
+         CONTENT_STREAK_GAP_MAX),
     ):
         value = guard.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
@@ -698,6 +762,8 @@ def _config_guard(config: dict, guard: dict) -> None:
     elif "focusedEmptyInject" in guard:
         config["focusedEmptyInject"] = False
         config["focusedEmptyInjectInvalid"] = flag
+    # T219：content 连续兜底开关/白名单。
+    _config_content_fallback(config, guard)
     # helmMissingRounds（2.2.34/13）：整数夹取；非整数非法值 fail-safe 到
     # 默认 3，原值留给 guard 首见记一次日志（不静默吞配置错误）。
     rounds = guard.get("helmMissingRounds")
@@ -974,6 +1040,17 @@ def herdr_tabs() -> list[dict]:
 def herdr_prompt(name: str, message: str) -> bool:
     try:
         herdr_cli.prompt(name, message, timeout=60)
+        return True
+    except (herdr_cli.HerdrError, OSError):
+        return False
+
+
+def herdr_pane_send_keys(pane: str, keys: tuple[str, ...] = ()) -> bool:
+    """T219：向 pane 发送按键（清空兜底）；失败返回 False，由调用方 fail-closed。"""
+    if not pane or not keys:
+        return False
+    try:
+        herdr_cli.run(["pane", "send-keys", pane, *keys], timeout=5)
         return True
     except (herdr_cli.HerdrError, OSError):
         return False
@@ -1279,6 +1356,9 @@ class Guard:
     prompt: Callable[[str, str], bool] = herdr_prompt
     notify: Callable[[str, str], bool] = herdr_notify
     pane_read: Callable[[str, int], str] = herdr_pane_read
+    # T219：单次输入区判定（连续 content 采样）与强制清空按键（可注入便于单测）。
+    prompt_box_state: Callable[[str], dict] = crew_prompt_box.prompt_box_state
+    send_keys: Callable[[str, tuple[str, ...]], bool] = herdr_pane_send_keys
     # T130：pane 前台进程信息（在跑三源判定；可注入便于单测）。
     process_info: Callable[[str], dict] = herdr_process_info
     # T92/T114：面板重绘瞬间快照可能缺状态行；多源长窗口回退（可注入免真睡）。
@@ -1307,6 +1387,8 @@ class Guard:
     wake_mode: str = field(default="", init=False)
     # T209：注入附回执摘要（默认开；wakeDigest=false 只回计数）。
     wake_digest: bool = field(default=DEFAULT_WAKE_DIGEST, init=False)
+    # T219：本轮是否已由普通通道 prompt 送达（仅 prompt 清零 content streak）。
+    wake_prompt_this_round: bool = field(default=False, init=False)
     # P1-1：延后日志节流（key=状态指纹，value=上次记录时间）。
     wake_defer_logged: dict[str, float] = field(default_factory=dict, init=False)
     # D7 2026-11-28 / T132：聚焦且输入区空才注入（每轮从配置热读；默认开）。
@@ -5836,6 +5918,365 @@ class Guard:
                     "reason": f"detector_error:{type(exc).__name__}",
                     "evidence": {}}
 
+    # —— T219：连续 content 后强制清空输入并注入兜底 ——
+
+    def _content_streak_path(self) -> Path:
+        return self.crew_dir / CONTENT_STREAK_FILE
+
+    def _load_content_streak(self) -> dict:
+        try:
+            data = json.loads(
+                self._content_streak_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            self.log(f"{CONTENT_STREAK_FILE} 读取失败（按空计数继续）："
+                     f"{type(exc).__name__}: {exc}")
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _save_content_streak(self, state: dict | None) -> None:
+        """写/删计数文件；失败只记日志，不影响叫醒主流程。"""
+        path = self._content_streak_path()
+        try:
+            if not state:
+                path.unlink(missing_ok=True)
+                return
+            crew_util.atomic_write_json(path, state)
+        except OSError as exc:
+            self.log(f"{CONTENT_STREAK_FILE} 写入失败（不影响叫醒）：{exc}")
+
+    def _content_reset(self, reason: str, *, keep_retry: bool = False) -> None:
+        state = self._load_content_streak()
+        if not state:
+            return
+        if keep_retry and (state.get("retry_pending") or state.get("paused_at")):
+            state.update({"count": 0, "first_at": None,
+                          "last_reason": reason})
+            self._save_content_streak(state)
+        else:
+            self._save_content_streak(None)
+        self._audit_agent_log("content-streak-reset", self.helm, reason=reason)
+
+    def _content_sample(self) -> dict:
+        try:
+            verdict = self.prompt_box_state(self.helm)
+        except Exception as exc:  # noqa: BLE001 - 检测器异常按 unknown 不动作
+            return {"verdict": "unknown",
+                    "reason": f"detector_error:{type(exc).__name__}",
+                    "evidence": {}}
+        return verdict if isinstance(verdict, dict) else {
+            "verdict": "unknown", "reason": "schema_not_object", "evidence": {}}
+
+    @staticmethod
+    def _content_meta(verdict: dict) -> dict:
+        """审计只落 preview 长度/哈希，不落草稿原文。"""
+        preview = str((verdict.get("evidence") or {}).get("preview") or "")
+        return {
+            "preview_len": len(preview),
+            "preview_hash": hashlib.sha256(
+                preview.encode("utf-8", "replace")).hexdigest()[:12],
+            "region_bytes": (verdict.get("evidence") or {}).get("region_bytes"),
+        }
+
+    def _content_wake_pending(self, ctx: dict, agents: list[dict],
+                              reason: str, ctx_alerts: list[dict],
+                              now: float) -> tuple[bool, str]:
+        """复用叫醒待办口径：helm 未读回执 / pending_idle / due_edges / ctx 告警。"""
+        try:
+            registry = self._dispatch_registry()
+        except Exception:  # noqa: BLE001 - 注册表不可读按配置名兜底
+            registry = {}
+        unread = [receipt for receipt in self._unread_inbox_receipts()
+                  if str(receipt.get("kind") or "receipt") != "notification"]
+        receipts, _keys = self._helm_target_receipts(unread, registry)
+        due = self._helm_wake_due(receipts, now, self._helm_wake_settings())
+        if due:
+            return True, self._helm_wake_message(
+                [receipt for _key, receipt, _age in due])
+        if ctx.get("pending_idle") or ctx.get("due_edges") or ctx_alerts:
+            if not reason:
+                parts = []
+                if ctx.get("pending_idle"):
+                    parts.append(
+                        f"有待办 {len(ctx.get('pending') or [])} 条且无在跑 worker")
+                if ctx.get("due_edges"):
+                    parts.append(
+                        f"补发完成待核收 {len(ctx.get('due_edges') or [])} 条")
+                if ctx_alerts:
+                    parts.append("worker ctx 超阈值")
+                reason = "；".join(parts)
+            return True, self._wake_message(
+                ctx, reason or "guard 兜底叫醒", ctx_alerts, now)
+        return False, ""
+
+    def _content_fallback_step(self, ctx: dict, guard_cfg: dict,
+                               agents: list[dict], reason: str,
+                               ctx_alerts: list[dict], now: float) -> bool:
+        """每轮一次：采样并维护 content streak；命中阈值执行兜底。
+
+        返回 True = 本轮已处置（调用方直接返回，不再走普通 _wake）。
+        早退门（handoff/retro/idle_fallback）已在 run_once 中先行，不绕过。
+        """
+        helm_agent = self._find_agent(agents, self.helm)
+        if not (guard_cfg.get("focusedContentFallback")
+                and self.focused_empty_inject):
+            self._content_reset("fallback-disabled")
+            return False
+        kind = str((helm_agent or {}).get("agent") or "").strip().lower()
+        pane = self._agent_pane(helm_agent)
+        if (helm_agent is None
+                or kind not in (guard_cfg.get("focusedContentFallbackAgents")
+                                or ())
+                or not pane):
+            self._content_reset("target-unsupported")
+            return False
+        status = str(helm_agent.get("agent_status") or "")
+        if status not in ("idle", "done"):
+            self._content_reset("helm-status")
+            return False
+        pending, message = self._content_wake_pending(
+            ctx, agents, reason, ctx_alerts, now)
+        if not pending:
+            self._content_reset("no-pending")
+            return False
+        if self.wake_prompt_this_round:
+            # 仅普通通道 prompt 成功算送达；wake-file/通知不清零（P0-2）。
+            self._content_reset("delivered")
+            return False
+        if self._helm_has_pending_ask(helm_agent, now):
+            self._content_reset("pending-ask")
+            return False
+        focused, _focus_reason = self._pane_focus_state(helm_agent)
+        if focused is not True:
+            # 未聚焦不累积；已有 retry/pause 保留到重新聚焦或 episode 结束。
+            self._content_reset("unfocused", keep_retry=True)
+            return False
+        state = self._load_content_streak()
+        gap_limit = max(
+            int(guard_cfg.get("contentStreakMaxGapSeconds")
+                or DEFAULT_CONTENT_STREAK_MAX_GAP),
+            3 * self.interval)
+        if state and (str(state.get("helm") or "") != self.helm
+                      or str(state.get("pane_id") or "") != pane):
+            self._save_content_streak(None)
+            self._audit_agent_log("content-streak-reset", self.helm,
+                                  reason="target-changed")
+            state = {}
+        # 暂停先于窗口判定：暂停期不采样，不能让 max-gap 提前解除暂停。
+        if state and state.get("paused_at") is not None:
+            paused_at = state.get("paused_at")
+            if (isinstance(paused_at, (int, float))
+                    and now - float(paused_at) < CONTENT_FALLBACK_PAUSE_SECONDS):
+                return False
+            self._save_content_streak(None)
+            self._audit_agent_log("content-streak-reset", self.helm,
+                                  reason="pause-expired")
+            state = {}
+        if state:
+            last_at = state.get("last_at")
+            if (not isinstance(last_at, (int, float))
+                    or now - float(last_at) > gap_limit):
+                self._save_content_streak(None)
+                self._audit_agent_log("content-streak-reset", self.helm,
+                                      reason="window-expired")
+                state = {}
+        return self._content_accumulate(
+            state, message, helm_agent, guard_cfg, pane, now)
+
+    def _content_accumulate(self, state: dict, message: str,
+                            helm_agent: dict, guard_cfg: dict, pane: str,
+                            now: float) -> bool:
+        """retry_pending 优先重试；否则采样计数，达阈值交给触发。"""
+        if state and state.get("retry_pending"):
+            verdict = self._content_sample()
+            if verdict.get("verdict") == "empty":
+                # 清空成功后的重试：绕过冷却直接 prompt，不再清空。
+                return self._content_retry_inject(
+                    state, message, helm_agent, guard_cfg, now)
+            if verdict.get("verdict") != "content":
+                self._save_content_streak(None)
+                self._audit_agent_log(
+                    "content-streak-reset", self.helm,
+                    reason=f"retry-verdict-{verdict.get('verdict')}")
+                return False
+            state.update({"retry_pending": False, "attempts": 0})
+        verdict = self._content_sample()
+        if verdict.get("verdict") != "content":
+            self._content_reset(f"verdict-{verdict.get('verdict')}")
+            return False
+        threshold = int(guard_cfg.get("focusedContentFallbackRounds")
+                        or DEFAULT_CONTENT_FALLBACK_ROUNDS)
+        count = int(state.get("count") or 0) + 1
+        state = {
+            **state, "helm": self.helm, "pane_id": pane, "count": count,
+            "first_at": state.get("first_at") or now, "last_at": now,
+            "retry_pending": False, "attempts": 0,
+            "last_reason": str(verdict.get("reason") or ""),
+        }
+        self._save_content_streak(state)
+        self._audit_agent_log(
+            "content-streak", self.helm, count=count, threshold=threshold,
+            pane_id=pane, interval=self.interval,
+            verdict=verdict.get("verdict"), reason=verdict.get("reason"),
+            **self._content_meta(verdict))
+        self.log(f"聚焦输入连续 content 第 {count}/{threshold} 轮"
+                 f"（{verdict.get('reason')}）")
+        if count < threshold:
+            return False
+        return self._content_fallback_trigger(
+            state, message, helm_agent, guard_cfg, now)
+
+    def _content_fallback_trigger(self, state: dict, message: str,
+                                  helm_agent: dict, guard_cfg: dict,
+                                  now: float) -> bool:
+        count = int(state.get("count") or 0)
+        pane = str(state.get("pane_id") or "")
+        if guard_cfg.get("focusedContentFallbackDryRun"):
+            if count == int(guard_cfg.get("focusedContentFallbackRounds")
+                            or DEFAULT_CONTENT_FALLBACK_ROUNDS):
+                self._audit_agent_log(
+                    "content-fallback-dry-run", self.helm, count=count,
+                    pane_id=pane)
+                self.log("content 兜底 dry-run：达到阈值，只审计不动作")
+            return False
+        # 1) 先写 wake-file 保底（崩溃也留痕）；后续成功注入再删除。
+        self._write_wake_file(message)
+        # 2) 发送按键前复核聚焦与审批（缩小竞态）。
+        focused, _reason = self._pane_focus_state(helm_agent)
+        if focused is not True or self._helm_has_pending_ask(helm_agent, now):
+            self._audit_agent_log(
+                "content-fallback-abort", self.helm, count=count,
+                pane_id=pane, reason="focus-or-ask")
+            self.log("content 兜底复核未过（聚焦/审批），保留 guard.wake")
+            return False
+        retries = int(guard_cfg.get("focusedContentClearRetries") or 0)
+        cleared = False
+        verdict: dict = {}
+        for attempt in range(retries + 1):
+            try:
+                sent = bool(self.send_keys(pane, CONTENT_FALLBACK_CLEAR_KEYS))
+            except Exception as exc:  # noqa: BLE001 - 按键失败 fail-closed
+                sent = False
+                self.log(f"content 兜底清空按键异常："
+                         f"{type(exc).__name__}: {exc}")
+            self._audit_agent_log(
+                "content-fallback-clear", self.helm, attempt=attempt + 1,
+                sent=sent, pane_id=pane)
+            if not sent:
+                break
+            self.pause(0.5)
+            verdict = self._content_sample()
+            if verdict.get("verdict") == "empty":
+                cleared = True
+                break
+            if verdict.get("verdict") == "unknown":
+                break
+        if not cleared:
+            failures = int(state.get("clear_failures") or 0) + 1
+            state["clear_failures"] = failures
+            self._audit_agent_log(
+                "content-clear-failed", self.helm, failures=failures,
+                pane_id=pane, verdict=verdict.get("verdict"),
+                **self._content_meta(verdict))
+            self.log(f"content 兜底清空失败（第 {failures} 次）：不注入，"
+                     "保留 guard.wake")
+            if failures >= CONTENT_FALLBACK_MAX_FAILURES:
+                self._content_pause(state, "clear-failed", now)
+            else:
+                self._save_content_streak(state)
+            return True
+        state["clear_failures"] = 0
+        return self._content_prompt_after_clear(state, message, now)
+
+    def _content_prompt_after_clear(self, state: dict, message: str,
+                                    now: float) -> bool:
+        try:
+            prompted = bool(self.prompt(
+                self.helm, crew_prompt_box.prefixed(message)))
+        except Exception as exc:  # noqa: BLE001
+            prompted = False
+            self.log(f"content 兜底注入异常：{type(exc).__name__}: {exc}")
+        if prompted:
+            self._content_success(state, message, now)
+            return True
+        attempts = int(state.get("attempts") or 0) + 1
+        state.update({"retry_pending": True, "attempts": attempts,
+                      "last_at": now})
+        self._audit_agent_log(
+            "content-inject-failed", self.helm, attempts=attempts,
+            pane_id=state.get("pane_id"), **self._content_meta({}))
+        self.log(f"content 兜底注入失败（第 {attempts} 次）：保留 retry_pending，"
+                 "下一轮绕过冷却重试")
+        if attempts >= CONTENT_FALLBACK_MAX_FAILURES:
+            self._content_pause(state, "inject-failed", now)
+        else:
+            self._save_content_streak(state)
+        return True
+
+    def _content_retry_inject(self, state: dict, message: str,
+                              helm_agent: dict, guard_cfg: dict,
+                              now: float) -> bool:
+        """清空后的重试：输入已空，只 prompt；不重复清空。"""
+        focused, _reason = self._pane_focus_state(helm_agent)
+        if focused is not True or self._helm_has_pending_ask(helm_agent, now):
+            self._save_content_streak(state)
+            return False
+        try:
+            prompted = bool(self.prompt(
+                self.helm, crew_prompt_box.prefixed(message)))
+        except Exception as exc:  # noqa: BLE001
+            prompted = False
+            self.log(f"content 兜底重试注入异常：{type(exc).__name__}: {exc}")
+        if prompted:
+            self._content_success(state, message, now)
+            return True
+        attempts = int(state.get("attempts") or 0) + 1
+        state.update({"retry_pending": True, "attempts": attempts,
+                      "last_at": now})
+        self._audit_agent_log(
+            "content-inject-failed", self.helm, attempts=attempts,
+            pane_id=state.get("pane_id"), retry=True)
+        self.log(f"content 兜底重试失败（第 {attempts} 次）")
+        if attempts >= CONTENT_FALLBACK_MAX_FAILURES:
+            self._content_pause(state, "inject-failed", now)
+        else:
+            self._save_content_streak(state)
+        return True
+
+    def _content_success(self, state: dict, message: str, now: float) -> None:
+        self._save_content_streak(None)
+        self.last_wake_at = now
+        try:
+            (self.crew_dir / WAKE_FILE_NAME).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            self.log(f"content 兜底成功但 guard.wake 删除失败：{exc}")
+        self._audit_agent_log(
+            "content-clear-inject", self.helm,
+            count=state.get("count"), pane_id=state.get("pane_id"))
+        self.log("content 兜底：清空输入并注入叫醒成功"
+                 f"：{message.splitlines()[0] if message else ''}")
+
+    def _content_pause(self, state: dict, reason: str, now: float) -> None:
+        state.update({
+            "count": 0, "first_at": None, "last_at": now,
+            "retry_pending": False, "attempts": 0,
+            "paused_at": now, "pause_reason": reason,
+        })
+        self._save_content_streak(state)
+        self._audit_agent_log(
+            "content-fallback-pause", self.helm, reason=reason,
+            pane_id=state.get("pane_id"),
+            ttl_seconds=CONTENT_FALLBACK_PAUSE_SECONDS)
+        self._notify_logged(
+            "guard 内容兜底暂停",
+            f"连续 {CONTENT_FALLBACK_MAX_FAILURES} 次{reason}，已暂停 content "
+            f"兜底（{CONTENT_FALLBACK_PAUSE_SECONDS // 60} 分钟或下个待办"
+            " episode 恢复）；保留 guard.wake，请人工检查目标 pane。",
+            "content-fallback-pause")
+
     def _notify_logged(self, title: str, body: str, tag: str) -> bool:
         """通知并记一行结果（P2：横幅成功/失败事后可核验）。"""
         try:
@@ -5878,6 +6319,7 @@ class Guard:
                         "inject" if prompted else "inject_failed",
                         {"entry": "guard", "role": "helm"})
                     if prompted:
+                        self.wake_prompt_this_round = True
                         self.log("叫醒（helm 聚焦+输入区空，双采样通过，注入）："
                                  f"{message.splitlines()[0]}")
                         return "prompt"
@@ -5903,6 +6345,7 @@ class Guard:
             prompted = False
             self.log(f"herdr agent prompt 异常：{exc}")
         if prompted:
+            self.wake_prompt_this_round = True
             self.log(f"叫醒（herdr agent prompt {self.helm}）：{message.splitlines()[0]}")
             return "prompt"
 
@@ -5923,6 +6366,16 @@ class Guard:
             if raw not in self.focused_empty_invalid_logged:
                 self.focused_empty_invalid_logged.add(raw)
                 self.log(f"focusedEmptyInject 非法值 {raw}，按关闭处理")
+        for key, label in (
+                ("focusedContentFallbackInvalid", "按关闭处理"),
+                ("focusedContentFallbackDryRunInvalid", "按 dry-run 处理")):
+            if key not in guard_cfg:
+                continue
+            raw = json.dumps(guard_cfg.get(key), ensure_ascii=False)
+            dedupe = f"{key}:{raw}"
+            if dedupe not in self.focused_empty_invalid_logged:
+                self.focused_empty_invalid_logged.add(dedupe)
+                self.log(f"{key} 非法值 {raw}，{label}")
         rework = self._scan_rework()
         try:
             promise_drifts = self._scan_promise_drifts(now)
@@ -6545,6 +6998,7 @@ class Guard:
 
     def run_once(self) -> dict:
         now = self.clock()
+        self.wake_prompt_this_round = False
         guard_cfg, rework, promises, agents, error = self._round_prelude(now)
         if error is not None:
             return error
@@ -6566,6 +7020,12 @@ class Guard:
         if self._retro_gate(result, ctx, agents, now):
             return result
         if self._idle_fallback_gate(result, ctx, agents, guard_cfg, now):
+            return result
+        # T219：早退门之后、普通叫醒之前，每轮一次 content 采样/兜底。
+        # 命中触发轮直接返回，避免同轮再走 _wake_or_skip 造成双注入。
+        if self._content_fallback_step(ctx, guard_cfg, agents, reason,
+                                       ctx_alerts, now):
+            result["contentFallback"] = True
             return result
         if not reason:
             self._idle_change_gate(result, ctx, agents, guard_cfg, now)

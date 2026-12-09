@@ -760,7 +760,13 @@ class BlockedSlaTest(GuardTestBase):
              "idleWakeRounds": 0, "wakeMode": "interrupt", "wakeDigest": True,
              "focusedEmptyInject": True,
              "helmMissingRounds": 3,
-             "preEditCtxWarn": 0.40},
+             "preEditCtxWarn": 0.40,
+             "focusedContentFallback": True,
+             "focusedContentFallbackRounds": 10,
+             "focusedContentFallbackAgents": ["qodercli"],
+             "focusedContentClearRetries": 2,
+             "contentStreakMaxGapSeconds": 360,
+             "focusedContentFallbackDryRun": False},
             cg.load_config(self.root)["guard"],
         )
         cases = (
@@ -782,6 +788,26 @@ class BlockedSlaTest(GuardTestBase):
         self.assertEqual(1, cg.load_config(self.root)["guard"]["blockedGraceMinutes"])
         self.write_guard_config(blockedGraceMinutes="30")
         self.assertEqual(30, cg.load_config(self.root)["guard"]["blockedGraceMinutes"])
+
+    def test_t219_content_fallback_config_clamps(self):
+        """T219：阈值/重试/窗口夹取，白名单仅 qodercli，非法开关 fail-closed。"""
+        self.write_guard_config(
+            focusedContentFallbackRounds=1,
+            focusedContentClearRetries=9,
+            contentStreakMaxGapSeconds=5,
+            focusedContentFallbackAgents=["claude", "QODERCLI", "x"],
+            focusedContentFallback="yes",
+            focusedContentFallbackDryRun="yes",
+        )
+        guard = cg.load_config(self.root)["guard"]
+        self.assertEqual(3, guard["focusedContentFallbackRounds"])
+        self.assertEqual(3, guard["focusedContentClearRetries"])
+        self.assertEqual(120, guard["contentStreakMaxGapSeconds"])
+        self.assertEqual(["qodercli"], guard["focusedContentFallbackAgents"])
+        self.assertFalse(guard["focusedContentFallback"])
+        self.assertTrue(guard["focusedContentFallbackDryRun"])
+        self.assertEqual("yes", guard["focusedContentFallbackInvalid"])
+        self.assertEqual("yes", guard["focusedContentFallbackDryRunInvalid"])
 
     def test_load_config_helm_receipt_wake_clamps(self):
         """T148/T209：helm 未读回执龄期阈值夹取 1–60（重复退避已移除）。"""
