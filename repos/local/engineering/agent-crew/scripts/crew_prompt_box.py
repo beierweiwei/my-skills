@@ -24,6 +24,11 @@ claude（如 2026.10.11.1）explain 含 live_prompt_box 正常判定；qodercli
 （reason=schema_unknown_degraded，可区分、不静默）。
 失焦 pane 由调用方直接注入（无输入被覆盖风险），不进入本检测。
 
+T37：qoder 输入框上边框带会话标题，框外（标题上方）是历史输出/提示区。
+可见屏内一旦出现该标题边框，只按框内 body 判空——下边框滚出可见区或
+瞬时重绘帧未画出输入行时，不能把框外 chrome/输出误当草稿判 content。
+skip 判定的审计附有界屏样（尾 2KB），下次误判可直接定因。
+
 `focused_empty_inject` 做双采样（默认间隔 1.5s）+ agent 状态序号不变校验；
 调用方只在「配置开关开、pane 聚焦、审批硬门已过」时调用（T132 起不再限 helm）。
 仅本模块实现判定；crew-msg / crew-guard / dispatch 三入口共用。
@@ -62,6 +67,10 @@ _BORDERISH_RE = re.compile(r"^\s*─{3,}")
 # 输入框提示标记：claude `❯`、qoder `*`，兼容 `>`。
 _BORDER_OR_MARKER_RE = re.compile(r"^\s*([❯*>])(?=\s|$)")
 _PANE_ID_RE = re.compile(r"^[A-Za-z0-9]+:p[A-Za-z0-9]+$")
+# qoder 状态栏（输入框下方）：`[DeepSeek-Flash]  ctx 100k/1M  📦 …`。
+_STATUS_BAR_RE = re.compile(r"^\s*\[[^\]]+\]\s+ctx\b", re.IGNORECASE)
+# skip 审计保留的屏样上限（尾部截断，≤2KB，T37）。
+SCREEN_SAMPLE_BYTES = 2048
 
 
 def _utc_now() -> str:
@@ -87,6 +96,15 @@ def prefixed(message: str) -> str:
 def _preview_summary(text: str, limit: int = 120) -> str:
     flat = " ".join(str(text or "").split())
     return flat if len(flat) <= limit else flat[:limit] + "…"
+
+
+def _screen_sample(text: str, limit: int = SCREEN_SAMPLE_BYTES) -> str:
+    """skip 审计用有界屏样：保留尾部（输入区在屏幕底部），≤limit 字节。"""
+    raw = str(text or "")
+    data = raw.encode("utf-8", "replace")
+    if len(data) <= limit:
+        return raw
+    return data[-limit:].decode("utf-8", "ignore")
 
 
 def _normalize_region(text: str) -> str:
@@ -177,37 +195,73 @@ def _input_block(lines: list[str]) -> str | None:
     return None
 
 
+def _is_titled_border(line: str) -> bool:
+    """qoder 输入框上边框带会话标题（`──── title ─`）；纯 `─` 分隔线不算。"""
+    if not _BORDERISH_RE.match(line):
+        return False
+    return bool(line.strip("─ \t"))
+
+
+def _prompt_box_body(lines: list[str]) -> str | None:
+    """可见屏内有 qoder 带标题输入框上边框时，返回框内 body（标题下方、
+    下边框之上）；输入框不在可见屏内返回 None。
+
+    T37：框外（标题上方）是历史输出/提示区（YOLO 提示、AGENTS.md 计数等），
+    不属于输入内容。下边框滚出可见区或重绘帧输入行未画出时，旧口径会把
+    框外内容当草稿误判 content；框内可见行为空即空输入。
+    """
+    header = None
+    for index in range(len(lines) - 1, -1, -1):
+        if _is_titled_border(lines[index]):
+            header = index
+            break
+    if header is None:
+        return None
+    body: list[str] = []
+    for line in lines[header + 1:]:
+        if _BORDERISH_RE.match(line):
+            break
+        body.append(line)
+    # 下边框缺失时状态栏可能先重绘出来，不属于输入内容。
+    while body and (not body[-1].strip() or _STATUS_BAR_RE.match(body[-1])):
+        body.pop()
+    return "\n".join(body)
+
+
+def _region_state(text: str) -> tuple[str, str]:
+    """输入区文本判空：空/占位符 → empty，其余 → content。"""
+    normalized = _normalize_region(text)
+    if not normalized:
+        return "empty", "cross_check_empty"
+    if _is_placeholder(normalized):
+        return "empty", "cross_check_placeholder"
+    return "content", "cross_check_content"
+
+
 def _visible_body_state(text: str) -> tuple[str, str]:
     """交叉校验：输入区判空；返回 (verdict, reason)。
 
-    优先按尾部窗口内的输入行判定（FB-028：qoder 下边框滚出可见区时，
-    「最后两条边框之间」会取到输入框上方的提示区而误判 content）；
-    找不到输入行时退回既有「最后两条边框之间 body」口径。
+    可见屏内有 qoder 带标题输入框时，只判框内 body（T37：框外输出/
+    chrome 不是草稿）；否则按尾部窗口内的输入行判定（FB-028：qoder
+    下边框滚出可见区时，「最后两条边框之间」会取到输入框上方的提示区
+    而误判 content）；找不到输入行时退回既有边框 body 口径。
     """
     lines = str(text or "").splitlines()
     folded = str(text or "").casefold()
     for hint in PROMPT_HINTS:
         if hint in folded:
             return "unknown", f"cross_check_hint:{hint}"
+    body = _prompt_box_body(lines)
+    if body is not None:
+        return _region_state(body)
     block = _input_block(lines)
     if block is not None:
-        normalized = _normalize_region(block)
-        if not normalized:
-            return "empty", "cross_check_empty"
-        if _is_placeholder(normalized):
-            return "empty", "cross_check_placeholder"
-        return "content", "cross_check_content"
+        return _region_state(block)
     borders = [index for index, line in enumerate(lines)
                if _BORDERISH_RE.match(line)]
     if len(borders) < 2:
         return "unknown", "cross_check_borders_missing"
-    body = "\n".join(lines[borders[-2] + 1:borders[-1]])
-    normalized = _normalize_region(body)
-    if not normalized:
-        return "empty", "cross_check_empty"
-    if _is_placeholder(normalized):
-        return "empty", "cross_check_placeholder"
-    return "content", "cross_check_content"
+    return _region_state("\n".join(lines[borders[-2] + 1:borders[-1]]))
 
 
 def _tail_state(text: str) -> tuple[str, str]:
@@ -271,20 +325,22 @@ def _degraded_state(target: str, degraded_from: str, evidence: dict, *,
         return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
     verdict, reason = _visible_body_state(visible)
     evidence["cross_check"] = f"degraded:{reason}"
-    if verdict == "content":
-        return _verdict("content", reason, evidence)
-    if verdict == "empty":
-        return _verdict("empty", reason, evidence)
     folded = str(visible).casefold()
-    if (reason == "cross_check_borders_missing" and state == "idle"
+    if (verdict == "unknown" and reason == "cross_check_borders_missing"
+            and state == "idle"
             and not any(hint in folded for hint in PROMPT_HINTS)):
         verdict, reason = _tail_state(visible)
         evidence["cross_check"] = f"degraded:{reason}"
-        if verdict == "content":
-            return _verdict("content", reason, evidence)
-        if verdict == "empty":
-            return _verdict("empty", reason, evidence)
+    _note_cross_check(evidence, verdict, visible)
+    if verdict in ("content", "empty"):
+        return _verdict(verdict, reason, evidence)
     return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
+
+
+def _note_cross_check(evidence: dict, verdict: str, visible: str) -> None:
+    """skip 判定记录有界屏样（T37）；empty 不记，避免审计冗余。"""
+    if verdict != "empty":
+        evidence["screen_sample"] = _screen_sample(visible)
 
 
 def _resolve_pane(target: str, *, agents_fn) -> str:
@@ -362,6 +418,7 @@ def prompt_box_state(target: str, timeout: float = 5.0, *,
                         evidence)
     cross_verdict, cross_reason = _visible_body_state(visible)
     evidence["cross_check"] = cross_reason
+    _note_cross_check(evidence, cross_verdict, visible)
     if cross_verdict == "content":
         return _verdict("content", "cross_check_content", evidence)
     if cross_verdict != "empty":
@@ -438,6 +495,9 @@ def audit(crew_dir: Path, target: str, result: dict, action: str,
         "preview": evidence.get("preview"),
         "cross_check": evidence.get("cross_check"),
     }
+    sample = evidence.get("screen_sample")
+    if sample:
+        row["screen_sample"] = sample
     if extra:
         row.update(extra)
     try:
