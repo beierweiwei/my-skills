@@ -163,8 +163,7 @@ class VerdictFixturesTest(unittest.TestCase):
         self.assertEqual("content", draft["verdict"])
         tail = state(qoder_explain(), screen="历史输出\n *\n")
         self.assertEqual("empty", tail["verdict"])
-        self.assertIn("degraded_last_line_empty",
-                      tail["evidence"]["cross_check"])
+        self.assertIn("cross_check_empty", tail["evidence"]["cross_check"])
         placeholder = state(
             qoder_explain(), screen="历史输出\n *   输入消息或 @path/to/file\n")
         self.assertEqual("empty", placeholder["verdict"])
@@ -181,11 +180,11 @@ class VerdictFixturesTest(unittest.TestCase):
         self.assertEqual("content", out["verdict"])
         self.assertIn("content", out["reason"])
 
-    def test_degraded_last_line_only_empty(self):
+    def test_degraded_marker_without_border_empty(self):
+        # FB-028：边框缺失但有输入标记行，尾部窗口可判空（原仅末行 `❯`）。
         out = state({"state": "idle"}, screen="历史输出\n❯\n")
         self.assertEqual("empty", out["verdict"])
-        self.assertIn("degraded_last_line_empty",
-                      out["evidence"]["cross_check"])
+        self.assertIn("cross_check_empty", out["evidence"]["cross_check"])
 
     def test_degraded_unparseable_defers_with_reason(self):
         out = state({"state": "idle"}, screen="纯输出\n没有输入区标记\n")
@@ -242,10 +241,16 @@ class VerdictFixturesTest(unittest.TestCase):
         out = state(screen=DRAFT_SCREEN)
         self.assertEqual("content", out["verdict"])
 
-    def test_cross_check_borders_missing_unknown(self):
+    def test_cross_check_marker_without_border_empty(self):
+        # FB-028：无边框但尾部窗口定位到 `❯` 空输入行 → 允许注入。
         out = state(screen="没有边框的输出\n❯\n")
+        self.assertEqual("empty", out["verdict"])
+        self.assertEqual("cross_check_empty", out["evidence"]["cross_check"])
+
+    def test_cross_check_borders_missing_unknown(self):
+        out = state(screen="没有边框的输出\n也没有输入标记\n")
         self.assertEqual("unknown", out["verdict"])
-        self.assertIn("cross_check", out["reason"])
+        self.assertEqual("cross_check_borders_missing", out["reason"])
 
     def test_cross_check_hint_unknown(self):
         screen = "────\n❯\n esc to cancel\n────\n"

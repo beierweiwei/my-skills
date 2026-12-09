@@ -18,7 +18,8 @@ claude（如 2026.10.11.1）explain 含 live_prompt_box 正常判定；qodercli
 （如 2026.06.10.1）explain 无 live_prompt_box 规则，结构不可用；未知 agent
 类型同样不信任 explain。结构可用（state/matched_rule 齐全且类型已知）即用；
 结构缺失/类型不识别不再直接 unknown 阻塞，改走 `_degraded_state`——同一模块内
-用 pane visible 的输入区做可验证判定（边框内 body 优先，其次末行 `❯`）：
+用 pane visible 的输入区做可验证判定（边框内 body 优先，其次尾部窗口
+定位输入行）：
 空 → 允许注入（reason=degraded_*），非空 → 不注入；仍无法解析 → unknown
 （reason=schema_unknown_degraded，可区分、不静默）。
 失焦 pane 由调用方直接注入（无输入被覆盖风险），不进入本检测。
@@ -42,8 +43,12 @@ EXPECTED_MANIFEST_VERSION = "2026.10.11.1"  # 仅兼容导出；T210 起不参�
 # T210：explain 结构/检测按 agent runtime 类型区分；manifest_version 只进审计。
 KNOWN_AGENT_KINDS = frozenset({"claude", "qodercli"})
 # 输入框占位文案（qoder 空输入框显示提示语，不能当作用户草稿）。
-INPUT_PLACEHOLDER_PREFIXES = ("输入消息或@", "type your message")
+# 实测 qoder TUI：`输入消息或 @path/to/file`（"或"与"@"之间有空格）；
+# 匹配前两侧都做空白归一（见 `_is_placeholder`），有无空格/NBSP 变体等价（FB-028）。
+INPUT_PLACEHOLDER_PREFIXES = ("输入消息或@", "输入消息或 @", "type your message")
 DEGRADED_UNKNOWN_REASON = "schema_unknown_degraded"
+# 降级/交叉校验的尾部扫描窗口：qoder 状态栏在输入框下方，输入行不一定是末行。
+TAIL_SCAN_LINES = 6
 EMPTY_REGION_MAX_BYTES = 8
 DOUBLE_SAMPLE_DELAY_SECONDS = 1.5
 PROMPT_PREFIX = "[guard 叫醒]"
@@ -92,10 +97,19 @@ def _normalize_region(text: str) -> str:
     return "".join("".join(kept).split())
 
 
+def _compact(text: str) -> str:
+    """去掉全部空白（含 NBSP/全角空格）并 casefold，用于占位文案比对。"""
+    return "".join(str(text or "").replace("\u00a0", " ").split()).casefold()
+
+
 def _is_placeholder(normalized: str) -> bool:
-    """归一化后的 region 是否为输入框占位文案（空输入的等价形态）。"""
-    folded = str(normalized or "").casefold()
-    return any(folded.startswith(prefix.casefold())
+    """归一化后的 region 是否为输入框占位文案（空输入的等价形态）。
+
+    两侧都先做空白归一：`输入消息或 @path/to/file` 与 `输入消息或@...`
+    等价，不因"或"与"@"间有无空格/NBSP 漏判（FB-028）。
+    """
+    folded = _compact(normalized)
+    return any(folded.startswith(_compact(prefix))
                for prefix in INPUT_PLACEHOLDER_PREFIXES)
 
 
@@ -136,18 +150,58 @@ def _verdict(verdict: str, reason: str, evidence: dict, **extra) -> dict:
     return {"verdict": verdict, "reason": reason, "evidence": evidence, **extra}
 
 
+def _input_block(lines: list[str]) -> str | None:
+    """尾部窗口内定位输入行（`❯`/qoder `*`/`>` 标记），返回可判空文本。
+
+    qoder 输入框上边框带标题、下边框可能滚出可见区、状态栏在输入框下方，
+    因此不能只按「最后两条边框之间」取 body：从尾部向上找第一条标记行
+    （跳过边框与状态栏等无标记行，窗口 TAIL_SCAN_LINES），取其标记后内容
+    加上直到下一条边框的输入续行。找不到返回 None（交回边框口径）。
+    """
+    scanned = 0
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index]
+        if not line.strip() or _BORDERISH_RE.match(line):
+            continue
+        match = _BORDER_OR_MARKER_RE.match(line)
+        if match:
+            block = [line[match.end():]]
+            for follow in lines[index + 1:]:
+                if _BORDERISH_RE.match(follow):
+                    break
+                block.append(follow)
+            return "\n".join(block)
+        scanned += 1
+        if scanned >= TAIL_SCAN_LINES:
+            break
+    return None
+
+
 def _visible_body_state(text: str) -> tuple[str, str]:
-    """交叉校验：最后两条 `─` 边框之间的 body 判空；返回 (verdict, reason)。"""
+    """交叉校验：输入区判空；返回 (verdict, reason)。
+
+    优先按尾部窗口内的输入行判定（FB-028：qoder 下边框滚出可见区时，
+    「最后两条边框之间」会取到输入框上方的提示区而误判 content）；
+    找不到输入行时退回既有「最后两条边框之间 body」口径。
+    """
     lines = str(text or "").splitlines()
+    folded = str(text or "").casefold()
+    for hint in PROMPT_HINTS:
+        if hint in folded:
+            return "unknown", f"cross_check_hint:{hint}"
+    block = _input_block(lines)
+    if block is not None:
+        normalized = _normalize_region(block)
+        if not normalized:
+            return "empty", "cross_check_empty"
+        if _is_placeholder(normalized):
+            return "empty", "cross_check_placeholder"
+        return "content", "cross_check_content"
     borders = [index for index, line in enumerate(lines)
                if _BORDERISH_RE.match(line)]
     if len(borders) < 2:
         return "unknown", "cross_check_borders_missing"
     body = "\n".join(lines[borders[-2] + 1:borders[-1]])
-    folded = body.casefold()
-    for hint in PROMPT_HINTS:
-        if hint in folded:
-            return "unknown", f"cross_check_hint:{hint}"
     normalized = _normalize_region(body)
     if not normalized:
         return "empty", "cross_check_empty"
@@ -156,21 +210,38 @@ def _visible_body_state(text: str) -> tuple[str, str]:
     return "content", "cross_check_content"
 
 
-def _last_line_state(text: str) -> tuple[str, str]:
-    """降级兜底：pane 末行 `❯` 提示行判空（边框缺失时用）。"""
-    lines = [line for line in str(text or "").splitlines() if line.strip()]
-    if not lines:
+def _tail_state(text: str) -> tuple[str, str]:
+    """降级兜底：尾部窗口内定位输入行/占位行判空（边框缺失时用）。
+
+    FB-028：qoder 状态栏位于输入框下方，原「只看末行」在末行是状态栏时
+    永远 degraded_no_prompt_mark（死锁）。改为从下往上在 TAIL_SCAN_LINES
+    窗口内找输入行（标记行）或其上方占位行；找不到仍 unknown（保持不注入）。
+    """
+    lines = [line for line in str(text or "").splitlines()]
+    if not any(line.strip() for line in lines):
         return "unknown", "degraded_no_visible"
-    last = lines[-1]
-    match = _BORDER_OR_MARKER_RE.match(last)
-    if match is None:
-        return "unknown", "degraded_no_prompt_mark"
-    tail = _normalize_region(last[match.end():])
-    if not tail:
-        return "empty", "degraded_last_line_empty"
-    if _is_placeholder(tail):
-        return "empty", "degraded_placeholder_empty"
-    return "content", "degraded_last_line_content"
+    scanned = 0
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index]
+        if not line.strip() or _BORDERISH_RE.match(line):
+            continue
+        scanned += 1
+        match = _BORDER_OR_MARKER_RE.match(line)
+        raw = line[match.end():] if match else line
+        if _is_placeholder(_normalize_region(raw)):
+            return "empty", "degraded_placeholder_empty"
+        if match:
+            block = [raw]
+            for follow in lines[index + 1:]:
+                if _BORDERISH_RE.match(follow):
+                    break
+                block.append(follow)
+            if not _normalize_region("\n".join(block)):
+                return "empty", "degraded_last_line_empty"
+            return "content", "degraded_last_line_content"
+        if scanned >= TAIL_SCAN_LINES:
+            break
+    return "unknown", "degraded_no_prompt_mark"
 
 
 def _degraded_state(target: str, degraded_from: str, evidence: dict, *,
@@ -180,7 +251,7 @@ def _degraded_state(target: str, degraded_from: str, evidence: dict, *,
     降级路径同样执行 state/visible 硬门（T210 返工）：explain 明示非 idle 或
     blocker/working 为真时一律 defer，不读屏、不得判 empty。读屏时有边框按
     边框内 body 判空（与正常交叉校验同口径）；仅「无边框 + state 明确 idle +
-    无菜单/审批提示」时才允许末行 `❯` 兜底；仍不可解析 →
+    无菜单/审批提示」时才允许尾部窗口定位输入行兜底；仍不可解析 →
     unknown(schema_unknown_degraded)。
     """
     evidence = dict(evidence)
@@ -207,7 +278,7 @@ def _degraded_state(target: str, degraded_from: str, evidence: dict, *,
     folded = str(visible).casefold()
     if (reason == "cross_check_borders_missing" and state == "idle"
             and not any(hint in folded for hint in PROMPT_HINTS)):
-        verdict, reason = _last_line_state(visible)
+        verdict, reason = _tail_state(visible)
         evidence["cross_check"] = f"degraded:{reason}"
         if verdict == "content":
             return _verdict("content", reason, evidence)
