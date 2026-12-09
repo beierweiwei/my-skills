@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.85 — 2026-12-10
+
+T217 prompt-box 移植 + T219 guard 连续 content 强制清空注入兜底；合并点全量 `Ran 3651 tests, OK (skipped=43)`。
+
+- **T217 qoder 输入框外内容不再误判草稿（P1）**：移植 CASE_ZHIWAN `160891b0`（源 `ef051de`，sha256 一致）。有标题边框时只判框内 body，剔除尾部状态栏行；真实草稿保护不变；skip 审计新增 `screen_sample`（尾截 ≤2KB）。
+- **T219 guard 连续 content 强制清空并注入兜底（P1）**：`guard.content_streak.json` 每轮独立采样，连续 N 次 content 后清空输入并注入兜底（仅 `wake_pending` 且聚焦时累积）；先写 `guard.wake` 保底，`ctrl+a/ctrl+k` 后读屏 empty 才注入；`inject_failed` 持久化 `retry_pending` 绕过冷却重试，3 次失败暂停（TTL/episode 恢复）；仅 qodercli 生效，审计只落 preview 长度/哈希，阈值/重试/窗口可配置。终验整改：retry 轮直重试、兜底成功将 helm 回执标 done、handoff/helm-missing 早退清 streak。
+
 ## 2.2.84 — 2026-12-09
 
 T215 prompt-box 唤醒误挡修复 + T216 叫醒首行时间；合并点全量 `Ran 3618 tests, OK (skipped=43)`。
