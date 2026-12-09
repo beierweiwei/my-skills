@@ -12,6 +12,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
@@ -44,11 +45,28 @@ class DigestWindowTest(unittest.TestCase):
         self.assertIsNone(gwd.hold(self.crew, [("k2", "事件二")], NOW + 240, 300))
         digest = gwd.hold(self.crew, [("k3", "事件三")], NOW + 300, 300)
         self.assertIsNotNone(digest)
+        stamp = datetime.fromtimestamp(NOW + 300).strftime("%m-%d %H:%M")
+        self.assertEqual(
+            f"guard 叫醒：{stamp} · 5 分钟聚合 3 条事件",
+            digest.splitlines()[0])
         self.assertIn("3 条事件", digest)
+        self.assertEqual(["- 事件一", "- 事件二", "- 事件三"],
+                         digest.splitlines()[1:])
         for text in ("事件一", "事件二", "事件三"):
             self.assertIn(text, digest)
         # 已清空：下一轮重新起窗
         self.assertIsNone(gwd.hold(self.crew, [("k4", "事件四")], NOW + 301, 300))
+
+    def test_first_line_uses_wake_now_local(self):
+        # 首行时间取「触发 digest 的 now」，而非首事件时间。
+        gwd.hold(self.crew, [("k1", "事件一")], NOW, 300)
+        digest = gwd.hold(self.crew, [("k2", "事件二")], NOW + 300, 300)
+        self.assertIsNotNone(digest)
+        stamp = datetime.fromtimestamp(NOW + 300).strftime("%m-%d %H:%M")
+        self.assertEqual(
+            f"guard 叫醒：{stamp} · 5 分钟聚合 2 条事件",
+            digest.splitlines()[0])
+        self.assertEqual(["- 事件一", "- 事件二"], digest.splitlines()[1:])
 
     def test_same_key_deduped(self):
         gwd.hold(self.crew, [("same", "同一事件")], NOW, 300)

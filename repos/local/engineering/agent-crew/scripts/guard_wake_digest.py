@@ -3,6 +3,7 @@
 
 - 事件按 key 去重（同 key 保留首次文本），窗口从首事件起算；
 - 窗口未满 → 返回 None（本轮不叫）；满 → 返回合并正文并清空缓冲；
+- 合并正文首行带本次叫醒时间（本地时区），事件行不带时间；
 - urgent 叫醒（blocked/审批）调用 clear()，避免后续重复提及；
 - 状态文件损坏按空缓冲处理（fail-safe，不阻断 guard）。
 
@@ -82,9 +83,10 @@ def clear(crew_dir: Path, reason: str = "") -> int:
     return count
 
 
-def _format(merged: dict[str, str], window_seconds: int) -> str:
+def _format(merged: dict[str, str], window_seconds: int, now: float) -> str:
     minutes = max(1, int(window_seconds // 60))
-    lines = [f"guard 叫醒：{minutes} 分钟聚合 {len(merged)} 条事件"]
+    stamp = datetime.fromtimestamp(now).strftime("%m-%d %H:%M")
+    lines = [f"guard 叫醒：{stamp} · {minutes} 分钟聚合 {len(merged)} 条事件"]
     lines.extend(f"- {text}" for text in merged.values())
     return "\n".join(lines)
 
@@ -113,7 +115,7 @@ def hold(crew_dir: Path, events: list[tuple[str, str]], now: float,
                        for key, text in merged.items()],
         })
         return None
-    digest = _format(merged, window_seconds)
+    digest = _format(merged, window_seconds, now)
     try:
         _path(crew_dir).unlink()
     except FileNotFoundError:
