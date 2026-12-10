@@ -1332,19 +1332,12 @@ def guard_self_check(crew_dir: Path) -> tuple[bool, str, int | None]:
             pid = int(lines[0].strip())
     except (OSError, ValueError):
         pid = None
-    try:
-        handle = path.open("a+", encoding="utf-8")
-    except OSError as exc:
-        return False, f"guard.lock 打开失败：{exc}", pid
-    try:
-        try:
-            crew_util.flock(handle, blocking=False)
-        except OSError:
-            return True, "guard 运行中（单实例锁被持有）", pid
-        crew_util.funlock(handle)
-        return False, "guard 未运行（单实例锁空闲）", pid
-    finally:
-        handle.close()
+    held, error = crew_util.lock_held(path)
+    if error:
+        return False, f"guard.lock 探测失败：{error}", pid
+    if held:
+        return True, "guard 运行中（单实例锁被持有）", pid
+    return False, "guard 未运行（单实例锁空闲）", pid
 
 
 def read_handoff_state(crew_dir: Path) -> dict[str, str]:
@@ -2823,12 +2816,42 @@ class Guard:
                 "verdict": "unknown", "reason": "agent_name_missing",
                 "evidence": {}}
         vstate = str(verdict.get("verdict") or "")
-        if vstate == "content" and not self._verdict_degraded(verdict):
+        degraded = self._verdict_degraded(verdict)
+        if vstate == "empty":
+            return None
+        if vstate == "content" and not degraded:
             self._audit_agent_log(
                 "unconsumed-defer", name, reason="trusted-content",
                 focused=focused, **self._content_meta(verdict))
             return "目标输入区有可信草稿"
-        return None
+        # T228/P2-4：unknown/degraded 不可信，清空复核后放行；helm 本轮
+        # _wake 已做过清空复核（失败才写 wake-file），不重复按键。
+        if name == self.helm and self.wake_input_verdict is not None:
+            return "输入区不可信（本轮清空复核未通过）"
+        if self.content_fallback_dry_run:
+            self._audit_agent_log(
+                "unconsumed-clear-dry-run", name, reason="dry-run",
+                focused=focused, verdict=verdict.get("verdict"),
+                **self._content_meta(verdict))
+            return "输入区不可信（dry-run 不清空）"
+        pane = self._agent_pane(agent)
+        if not pane:
+            return "输入区不可信且 pane 无法解析"
+        cleared, clear_meta = self._clear_input_attempts(pane, target=name)
+        if cleared:
+            self._audit_agent_log(
+                "unconsumed-clear", name, pane_id=pane,
+                verdict=verdict.get("verdict"),
+                reason=verdict.get("reason"), focused=focused,
+                clear_attempts=clear_meta.get("attempts"))
+            return None
+        self._audit_agent_log(
+            "unconsumed-clear-failed", name, pane_id=pane,
+            cleared=False, verdict=verdict.get("verdict"),
+            reason=verdict.get("reason"), focused=focused,
+            clear_attempts=clear_meta.get("attempts"),
+            **self._content_meta(verdict))
+        return "输入区不可信且清空复核未通过"
 
     def _unconsumed_wake_one(self, name: str, pending: list[tuple[str, str]],
                              keys: list[str], now: float) -> None:
@@ -6430,10 +6453,11 @@ class Guard:
     def _verdict_degraded(verdict: dict) -> bool:
         return crew_prompt_box.is_degraded(verdict)
 
-    def _clear_input_attempts(self, pane: str, *,
-                              verify: bool = True) -> tuple[bool, dict]:
+    def _clear_input_attempts(self, pane: str, *, verify: bool = True,
+                              target: str | None = None) -> tuple[bool, dict]:
         """T226：逐方法清空输入并（默认）逐次读屏校验。
 
+        target 指定复核对象（默认 helm）；未消费唤醒对 worker 清空时传入其名。
         返回 (cleared, meta)；meta 记录每次方法的 keys/sent/耗时/verdict，
         便于定位 web 客户端下 ctrl+a/ctrl+k 或 ctrl+u 是否生效。
         """
@@ -6453,7 +6477,7 @@ class Guard:
             cleared = False
             if sent and verify:
                 self.pause(0.3)
-                verdict = self._content_sample()
+                verdict = self._input_verdict(target or self.helm)
                 # T226 返工：清空后 empty（即便 degraded）即确认已清空。
                 cleared = verdict.get("verdict") == "empty"
             elif sent:

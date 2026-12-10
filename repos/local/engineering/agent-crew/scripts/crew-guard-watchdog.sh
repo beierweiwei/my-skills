@@ -16,18 +16,39 @@
 set -u
 
 usage() {
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    cat <<'TXT'
+用法：crew-guard-watchdog.sh [--root DIR] [--dry-run]
+
+  --root DIR   项目根（默认 $CREW_ROOT 或当前目录）
+  --dry-run    只打印将执行的拉起命令，不启动 guard
+  -h, --help   显示本帮助
+
+退出码：0 = guard 存活或已拉起；1 = 拉起失败；2 = 参数错误。
+TXT
 }
 
 ROOT=""
 DRY_RUN=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --root) ROOT="${2:-}"; shift 2 ;;
-        --root=*) ROOT="${1#*=}"; shift ;;
+        --root)
+            if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+                echo "watchdog: --root 需要目录参数" >&2
+                usage >&2
+                exit 2
+            fi
+            ROOT="$2"; shift 2 ;;
+        --root=*)
+            ROOT="${1#*=}"
+            if [ -z "$ROOT" ]; then
+                echo "watchdog: --root 需要目录参数" >&2
+                usage >&2
+                exit 2
+            fi
+            shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
-        *) echo "watchdog: 未知参数 $1" >&2; exit 2 ;;
+        *) echo "watchdog: 未知参数 $1" >&2; usage >&2; exit 2 ;;
     esac
 done
 

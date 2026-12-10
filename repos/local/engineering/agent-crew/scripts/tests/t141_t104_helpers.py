@@ -20,7 +20,6 @@ SKILL_ROOT = SCRIPTS.parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-import backlog_doc  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "crew_guard_t141_t104", SCRIPTS / "crew-guard.py")
@@ -88,6 +87,12 @@ class GuardBase(unittest.TestCase):
             notify=lambda title, body: (
                 self.notifies.append((title, body)) or True),
             stuck_detect=lambda agents, now: [dict(item) for item in self.stuck],
+            # T228：默认输入区为空，stall/未消费唤醒按主通道口径直接注入；
+            # 需要可信草稿/不可信读屏的用例显式覆盖。
+            prompt_box_state=lambda _target: {
+                "verdict": "empty", "reason": "empty_input",
+                "samples": 1, "evidence": {}},
+            send_keys=lambda _pane, _keys: True,
             pause=lambda _seconds: None,
             log_fn=self.logs.append,
         )

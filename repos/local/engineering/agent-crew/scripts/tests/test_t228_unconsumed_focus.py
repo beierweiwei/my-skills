@@ -34,7 +34,8 @@ DEGRADED_CONTENT = {"verdict": "content", "reason": "cross_check_content",
 class UnconsumedFocusTest(GuardTestBase):
     def setUp(self):
         super().setUp()
-        self.verdict: dict = dict(EMPTY)
+        self.verdicts: list[dict] = [dict(EMPTY)]
+        self.send_keys_calls: list[tuple[str, tuple[str, ...]]] = []
         self.agents = [{
             "name": "worker-1", "agent": "claude",
             "agent_status": "idle", "pane_id": "pane-worker-1"}]
@@ -43,11 +44,17 @@ class UnconsumedFocusTest(GuardTestBase):
 
     def verdict_fn(self, target: str) -> dict:
         self.assertIn(target, ("worker-1", "helm-1"))
-        return dict(self.verdict)
+        # 队列耗尽按不可信处理（清空复核失败→延后），避免误判为空。
+        return dict(self.verdicts.pop(0) if self.verdicts else UNKNOWN)
 
-    def make_guard_for_scan(self, *, stuck=None, verdict=None):
+    def fake_send_keys(self, pane: str, keys: tuple[str, ...]) -> bool:
+        self.send_keys_calls.append((pane, tuple(keys)))
+        return True
+
+    def make_guard_for_scan(self, *, stuck=None, verdicts=None):
         guard = self.make_guard(
             prompt_box_state=self.verdict_fn,
+            send_keys=self.fake_send_keys,
             stuck_detect=stuck or (lambda _agents, _now: []),
         )
         guard.agent_idle_since = {"worker-1": 0.0}
@@ -55,8 +62,8 @@ class UnconsumedFocusTest(GuardTestBase):
             "receipt_id": "r-1", "to": "worker-1", "from": "helm-1",
             "task": "T900", "status": "done", "kind": "receipt"}]
         guard._dispatch_registry = lambda: {}
-        if verdict is not None:
-            self.verdict = verdict
+        if verdicts is not None:
+            self.verdicts = [dict(item) for item in verdicts]
         return guard
 
     def audit_actions(self) -> list[str]:
@@ -67,32 +74,45 @@ class UnconsumedFocusTest(GuardTestBase):
                 path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def test_focused_empty_injects(self):
-        guard = self.make_guard_for_scan(verdict=EMPTY)
+        guard = self.make_guard_for_scan(verdicts=[EMPTY])
         guard._scan_unconsumed_wake(guard.list_agents(), 1000.0)
         self.assertEqual(1, len(self.prompt_calls))
         self.assertEqual("worker-1", self.prompt_calls[0][0])
+        self.assertEqual([], self.send_keys_calls)
         self.assertIn("unconsumed-focus", self.audit_actions())
 
     def test_focused_trusted_content_defers(self):
-        guard = self.make_guard_for_scan(verdict=CONTENT)
+        guard = self.make_guard_for_scan(verdicts=[CONTENT])
         guard._scan_unconsumed_wake(guard.list_agents(), 1000.0)
         self.assertEqual([], self.prompt_calls)
+        self.assertEqual([], self.send_keys_calls)
         self.assertIn("unconsumed-defer", self.audit_actions())
         self.assertIn("unconsumed-focus", self.audit_actions())
 
-    def test_focused_unknown_falls_back(self):
-        guard = self.make_guard_for_scan(verdict=UNKNOWN)
+    def test_focused_unknown_clears_then_injects(self):
+        """P2-4：unknown 不可信 → 清空复核 empty → 注入。"""
+        guard = self.make_guard_for_scan(verdicts=[UNKNOWN, EMPTY])
         guard._scan_unconsumed_wake(guard.list_agents(), 1000.0)
         self.assertEqual(1, len(self.prompt_calls))
         self.assertEqual("worker-1", self.prompt_calls[0][0])
+        self.assertTrue(self.send_keys_calls)
+        self.assertIn("unconsumed-clear", self.audit_actions())
 
-    def test_focused_degraded_content_not_treated_as_trusted(self):
-        guard = self.make_guard_for_scan(verdict=DEGRADED_CONTENT)
+    def test_focused_unknown_clear_failed_defers(self):
+        guard = self.make_guard_for_scan(verdicts=[UNKNOWN, UNKNOWN])
+        guard._scan_unconsumed_wake(guard.list_agents(), 1000.0)
+        self.assertEqual([], self.prompt_calls)
+        self.assertTrue(self.send_keys_calls)
+        self.assertIn("unconsumed-clear-failed", self.audit_actions())
+
+    def test_focused_degraded_content_clears_then_injects(self):
+        guard = self.make_guard_for_scan(verdicts=[DEGRADED_CONTENT, EMPTY])
         guard._scan_unconsumed_wake(guard.list_agents(), 1000.0)
         self.assertEqual(1, len(self.prompt_calls))
+        self.assertTrue(self.send_keys_calls)
 
     def test_focus_audit_only_on_change(self):
-        guard = self.make_guard_for_scan(verdict=EMPTY)
+        guard = self.make_guard_for_scan(verdicts=[EMPTY, EMPTY])
         agent = guard.list_agents()[0]
         self.assertIsNone(guard._unconsumed_defer_reason(agent, 1000.0))
         self.assertIsNone(guard._unconsumed_defer_reason(agent, 1000.0))

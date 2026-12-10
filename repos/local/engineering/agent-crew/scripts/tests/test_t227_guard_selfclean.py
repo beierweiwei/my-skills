@@ -176,6 +176,9 @@ class SelfCheckTest(GuardTestBase):
         self.crew.mkdir(parents=True, exist_ok=True)
         guard = self.make_guard()
         guard.log_fn = None  # 本用例验证真实文件写入/轮转
+        # P2-2：预置超过阈值（1MB）的日志，确保并发期间真正触发轮转。
+        write_lines(self.crew / "guard.log", target_bytes=1200 * 1024,
+                    line=("预置日志行 " + "z" * 100 + "\n").encode())
         stop = threading.Event()
         errors: list[Exception] = []
 
@@ -206,6 +209,7 @@ class SelfCheckTest(GuardTestBase):
         text = (self.crew / "guard.log").read_text(encoding="utf-8")
         for line in text.splitlines():
             self.assertTrue(line.strip())
+        self.assertIn("日志轮转", text, "预置 1.2MB 应触发轮转")
         self.assertIn("writer-0 line-299", text)
         self.assertIn("writer-1 line-299", text)
 
@@ -255,6 +259,14 @@ class WatchdogScriptTest(unittest.TestCase):
         done = subprocess.run(["bash", "-n", str(self.script)],
                               capture_output=True, text=True)
         self.assertEqual(0, done.returncode, done.stderr)
+
+    def test_missing_root_arg_exits_2_without_hang(self):
+        for args in (["--root"], ["--root="], ["--bogus"]):
+            done = subprocess.run(
+                ["bash", str(self.script), *args],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(2, done.returncode, (args, done.stderr))
+            self.assertIn("用法", done.stderr)
 
     def test_dry_run_when_not_running(self):
         root = self.base / "repo"

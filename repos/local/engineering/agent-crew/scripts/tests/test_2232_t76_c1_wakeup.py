@@ -223,6 +223,11 @@ class UnconsumedWakeTest(unittest.TestCase):
             notify=lambda title, body: (
                 self.notify_calls.append((title, body)) or True),
             stuck_detect=lambda agents, now: [],
+            # T228：默认输入区为空；可信草稿/不可信读屏用例显式覆盖。
+            prompt_box_state=lambda _target: {
+                "verdict": "empty", "reason": "empty_input",
+                "samples": 1, "evidence": {}},
+            send_keys=lambda _pane, _keys: True,
             pause=lambda _seconds: None,
             log_fn=self.logs.append,
         )

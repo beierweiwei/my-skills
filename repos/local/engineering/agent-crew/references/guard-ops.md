@@ -89,8 +89,14 @@ After=network.target
 
 [Service]
 Type=oneshot
+# 必须：oneshot 默认 KillMode=control-group，unit 退出会连带杀掉
+# watchdog 刚拉起的 guard；只杀主脚本，保留 guard 进程。
+KillMode=process
 ExecStart=/path/to/project/scripts/crew-guard-watchdog.sh --root /path/to/project
 ```
+
+> 也可改用 `Type=simple` + 脚本自身循环常驻（本脚本当前是一次性探测，
+> 因此使用 `KillMode=process`）。
 
 `/etc/systemd/system/crew-guard-watchdog.timer`：
 
