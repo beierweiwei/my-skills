@@ -19,10 +19,12 @@ claude（如 2026.10.11.1）explain 含 live_prompt_box 正常判定；qodercli
 类型同样不信任 explain。结构可用（state/matched_rule 齐全且类型已知）即用；
 结构缺失/类型不识别不再直接 unknown 阻塞，改走 `_degraded_state`——同一模块内
 用 pane visible 的输入区做可验证判定（边框内 body 优先，其次尾部窗口
-定位输入行）：
-空 → 允许注入（reason=degraded_*），非空 → 不注入；仍无法解析 → unknown
-（reason=schema_unknown_degraded，可区分、不静默）。
-失焦 pane 由调用方直接注入（无输入被覆盖风险），不进入本检测。
+定位输入行）。降级读屏一律标记 `degraded=True`、视为**不可信**：不得当成
+content 直接拒绝，由调用方走「清空 → 复核 empty → 注入」兜底；仍无法解析
+→ unknown（reason=schema_unknown_degraded，可区分、不静默）。
+
+判定只看输入区：调用方不再用 `herdr pane.focused` 决定是否检测/注入，
+focused 仅作为审计字段记录。
 
 T37：qoder 输入框上边框带会话标题，框外（标题上方）是历史输出/提示区。
 可见屏内一旦出现该标题边框，只按框内 body 判空——下边框滚出可见区或
@@ -30,7 +32,7 @@ T37：qoder 输入框上边框带会话标题，框外（标题上方）是历�
 skip 判定的审计附有界屏样（尾 2KB），下次误判可直接定因。
 
 `focused_empty_inject` 做双采样（默认间隔 1.5s）+ agent 状态序号不变校验；
-调用方只在「配置开关开、pane 聚焦、审批硬门已过」时调用（T132 起不再限 helm）。
+调用方在「配置开关开、审批等安全硬门已过」时调用，与 pane 是否聚焦无关。
 仅本模块实现判定；crew-msg / crew-guard / dispatch 三入口共用。
 """
 
@@ -56,6 +58,8 @@ DEGRADED_UNKNOWN_REASON = "schema_unknown_degraded"
 TAIL_SCAN_LINES = 6
 EMPTY_REGION_MAX_BYTES = 8
 DOUBLE_SAMPLE_DELAY_SECONDS = 1.5
+# T226：degraded/unknown 兜底用的输入区清空按键（与 T219 同口径）。
+CLEAR_INPUT_KEYS = ("ctrl+a", "ctrl+k")
 PROMPT_PREFIX = "[guard 叫醒]"
 PROMPT_HINTS = ("esc to cancel", "enter to select", "tab/arrow keys",
                 "↑/↓ to navigate")
@@ -166,6 +170,22 @@ def _base_evidence(data: dict, rule: dict | None) -> dict:
 
 def _verdict(verdict: str, reason: str, evidence: dict, **extra) -> dict:
     return {"verdict": verdict, "reason": reason, "evidence": evidence, **extra}
+
+
+def is_degraded(verdict: dict) -> bool:
+    """T226：该判决是否来自不可信读屏（降级路径）。
+
+    降级路径的 content/empty 都不能直接当可信结论使用，调用方须走清空复核兜底。
+    """
+    if not isinstance(verdict, dict):
+        return False
+    if verdict.get("degraded") is True:
+        return True
+    return bool((verdict.get("evidence") or {}).get("degraded_from"))
+
+
+def _degraded_verdict(verdict: str, reason: str, evidence: dict) -> dict:
+    return _verdict(verdict, reason, evidence, degraded=True)
 
 
 def _input_block(lines: list[str]) -> str | None:
@@ -306,23 +326,24 @@ def _degraded_state(target: str, degraded_from: str, evidence: dict, *,
     blocker/working 为真时一律 defer，不读屏、不得判 empty。读屏时有边框按
     边框内 body 判空（与正常交叉校验同口径）；仅「无边框 + state 明确 idle +
     无菜单/审批提示」时才允许尾部窗口定位输入行兜底；仍不可解析 →
-    unknown(schema_unknown_degraded)。
+    unknown(schema_unknown_degraded)。所有返回一律标记 degraded=True（T226）：
+    降级读屏不可信，不得被调用方当成 content 直接拒绝。
     """
     evidence = dict(evidence)
     evidence["degraded_from"] = degraded_from
     state = str(evidence.get("state") or "")
     if state and state != "idle":
-        return _verdict("unknown", f"state_{state}", evidence)
+        return _degraded_verdict("unknown", f"state_{state}", evidence)
     if (evidence.get("visible_blocker") is True
             or evidence.get("visible_working") is True):
-        return _verdict("unknown", "visible_gate", evidence)
+        return _degraded_verdict("unknown", "visible_gate", evidence)
     pane = _resolve_pane(target, agents_fn=agents_fn)
     if not pane:
-        return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
+        return _degraded_verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
     try:
         visible = pane_read_fn(pane)
     except Exception:  # noqa: BLE001 - 读屏失败按无法判定处理
-        return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
+        return _degraded_verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
     verdict, reason = _visible_body_state(visible)
     evidence["cross_check"] = f"degraded:{reason}"
     folded = str(visible).casefold()
@@ -333,8 +354,8 @@ def _degraded_state(target: str, degraded_from: str, evidence: dict, *,
         evidence["cross_check"] = f"degraded:{reason}"
     _note_cross_check(evidence, verdict, visible)
     if verdict in ("content", "empty"):
-        return _verdict(verdict, reason, evidence)
-    return _verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
+        return _degraded_verdict(verdict, reason, evidence)
+    return _degraded_verdict("unknown", DEGRADED_UNKNOWN_REASON, evidence)
 
 
 def _note_cross_check(evidence: dict, verdict: str, visible: str) -> None:
@@ -354,6 +375,26 @@ def _resolve_pane(target: str, *, agents_fn) -> str:
         if isinstance(agent, dict) and str(agent.get("name") or "") == target:
             return str(agent.get("pane_id") or "")
     return ""
+
+
+def clear_input(target: str, *, agents_fn=None, timeout: float = 5.0) -> bool:
+    """T226：清空目标输入区（degraded/unknown 兜底）。
+
+    pane 不可解析或按键失败返回 False，由调用方 fail-closed 进入短退避与升级通知。
+    """
+    if agents_fn is None:
+        import herdr_cli
+        agents_fn = herdr_cli.agents
+    pane = _resolve_pane(target, agents_fn=agents_fn)
+    if not pane:
+        return False
+    try:
+        import herdr_cli
+        herdr_cli.run(["pane", "send-keys", pane, *CLEAR_INPUT_KEYS],
+                      timeout=timeout)
+    except Exception:  # noqa: BLE001 - 清空失败由调用方兜底
+        return False
+    return True
 
 
 def prompt_box_state(target: str, timeout: float = 5.0, *,
@@ -486,6 +527,8 @@ def audit(crew_dir: Path, target: str, result: dict, action: str,
         "verdict": result.get("verdict"),
         "reason": result.get("reason"),
         "samples": result.get("samples"),
+        "degraded": bool(evidence.get("degraded_from")
+                         or result.get("degraded")),
         "manifest_version": evidence.get("manifest_version"),
         "agent": evidence.get("agent"),
         "degraded_from": evidence.get("degraded_from"),

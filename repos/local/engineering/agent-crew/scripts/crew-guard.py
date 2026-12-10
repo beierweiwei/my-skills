@@ -285,7 +285,8 @@ HELM_MISSING_ROUNDS_MAX = 60
 # 叫醒；失败路径见 retry_pending/暂停。首版仅 qodercli。
 CONTENT_STREAK_FILE = "guard.content_streak.json"
 DEFAULT_CONTENT_FALLBACK = True
-DEFAULT_CONTENT_FALLBACK_ROUNDS = 10
+# T226：默认不做「按轮次提前清空草稿」；0 = 关闭，可信 content 等 1h 强制注入。
+DEFAULT_CONTENT_FALLBACK_ROUNDS = 0
 CONTENT_FALLBACK_ROUNDS_MIN = 3
 CONTENT_FALLBACK_ROUNDS_MAX = 60
 DEFAULT_CONTENT_CLEAR_RETRIES = 2
@@ -295,9 +296,22 @@ CONTENT_STREAK_GAP_MIN = 120
 CONTENT_STREAK_GAP_MAX = 1800
 CONTENT_FALLBACK_SUPPORTED_AGENTS = ("qodercli",)
 CONTENT_FALLBACK_CLEAR_KEYS = ("ctrl+a", "ctrl+k")
+# T226：degraded/unknown 兜底逐方法尝试，逐次读屏校验；记录方法与耗时。
+DEGRADED_CLEAR_METHODS = (("ctrl+a", "ctrl+k"), ("ctrl+u",))
 # 连续 3 次清空/注入失败后的暂停窗；下一个 wake_pending episode 或 TTL 到期恢复。
 CONTENT_FALLBACK_PAUSE_SECONDS = 3600
 CONTENT_FALLBACK_MAX_FAILURES = 3
+# T226：wake_pending 下连续无法注入（content/degraded/unknown/clear-failed/读屏
+# 不可用）累计达到阈值 → 最后一次 best-effort 清空后强制注入。跨 guard 重启
+# 用 first_blocked_at 续算；成功送达或 pending 消失清零。默认 3600s，可配置。
+DEFAULT_FORCE_INJECT_AFTER_SECONDS = 3600
+FORCE_INJECT_AFTER_MIN = 60
+FORCE_INJECT_AFTER_MAX = 86400
+# T226：degraded/unknown 是「不可信读屏」，清空兜底失败后短退避 300–600s，
+# 不复用 content 兜底的 1h 暂停。
+DEFAULT_DEGRADED_BACKOFF_SECONDS = 480
+DEGRADED_BACKOFF_MIN = 300
+DEGRADED_BACKOFF_MAX = 600
 # 2.2.31 状态变化驱动：指纹/待补发增量落 <crew-dir>/guard.state.json（原子写，
 # 跨进程/重启可比较）；安静期每 30 轮写 guard.log 存活心跳行（存活证明=看板 mtime
 # 300s 心跳 + 本心跳行 + doctor pid 判活，不新建 cron）。
@@ -652,6 +666,8 @@ def _config_defaults() -> dict:
             "focusedContentClearRetries": DEFAULT_CONTENT_CLEAR_RETRIES,
             "contentStreakMaxGapSeconds": DEFAULT_CONTENT_STREAK_MAX_GAP,
             "focusedContentFallbackDryRun": False,
+            "forceInjectAfterSeconds": DEFAULT_FORCE_INJECT_AFTER_SECONDS,
+            "degradedBackoffSeconds": DEFAULT_DEGRADED_BACKOFF_SECONDS,
         },
     }
 
@@ -725,15 +741,22 @@ def _config_guard(config: dict, guard: dict) -> None:
          HELM_RECEIPT_WAKE_MINUTES_MAX),
         ("idleWakeRounds", 0, IDLE_WAKE_ROUNDS_MAX),
         ("helmMissingRounds", HELM_MISSING_ROUNDS_MIN, HELM_MISSING_ROUNDS_MAX),
-        ("focusedContentFallbackRounds", CONTENT_FALLBACK_ROUNDS_MIN,
-         CONTENT_FALLBACK_ROUNDS_MAX),
+        ("focusedContentFallbackRounds", 0, CONTENT_FALLBACK_ROUNDS_MAX),
         ("focusedContentClearRetries", 0, CONTENT_CLEAR_RETRIES_MAX),
         ("contentStreakMaxGapSeconds", CONTENT_STREAK_GAP_MIN,
          CONTENT_STREAK_GAP_MAX),
+        ("forceInjectAfterSeconds", FORCE_INJECT_AFTER_MIN,
+         FORCE_INJECT_AFTER_MAX),
+        ("degradedBackoffSeconds", DEGRADED_BACKOFF_MIN,
+         DEGRADED_BACKOFF_MAX),
     ):
         value = guard.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             config[key] = max(low, min(high, value))
+    # T226：0 = 关闭旧轮次提前清空；显式 1–2 仍按旧下限 3 夹取。
+    rounds = config.get("focusedContentFallbackRounds")
+    if (isinstance(rounds, int) and 0 < rounds < CONTENT_FALLBACK_ROUNDS_MIN):
+        config["focusedContentFallbackRounds"] = CONTENT_FALLBACK_ROUNDS_MIN
     # T192/FB-124：preEditCtxWarn 浮点夹取；非法值回落默认 0.40。
     pre_edit = guard.get("preEditCtxWarn")
     if (isinstance(pre_edit, (int, float)) and not isinstance(pre_edit, bool)
@@ -1358,6 +1381,8 @@ class Guard:
     pane_read: Callable[[str, int], str] = herdr_pane_read
     # T219：单次输入区判定（连续 content 采样）与强制清空按键（可注入便于单测）。
     prompt_box_state: Callable[[str], dict] = crew_prompt_box.prompt_box_state
+    # T226：_wake 的双采样判定（可注入便于单测；None 用真实实现）。
+    focused_verdict_fn: Callable[[str], dict] | None = None
     send_keys: Callable[[str, tuple[str, ...]], bool] = herdr_pane_send_keys
     # T130：pane 前台进程信息（在跑三源判定；可注入便于单测）。
     process_info: Callable[[str], dict] = herdr_process_info
@@ -5910,8 +5935,10 @@ class Guard:
         self.log(f"wakeMode 生效/切换：{previous} → {mode}")
 
     def _focused_empty_verdict(self) -> dict:
-        """聚焦且输入区空的共享检测（异常一律 unknown → 不注入）。"""
+        """输入区双采样检测（异常一律 unknown → 走兜底，不直接拒绝）。"""
         try:
+            if self.focused_verdict_fn is not None:
+                return self.focused_verdict_fn(self.helm)
             return crew_prompt_box.focused_empty_inject(self.helm)
         except Exception as exc:  # noqa: BLE001 - 检测器异常回退不注入
             return {"verdict": "unknown",
@@ -6052,11 +6079,20 @@ class Guard:
         if self._helm_has_pending_ask(helm_agent, now):
             self._content_reset("pending-ask")
             return False
-        focused, _focus_reason = self._pane_focus_state(helm_agent)
-        if focused is not True:
-            # 未聚焦不累积；已有 retry/pause 保留到重新聚焦或 episode 结束。
-            self._content_reset("unfocused", keep_retry=True)
+        # T226：focused 不参与判定，未聚焦同样累计并由同一兜底处置。
+        state, _force_due, skip = self._content_state_ready(
+            guard_cfg, pane, now)
+        if skip:
             return False
+        return self._content_accumulate(
+            state, message, helm_agent, guard_cfg, pane, now, receipt_keys)
+
+    def _content_state_ready(self, guard_cfg: dict, pane: str,
+                             now: float) -> tuple[dict, bool, bool]:
+        """T226：校正 streak 并判定本轮是否因短退避跳过。
+
+        返回 (state, force_due, skip)；skip=True 表示退避窗内不采样。
+        """
         state = self._load_content_streak()
         gap_limit = max(
             int(guard_cfg.get("contentStreakMaxGapSeconds")
@@ -6068,61 +6104,274 @@ class Guard:
             self._audit_agent_log("content-streak-reset", self.helm,
                                   reason="target-changed")
             state = {}
+        first_blocked = state.get("first_blocked_at") if state else None
+        force_after = int(guard_cfg.get("forceInjectAfterSeconds")
+                          or DEFAULT_FORCE_INJECT_AFTER_SECONDS)
+        force_due = (isinstance(first_blocked, (int, float))
+                     and now - float(first_blocked) >= force_after)
+        # T226：短退避窗内不采样、不动作；1h 强制注入优先于退避。
+        backoff_until = state.get("degraded_backoff_until") if state else None
+        if (isinstance(backoff_until, (int, float))
+                and now < float(backoff_until) and not force_due):
+            return state, force_due, True
         # 暂停先于窗口判定：暂停期不采样，不能让 max-gap 提前解除暂停。
-        if state and state.get("paused_at") is not None:
+        # T226：1h 强制注入优先，暂停窗不得阻断兜底计时。
+        if state and state.get("paused_at") is not None and not force_due:
             paused_at = state.get("paused_at")
             if (isinstance(paused_at, (int, float))
                     and now - float(paused_at) < CONTENT_FALLBACK_PAUSE_SECONDS):
-                return False
-            self._save_content_streak(None)
+                return state, force_due, True
+            self._save_content_streak({
+                "helm": self.helm, "pane_id": pane,
+                "first_blocked_at": first_blocked})
             self._audit_agent_log("content-streak-reset", self.helm,
                                   reason="pause-expired")
-            state = {}
-        if state:
+            state = self._load_content_streak()
+        elif state and force_due:
+            state.pop("paused_at", None)
+            state.pop("pause_reason", None)
+        if state and not force_due:
             last_at = state.get("last_at")
             if (not isinstance(last_at, (int, float))
                     or now - float(last_at) > gap_limit):
-                self._save_content_streak(None)
+                # 跨重启/慢轮询只重置计数，保留 first_blocked_at 续算 1h。
+                self._save_content_streak({
+                    "helm": self.helm, "pane_id": pane,
+                    "first_blocked_at": first_blocked})
                 self._audit_agent_log("content-streak-reset", self.helm,
                                       reason="window-expired")
-                state = {}
-        return self._content_accumulate(
-            state, message, helm_agent, guard_cfg, pane, now, receipt_keys)
+                state = self._load_content_streak()
+        return state, force_due, False
+
+    @staticmethod
+    def _verdict_degraded(verdict: dict) -> bool:
+        return crew_prompt_box.is_degraded(verdict)
+
+    def _clear_input_attempts(self, pane: str, *,
+                              verify: bool = True) -> tuple[bool, dict]:
+        """T226：逐方法清空输入并（默认）逐次读屏校验。
+
+        返回 (cleared, meta)；meta 记录每次方法的 keys/sent/耗时/verdict，
+        便于定位 web 客户端下 ctrl+a/ctrl+k 或 ctrl+u 是否生效。
+        """
+        if not pane:
+            return False, {"attempts": [], "reason": "pane 不可解析"}
+        attempts: list[dict] = []
+        for keys in DEGRADED_CLEAR_METHODS:
+            started = time.monotonic()
+            try:
+                sent = bool(self.send_keys(pane, keys))
+                error = None
+            except Exception as exc:  # noqa: BLE001 - 按键失败不阻断值守
+                sent, error = False, f"{type(exc).__name__}: {exc}"
+                self.log(f"清空输入按键异常：{error}")
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            verdict: dict = {}
+            cleared = False
+            if sent and verify:
+                self.pause(0.3)
+                verdict = self._content_sample()
+                cleared = (verdict.get("verdict") == "empty"
+                           and not self._verdict_degraded(verdict))
+            elif sent:
+                cleared = True
+            attempts.append({
+                "keys": "+".join(keys), "sent": sent,
+                "elapsed_ms": elapsed_ms,
+                "verdict": verdict.get("verdict"),
+                "reason": verdict.get("reason"), "error": error,
+            })
+            if cleared:
+                return True, {"attempts": attempts,
+                              "keys": "+".join(keys), "cleared": True}
+        return False, {"attempts": attempts, "cleared": False}
 
     def _content_accumulate(self, state: dict, message: str,
                             helm_agent: dict, guard_cfg: dict, pane: str,
                             now: float, receipt_keys: set[str]) -> bool:
-        """retry_pending 优先重试；否则采样计数，达阈值交给触发。"""
+        """T226：累计阻塞时长；可信 content 保护草稿，degraded/unknown 立即
+        清空复核；达到 forceInjectAfterSeconds 后 best-effort 清空并强制注入。
+        """
         if state and state.get("retry_pending"):
+            # T226：1h 强制注入优先于 retry_pending，保证审计带 force_after_60m。
+            first_blocked = state.get("first_blocked_at")
+            force_after = int(guard_cfg.get("forceInjectAfterSeconds")
+                              or DEFAULT_FORCE_INJECT_AFTER_SECONDS)
+            if (isinstance(first_blocked, (int, float))
+                    and now - float(first_blocked) >= force_after):
+                return self._force_inject_after_threshold(
+                    state, message, helm_agent, guard_cfg,
+                    str(state.get("pane_id") or ""), now, receipt_keys,
+                    self._content_sample())
             # P0-1：清空成功后输入可能仍被误判 content。retry 轮不看 verdict、
             # 不再清空、不清零 attempts，直接 prompt 一次（绕过冷却）。
             return self._content_retry_inject(
                 state, message, helm_agent, guard_cfg, now, receipt_keys)
         verdict = self._content_sample()
-        if verdict.get("verdict") != "content":
-            self._content_reset(f"verdict-{verdict.get('verdict')}")
+        vstate = str(verdict.get("verdict") or "")
+        reason = str(verdict.get("reason") or "")
+        degraded = self._verdict_degraded(verdict)
+        if vstate == "empty" and not degraded:
+            # 可信空输入：交给普通 _wake 注入；成功送达或 pending 消失再清零。
+            if state:
+                self._save_content_streak(state)
             return False
-        threshold = int(guard_cfg.get("focusedContentFallbackRounds")
-                        or DEFAULT_CONTENT_FALLBACK_ROUNDS)
+        first_blocked = state.get("first_blocked_at")
+        if not isinstance(first_blocked, (int, float)):
+            first_blocked = now
         count = int(state.get("count") or 0) + 1
         state = {
             **state, "helm": self.helm, "pane_id": pane, "count": count,
-            "first_at": state.get("first_at") or now, "last_at": now,
+            "first_at": state.get("first_at") or now,
+            "first_blocked_at": first_blocked, "last_at": now,
             "retry_pending": False, "attempts": 0,
-            "last_reason": str(verdict.get("reason") or ""),
+            "last_verdict": vstate, "last_reason": reason,
+            "last_degraded": bool(degraded),
         }
         self._save_content_streak(state)
+        elapsed = max(0, int(now - float(first_blocked)))
+        force_after = int(guard_cfg.get("forceInjectAfterSeconds")
+                          or DEFAULT_FORCE_INJECT_AFTER_SECONDS)
+        if elapsed >= force_after:
+            return self._force_inject_after_threshold(
+                state, message, helm_agent, guard_cfg, pane, now,
+                receipt_keys, verdict)
+        if degraded:
+            return self._degraded_fallback(
+                state, message, helm_agent, guard_cfg, pane, now,
+                receipt_keys, verdict)
+        # 可信 content：默认不注入（保护真实草稿）；仅显式配置旧轮次阈值
+        # （兼容 T219）时提前清空。
+        rounds = int(guard_cfg.get("focusedContentFallbackRounds") or 0)
         self._audit_agent_log(
-            "content-streak", self.helm, count=count, threshold=threshold,
-            pane_id=pane, interval=self.interval,
-            verdict=verdict.get("verdict"), reason=verdict.get("reason"),
+            "content-streak", self.helm, count=count, threshold=rounds,
+            blocked_seconds=elapsed, pane_id=pane, interval=self.interval,
+            verdict=vstate, reason=reason, degraded=False,
             **self._content_meta(verdict))
-        self.log(f"聚焦输入连续 content 第 {count}/{threshold} 轮"
-                 f"（{verdict.get('reason')}）")
-        if count < threshold:
-            return False
-        return self._content_fallback_trigger(
-            state, message, helm_agent, guard_cfg, now, receipt_keys)
+        self.log(f"输入区连续 content 第 {count} 轮（{reason}），"
+                 f"阻塞 {elapsed}s/{force_after}s")
+        if rounds > 0 and count >= rounds:
+            return self._content_fallback_trigger(
+                state, message, helm_agent, guard_cfg, now, receipt_keys)
+        return True
+
+    def _degraded_fallback(self, state: dict, message: str,
+                           helm_agent: dict, guard_cfg: dict, pane: str,
+                           now: float, receipt_keys: set[str],
+                           verdict: dict) -> bool:
+        """degraded/unknown：清空 → 复核 empty → 注入；失败短退避 + 升级通知。
+
+        不可信读屏不得当成 content 直接拒绝；清空失败不暂停 1h，按 300–600s
+        短退避后继续重试，直到 1h 强制注入阈值。
+        """
+        backoff = int(guard_cfg.get("degradedBackoffSeconds")
+                      or DEFAULT_DEGRADED_BACKOFF_SECONDS)
+        backoff = max(DEGRADED_BACKOFF_MIN, min(DEGRADED_BACKOFF_MAX, backoff))
+        until = state.get("degraded_backoff_until")
+        if isinstance(until, (int, float)) and now < float(until):
+            self._save_content_streak(state)
+            self._audit_agent_log(
+                "content-degraded-backoff", self.helm, pane_id=pane,
+                verdict=verdict.get("verdict"),
+                reason=verdict.get("reason"), degraded=True,
+                remaining_seconds=int(float(until) - now),
+                **self._content_meta(verdict))
+            return True
+        cleared, clear_meta = self._clear_input_attempts(pane)
+        if cleared:
+            state["clear_failures"] = 0
+            state.pop("degraded_backoff_until", None)
+            state.pop("degraded_notified_at", None)
+            return self._content_prompt_after_clear(
+                state, message, now, receipt_keys)
+        state["degraded_backoff_until"] = now + backoff
+        state["clear_failures"] = int(state.get("clear_failures") or 0) + 1
+        state["degraded_reason"] = str(verdict.get("reason") or "")
+        final = verdict
+        self._audit_agent_log(
+            "content-degraded-clear-failed", self.helm, pane_id=pane,
+            cleared=False, failures=state["clear_failures"],
+            backoff_seconds=backoff, verdict=final.get("verdict"),
+            reason=final.get("reason"), degraded=True,
+            clear_attempts=clear_meta.get("attempts"),
+            screen_sample=(final.get("evidence") or {}).get("screen_sample"),
+            **self._content_meta(final))
+        if not state.get("degraded_notified_at"):
+            state["degraded_notified_at"] = now
+            self._save_content_streak(state)
+            self._notify_logged(
+                "guard 输入区判定不可信",
+                f"输入区读屏 degraded/unknown 且清空兜底未通过"
+                f"（{final.get('reason') or final.get('verdict')}）；"
+                f"pane={pane}，已短退避 {backoff}s，累计 1h 后强制注入；"
+                "清空方法与 screen_sample 见 content-degraded-clear-failed 审计。",
+                "degraded-clear-failed")
+        else:
+            self._save_content_streak(state)
+        self.log(f"degraded 清空兜底失败（第 {state['clear_failures']} 次），"
+                 f"短退避 {backoff}s，保留 wake_pending")
+        return True
+
+    def _force_inject_after_threshold(
+            self, state: dict, message: str, helm_agent: dict,
+            guard_cfg: dict, pane: str, now: float,
+            receipt_keys: set[str], verdict: dict) -> bool:
+        """T226：累计 ≥ 阈值后最后一次 best-effort 清空并强制 prompt。
+
+        安全硬门（未闭合审批）仍不注入；working/blocked/awaiting_approval
+        已在 step 入口拦截。force 之后不得再以 content/unknown/clear-failed 拒绝。
+        """
+        if self._helm_has_pending_ask(helm_agent, now):
+            self._save_content_streak(state)
+            self._audit_agent_log(
+                "content-force-abort", self.helm, pane_id=pane,
+                reason="approval", pending_age_seconds=self._pending_age(state, now))
+            return True
+        # 最后一次 best-effort 清空，失败也不阻断强制注入。
+        cleared, clear_meta = self._clear_input_attempts(pane, verify=False)
+        try:
+            prompted = bool(self.prompt(
+                self.helm, crew_prompt_box.prefixed(message)))
+        except Exception as exc:  # noqa: BLE001
+            prompted = False
+            self.log(f"强制注入异常：{type(exc).__name__}: {exc}")
+        pending_age = self._pending_age(state, now)
+        self._write_wake_file(message)
+        self._audit_agent_log(
+            "content-force-inject", self.helm, force_after_60m=1,
+            verdict=verdict.get("verdict"), reason=verdict.get("reason"),
+            degraded=bool(self._verdict_degraded(verdict)),
+            cleared=cleared, pane_id=pane,
+            clear_attempts=clear_meta.get("attempts"),
+            screen_sample=(verdict.get("evidence") or {}).get("screen_sample"),
+            pending_age_seconds=pending_age, prompted=prompted,
+            **self._content_meta(verdict))
+        if not state.get("force_notified_at"):
+            state["force_notified_at"] = now
+            self._save_content_streak(state)
+            self._notify_logged(
+                "guard 强制注入",
+                f"wake_pending 持续 {pending_age}s 无法正常注入"
+                f"（{verdict.get('reason') or verdict.get('verdict')}），"
+                f"已执行最后一次清空并强制注入（cleared={cleared}, "
+                f"prompted={prompted}）。",
+                "force-inject")
+        else:
+            self._save_content_streak(state)
+        if prompted:
+            self.wake_prompt_this_round = True
+            self._content_success(state, message, now, receipt_keys)
+            self.log(f"累计 {pending_age}s 无法注入，强制注入成功")
+            return True
+        self.log("强制注入失败，保留 wake_pending，下一轮继续")
+        return True
+
+    @staticmethod
+    def _pending_age(state: dict, now: float) -> int:
+        first = state.get("first_blocked_at")
+        if isinstance(first, (int, float)):
+            return max(0, int(now - float(first)))
+        return 0
 
     def _content_fallback_trigger(self, state: dict, message: str,
                                   helm_agent: dict, guard_cfg: dict,
@@ -6139,18 +6388,18 @@ class Guard:
             return False
         # 1) 先写 wake-file 保底（崩溃也留痕）；后续成功注入再删除。
         self._write_wake_file(message)
-        # 2) 发送按键前复核聚焦与审批（缩小竞态）。
-        focused, _reason = self._pane_focus_state(helm_agent)
-        if focused is not True or self._helm_has_pending_ask(helm_agent, now):
+        # 2) 发送按键前复核审批硬门（T226：focused 不参与判定）。
+        if self._helm_has_pending_ask(helm_agent, now):
             self._audit_agent_log(
                 "content-fallback-abort", self.helm, count=count,
-                pane_id=pane, reason="focus-or-ask")
-            self.log("content 兜底复核未过（聚焦/审批），保留 guard.wake")
+                pane_id=pane, reason="approval")
+            self.log("content 兜底复核未过（审批），保留 guard.wake")
             return False
         retries = int(guard_cfg.get("focusedContentClearRetries") or 0)
         cleared = False
         verdict: dict = {}
         for attempt in range(retries + 1):
+            started = time.monotonic()
             try:
                 sent = bool(self.send_keys(pane, CONTENT_FALLBACK_CLEAR_KEYS))
             except Exception as exc:  # noqa: BLE001 - 按键失败 fail-closed
@@ -6159,7 +6408,9 @@ class Guard:
                          f"{type(exc).__name__}: {exc}")
             self._audit_agent_log(
                 "content-fallback-clear", self.helm, attempt=attempt + 1,
-                sent=sent, pane_id=pane)
+                sent=sent, pane_id=pane,
+                keys="+".join(CONTENT_FALLBACK_CLEAR_KEYS),
+                elapsed_ms=int((time.monotonic() - started) * 1000))
             if not sent:
                 break
             self.pause(0.5)
@@ -6175,11 +6426,18 @@ class Guard:
             self._audit_agent_log(
                 "content-clear-failed", self.helm, failures=failures,
                 pane_id=pane, verdict=verdict.get("verdict"),
+                reason=verdict.get("reason"),
+                degraded=self._verdict_degraded(verdict),
+                keys="+".join(CONTENT_FALLBACK_CLEAR_KEYS),
+                screen_sample=(verdict.get("evidence") or {}).get(
+                    "screen_sample"),
                 **self._content_meta(verdict))
             self.log(f"content 兜底清空失败（第 {failures} 次）：不注入，"
                      "保留 guard.wake")
             if failures >= CONTENT_FALLBACK_MAX_FAILURES:
-                self._content_pause(state, "clear-failed", now)
+                self._content_pause(
+                    state, "clear-failed", now,
+                    backoff_seconds=guard_cfg.get("degradedBackoffSeconds"))
             else:
                 self._save_content_streak(state)
             return True
@@ -6269,23 +6527,32 @@ class Guard:
         self.log("content 兜底：清空输入并注入叫醒成功"
                  f"：{message.splitlines()[0] if message else ''}")
 
-    def _content_pause(self, state: dict, reason: str, now: float) -> None:
+    def _content_pause(self, state: dict, reason: str, now: float,
+                       *, backoff_seconds: int | None = None) -> None:
+        """T226：连续清空/注入失败改为 300–600s 短退避，不再暂停 1h。
+
+        退避后继续尝试；累计 1h 由 _force_inject_after_threshold 强制注入。
+        """
+        seconds = int(backoff_seconds or DEFAULT_DEGRADED_BACKOFF_SECONDS)
+        seconds = max(DEGRADED_BACKOFF_MIN, min(DEGRADED_BACKOFF_MAX, seconds))
         state.update({
             "count": 0, "first_at": None, "last_at": now,
             "retry_pending": False, "attempts": 0,
-            "paused_at": now, "pause_reason": reason,
+            "degraded_backoff_until": now + seconds,
+            "pause_reason": reason,
         })
+        state.pop("paused_at", None)
         self._save_content_streak(state)
         self._audit_agent_log(
-            "content-fallback-pause", self.helm, reason=reason,
-            pane_id=state.get("pane_id"),
-            ttl_seconds=CONTENT_FALLBACK_PAUSE_SECONDS)
+            "content-fallback-backoff", self.helm, reason=reason,
+            pane_id=state.get("pane_id"), backoff_seconds=seconds,
+            ttl_seconds=seconds)
         self._notify_logged(
-            "guard 内容兜底暂停",
-            f"连续 {CONTENT_FALLBACK_MAX_FAILURES} 次{reason}，已暂停 content "
-            f"兜底（{CONTENT_FALLBACK_PAUSE_SECONDS // 60} 分钟或下个待办"
-            " episode 恢复）；保留 guard.wake，请人工检查目标 pane。",
-            "content-fallback-pause")
+            "guard 内容兜底短退避",
+            f"连续 {CONTENT_FALLBACK_MAX_FAILURES} 次{reason}，已短退避 "
+            f"{seconds}s（不再暂停 1h）；退避后继续尝试，累计 1h 强制注入。"
+            "保留 guard.wake，请人工检查目标 pane。",
+            "content-fallback-backoff")
 
     def _notify_logged(self, title: str, body: str, tag: str) -> bool:
         """通知并记一行结果（P2：横幅成功/失败事后可核验）。"""
@@ -6296,6 +6563,89 @@ class Guard:
             return False
         self.log(f"{tag} 通知结果：{'成功' if sent else '失败'}")
         return sent
+
+    def _prompt_wake(self, message: str, verdict: dict | None = None) -> bool:
+        """T226：注入叫醒并审计；成功即清零阻塞计时。"""
+        try:
+            prompted = bool(self.prompt(
+                self.helm, crew_prompt_box.prefixed(message)))
+        except Exception as exc:  # noqa: BLE001
+            prompted = False
+            self.log(f"输入区空注入异常：{type(exc).__name__}: {exc}")
+        if verdict is not None:
+            crew_prompt_box.audit(
+                self.crew_dir, self.helm, verdict,
+                "inject" if prompted else "inject_failed",
+                {"entry": "guard", "role": "helm"})
+        if prompted:
+            self.wake_prompt_this_round = True
+            self._content_reset("delivered")
+            self.log(f"叫醒（输入区空，双采样通过，注入）："
+                     f"{message.splitlines()[0]}")
+        return prompted
+
+    def _wake_input_box(self, message: str, helm_agent: dict,
+                        now: float) -> str | None:
+        """T226：只看输入区的叫醒判定（focused 仅审计）。
+
+        返回 "prompt"（已注入）/ "wake-file"（不注入，调用方落 guard.wake）/
+        None（开关关闭，调用方走旧口径直接 prompt）。
+        """
+        if not self.focused_empty_inject:
+            return None
+        verdict = self._focused_empty_verdict()
+        vstate = str(verdict.get("verdict") or "")
+        degraded = self._verdict_degraded(verdict)
+        if vstate == "empty" and not degraded:
+            return "prompt" if self._prompt_wake(message, verdict) else "wake-file"
+        if vstate == "content" and not degraded:
+            crew_prompt_box.audit(
+                self.crew_dir, self.helm, verdict, "skip",
+                {"entry": "guard", "role": "helm"})
+            warning = crew_prompt_box.drift_warning(self.crew_dir, verdict)
+            if warning:
+                self.log(warning)
+            self._notify_logged("guard 叫醒", message, "叫醒(输入区草稿)")
+            self.log(f"叫醒（聚焦但不注入：输入区有可信草稿，"
+                     f"{verdict.get('reason')}）：{message.splitlines()[0]}")
+            return "wake-file"
+        # degraded/unknown 不可信：审计 skip 后走清空复核兜底。
+        crew_prompt_box.audit(
+            self.crew_dir, self.helm, verdict, "skip",
+            {"entry": "guard", "role": "helm", "degraded": True})
+        pane = self._agent_pane(helm_agent)
+        streak = self._load_content_streak()
+        until = (streak or {}).get("degraded_backoff_until")
+        if isinstance(until, (int, float)) and now < float(until):
+            self._audit_agent_log(
+                "content-degraded-backoff", self.helm, pane_id=pane,
+                remaining_seconds=int(float(until) - now),
+                reason=verdict.get("reason"), degraded=True)
+            return "wake-file"
+        cleared, clear_meta = self._clear_input_attempts(pane)
+        if cleared and self._prompt_wake(message, verdict):
+            return "prompt"
+        self._audit_agent_log(
+            "content-degraded-clear-failed", self.helm, pane_id=pane,
+            cleared=cleared, verdict=verdict.get("verdict"),
+            reason=verdict.get("reason"), degraded=True,
+            clear_attempts=clear_meta.get("attempts"),
+            screen_sample=(verdict.get("evidence") or {}).get("screen_sample"))
+        if not (streak or {}).get("degraded_notified_at"):
+            if streak:
+                streak["degraded_notified_at"] = now
+                self._save_content_streak(streak)
+            self._notify_logged(
+                "guard 输入区判定不可信",
+                f"输入区读屏 degraded/unknown（"
+                f"{verdict.get('reason') or vstate}），pane={pane}，"
+                "清空兜底未通过，已保留 guard.wake；清空方法与 "
+                "screen_sample 见 content-degraded-clear-failed 审计。",
+                "degraded-wake-clear-failed")
+        self.log(f"叫醒（输入区不可信且清空未通过："
+                 f"{verdict.get('reason') or vstate}，写 guard.wake）："
+                 f"{message.splitlines()[0]}")
+        return "wake-file"
 
     def _wake(self, message: str, agents: list[dict],
               now: float | None = None) -> str:
@@ -6313,40 +6663,21 @@ class Guard:
                     f"叫醒（helm 自身有未闭合审批，只写 guard.wake + 通知，不注入）："
                     f"{message.splitlines()[0]}")
                 return "wake-file"
+            outcome = self._wake_input_box(message, helm_agent, current)
+            if outcome is not None:
+                if outcome == "prompt":
+                    return "prompt"
+                self._write_wake_file(message)
+                return "wake-file"
+            # 开关关闭：保留旧口径（聚焦/未知保守落 wake-file，失焦直接注入）。
             focused, focus_reason = self._pane_focus_state(helm_agent)
-            if focused is True and self.focused_empty_inject:
-                # D7 2026-11-28：聚焦且输入区空（双采样）才注入；非空/unknown 回退。
-                verdict = self._focused_empty_verdict()
-                if verdict.get("verdict") == "empty":
-                    try:
-                        prompted = bool(self.prompt(
-                            self.helm, crew_prompt_box.prefixed(message)))
-                    except Exception as exc:  # noqa: BLE001
-                        prompted = False
-                        self.log(f"聚焦空输入注入异常：{type(exc).__name__}: {exc}")
-                    crew_prompt_box.audit(
-                        self.crew_dir, self.helm, verdict,
-                        "inject" if prompted else "inject_failed",
-                        {"entry": "guard", "role": "helm"})
-                    if prompted:
-                        self.wake_prompt_this_round = True
-                        self.log("叫醒（helm 聚焦+输入区空，双采样通过，注入）："
-                                 f"{message.splitlines()[0]}")
-                        return "prompt"
-                else:
-                    crew_prompt_box.audit(
-                        self.crew_dir, self.helm, verdict, "skip")
-                    warning = crew_prompt_box.drift_warning(self.crew_dir, verdict)
-                    if warning:
-                        self.log(warning)
-                    self.log(f"叫醒（聚焦但不注入：{verdict.get('reason')}）："
-                             f"{message.splitlines()[0]}")
             if focused is not False:
                 self._write_wake_file(message)
                 self._notify_logged("guard 叫醒", message, "叫醒(聚焦拦截)")
                 state = ("总舵 pane 聚焦" if focused
                          else f"聚焦状态无法判定（{focus_reason}）")
-                self.log(f"叫醒（{state}，写 guard.wake）：{message.splitlines()[0]}")
+                self.log(f"叫醒（{state}，写 guard.wake）："
+                         f"{message.splitlines()[0]}")
                 return "wake-file"
 
         try:

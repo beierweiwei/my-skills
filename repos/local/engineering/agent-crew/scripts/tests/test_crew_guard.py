@@ -249,6 +249,9 @@ class GuardTestBase(unittest.TestCase):
             pause=lambda _seconds: None,
             dispatch=self.fake_dispatch,
             log_fn=self.logs.append,
+            # T226：默认输入区可信为空；需要 content/degraded 的用例显式覆盖。
+            focused_verdict_fn=lambda _target: {
+                "verdict": "empty", "reason": "empty_input", "evidence": {}},
             # 2.2.21：审批等待检测默认关闭真实日志扫描，单测各自注入。
             stuck_detect=lambda agents, now: [],
         )
@@ -762,11 +765,13 @@ class BlockedSlaTest(GuardTestBase):
              "helmMissingRounds": 3,
              "preEditCtxWarn": 0.40,
              "focusedContentFallback": True,
-             "focusedContentFallbackRounds": 10,
+             "focusedContentFallbackRounds": 0,
              "focusedContentFallbackAgents": ["qodercli"],
              "focusedContentClearRetries": 2,
              "contentStreakMaxGapSeconds": 360,
-             "focusedContentFallbackDryRun": False},
+             "focusedContentFallbackDryRun": False,
+             "forceInjectAfterSeconds": 3600,
+             "degradedBackoffSeconds": 480},
             cg.load_config(self.root)["guard"],
         )
         cases = (
@@ -838,7 +843,8 @@ class BlockedSlaTest(GuardTestBase):
 
 
 class WakeChannelTest(GuardTestBase):
-    def test_focused_helm_uses_wake_file_and_notify(self):
+    def test_focused_helm_still_prompts_when_input_empty(self):
+        """T226：focused 不参与判定；输入区 empty 仍注入。"""
         self.write_fixture()
         self.agents = [
             {"name": "helm-1", "agent_status": "idle", "focused": True},
@@ -848,13 +854,11 @@ class WakeChannelTest(GuardTestBase):
         guard.run_once()
         guard.run_once()
 
-        self.assertEqual(self.prompt_calls, [])
-        self.assertEqual(len(self.notify_calls), 1)
-        wake = (self.crew / "guard.wake").read_text(encoding="utf-8")
-        self.assertIn("guard 叫醒", wake)
-        self.assertNotIn("待办A", wake)
+        self.assertEqual(1, len(self.prompt_calls))
+        self.assertFalse((self.crew / "guard.wake").exists())
 
-    def test_unknown_pane_state_uses_wake_file(self):
+    def test_unknown_pane_state_still_prompts(self):
+        """T226：pane 聚焦状态不可判不再阻止输入区判定/注入。"""
         self.write_fixture()
         self.agents = [
             {"name": "helm-1", "agent_status": "idle", "pane_id": "wX:p1"},
@@ -868,12 +872,12 @@ class WakeChannelTest(GuardTestBase):
         guard.run_once()
         guard.run_once()
 
-        self.assertEqual(self.prompt_calls, [])
-        self.assertEqual(len(self.notify_calls), 1)
-        self.assertTrue((self.crew / "guard.wake").exists())
-        self.assertTrue(any("聚焦状态无法判定" in line for line in self.logs))
+        self.assertEqual(1, len(self.prompt_calls))
+        self.assertFalse((self.crew / "guard.wake").exists())
+        self.assertFalse(any("聚焦状态无法判定" in line for line in self.logs))
 
-    def test_missing_focused_field_uses_wake_file(self):
+    def test_missing_focused_field_still_prompts(self):
+        """T226：pane 缺 focused 字段不再阻止输入区判定/注入。"""
         self.write_fixture()
         self.agents = [
             {"name": "helm-1", "agent_status": "idle", "pane_id": "wX:p1"},
@@ -884,9 +888,9 @@ class WakeChannelTest(GuardTestBase):
         guard.run_once()
         guard.run_once()
 
-        self.assertEqual(self.prompt_calls, [])
-        self.assertTrue((self.crew / "guard.wake").exists())
-        self.assertTrue(any("缺 focused 字段" in line for line in self.logs))
+        self.assertEqual(1, len(self.prompt_calls))
+        self.assertFalse((self.crew / "guard.wake").exists())
+        self.assertFalse(any("缺 focused 字段" in line for line in self.logs))
 
     def test_unfocused_pane_prompts(self):
         self.write_fixture()
@@ -1042,6 +1046,7 @@ class WakeExpiryTest(GuardTestBase):
         self.agents = [
             {"name": "helm-1", "agent_status": "idle", "focused": True},
         ]
+        self.prompt_ok = False  # 注入失败才走 guard.wake 写入路径
         write_file(self.root / ".planning" / "flow-a" / "task_plan.md", STREAM_PLAN)
         guard = self.make_guard()
         with mock.patch.object(guard, "_write_wake_file", side_effect=OSError("disk full")):
