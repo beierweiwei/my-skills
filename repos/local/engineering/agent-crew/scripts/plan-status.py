@@ -2256,42 +2256,24 @@ def _atomic_write(path: Path, text: str, mode: int | None = None) -> None:
     crew_util.atomic_write_text(path, text, mode=mode)
 
 
-def _rotate_plan(root: Path, cfg: dict, keep: int,
-                 entry_max_bytes: int = ROTATE_ENTRY_MAX_BYTES) -> dict | None:
-    """计算轮转产物（纯函数式，不落盘）；无移出且无需瘦身时返回 None（幂等）。
-    含待 Captain/未决/⏸/⚠ 的条目受保护必须留在 live（R2）：归档集=时间序最旧但不
-    受保护的条目，保留集=最新 keep 条 ∪ 受保护条目。
-    T229：保留集单条超过 entry_max_bytes 即截断为摘要（首行时间戳保留），被截全文
-    随归档落盘；归档按「轮转月份」分片 `_archive/progress-YYYYMM.md`（同月追加不覆盖）。
-    `total <= keep` 但存在超长保留条目时仍会瘦身（不再直接跳过）。"""
-    path = _progress_path(root, cfg)
-    if not path.is_file():
-        return None
-    entry_max_bytes = max(ROTATE_ENTRY_MIN_BYTES, entry_max_bytes)
-    source = path.read_text(encoding="utf-8")
-    raw_lines = source.splitlines(keepends=True)
-    lines = [line.rstrip("\r\n") for line in raw_lines]
-    blocks, fallback = _entry_blocks(lines)
+def _rotate_partition(lines: list[str], blocks: list[tuple[int, int]],
+                      keep: int) -> tuple[list[int], list[int], set[int]]:
+    """按条目时间切分保留/移出集；受保护条目强制保留。
+    sorted 稳定：同键保持输入序（=文件内相对顺序），二次运行同结果。"""
     total = len(blocks)
-    # 归档集=时间排序后最旧且不受保护的条目；保留集=最新 keep 条 ∪ 受保护条目。
-    # sorted 稳定：同键保持输入序（=文件内相对顺序），二次运行同结果。
     order = sorted(range(total), key=lambda i: _rotate_key(lines, blocks[i]))
     protected = {i for i, block in enumerate(blocks)
                  if _progress_entry_protected(lines, block)}
     keep_set = set(order[total - keep:]) | protected
-    kept_idx = [i for i in order if i in keep_set]       # 时间升序
+    kept_idx = [i for i in order if i in keep_set]         # 时间升序
     removed_idx = [i for i in order if i not in keep_set]  # 时间升序
-    removed = [blocks[i] for i in sorted(removed_idx)]  # 归档块按文件顺序拼接
-    # 保留集里超过单条上限的条目 → 截断摘要，被截全文进归档。
-    trimmed_idx = [i for i in kept_idx
-                   if _entry_block_bytes(raw_lines[blocks[i][0]:blocks[i][1]])
-                   > entry_max_bytes]
-    if not removed_idx and not trimmed_idx:
-        return None
-    date = datetime.now().strftime("%Y%m%d")
-    date_dash = f"{date[:4]}-{date[4:6]}-{date[6:]}"
-    archive_path = root / ARCHIVE_DIR / f"progress-{date[:6]}.md"
-    archive_rel = archive_path.relative_to(root).as_posix()
+    return kept_idx, removed_idx, protected
+
+
+def _rotate_rewrite_live(raw_lines: list[str], blocks: list[tuple[int, int]],
+                         removed: list[tuple[int, int]], trimmed_idx: list[int],
+                         entry_max_bytes: int, archive_rel: str) -> str:
+    """移除归档块、把超长保留块替换为摘要，其余字节原样；返回新 live 正文。"""
     drop = {i for start, end in removed for i in range(start, end)}
     replacements = {
         blocks[i][0]: (blocks[i][1],
@@ -2313,17 +2295,91 @@ def _rotate_plan(root: Path, cfg: dict, keep: int,
     remaining = "".join(parts)
     if remaining and not remaining.endswith("\n"):
         remaining += "\n"
-    if removed_idx:
-        pointer = (f"> {date_dash} 归档：{len(removed)} 条 progress "
+    return remaining
+
+
+def _rotate_pointer(removed_n: int, trimmed_n: int, keep: int,
+                    entry_max_bytes: int, archive_rel: str, date_dash: str) -> str:
+    """live 尾部归档指针（`> ` 开头，非条目，不会被二次 rotate 计数）。"""
+    if removed_n:
+        pointer = (f"> {date_dash} 归档：{removed_n} 条 progress "
                    f"已移入 `{archive_rel}`（--keep {keep}）")
-        if trimmed_idx:
-            pointer += (f"；另 {len(trimmed_idx)} 条保留条目超 {entry_max_bytes} "
+        if trimmed_n:
+            pointer += (f"；另 {trimmed_n} 条保留条目超 {entry_max_bytes} "
                         f"字节已截断，全文同归档")
-        pointer += "。\n"
-    else:
-        pointer = (f"> {date_dash} 归档：{len(trimmed_idx)} 条保留条目超 "
-                   f"{entry_max_bytes} 字节已截断，全文见 `{archive_rel}`。\n")
-    new_live = remaining + pointer
+        return pointer + "。\n"
+    return (f"> {date_dash} 归档：{trimmed_n} 条保留条目超 "
+            f"{entry_max_bytes} 字节已截断，全文见 `{archive_rel}`。\n")
+
+
+def _rotate_archive_body(raw_lines: list[str], blocks: list[tuple[int, int]],
+                         removed: list[tuple[int, int]], trimmed_idx: list[int],
+                         entry_max_bytes: int) -> str:
+    """归档正文：被移出条目全文 + 被截断保留条目全文（无数据丢失）。"""
+    body_parts: list[str] = []
+    if removed:
+        body_parts.append("\n\n".join("".join(raw_lines[s:e]).rstrip("\r\n")
+                                      for s, e in removed))
+    if trimmed_idx:
+        full = "\n\n".join(
+            "".join(raw_lines[blocks[i][0]:blocks[i][1]]).rstrip("\r\n")
+            for i in trimmed_idx)
+        body_parts.append(f"## 保留条目全文（超出 {entry_max_bytes} 字节截断补档）\n\n{full}")
+    return "\n\n".join(part for part in body_parts if part)
+
+
+def _rotate_archive_text(path: Path, root: Path, *, date_dash: str, boundary: str,
+                         kept_label: str, kept_span: str, trim_line: str,
+                         before_lines: int, before_bytes: int, after_lines: int,
+                         after_bytes: int, digest: str, body: str) -> str:
+    """拼装归档头（来源/边界/守恒/校验）+ 正文。"""
+    role = os.environ.get("CREW_ROLE") or "unknown"
+    return (
+        f"# progress 归档（{date_dash}）\n\n"
+        f"> 来源：`{path.relative_to(root).as_posix()}`\n"
+        f"> 归档日期：{datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+        f"> 截止边界：{boundary}；"
+        f"{kept_label}（{kept_span}）\n"
+        f"{trim_line}"
+        f"> 行数：{before_lines} → {after_lines}；字节：{before_bytes} → {after_bytes}\n"
+        f"> 源文件归档前 sha256：{digest}\n"
+        f"> 操作角色：{role}\n\n"
+    ) + body + "\n"
+
+
+def _rotate_plan(root: Path, cfg: dict, keep: int,
+                 entry_max_bytes: int = ROTATE_ENTRY_MAX_BYTES) -> dict | None:
+    """计算轮转产物（纯函数式，不落盘）；无移出且无需瘦身时返回 None（幂等）。
+    含待 Captain/未决/⏸/⚠ 的条目受保护必须留在 live（R2）：归档集=时间序最旧但不
+    受保护的条目，保留集=最新 keep 条 ∪ 受保护条目。
+    T229：保留集单条超过 entry_max_bytes 即截断为摘要（首行时间戳保留），被截全文
+    随归档落盘；归档按「轮转月份」分片 `_archive/progress-YYYYMM.md`（同月追加不覆盖）。
+    `total <= keep` 但存在超长保留条目时仍会瘦身（不再直接跳过）。"""
+    path = _progress_path(root, cfg)
+    if not path.is_file():
+        return None
+    entry_max_bytes = max(ROTATE_ENTRY_MIN_BYTES, entry_max_bytes)
+    source = path.read_text(encoding="utf-8")
+    raw_lines = source.splitlines(keepends=True)
+    lines = [line.rstrip("\r\n") for line in raw_lines]
+    blocks, fallback = _entry_blocks(lines)
+    total = len(blocks)
+    kept_idx, removed_idx, protected = _rotate_partition(lines, blocks, keep)
+    removed = [blocks[i] for i in sorted(removed_idx)]  # 归档块按文件顺序拼接
+    # 保留集里超过单条上限的条目 → 截断摘要，被截全文进归档。
+    trimmed_idx = [i for i in kept_idx
+                   if _entry_block_bytes(raw_lines[blocks[i][0]:blocks[i][1]])
+                   > entry_max_bytes]
+    if not removed_idx and not trimmed_idx:
+        return None
+    date = datetime.now().strftime("%Y%m%d")
+    date_dash = f"{date[:4]}-{date[4:6]}-{date[6:]}"
+    archive_path = root / ARCHIVE_DIR / f"progress-{date[:6]}.md"
+    archive_rel = archive_path.relative_to(root).as_posix()
+    remaining = _rotate_rewrite_live(raw_lines, blocks, removed, trimmed_idx,
+                                     entry_max_bytes, archive_rel)
+    new_live = remaining + _rotate_pointer(
+        len(removed), len(trimmed_idx), keep, entry_max_bytes, archive_rel, date_dash)
 
     def _stamp(idx: int) -> str:
         return _entry_stamp(lines, blocks[idx])
@@ -2336,34 +2392,18 @@ def _rotate_plan(root: Path, cfg: dict, keep: int,
                   else f"保留 {len(kept_idx)} 条（其中 {len(protected)} 条受保护）")
     before_lines, before_bytes = len(source.splitlines()), len(source.encode("utf-8"))
     after_lines, after_bytes = len(new_live.splitlines()), len(new_live.encode("utf-8"))
-    body_parts: list[str] = []
-    if removed:
-        body_parts.append("\n\n".join("".join(raw_lines[s:e]).rstrip("\r\n")
-                                      for s, e in removed))
-    if trimmed_idx:
-        full = "\n\n".join(
-            "".join(raw_lines[blocks[i][0]:blocks[i][1]]).rstrip("\r\n")
-            for i in trimmed_idx)
-        body_parts.append(f"## 保留条目全文（超出 {entry_max_bytes} 字节截断补档）\n\n{full}")
-    body = "\n\n".join(part for part in body_parts if part)
+    body = _rotate_archive_body(raw_lines, blocks, removed, trimmed_idx, entry_max_bytes)
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
     boundary = (f"归档 {len(removed)} 条（{archive_span}）" if removed_idx
                 else f"截断补档 {len(trimmed_idx)} 条")
     trim_line = (
         f"> 截断补档：{len(trimmed_idx)} 条保留条目超出 {entry_max_bytes} 字节，"
         f"全文见「保留条目全文」段\n" if trimmed_idx else "")
-    role = os.environ.get("CREW_ROLE") or "unknown"
-    archive_text = (
-        f"# progress 归档（{date_dash}）\n\n"
-        f"> 来源：`{path.relative_to(root).as_posix()}`\n"
-        f"> 归档日期：{datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
-        f"> 截止边界：{boundary}；"
-        f"{kept_label}（{kept_span}）\n"
-        f"{trim_line}"
-        f"> 行数：{before_lines} → {after_lines}；字节：{before_bytes} → {after_bytes}\n"
-        f"> 源文件归档前 sha256：{digest}\n"
-        f"> 操作角色：{role}\n\n"
-    ) + body + "\n"
+    archive_text = _rotate_archive_text(
+        path, root, date_dash=date_dash, boundary=boundary, kept_label=kept_label,
+        kept_span=kept_span, trim_line=trim_line, before_lines=before_lines,
+        before_bytes=before_bytes, after_lines=after_lines, after_bytes=after_bytes,
+        digest=digest, body=body)
     return {
         "path": path, "rel": path.relative_to(root).as_posix(),
         "total": total, "keep": keep, "fallback": fallback,
