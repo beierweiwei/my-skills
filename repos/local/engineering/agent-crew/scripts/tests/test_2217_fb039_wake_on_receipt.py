@@ -204,6 +204,7 @@ class WakeOnReceiptTest(unittest.TestCase):
         self.assertEqual("herdr", data["delivery"])
 
     def test_same_project_focused_skips_injection(self):
+        """T226 契约更新：聚焦只记审计；输入区判定兜底不再发 Herdr 通知。"""
         fake = FakeHerdr(
             [self.target_agent()],
             [{"pane_id": "wQ:p1", "focused": True}])
@@ -216,7 +217,7 @@ class WakeOnReceiptTest(unittest.TestCase):
         self.assertIn("聚焦", push["note"])
         self.assertEqual([], fake.prompt_calls())
         self.assertEqual("inbox_fallback", data["delivery"])
-        self.assertEqual(1, len(self.notify_calls))
+        self.assertEqual(0, len(self.notify_calls))
 
     def test_same_project_unknown_focus_is_fail_safe(self):
         cases = {

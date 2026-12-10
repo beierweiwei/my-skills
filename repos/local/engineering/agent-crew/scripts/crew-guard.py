@@ -6171,8 +6171,8 @@ class Guard:
             if sent and verify:
                 self.pause(0.3)
                 verdict = self._content_sample()
-                cleared = (verdict.get("verdict") == "empty"
-                           and not self._verdict_degraded(verdict))
+                # T226 返工：清空后 empty（即便 degraded）即确认已清空。
+                cleared = verdict.get("verdict") == "empty"
             elif sent:
                 cleared = True
             attempts.append({
@@ -6211,8 +6211,9 @@ class Guard:
         vstate = str(verdict.get("verdict") or "")
         reason = str(verdict.get("reason") or "")
         degraded = self._verdict_degraded(verdict)
-        if vstate == "empty" and not degraded:
-            # 可信空输入：交给普通 _wake 注入；成功送达或 pending 消失再清零。
+        if vstate == "empty":
+            # T226 返工：empty（即便 degraded）就是“输入为空”，交给 _wake 注入；
+            # degraded 只用于阻止 degraded content 被当成可信内容拒绝。
             if state:
                 self._save_content_streak(state)
             return False
@@ -6596,7 +6597,8 @@ class Guard:
         verdict = self._focused_empty_verdict()
         vstate = str(verdict.get("verdict") or "")
         degraded = self._verdict_degraded(verdict)
-        if vstate == "empty" and not degraded:
+        if vstate == "empty":
+            # T226 返工：degraded empty 同样视为输入为空，直接注入。
             return "prompt" if self._prompt_wake(message, verdict) else "wake-file"
         if vstate == "content" and not degraded:
             crew_prompt_box.audit(

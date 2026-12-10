@@ -144,14 +144,17 @@ class DegradedFallbackTest(GuardTestBase):
         self.assertEqual([], self.prompt_calls)
         self.assertIn("degraded_backoff_until", self.state())
 
-    def test_degraded_empty_is_untrusted(self):
-        """degraded empty 也不可直接当可信空输入放行；先清空复核。"""
+    def test_degraded_empty_injects(self):
+        """T226 返工：empty（即便 degraded）就是输入为空，直接注入，不清空。"""
         self.write_fixture()
         self.setup_helm()
-        self.verdicts = [EMPTY, TRUSTED_EMPTY]
+        self.verdicts = [EMPTY]
         guard = self.make_guard_with_seams()
-        guard.run_once()
-        self.assertTrue(self.send_keys_calls)
+        guard.focused_empty_inject = True
+        agents = [self.agent_entry(agent) for agent in self.agents]
+        result = guard._wake("guard 叫醒：测试", agents)
+        self.assertEqual("prompt", result)
+        self.assertEqual([], self.send_keys_calls)
         self.assertEqual(1, len(self.prompt_calls))
 
     def test_focused_true_does_not_block_fallback(self):

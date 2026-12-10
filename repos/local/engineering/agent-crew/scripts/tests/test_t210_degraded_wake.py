@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """T210：manifest 未知/schema 缺失时叫醒注入不永久阻塞（降级判定回归）。
 
-覆盖：
-- 失焦 pane：不进入检测器，直接注入；
-- 聚焦 + 降级判定 empty（degraded_*）→ 注入；
-- 聚焦 + 降级 unknown（schema_unknown_degraded）→ 不注入、写 guard.wake、
+覆盖（T226 契约更新）：
+- 失焦 pane 同样走输入区检测（focused 仅审计）；
+- 降级判定 empty（degraded_*）→ 注入；
+- 降级 unknown（schema_unknown_degraded）→ 清空复核失败后写 guard.wake、
   日志带可区分原因（不静默）。
 """
 
@@ -28,16 +28,19 @@ class DegradedWakeTest(GuardHarness):
         self.panes = [{"pane_id": "pane-helm-1", "focused": focused}]
         return [self.agent_entry(agent) for agent in self.agents]
 
-    def test_unfocused_pane_injects_without_detector(self):
+    def test_unfocused_pane_uses_detector_and_injects(self):
+        """T226 契约更新：focused 不再作为门，未聚焦同样看输入区。"""
         agents = self.helm(focused=False)
         guard = self.make_guard()
         guard.focused_empty_inject = True
+        empty = {"verdict": "empty", "reason": "empty_input", "evidence": {}}
         with mock.patch.object(cg.crew_prompt_box,
-                               "focused_empty_inject") as detector:
+                               "focused_empty_inject",
+                               return_value=empty) as detector:
             result = guard._wake("叫醒", agents)
         self.assertEqual("prompt", result)
         self.assertEqual(1, len(self.prompt_calls))
-        detector.assert_not_called()
+        detector.assert_called_once_with("helm-1")
 
     def test_focused_degraded_empty_injects(self):
         agents = self.helm(focused=True)
