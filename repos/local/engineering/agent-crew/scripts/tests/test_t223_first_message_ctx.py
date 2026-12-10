@@ -59,13 +59,15 @@ class T223Base(unittest.TestCase):
         return self.crew / "prompt-queue" / "w-1.json"
 
     def write_queue(self, messages: list[tuple[str, float]],
-                    source: str | None = "start-message") -> Path:
+                    source: str | None = "start-message",
+                    sender: str = "firstmate-x") -> Path:
         path = self.queue_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         rows = []
         for text, seconds_ago in messages:
             item = {"message": text, "receipt_required": True,
-                    "task": "T223", "ts": iso(seconds_ago)}
+                    "task": "T223", "ts": iso(seconds_ago),
+                    "sender": sender}
             if source is not None:
                 item["source"] = source
             rows.append(item)
@@ -207,6 +209,17 @@ class T223Base(unittest.TestCase):
         self.assertEqual([], self.audit_rows(), "已知超阈不应写未知放行审计")
         self.assertTrue(self.queue_file().exists(), "被拒消息必须保留排队")
 
+    def test_known_ctx_exactly_40pct_allowed(self):
+        """P2-A：原 `>40%` 语义保留，恰 40% 放行。"""
+        self.write_queue([("A\n", 0)], source="start-message")
+        stack, deliver = self.patches()
+        stack.enter_context(mock.patch.object(
+            d, "worker_ctx_ratio", return_value=(0.4, "ctx 40%")))
+        with stack:
+            code = d.cmd_prompt(self.args(), self.root)
+        self.assertEqual(0, code)
+        deliver.assert_called_once()
+
     def test_known_ctx_60pct_rejected(self):
         self.write_queue([("A\n", 0)], source="start-message")
         stack, deliver = self.patches()
@@ -242,12 +255,16 @@ class T223Base(unittest.TestCase):
                          [item["message"] for item in payload["messages"]])
         self.assertEqual(1, len(self.audit_rows()))
 
-    # ---------- ⑤ 过期降级主动通知 ----------
+    # ---------- ⑤ 过期降级主动通知（P1-A/P1-B） ----------
 
-    def test_stale_queue_notifies_sender(self):
+    def _stale_args(self) -> None:
         self.write_queue(
             [("旧单\n", d.PROMPT_QUEUE_MAX_AGE_SECONDS + 60)],
-            source="start-message")
+            source="start-message", sender="firstmate-x")
+
+    def test_stale_queue_notifies_sender_not_stalled_worker(self):
+        """P1-A：收件人是队列项 sender，不是滞留工位 agent。"""
+        self._stale_args()
         stack, deliver = self.patches()
         notified = stack.enter_context(
             mock.patch.object(d, "herdr_notify", return_value=True))
@@ -260,13 +277,55 @@ class T223Base(unittest.TestCase):
         self.assertEqual(1, len(inbox), "过期队列应落一条 inbox 通知")
         payload = json.loads(inbox[0].read_text(encoding="utf-8"))
         self.assertEqual("notification", payload["kind"])
-        self.assertEqual("w-1", payload["target"])
-        self.assertIn("已降级人工确认", payload["message"])
+        self.assertEqual("firstmate-x", payload["target"],
+                         "通知必须发给队列项 sender，而非滞留工位 w-1")
+        self.assertIn("w-1", payload["message"])
         notified.assert_called_once()
         rows = self.log_rows()
-        self.assertTrue(any(row.get("result") == "queue-stale-notify"
-                            for row in rows))
+        audit = [row for row in rows if row.get("result") == "queue-stale-notify"]
+        self.assertEqual("firstmate-x", audit[0]["targets"])
         self.assertTrue(self.queue_file().exists(), "过期队列保留给人工处理")
+
+    def test_stale_notification_is_idempotent_across_flushes(self):
+        """P1-B：同一队列两次 flush 只落一条 inbox、只弹一次 Herdr。"""
+        self._stale_args()
+        stack, deliver = self.patches()
+        notified = stack.enter_context(
+            mock.patch.object(d, "herdr_notify", return_value=True))
+        with stack:
+            for _ in range(2):
+                with self.assertRaises(d.DispatchError):
+                    d.cmd_prompt(self.args(), self.root)
+        inbox = sorted((self.crew / "inbox").glob("*.json"))
+        self.assertEqual(1, len(inbox), "两次 flush 必须幂等去重")
+        notified.assert_called_once()
+        payload = json.loads(inbox[0].read_text(encoding="utf-8"))
+        self.assertNotIn("最旧 3660s", payload["notification_id"],
+                         "id 不能含 aging 秒数")
+        audit = [row for row in self.log_rows()
+                 if row.get("result") == "queue-stale-notify"]
+        self.assertEqual(["firstmate-x:written", "firstmate-x:dedup"],
+                         [row["inbox"] for row in audit])
+
+    # ---------- ⑥ herdr agent list 不可用：环境错误 ----------
+
+    def test_agent_list_unavailable_is_env_error(self):
+        """P2-B：agent list 不可用是环境错误 rc=3，不按未知放行、不记 refused-ctx。"""
+        self.write_queue([("普通派单\n", 0)], source="enqueue")
+        stack, deliver = self.patches()
+        stack.enter_context(mock.patch.object(
+            d, "herdr_agents",
+            side_effect=d.DispatchError("herdr agent list boom", 3)))
+        with stack:
+            with self.assertRaises(d.DispatchError) as ctx:
+                d.cmd_prompt(self.args(), self.root)
+        self.assertEqual(3, ctx.exception.code)
+        self.assertIn("环境错误", str(ctx.exception))
+        self.assertEqual([], self.audit_rows(), "环境错误不是 ctx 未知放行")
+        results = [row.get("result") for row in self.log_rows()]
+        self.assertIn("ctx-env-error", results)
+        self.assertNotIn("refused-ctx", results)
+        deliver.assert_not_called()
 
 
 if __name__ == "__main__":

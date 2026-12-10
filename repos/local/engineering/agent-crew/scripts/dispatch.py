@@ -1413,8 +1413,15 @@ def worker_ctx_ratio(name: str) -> tuple[float | None, str]:
 
     pane read 命令异常（herdr 不可用等）归一为 (None, reason)——4b③：
     T223 起统一走未知放行分支，由调用方审计 ctx_unknown_allowed=1。
+    P2-B：`herdr agent list` 本身不可用属环境错误（rc=3），不按 ctx 未知放行
+    ——目标与投递通道都无法确认，提前 fail-fast 比误投更安全。
     """
-    agents = herdr_agents()
+    try:
+        agents = herdr_agents()
+    except DispatchError as exc:
+        raise DispatchError(
+            f"ctx 无法判定：herdr agent list 不可用（{exc}）——环境错误，"
+            "不按 ctx 未知放行", 3) from exc
     entry = next((a for a in agents if a.get("name") == name), None)
     if entry is None:
         return None, f"目标 {name} 不在本机 herdr agent list"
@@ -3568,11 +3575,12 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
 
 def _notify_stale_prompt_queue(root: Path, agent: str, queued: list[dict],
                                path: Path) -> None:
-    """T223：排队消息过期转人工时主动通知 sender（inbox + Herdr 醒目标记）。
+    """T223：排队消息过期转人工时主动通知 **sender**（inbox + Herdr）。
 
-    notification_id 内容寻址：同一队列重复触发只落一条 inbox 通知，已存在时
-    不重复弹窗（避免 guard/人工反复 flush 刷屏）。写失败只告警，不改变 rc=2
-    的转人工语义。
+    P1-A：收件人是队列项 `sender`（谁派的活通知谁），不是滞留工位 agent。
+    P1-B：notification_id 用稳定材料（项目/工位/sender/task/消息时间与摘要）
+    哈希，不含 aging 秒数；同一队列重复 flush 只落一条 inbox、只弹一次 Herdr。
+    写失败只告警，不改变 rc=2 的转人工语义。
     """
     now = time.time()
     ages: list[float] = []
@@ -3586,41 +3594,55 @@ def _notify_stale_prompt_queue(root: Path, agent: str, queued: list[dict],
         ages.append(now - ts)
     oldest = int(max(ages or [0]))
     tasks = sorted({str(item.get("task") or "—") for item in queued})
+    senders = sorted({str(item.get("sender") or "").strip()
+                      or sender_agent_name() for item in queued})
     message = (
-        f"排队消息超过 {PROMPT_QUEUE_MAX_AGE_SECONDS}s 未投递（最旧 {oldest}s），"
-        f"已降级人工确认：{path}；共 {len(queued)} 条，task={','.join(tasks)}。"
-        f"请人工确认工位状态后执行 `dispatch.py prompt --agent {agent} --flush`，"
-        f"必要时加 --allow-unknown-ctx。")
+        f"工位 {agent} 的排队消息超过 {PROMPT_QUEUE_MAX_AGE_SECONDS}s 未投递"
+        f"（最旧 {oldest}s），已降级人工确认：{path}；共 {len(queued)} 条，"
+        f"task={','.join(tasks)}。请确认该工位状态后执行 "
+        f"`dispatch.py prompt --agent {agent} --flush`。")
     source_project = project_identity(root)
-    sender = sender_agent_name()
+    from_agent = sender_agent_name()
+    # 稳定幂等材料：aging 秒数每次 flush 都变，不能进 id。
+    stable = "\x1f".join([
+        source_project, agent, ",".join(senders), ",".join(tasks),
+        ",".join(sorted(str(item.get("ts") or "") for item in queued)),
+        ",".join(sorted(message_digest(str(item.get("message") or ""))
+                        for item in queued)),
+    ])
+    base_id = "notify-" + hashlib.sha256(
+        stable.encode("utf-8")).hexdigest()[:16]
     inbox = crew_dir(root) / "inbox"
-    payload = {
-        "kind": "notification",
-        "notification_id": notification_id_for(
-            f"{source_project}:{sender}", agent, message, False),
-        "from": f"{source_project}:{sender}",
-        "from_project": source_project,
-        "from_agent": sender,
-        "from_root": str(root),
-        "target": agent,
-        "ts": utc_now(),
-        "message": message,
-        "receipt_required": False,
-        "status": "pending",
-    }
-    status = "skipped"
+    statuses: list[str] = []
+    notified = False
     try:
         inbox.mkdir(parents=True, exist_ok=True)
-        status, _inbox_path = write_peer_notification(inbox, payload)
+        for target in senders:
+            payload = {
+                "kind": "notification",
+                "notification_id": f"{base_id}-{target}",
+                "from": f"{source_project}:{from_agent}",
+                "from_project": source_project,
+                "from_agent": from_agent,
+                "from_root": str(root),
+                "target": target,
+                "ts": utc_now(),
+                "message": message,
+                "receipt_required": False,
+                "status": "pending",
+            }
+            status, _inbox_path = write_peer_notification(inbox, payload)
+            statuses.append(f"{target}:{status}")
+            if status == "written" and not notified:
+                notified = herdr_notify("排队派单过期待人工", message)
     except OSError as exc:
         print(f"排队过期通知落 inbox 失败（{inbox}）：{exc}", file=sys.stderr)
-    notified = False
-    if status == "written":
-        notified = herdr_notify("排队派单过期待人工", message)
     append_log(root, {
         "ts": utc_now(), "action": "prompt", "agent": agent,
         "delivery": "none", "result": "queue-stale-notify",
-        "inbox": status, "herdr_notified": notified,
+        "inbox": ",".join(statuses) or "skipped",
+        "targets": ",".join(senders),
+        "herdr_notified": notified,
         "reason": message[:200],
     })
 
@@ -3717,6 +3739,10 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
                     args, info, root, compact=item_compact,
                     task=item.get("task"), source=item_source)
             except DispatchError as exc:
+                # P2-B：环境错误（herdr agent list 不可用等，rc=3）立即中止整批，
+                # 不当作单项 ctx 拒绝——投递通道本身不可用，继续只会误判。
+                if exc.code == 3:
+                    raise
                 # T144/P2-1：单项被 ctx 拒不再中止整批——保留排队、继续投后面的项，
                 # 否则 [普通, compact] 里 compact 永远投不出去（混合队列饿死）。
                 deferred.append((item, str(exc)))
@@ -3822,6 +3848,9 @@ def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path,
         if role_l == "firstmate" and "ctx 未知" in ctx_note:
             print(f"dispatch: warning: {args.agent} {ctx_note}", file=sys.stderr)
     except DispatchError as exc:
+        # P2-B：环境错误（如 herdr agent list 不可用，rc=3）不是 ctx 拒绝，
+        # 单独留痕，避免误记 refused-ctx。
+        env_error = exc.code == 3
         row = {
             "ts": utc_now(),
             "action": "prompt",
@@ -3829,12 +3858,12 @@ def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path,
             "role": info.get("role"),
             "runtime": info.get("runtime"),
             "delivery": "none",
-            "focus": "unchecked",
+            "focus": "ctx-env-error" if env_error else "unchecked",
             "sender": sender_agent_name(),
             "task": task,
-            "ctx": "refused-ctx",
+            "ctx": "env-error" if env_error else "refused-ctx",
             "receipt_required": None,
-            "result": "refused-ctx",
+            "result": "ctx-env-error" if env_error else "refused-ctx",
             "reason": str(exc)[:200],
         }
         if compact:
