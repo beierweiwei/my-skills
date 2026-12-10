@@ -190,6 +190,79 @@ class SmallEntryUntouchedTest(_TmpRepoTest):
         self.assertEqual(self._archives(repo), [])
 
 
+class ProtectedBigEntryTest(_TmpRepoTest):
+    """P1-1：受保护大条目不得截断——标记若被截掉，二次 rotate 会误归档。"""
+
+    def test_protected_big_entry_never_trimmed_or_archived(self):
+        # 标记放在超长条目尾部：朴素截断会丢掉它
+        big = big_entry("2026-12-10", tag="PROT") + " 待 Captain"
+        repo = make_repo(self.tmp, progress_body([
+            "- 2026-12-08 08:00 旧条目甲",
+            big,
+        ]))
+        rc, out, err = self._run(repo, "--keep", "1", "--apply")
+        self.assertEqual(rc, 0, err)
+        live = self._progress(repo)
+        got = block_bytes(live, "2026-12-10")
+        self.assertIsNotNone(got)
+        self.assertGreater(got[0], ps.ROTATE_ENTRY_MAX_BYTES)  # 未截断
+        self.assertIn("待 Captain", live)
+        self.assertNotIn(ps.ROTATE_TRIM_MARK, live)
+        archive = self._archive_text(repo)
+        self.assertIn("旧条目甲", archive)
+        self.assertNotIn(f"{TAIL}-PROT", archive)  # 受保护条目全文不入归档
+        # 二次 rotate：仍受保护、零写入、不归档
+        before = snapshot(repo)
+        rc, out, err = self._run(repo, "--keep", "1", "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("无需轮转", out)
+        self.assertEqual(snapshot(repo), before)
+        self.assertIn("待 Captain", self._progress(repo))
+
+    def test_protected_full_while_unprotected_big_trimmed(self):
+        big_prot = big_entry("2026-12-10", tag="PROT") + " 待 Captain"
+        big_plain = big_entry("2026-12-09", tag="PLAIN")
+        repo = make_repo(self.tmp, progress_body([
+            "- 2026-12-08 08:00 旧条目",
+            big_plain,
+            big_prot,
+        ]))
+        rc, _out, err = self._run(repo, "--keep", "2", "--apply")
+        self.assertEqual(rc, 0, err)
+        live = self._progress(repo)
+        prot = block_bytes(live, "2026-12-10")
+        plain = block_bytes(live, "2026-12-09")
+        self.assertIsNotNone(prot)
+        self.assertIsNotNone(plain)
+        self.assertGreater(prot[0], ps.ROTATE_ENTRY_MAX_BYTES)   # 受保护：不截断
+        self.assertLessEqual(plain[0], ps.ROTATE_ENTRY_MAX_BYTES)  # 普通：截断
+        self.assertIn("待 Captain", live)
+        archive = self._archive_text(repo)
+        self.assertIn(f"{TAIL}-PLAIN", archive)
+        self.assertNotIn(f"{TAIL}-PROT", archive)
+
+
+class MultipleBigEntriesTest(_TmpRepoTest):
+    def test_all_kept_big_entries_trimmed_together(self):
+        repo = make_repo(self.tmp, progress_body([
+            big_entry("2026-12-08", tag="A"),
+            big_entry("2026-12-09", tag="B"),
+            big_entry("2026-12-10", tag="C"),
+        ]))
+        rc, out, err = self._run(repo, "--keep", "3", "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("无需轮转", out)
+        live = self._progress(repo)
+        for day, tag in (("2026-12-08", "A"), ("2026-12-09", "B"), ("2026-12-10", "C")):
+            got = block_bytes(live, day)
+            self.assertIsNotNone(got)
+            self.assertLessEqual(got[0], ps.ROTATE_ENTRY_MAX_BYTES)
+        self.assertEqual(len(ps._entry_blocks(live.splitlines())[0]), 3)
+        archive = self._archive_text(repo)
+        for tag in ("A", "B", "C"):
+            self.assertIn(f"{TAIL}-{tag}", archive)
+
+
 class EntryMaxBytesCliTest(_TmpRepoTest):
     def test_custom_limit_respected(self):
         repo = make_repo(self.tmp, progress_body([
@@ -201,6 +274,21 @@ class EntryMaxBytesCliTest(_TmpRepoTest):
         got = block_bytes(self._progress(repo), "2026-12-10")
         self.assertIsNotNone(got)
         self.assertLessEqual(got[0], 1024)
+
+    def test_minimum_512_success_path(self):
+        repo = make_repo(self.tmp, progress_body([
+            "- 2026-12-08 08:00 旧条目甲",
+            big_entry("2026-12-10", size=4000),
+        ]))
+        rc, _out, err = self._run(
+            repo, "--keep", "1", "--entry-max-bytes", "512", "--apply")
+        self.assertEqual(rc, 0, err)
+        got = block_bytes(self._progress(repo), "2026-12-10")
+        self.assertIsNotNone(got)
+        self.assertLessEqual(got[0], 512)
+        self.assertTrue(got[1][0].startswith("- 2026-12-10"))
+        self.assertTrue(any(ps.ROTATE_TRIM_MARK in line for line in got[1]))
+        self.assertIn(TAIL, self._archive_text(repo))
 
     def test_below_minimum_rejected(self):
         repo = make_repo(self.tmp, progress_body([big_entry("2026-12-10")]))

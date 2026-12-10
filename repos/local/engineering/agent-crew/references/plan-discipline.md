@@ -121,16 +121,16 @@
 |---|---|
 | 触发 | 交接前；progress ≥40KB 或条目 ≥100 时由 `plan-status.py --write` stderr 告警「建议交接时 --rotate」 |
 | 归属 | 一 plan 一 owner：portfolio 由总舵归档，各流由对应 owner 归档；Runner 只做只读 `--report` |
-| 命令 | `python3 scripts/plan-status.py --rotate`（默认 dry-run，预览归档范围与 before/after）→ 确认后 `--rotate --apply --keep 10`；保留最近 10 条 + 尾部非条目区块，其余写归档 |
+| 命令 | `python3 scripts/plan-status.py --rotate`（默认 dry-run，预览归档范围与 before/after）→ 确认后 `--rotate --apply --keep 10`；保留最近 10 条（单条 >`--entry-max-bytes`（默认 2KB）截断为摘要，全文入归档；受保护条目不截断）+ 尾部非条目区块，其余写归档 |
 | 静默校验 | 仅 owner 执行；apply 前后总量守恒（live 保留段 + 归档、行数与字节）；`flock .planning/.plan-rotate.lock`；活动 worker 检测（herdr 可用则查，否则显式确认）；mtime 仅提示 |
-| 落点 | `.planning/_archive/progress-<YYYYMMDD>.md`（入库）；一 task 一次运行一个归档文件；同日多次 rotate 在同一 `<YYYYMMDD>` 文件内以 `---` 追加分段，不覆盖 |
+| 落点 | `.planning/_archive/progress-<YYYYMM>.md`（入库，按月分片）；同月多次 rotate 在同一 `<YYYYMM>` 文件内以 `---` 追加分段，不覆盖；归档含被移出条目全文 + 被截断保留条目全文 |
 | 备份 | 先写归档文件并 fsync，再「临时文件 + 原子 rename」重写 live；归档失败即中止；**禁止无备份删除** |
 | 对账 | 条目数/行数/字节守恒（归档 + live 前后相等）、`plan-status --selftest` 绿、看板 diff 仅归档行减少 |
 | 归档头 | 来源路径、归档日期、截止边界、before/after 行数与字节、**源文件归档前 sha256**、操作角色 |
-| live 指针 | 尾部留一行：「归档记录：<date> 移出 N 条/M 行 → `.planning/_archive/progress-<YYYYMMDD>.md`」 |
+| live 指针 | 尾部留一行：「归档记录：<date> 移出 N 条/M 行 → `.planning/_archive/progress-<YYYYMM>.md`」（另注明保留条目截断条数） |
 | 回滚 | 归档文件与 live 改动同一 commit，`git revert` 一步还原；不提供 `--restore` |
 
-**保留粒度**：progress 目标 <40KB 且条目 <100（超阈值交接时 `--rotate --apply --keep 10`）；交接保留最近 10 条 + 尾部非条目区块，其余归档；Next Step 未完成全留，已完成只留最近 ≤10 条迁入 `## 最近完成`；Decisions/Errors/Backlog/未解决 Deviation/Phase 不动；Deviation 仅归档含「已解决」的行；findings 不归档（上限 50 行）。
+**保留粒度**：progress 目标 <40KB 且条目 <100（超阈值交接时 `--rotate --apply --keep 10`）；**live 保留**最近 10 条（单条 >2KB 截断为摘要、受保护条目不截断）+ 尾部非条目区块，其余归档；`--handover` 一屏只展示最近 3 条（`HANDOVER_RECENT=3`，受 ≤8KB 预算约束），不整读 archive——「最近 10 条摘要」指 live 持仓而非展示条数；Next Step 未完成全留，已完成只留最近 ≤10 条迁入 `## 最近完成`；Decisions/Errors/Backlog/未解决 Deviation/Phase 不动；Deviation 仅归档含「已解决」的行；findings 不归档（上限 50 行）。
 
 **禁止**：无备份删除、归档活跃项、删改 Phase/Status、跨 task 合并归档、写者活跃时 apply、`.scratch` 作唯一备份。
 

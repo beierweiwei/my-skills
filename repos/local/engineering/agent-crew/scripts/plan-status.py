@@ -2354,6 +2354,8 @@ def _rotate_plan(root: Path, cfg: dict, keep: int,
     受保护的条目，保留集=最新 keep 条 ∪ 受保护条目。
     T229：保留集单条超过 entry_max_bytes 即截断为摘要（首行时间戳保留），被截全文
     随归档落盘；归档按「轮转月份」分片 `_archive/progress-YYYYMM.md`（同月追加不覆盖）。
+    受保护条目（待 Captain/未决/⏸/⚠）不参与截断，始终逐字留在 live——避免标记被截掉
+    后二次 rotate 误归档（P1-1）。
     `total <= keep` 但存在超长保留条目时仍会瘦身（不再直接跳过）。"""
     path = _progress_path(root, cfg)
     if not path.is_file():
@@ -2367,8 +2369,10 @@ def _rotate_plan(root: Path, cfg: dict, keep: int,
     kept_idx, removed_idx, protected = _rotate_partition(lines, blocks, keep)
     removed = [blocks[i] for i in sorted(removed_idx)]  # 归档块按文件顺序拼接
     # 保留集里超过单条上限的条目 → 截断摘要，被截全文进归档。
+    # 受保护条目不截断（P1-1）：标记若被截掉，二次 rotate 会失去保护并误归档。
     trimmed_idx = [i for i in kept_idx
-                   if _entry_block_bytes(raw_lines[blocks[i][0]:blocks[i][1]])
+                   if i not in protected
+                   and _entry_block_bytes(raw_lines[blocks[i][0]:blocks[i][1]])
                    > entry_max_bytes]
     if not removed_idx and not trimmed_idx:
         return None
