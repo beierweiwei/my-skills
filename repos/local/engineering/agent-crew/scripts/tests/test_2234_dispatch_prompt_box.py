@@ -345,7 +345,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
                 [{"name": "crew-worker", "agent_status": "idle"}],
                 "通知正文", "", root=self.root)
         self.assertEqual("inbox_fallback", channel)
-        self.assertEqual("focused", skipped)
+        self.assertEqual("approval", skipped)
         self.assertTrue(notified)
         self.assertIn("未闭合审批", notify.call_args[0][1])
         det.assert_not_called()

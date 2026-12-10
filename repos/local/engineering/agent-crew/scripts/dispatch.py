@@ -1609,18 +1609,20 @@ def generation_of(name: str) -> int:
     return int(match.group(1)) if match else 1
 
 
-def pending_approval_for(name: str) -> list[dict]:
+def pending_approval_for(name: str, entry: dict | None = None) -> list[dict]:
     """目标 agent 的未闭合 permission-ask（2.2.21 注入安全矩阵）。
 
+    `entry` 可传入已解析的 herdr agent 条目，避免调用方重复 `agent list`。
     检测器缺失/调用失败返回空列表（fail-soft，不改变旧投递行为）。
     """
     if pending_approvals is None:
         return []
-    try:
-        agents = herdr_agents()
-    except DispatchError:
-        return []
-    entry = resolve_agent_entry(agents, name)
+    if entry is None:
+        try:
+            agents = herdr_agents()
+        except DispatchError:
+            return []
+        entry = resolve_agent_entry(agents, name)
     if entry is None:
         return []
     try:
@@ -3735,15 +3737,18 @@ def _target_role(root: Path, target: str) -> str:
 
 
 def _audit_prompt_box(root: Path, target: str, verdict: dict, action: str,
-                      role: str | None = None) -> None:
+                      role: str | None = None,
+                      extra: dict | None = None) -> None:
     try:
         crew = crew_dir(root)
     except CrewPathsError:
         return
     if role is None:
         role = _target_role(root, target)
-    crew_prompt_box.audit(crew, target, verdict, action,
-                          {"entry": "dispatch", "role": str(role or "")})
+    fields = {"entry": "dispatch", "role": str(role or "")}
+    if extra:
+        fields.update(extra)
+    crew_prompt_box.audit(crew, target, verdict, action, fields)
     warning = crew_prompt_box.drift_warning(crew, verdict)
     if warning:
         print(warning, file=sys.stderr)
@@ -3908,12 +3913,13 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
 
 def cmd_notify(args: argparse.Namespace, root: Path) -> int:
     """跨项目通知：先落收件方 inbox，再 herdr agent prompt；不查/不写注册表，
-    不 start/close/碰 pane/tab。目标 pane 聚焦或状态无法判定时不注入（T37），
-    目标 done 时不注入、只落 inbox 兜底（FB-052）；保留 inbox 并推送 Herdr
-    通知；收件方 inbox 解析失败时显式告知。"""
+    不 start/close/碰 pane/tab。T221：done/working/blocked/审批中硬门不注入；
+    其余以输入区 verdict 为主（empty 注入，content/unknown 默认 inbox，
+    `--force-inject` 显式放行并留痕）；收件方 inbox 解析失败时显式告知。"""
     if args.ack:
         if (args.message or getattr(args, "message_file", None)
-                or args.agent or args.workspace or args.role):
+                or args.agent or args.workspace or args.role
+                or getattr(args, "force_inject", False)):
             raise DispatchError("--ack 只能单独使用（不发送、不解析目标）", 1)
         return cmd_notify_ack(args.ack, root)
     # 2.2.32/T76/B3：notify 同批收窄——--message 只接受文件路径（--ack 除外），
@@ -3923,12 +3929,14 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
     _precheck_taskstate(args, root, target, message, None)
     inbox_status, inbox_path, inbox_reason = _notify_write_inbox(
         root, target, target_entry, message, receipt_required, list_error)
+    trace: dict = {}
     channel, prompt_skipped, focus_reason, notified, skip_reason = _notify_deliver(
-        target, target_entry, agents, message, list_error, root=root)
+        target, target_entry, agents, message, list_error, root=root,
+        force_inject=bool(getattr(args, "force_inject", False)), trace=trace)
     return _notify_finish(
         args, root, target, resolution, channel, prompt_skipped, focus_reason,
         notified, receipt_required, inbox_status, inbox_path, inbox_reason,
-        skip_reason)
+        skip_reason, trace=trace)
 
 
 def _notify_resolve_target(args: argparse.Namespace):
@@ -3992,63 +4000,114 @@ def _notify_write_inbox(root: Path, target: str, target_entry: dict | None,
     return inbox_status, inbox_path, inbox_reason
 
 
+_NOTIFY_HARD_STATUSES = frozenset({"working", "blocked", "awaiting_approval"})
+
+
+def _notify_defer(target: str, prompt_skipped: str, skip_reason: str,
+                  message: str, trace: dict):
+    """硬门/不可注入：只落收件方 inbox + Herdr 通知（上方已落盘）。"""
+    trace["decision"] = "inbox"
+    notified = herdr_notify(
+        "跨项目通知（未注入）",
+        f"{target}：{skip_reason}。\n{message}",
+    )
+    return "inbox_fallback", prompt_skipped, notified
+
+
+def _notify_prompt_box_inject(target: str, message: str, *, focused,
+                              force_inject: bool, root: Path | None,
+                              trace: dict):
+    """聚焦/聚焦未知时的输入区判定；可注入则注入并返回 (True, "")。"""
+    if root is None or not crew_prompt_box.focused_empty_enabled(root):
+        trace["decision"] = "inbox"
+        return False, ""
+    verdict = crew_prompt_box.focused_empty_inject(target)
+    trace["verdict"] = verdict
+    empty = verdict.get("verdict") == "empty"
+    use_force = force_inject and not empty
+    trace["decision"] = "inject" if empty else ("force" if use_force else "inbox")
+    _audit_prompt_box(
+        root, target, verdict,
+        "inject" if (empty or use_force) else "skip",
+        extra={"focus": focused, "pane": trace.get("pane"),
+               "force_inject": 1 if use_force else 0,
+               "decision": trace["decision"]})
+    if empty or use_force:
+        trace["forced"] = bool(use_force)
+        run_herdr(["herdr", "agent", "prompt", target,
+                   crew_prompt_box.prefixed(message)])
+        return True, ""
+    return False, f"输入区不可注入（{verdict.get('reason')}）"
+
+
 def _notify_deliver(target: str, target_entry: dict | None, agents: list,
-                    message: str, list_error: str, *, root: Path | None = None):
+                    message: str, list_error: str, *, root: Path | None = None,
+                    force_inject: bool = False,
+                    trace: dict | None = None):
+    """T221：硬门只落 inbox；其余以输入区 verdict 为主，focused 仅审计。"""
+    if trace is None:
+        trace = {}
     focused, focus_reason, present = pane_focus_state(
         target, None if list_error else agents)
-    prompt_skipped = None
-    notified = False
-    channel = "herdr"
-    skip_reason = ""
+    trace["focus"] = focused
+    trace["pane"] = str((target_entry or {}).get("pane_id") or "") or None
+    channel, prompt_skipped, notified, skip_reason = "herdr", None, False, ""
     target_status = str((target_entry or {}).get("agent_status") or "").strip().lower()
+    approvals: list[dict] = []
+    if (target_entry is not None and target_status not in _NOTIFY_HARD_STATUSES
+            and target_status != "done"):
+        approvals = pending_approval_for(target, entry=target_entry)
     if target_status == "done":
-        # FB-052：done=待命≠不可达；one-shot worker 收口后 pane 注入无意义，
-        # 通知至少落收件方 inbox 兜底（上方已落盘），不调用 herdr agent prompt。
-        channel = "inbox_fallback"
-        prompt_skipped = "done"
         skip_reason = "目标已完成回合（agent_status=done）：只落收件方 inbox，不注入"
-        notified = herdr_notify(
-            "跨项目通知（未注入）",
-            f"{target}：{skip_reason}。\n{message}",
-        )
+        channel, prompt_skipped, notified = _notify_defer(
+            target, "done", skip_reason, message, trace)
+    elif target_status in _NOTIFY_HARD_STATUSES:
+        skip_reason = f"目标状态 {target_status}（硬门）：只落收件方 inbox，不注入"
+        channel, prompt_skipped, notified = _notify_defer(
+            target, target_status, skip_reason, message, trace)
+    elif approvals:
+        first = approvals[0]
+        skip_reason = (f"目标 {target} 未闭合审批（callId "
+                       f"{first.get('call_id') or '?'}，"
+                       f"tool={first.get('tool') or '?'}）（硬门）：不注入；"
+                       "已跳过注入，请查收件方 inbox")
+        channel, prompt_skipped, notified = _notify_defer(
+            target, "approval", skip_reason, message, trace)
     elif focused is True or (focused is None and present):
-        focused_empty = False
-        detail = ""
-        # T132：开关对所有注入目标生效（不再限 helm）；审批硬门不变。
-        if (focused is True and root is not None
-                and crew_prompt_box.focused_empty_enabled(root)):
-            approvals = pending_approval_for(target)
-            if approvals:
-                first = approvals[0]
-                detail = (f"未闭合审批（callId {first.get('call_id') or '?'}，"
-                          f"tool={first.get('tool') or '?'}）")
-            else:
-                verdict = crew_prompt_box.focused_empty_inject(target)
-                focused_empty = verdict.get("verdict") == "empty"
-                _audit_prompt_box(root, target, verdict,
-                                  "inject" if focused_empty else "skip")
-                if not focused_empty:
-                    detail = f"输入区不可注入（{verdict.get('reason')}）"
-        if focused_empty:
-            run_herdr(["herdr", "agent", "prompt", target,
-                       crew_prompt_box.prefixed(message)])
+        injected, detail = _notify_prompt_box_inject(
+            target, message, focused=focused, force_inject=force_inject,
+            root=root, trace=trace)
+        if injected:
             return channel, prompt_skipped, focus_reason, notified, skip_reason
-        channel = "inbox_fallback"
-        prompt_skipped = "focused" if focused else "unknown"
-        skip_reason = (
-            "目标 pane 聚焦（Captain 正在使用）"
-            if focused
-            else f"无法判定目标 pane 聚焦状态（{focus_reason}）"
-        )
+        skip_reason = ("目标 pane 聚焦（Captain 正在使用）" if focused
+                       else f"无法判定目标 pane 聚焦状态（{focus_reason}）")
         if detail:
             skip_reason = f"{skip_reason}；{detail}"
-        notified = herdr_notify(
-            "跨项目通知（未注入）",
-            f"{target}：{skip_reason}；已跳过注入，请查收件方 inbox。\n{message}",
-        )
+        skip_reason += "；已跳过注入，请查收件方 inbox"
+        channel, prompt_skipped, notified = _notify_defer(
+            target, "focused" if focused else "unknown", skip_reason,
+            message, trace)
     else:
+        trace["decision"] = "inject"
         run_herdr(["herdr", "agent", "prompt", target, message])
     return channel, prompt_skipped, focus_reason, notified, skip_reason
+
+
+def _notify_trace_fields(trace: dict) -> dict:
+    """T221 审计字段：focused 原值、决策、pane、verdict/reason、forced。"""
+    fields: dict = {"focus": trace.get("focus")}
+    if trace.get("pane"):
+        fields["pane"] = trace["pane"]
+    if trace.get("decision"):
+        fields["decision"] = trace["decision"]
+    verdict = trace.get("verdict") or {}
+    if verdict:
+        fields["prompt_box"] = {"verdict": verdict.get("verdict"),
+                                "reason": verdict.get("reason"),
+                                "samples": verdict.get("samples")}
+    if trace.get("forced"):
+        fields["forced"] = True
+    return fields
 
 
 def _notify_finish(args: argparse.Namespace, root: Path, target: str,
@@ -4056,10 +4115,12 @@ def _notify_finish(args: argparse.Namespace, root: Path, target: str,
                    focus_reason: str | None, notified: bool,
                    receipt_required: bool, inbox_status: str,
                    inbox_path: Path | None, inbox_reason: str,
-                   skip_reason: str) -> int:
+                   skip_reason: str, trace: dict | None = None) -> int:
     result = "ok"
     if prompt_skipped and inbox_status not in ("written", "dedup"):
         result = "degraded"
+    trace = trace or {}
+    forced = bool(trace.get("forced"))
     row = {
         "ts": utc_now(),
         "action": "notify",
@@ -4076,6 +4137,7 @@ def _notify_finish(args: argparse.Namespace, root: Path, target: str,
         "inbox_reason": inbox_reason or None,
         "result": result,
     }
+    row.update(_notify_trace_fields(trace))
     if args.role:
         row["role"] = args.role
     if skip_reason:
@@ -4098,6 +4160,8 @@ def _notify_finish(args: argparse.Namespace, root: Path, target: str,
     }
     if args.role:
         payload["role"] = args.role
+    if forced:
+        payload["forced"] = True
     if skip_reason:
         payload["skip_reason"] = skip_reason
     if args.workspace:
@@ -5124,8 +5188,8 @@ def _add_prompt_parser(sub) -> None:
 def _add_notify_parser(sub) -> None:
     notify_p = sub.add_parser(
         "notify",
-        help="跨项目通知：先落收件方 inbox，再 herdr agent prompt（目标聚焦则只落"
-             " inbox + 通知，delivery=inbox_fallback）；"
+        help="跨项目通知：先落收件方 inbox，再 herdr agent prompt（输入区不可注入"
+             "或硬门命中则只落 inbox + 通知，delivery=inbox_fallback）；"
              "--workspace+--role 解析活跃代际，--agent 直发，--ack 标记已处理")
     notify_p.add_argument("--agent", help="外部 agent 名（旧用法，直发）")
     notify_p.add_argument("--workspace", help="workspace_id（与 --role 同用）")
@@ -5144,6 +5208,10 @@ def _add_notify_parser(sub) -> None:
     notify_p.add_argument(
         "--force", action="store_true",
         help="T185：查重命中（同目标+同正文在途）时留痕放行")
+    notify_p.add_argument(
+        "--force-inject", dest="force_inject", action="store_true",
+        help="T221：输入区 verdict=content/unknown 时仍显式注入并留痕；"
+             "不绕过 done/working/blocked/审批硬门")
     notify_p.add_argument("--json", action="store_true")
     notify_p.set_defaults(func=cmd_notify)
 

@@ -1213,8 +1213,9 @@ class NotifyCommandTest(unittest.TestCase):
                 self.assertIn("herdr agent list", str(ctx.exception))
 
     def test_status_normalized_whitelist_accepted(self):
-        # S3：大小写/空白归一化后 idle/working 正常放行；FB-052 后 done 同列可选
-        for status in (" Working ", "IDLE"):
+        # S3：大小写/空白归一化后 idle 正常放行；FB-052 后 done 同列可选。
+        # T221：working 属注入硬门（只 inbox），归一化用例改用 idle 变体。
+        for status in (" Idle ", "IDLE"):
             with self.subTest(status=status):
                 self.agents = [{"name": "helm-x-3", "workspace_id": "w1",
                                 "agent_status": status}]
@@ -1268,9 +1269,10 @@ class NotifyCommandTest(unittest.TestCase):
         self.assertIn("--agent", message)
 
     def test_non_helm_unique_match_resolves(self):
+        # T221：working 为注入硬门，这里用 idle 验证「唯一匹配即投递」。
         self.agents = [
-            {"name": "req2-main-firstmate-3", "workspace_id": "wQ", "agent_status": "working"},
-            {"name": "skill-pilot-firstmate", "workspace_id": "w1", "agent_status": "working"},
+            {"name": "req2-main-firstmate-3", "workspace_id": "wQ", "agent_status": "idle"},
+            {"name": "skill-pilot-firstmate", "workspace_id": "w1", "agent_status": "idle"},
         ]
         code, _ = self.dispatch_main(
             "notify", "--workspace", "wQ", "--role", "firstmate",
