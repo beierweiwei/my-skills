@@ -21,7 +21,7 @@ import crew_prompt_box as pb  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_crew_guard import GuardTestBase, cg  # noqa: E402
+from test_crew_guard import GuardTestBase, cg, write_file  # noqa: E402
 
 DEGRADED = {"verdict": "content", "reason": "cross_check_content",
             "degraded": True, "samples": 1,
@@ -164,6 +164,66 @@ class DegradedFallbackTest(GuardTestBase):
         guard = self.make_guard_with_seams()
         guard.run_once()
         self.assertEqual(1, len(self.prompt_calls))
+
+    def test_degraded_dry_run_no_clear_inject(self):
+        """T226 P2-2：dry-run 只审计，不清空/不注入。"""
+        self.write_fixture(
+            config={"guard": {"focusedContentFallbackDryRun": True}})
+        self.setup_helm()
+        self.verdicts = [DEGRADED]
+        guard = self.make_guard_with_seams()
+        guard.run_once()
+        self.assertEqual([], self.send_keys_calls)
+        self.assertEqual([], self.prompt_calls)
+        self.assertTrue(self.audit_rows("content-degraded-dry-run"))
+
+    def test_force_dry_run_no_clear_inject(self):
+        self.write_fixture(config={"guard": {
+            "focusedContentFallbackDryRun": True,
+            "forceInjectAfterSeconds": 3600}})
+        self.setup_helm()
+        self.now[0] = 10_000.0
+        write_file(
+            self.crew / cg.CONTENT_STREAK_FILE,
+            json.dumps({"helm": "helm-1", "pane_id": "pane-helm-1",
+                        "first_blocked_at": 6_400.0, "last_at": 9_990.0}))
+        self.verdicts = [DEGRADED]
+        guard = self.make_guard_with_seams()
+        guard.run_once()
+        self.assertEqual([], self.send_keys_calls)
+        self.assertEqual([], self.prompt_calls)
+        self.assertTrue(self.audit_rows("content-force-dry-run"))
+
+    def test_wake_degraded_dry_run_no_clear_inject(self):
+        self.write_fixture(
+            config={"guard": {"focusedContentFallbackDryRun": True}})
+        self.setup_helm()
+        self.verdicts = [DEGRADED]
+        guard = self.make_guard_with_seams()
+        guard.focused_empty_inject = True
+        guard.content_fallback_dry_run = True
+        agents = [self.agent_entry(agent) for agent in self.agents]
+        result = guard._wake("guard 叫醒：测试", agents)
+        self.assertEqual("wake-file", result)
+        self.assertEqual([], self.send_keys_calls)
+        self.assertEqual([], self.prompt_calls)
+        self.assertTrue(self.audit_rows("content-degraded-dry-run"))
+
+    def test_wake_notify_once_without_streak(self):
+        """T226 P2-4：无 streak 时升级通知也要持久去重（fallback 关闭场景）。"""
+        self.write_fixture()
+        self.setup_helm()
+        self.verdicts = [DEGRADED]
+        self.send_keys_ok = False
+        guard = self.make_guard_with_seams()
+        guard.focused_empty_inject = True
+        agents = [self.agent_entry(agent) for agent in self.agents]
+        guard._wake("guard 叫醒：测试", agents)
+        guard._wake("guard 叫醒：测试", agents)
+        notices = [call for call in self.notify_calls
+                   if "不可信" in call[0]]
+        self.assertEqual(1, len(notices))
+        self.assertTrue((self.crew / cg.DEGRADED_NOTIFY_FILE).is_file())
 
     def test_raamgate_web_screen_is_degraded(self):
         agents = [{"name": "helm-x", "pane_id": "wR:pX",

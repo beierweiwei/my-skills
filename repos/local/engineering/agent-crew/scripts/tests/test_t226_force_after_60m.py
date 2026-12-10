@@ -200,12 +200,23 @@ class ForceAfter60mTest(GuardTestBase):
         first = [call for call in self.notify_calls
                  if "强制注入" in call[0]]
         self.assertEqual(1, len(first))
+        self.assertEqual(1, len(self.prompt_calls))
+        self.assertIsNotNone(self.state().get("force_retry_at"))
 
+        # P2-3：force 失败后短退避，窗内不重复清空/重投
+        sends = len(self.send_keys_calls)
         self.now[0] = 3720
         guard.run_once()
         second = [call for call in self.notify_calls
                   if "强制注入" in call[0]]
         self.assertEqual(1, len(second))
+        self.assertEqual(1, len(self.prompt_calls))
+        self.assertEqual(sends, len(self.send_keys_calls))
+
+        # 退避到期允许再次强制
+        self.now[0] = (3600 + cg.DEFAULT_DEGRADED_BACKOFF_SECONDS + 1)
+        guard.run_once()
+        self.assertEqual(2, len(self.prompt_calls))
 
 
 if __name__ == "__main__":

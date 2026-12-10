@@ -185,8 +185,8 @@ class ContentFallbackTest(GuardTestBase):
         self.assertEqual(self.send_keys_calls, [])
 
     def test_unknown_verdict_enters_degraded_fallback(self):
-        """T226 契约更新：unknown 不再清零，按不可信走清空复核。"""
-        self.use_threshold(3)
+        """T226 复审 P2-1：unknown 不走旧轮次阈值，直接进入清空复核。"""
+        self.use_threshold(0)  # 关闭旧轮次兜底，验证 unknown 自身触发清空
         self.setup_helm()
         guard = self.make_guard_with_seams()
         self.run_rounds(guard, 2)
@@ -195,6 +195,7 @@ class ContentFallbackTest(GuardTestBase):
         guard.run_once()
         self.assertTrue(self.send_keys_calls)
         self.assertIsNotNone(self.state().get("first_blocked_at"))
+        self.assertTrue(self.audit_rows("content-degraded-clear-failed"))
 
     # T226 契约更新：focused 不参与判定，未聚焦同样累计
     def test_unfocused_still_accumulates(self):
