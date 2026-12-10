@@ -8,6 +8,10 @@ Captain 口径（2026-11-13，流 plan Decisions，不得改数）：
   门，阈值读 helm.ctxWarn/ctxHandoff（T169/FB-106，A 案），`>=` 语义、等值先判
   handoff；firstmate ctx 未知时放行+留痕（worker 保持 fail-closed）；
 - agent-log prompt 行补 sender/task（「谁派的活无法归因」缺口，case-ctx-audit）。
+
+T223（Captain 2026-12-10 口径覆盖上条 ctx 未知部分）：ctx 解析不出一律放行并
+审计 `ctx_unknown_allowed=1`（含 task/source/pane）；已知 40%/60% 阈值门不变；
+`--allow-unknown-ctx` 保留兼容。
 """
 
 from __future__ import annotations
@@ -27,8 +31,6 @@ import template_loader
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from test_2221_stuck_detect import GuardHarness, cg, write_file  # noqa: E402
 
 SKILL_DIR = Path(__file__).resolve().parent.parent.parent
 DISPATCH = SKILL_DIR / "scripts" / "dispatch.py"
@@ -183,13 +185,17 @@ class CtxGateTest(CtxGateHarness):
         path.write_text(text, encoding="utf-8")
         return str(path)
 
-    def test_unknown_ctx_fails_closed(self):
+    def test_unknown_ctx_allowed_with_audit(self):
+        """T223/Captain 2026-12-10：ctx 未知一律放行并审计。"""
         self.pane_text = "worker 一片忙碌，无 ctx 字样"
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-builder", "--message-file", self._write_msg("hi"))
-        self.assertEqual(1, code)
-        self.assertIn("fail-closed", err)
-        self.assertIn("--allow-unknown-ctx", err)
+        self.assertEqual(0, code, err)
+        rows = [row for row in self.agent_log()
+                if row.get("ctx_unknown_allowed") == 1]
+        self.assertEqual(1, len(rows))
+        self.assertEqual("ctx-unknown-allowed", rows[0]["result"])
+        self.assertIn("ctx 未知", rows[0]["reason"])
 
     def test_unknown_ctx_escape_hatch_passes(self):
         self.pane_text = "无 ctx 字样"
@@ -210,10 +216,10 @@ class CtxGateTest(CtxGateHarness):
         row = self.agent_log()[-1]
         self.assertIn("跳过 worker 门", row["ctx"])
 
-    def test_pane_read_error_fails_closed_not_rc3(self):
-        """4b③：pane read 命令异常归一 (None, reason) → fail-closed rc=1。
+    def test_pane_read_error_allowed_not_rc3(self):
+        """T223：pane read 异常归一 (None, reason) → 未知放行并审计（不再 rc=1）。
 
-        旧实现 run_herdr 异常直接抛 rc=3，逃生门对该路径无效。
+        旧实现 run_herdr 异常直接抛 rc=3；4b③ 归一为未知，T223 起未知放行。
         """
         def broken_read(argv):
             self.calls.append(list(argv))
@@ -227,9 +233,11 @@ class CtxGateTest(CtxGateHarness):
                 code = dispatch_mod.main([
                     "--root", str(self.root), "prompt",
                     "--agent", "t69-builder", "--message-file", self._write_msg("hi")])
-        self.assertEqual(1, code, "pane read 异常必须走 fail-closed（rc=1 非 3）")
-        self.assertIn("fail-closed", err.getvalue())
-        self.assertIn("pane read 调用失败", err.getvalue())
+        self.assertEqual(0, code, err.getvalue())
+        rows = [row for row in self.agent_log()
+                if row.get("ctx_unknown_allowed") == 1]
+        self.assertEqual(1, len(rows))
+        self.assertIn("pane read 调用失败", rows[0]["reason"])
 
     def test_pane_read_error_escape_hatch_passes(self):
         """4b③：pane read 异常路径逃生门同样有效。"""
@@ -290,7 +298,7 @@ class CtxGateTest(CtxGateHarness):
         self.assertIn("交接线", err, "0.55/0.55 等值必须先判 handoff")
 
     def test_firstmate_unknown_ctx_passes_with_log(self):
-        """firstmate ctx 未知：放行 + agent-log 留痕（worker 仍 fail-closed）。"""
+        """firstmate ctx 未知：放行 + agent-log 留痕（worker 未知同样放行，T223）。"""
         self.pane_text = "无 ctx 字样"
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-fm", "--message-file", self._write_msg("hi"), "--json")
@@ -347,16 +355,18 @@ class CtxGateTest(CtxGateHarness):
         self.assertEqual("t69-reject-log", rows[0]["task"])
         self.assertIn("compact", rows[0]["reason"])
 
-    def test_missing_agent_ctx_untouched_by_gate(self):
-        """目标不在 herdr agent list → ctx 未知 → fail-closed。"""
+    def test_missing_agent_ctx_allowed(self):
+        """T223：目标不在 herdr agent list → ctx 未知 → 放行并审计。"""
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-builder", "--message-file", self._write_msg("hi"))
         self.calls.clear()  # 前面已跑过一次；重跑一遍换目标
         self.pane_text = ""
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-builder", "--message-file", self._write_msg("hi"))
-        self.assertEqual(1, code)
-        self.assertIn("fail-closed", err)
+        self.assertEqual(0, code, err)
+        rows = [row for row in self.agent_log()
+                if row.get("ctx_unknown_allowed") == 1]
+        self.assertTrue(rows, "未知 ctx 必须留审计行")
 
 
 class T144CompactGateTest(CtxGateHarness):
@@ -536,7 +546,10 @@ class T144CompactGateTest(CtxGateHarness):
         self.assertEqual(len(order), len(self._queue()))
         code, _out, err = self.dispatch_main(
             "prompt", "--agent", "t69-builder", "--flush", "--json")
-        self.assertEqual(0, code, err)
+        # T223：已知高 ctx 项被拒（含混合队列）必须非 0 并给原因；compact 仍投递。
+        self.assertEqual(1, code, err)
+        self.assertIn("已重投 1 条", err)
+        self.assertIn(">40%", err)
         self.assertEqual(["/compact"], self._prompt_messages(),
                          "mixed 队列的 compact 必须投递（不饿死）")
         left = self._queue()

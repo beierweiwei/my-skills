@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""T223：新工位首单 ctx 引导死锁（CASE FB-032/T42）回归。
+"""T223：ctx 未知放行 + 已知仍门禁（CASE FB-032/T42，Captain 2026-12-10 口径）。
 
 覆盖：
 ① `start --message-file` 首单落盘 source=start-message；
-② ctx 未知 + 首单 flush → bootstrap 自动投递；
-③ ctx 未知 + 非首单 → fail-closed，全拒不假成功；
-④ ctx 有数值 → 首单仍走正常阈值门；
-⑤ 排队过期降级 → 主动通知 sender（inbox + agent-log）。
+② ctx 未知（含非首单/旧项）flush → 直接放行并审计 ctx_unknown_allowed=1；
+③ prompt 直投 ctx 未知 → 放行并审计；
+④ 已知 ctx 40%/60% → 仍拒绝，flush 非 0 且列原因；
+⑤ flush 混合（未知放行 + 已知拒）→ 非 0、已投项不重复；
+⑥ 排队过期降级 → 主动通知 sender（inbox + agent-log）；
+⑦ 未知不再产生 needs_allow_unknown_ctx。
 """
 
 from __future__ import annotations
@@ -41,7 +43,8 @@ class T223Base(unittest.TestCase):
         self.crew.mkdir()
         (self.crew / "dispatch-agents.json").write_text(
             json.dumps({"w-1": {"role": "builder", "runtime": "claude",
-                                "agent": "w-1"}}), encoding="utf-8")
+                                "agent": "w-1", "pane": "wX:p1"}}),
+            encoding="utf-8")
         self.msg = self.root / "msg.md"
         self.msg.write_text("T223 工单正文\n", encoding="utf-8")
 
@@ -76,6 +79,8 @@ class T223Base(unittest.TestCase):
             d, "pane_focus_state", return_value=(False, "", True)))
         stack.enter_context(mock.patch.object(
             d, "pending_approval_for", return_value=[]))
+        stack.enter_context(mock.patch.object(
+            d, "_precheck_taskstate", return_value=None))
         stack.enter_context(mock.patch.object(d, "run_herdr"))
         deliver = stack.enter_context(mock.patch.object(d, "_prompt_deliver"))
         return stack, deliver
@@ -91,6 +96,10 @@ class T223Base(unittest.TestCase):
             return []
         return [json.loads(line) for line in
                 path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def audit_rows(self) -> list[dict]:
+        return [row for row in self.log_rows()
+                if row.get("ctx_unknown_allowed") == 1]
 
     # ---------- ① start 首单落 source ----------
 
@@ -139,9 +148,9 @@ class T223Base(unittest.TestCase):
         kwargs = patches["enqueue_prompt"].call_args.kwargs
         self.assertEqual("start-message", kwargs["source"])
 
-    # ---------- ② 首单 ctx 未知 bootstrap ----------
+    # ---------- ② flush：未知放行 + 审计 ----------
 
-    def test_first_message_bootstraps_unknown_ctx(self):
+    def test_first_message_unknown_ctx_allowed(self):
         self.write_queue([("首单正文\n", 0)], source="start-message")
         stack, deliver = self.patches()
         self.unknown_ctx(stack)
@@ -149,39 +158,42 @@ class T223Base(unittest.TestCase):
             code = d.cmd_prompt(self.args(), self.root)
         self.assertEqual(0, code)
         deliver.assert_called_once()
-        ctx_note = deliver.call_args.args[2]
-        self.assertIn("bootstrap 自动放行", ctx_note)
-        self.assertFalse(self.queue_file().exists(), "首单投递后队列应清空")
+        self.assertIn("未知放行", deliver.call_args.args[2])
+        audit = self.audit_rows()
+        self.assertEqual(1, len(audit))
+        self.assertEqual("T223", audit[0]["task"])
+        self.assertEqual("start-message", audit[0]["source"])
+        self.assertEqual("wX:p1", audit[0]["pane"])
+        self.assertFalse(self.queue_file().exists(), "放行后队列应清空")
 
-    # ---------- ③ 非首单 ctx 未知仍拒绝 + 全拒显式失败 ----------
-
-    def test_non_first_message_unknown_ctx_fails_closed(self):
+    def test_non_first_message_unknown_ctx_allowed(self):
         self.write_queue([("普通派单\n", 0)], source=None)
         stack, deliver = self.patches()
         self.unknown_ctx(stack)
         with stack:
-            with self.assertRaises(d.DispatchError) as ctx:
-                d.cmd_prompt(self.args(), self.root)
-        self.assertEqual(1, ctx.exception.code)
-        self.assertIn("needs_allow_unknown_ctx", str(ctx.exception))
-        deliver.assert_not_called()
-        self.assertTrue(self.queue_file().exists(), "被拒消息必须保留排队")
+            code = d.cmd_prompt(self.args(), self.root)
+        self.assertEqual(0, code)
+        deliver.assert_called_once()
+        audit = self.audit_rows()
+        self.assertEqual("enqueue", audit[0]["source"], "旧项无 source 按 enqueue 审计")
+        self.assertFalse(self.queue_file().exists())
 
-    def test_all_rejected_flush_is_nonzero(self):
-        self.write_queue([("A\n", 0), ("B\n", 0)], source="enqueue")
+    def test_prompt_direct_unknown_ctx_allowed(self):
         stack, deliver = self.patches()
         self.unknown_ctx(stack)
         with stack:
-            with self.assertRaises(d.DispatchError) as ctx:
-                d.cmd_prompt(self.args(), self.root)
-        self.assertNotEqual(0, ctx.exception.code)
-        self.assertIn("均被 ctx 门拒绝", str(ctx.exception))
-        deliver.assert_not_called()
+            code = d.cmd_prompt(self.args(flush=False), self.root)
+        self.assertEqual(0, code)
+        deliver.assert_called_once()
+        audit = self.audit_rows()
+        self.assertEqual(1, len(audit))
+        self.assertEqual("prompt", audit[0]["source"])
+        self.assertIn("未知放行", deliver.call_args.args[2])
 
-    # ---------- ④ ctx 有数值时正常门禁不变 ----------
+    # ---------- ③ 已知 ctx 仍门禁 ----------
 
-    def test_first_message_with_ctx_value_still_hits_threshold(self):
-        self.write_queue([("首单正文\n", 0)], source="start-message")
+    def test_known_ctx_40pct_rejected_nonzero(self):
+        self.write_queue([("A\n", 0), ("B\n", 0)], source="start-message")
         stack, deliver = self.patches()
         stack.enter_context(mock.patch.object(
             d, "worker_ctx_ratio", return_value=(0.5, "ctx 50%")))
@@ -192,6 +204,43 @@ class T223Base(unittest.TestCase):
         self.assertIn(">40%", str(ctx.exception))
         self.assertNotIn("needs_allow_unknown_ctx", str(ctx.exception))
         deliver.assert_not_called()
+        self.assertEqual([], self.audit_rows(), "已知超阈不应写未知放行审计")
+        self.assertTrue(self.queue_file().exists(), "被拒消息必须保留排队")
+
+    def test_known_ctx_60pct_rejected(self):
+        self.write_queue([("A\n", 0)], source="start-message")
+        stack, deliver = self.patches()
+        stack.enter_context(mock.patch.object(
+            d, "worker_ctx_ratio", return_value=(0.6, "ctx 60%")))
+        with stack:
+            with self.assertRaises(d.DispatchError) as ctx:
+                d.cmd_prompt(self.args(), self.root)
+        self.assertEqual(1, ctx.exception.code)
+        self.assertIn("60%", str(ctx.exception))
+        deliver.assert_not_called()
+
+    # ---------- ④ 混合 flush：未知放行 + 已知拒 ----------
+
+    def test_mixed_flush_unknown_allowed_known_rejected(self):
+        self.write_queue([("未知项\n", 0), ("已知高 ctx\n", 0)],
+                         source="start-message")
+        stack, deliver = self.patches()
+        stack.enter_context(mock.patch.object(
+            d, "worker_ctx_ratio",
+            side_effect=[(None, "pane wX:p1 ctx 解析失败"),
+                         (0.5, "ctx 50%")]))
+        with stack:
+            with self.assertRaises(d.DispatchError) as ctx:
+                d.cmd_prompt(self.args(), self.root)
+        self.assertEqual(1, ctx.exception.code)
+        self.assertIn("已重投 1 条", str(ctx.exception))
+        self.assertIn(">40%", str(ctx.exception))
+        self.assertNotIn("needs_allow_unknown_ctx", str(ctx.exception))
+        deliver.assert_called_once()
+        payload = json.loads(self.queue_file().read_text(encoding="utf-8"))
+        self.assertEqual(["已知高 ctx\n"],
+                         [item["message"] for item in payload["messages"]])
+        self.assertEqual(1, len(self.audit_rows()))
 
     # ---------- ⑤ 过期降级主动通知 ----------
 

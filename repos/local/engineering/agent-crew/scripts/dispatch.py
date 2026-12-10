@@ -1412,7 +1412,7 @@ def worker_ctx_ratio(name: str) -> tuple[float | None, str]:
     """目标 agent ctx 读数（pane read 80 行 + parse_ctx_k）；None=解析不出。
 
     pane read 命令异常（herdr 不可用等）归一为 (None, reason)——4b③：
-    统一进 fail-closed 分支，逃生门对该路径同样有效。
+    T223 起统一走未知放行分支，由调用方审计 ctx_unknown_allowed=1。
     """
     agents = herdr_agents()
     entry = next((a for a in agents if a.get("name") == name), None)
@@ -1456,16 +1456,18 @@ def check_worker_ctx(name: str, role: str | None,
                      warn_threshold: float | None = None,
                      handoff_threshold: float | None = None
                      ) -> tuple[float | None, str]:
-    """T69① worker ctx 硬性限制；超阈/未知时抛 DispatchError（rc=1）。
+    """T69① worker ctx 阈值门；已知超阈时抛 DispatchError（rc=1）。
 
+    T223/Captain 2026-12-10 口径：ctx 解析不出（None/`--`）一律放行（含 worker
+    与 firstmate），由调用方审计 `ctx_unknown_allowed=1`；已知数值仍按阈值门
+    判定，不放宽超限场景。`allow_unknown` 保留兼容（未知已默认放行）。
     helm 自身不进本门（交接阈值由 guard 管理）。firstmate 走本门，
     阈值读 helm.ctxWarn/helm.ctxHandoff（T169/FB-106，A 案）：`>=` 预警线拒派
-    新切片、`>=` 交接线要求交接/换副舵；ctx 解析不出时放行+留痕（编排角色
-    整条流不能因读数失败停摆），worker 保持 fail-closed。firstmate 阈值未显式
-    传入时按 `root` 直读配置（A 案），不静默回落 worker 40/60。通过时返回
-    (ratio, reason) 供 log 记录。T144/FB-092：compact=True 表示这次投递的内容
-    就是 /compact 补救本身——超过预警线放行（否则硬性限制连补救命令也拒，
-    压缩无入口），达交接线不豁免、仍拒派。
+    新切片、`>=` 交接线要求交接/换副舵。firstmate 阈值未显式传入时按 `root`
+    直读配置（A 案），不静默回落 worker 40/60。通过时返回 (ratio, reason)
+    供 log 记录。T144/FB-092：compact=True 表示这次投递的内容就是 /compact
+    补救本身——超过预警线放行（否则硬性限制连补救命令也拒，压缩无入口），
+    达交接线不豁免、仍拒派。
     """
     role_l = str(role or "").strip().lower()
     if role_l == "helm":
@@ -1505,11 +1507,11 @@ def check_worker_ctx(name: str, role: str | None,
                 "或先降低上下文再续派。", 1)
         return ratio, f"ctx {ratio:.0%}"
     if ratio is None:
-        if allow_unknown:
-            return None, f"ctx 未知（{reason}）——--allow-unknown-ctx 显式放行"
-        raise DispatchError(
-            f"ctx 解析不出，fail-closed 拒派（{reason}）：先人工确认目标工位"
-            "状态，确认无误后用 --allow-unknown-ctx 显式放行。" + COMPACT_CHECKLIST, 1)
+        # T223/Captain 口径：ctx 未知（None/`--`）一律放行，不再 fail-closed；
+        # 调用方落审计 ctx_unknown_allowed=1（含 task/source/pane）。已知数值
+        # 仍走下方阈值门，不放宽超限场景。--allow-unknown-ctx 保留兼容。
+        return None, (f"ctx 未知（{reason}）——未知放行（T223；"
+                      "审计 ctx_unknown_allowed=1）")
     if ratio >= WORKER_CTX_REBUILD:
         raise DispatchError(
             f"目标 {name} ctx {ratio:.0%} ≥60%：拒绝派活，请关闭该工位并重建"
@@ -2549,8 +2551,8 @@ def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
     P1-1：与 flush/restore 共用同一 flock，读改写串行；损坏 JSON 显式报错且
     不覆盖，结构空/非法则视为空队列重置（无可保留消息）。
     T144/P2-2：compact 语义随队列项落盘（flush 逐条生效，整批 --compact 被拒）。
-    T223：`source` 随项落盘；`start-message` 标记 `start --message-file` 首单，
-    flush 时 ctx 未知可 bootstrap 自动放行（旧队列项无该字段，按非首单处理）。"""
+    T223：`source` 随项落盘，ctx 未知放行时写入审计（task/source/pane）；
+    `start-message` 标记 `start --message-file` 首单。"""
     path = prompt_queue_path(root, agent)
     lock_path = prompt_queue_lock_path(root, agent)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3343,8 +3345,8 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         first_message = "queued"
         # T223：首单入队时明确告知 ctx 门的放行口径（stderr，避免污染 --json）。
         print(
-            "首单已入队（start-message）：首报后 flush；ctx 未知时自动 bootstrap "
-            "放行，ctx 有数值仍走正常门。", file=sys.stderr)
+            "首单已入队（start-message）：首报后 flush；ctx 未知将放行并审计 "
+            "ctx_unknown_allowed=1，ctx 有数值仍走正常门。", file=sys.stderr)
         append_log(root, {
             "ts": utc_now(), "action": "prompt", "agent": name,
             "role": args.role, "runtime": runtime, "delivery": "queued",
@@ -3672,19 +3674,15 @@ def _prompt_flush(args: argparse.Namespace, root: Path, info: dict) -> int:
     _restore_prompt_queue(path, inflight, deferred_items)
     details = "；".join(
         f"task={item.get('task')}：{reason}" for item, reason in deferred)
-    if deferred and not delivered:
-        # T223：全拒必须显式失败并给可操作标记，不再让调用方误以为成功。
-        unknown_ctx = any(
-            "ctx 未知" in reason or "ctx 解析不出" in reason
-            for _item, reason in deferred)
-        marker = "；needs_allow_unknown_ctx（可按需 --allow-unknown-ctx 人工放行）" \
-            if unknown_ctx else ""
-        raise DispatchError(
-            f"排队消息均被 ctx 门拒绝（已保留排队）：{args.agent}；"
-            f"{details}{marker}", 1)
     if deferred:
-        print(f"已暂缓被 ctx 门拒绝的排队消息 {len(deferred)} 条（保留排队）："
-              f"{args.agent}；{details}", file=sys.stderr)
+        # T223：已知高 ctx 被拒（含混合队列部分被拒）必须非 0 并逐条给原因；
+        # 未知 ctx 已默认放行，不再产生 needs_allow_unknown_ctx。
+        if delivered:
+            head = (f"已重投 {delivered} 条，但仍有 {len(deferred)} 条被 ctx "
+                    "门拒绝（已保留排队）")
+        else:
+            head = "排队消息均被 ctx 门拒绝（已保留排队）"
+        raise DispatchError(f"{head}：{args.agent}；{details}", 1)
     _print_flush_result(args, delivered)
     return 0
 
@@ -3694,8 +3692,8 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
                          path: Path) -> tuple[int, list[tuple[dict, str]]]:
     """逐条投递认领队列；单项 ctx 被拒保留排队，异常并回。
 
-    T223：返回 (投递数, [(暂缓项, 拒绝原因)])；`source=start-message` 首单在
-    ctx 未知时 bootstrap 自动放行，非首单保持 fail-closed。
+    T223：返回 (投递数, [(暂缓项, 拒绝原因)])；任何队列项 ctx 未知一律放行并
+    审计 ctx_unknown_allowed=1，已知数值仍按阈值门判定。
     """
     delivered = 0
     handled = 0
@@ -3711,13 +3709,13 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
             item_compact = bool(item.get("compact"))
             # T144/P2-2：ctx 门按队列项逐条判定——compact 项豁免、普通项照常拒，
             # 不再用整批 flush 参数（否则 --flush --compact 会把豁免套给普通消息）。
-            # T223：start --message-file 的首单在 ctx 未知时自动放行；ctx 有
-            # 数值仍走阈值门，旧队列项/其他来源保持 fail-closed。
-            bootstrap = str(item.get("source") or "") == "start-message"
+            # T223/Captain 口径：任何队列项 ctx 未知一律放行并审计（source 随
+            # 队列项落盘供审计）；已知数值仍走阈值门。
+            item_source = str(item.get("source") or "enqueue")
             try:
                 ctx_note = _prompt_check_ctx(
                     args, info, root, compact=item_compact,
-                    task=item.get("task"), bootstrap=bootstrap)
+                    task=item.get("task"), source=item_source)
             except DispatchError as exc:
                 # T144/P2-1：单项被 ctx 拒不再中止整批——保留排队、继续投后面的项，
                 # 否则 [普通, compact] 里 compact 永远投不出去（混合队列饿死）。
@@ -3774,30 +3772,53 @@ def _print_flush_result(args: argparse.Namespace, delivered: int) -> None:
         print(f"无排队消息：{args.agent}")
 
 
+def _audit_ctx_unknown_allowed(root: Path, agent: str, info: dict,
+                               task: str | None, source: str,
+                               ctx_note: str) -> None:
+    """T223：ctx 未知放行的审计行（含 task/source/pane），供事后核查。"""
+    append_log(root, {
+        "ts": utc_now(),
+        "action": "prompt",
+        "agent": agent,
+        "role": info.get("role"),
+        "runtime": info.get("runtime"),
+        "delivery": "none",
+        "focus": "ctx-unknown-allowed",
+        "sender": sender_agent_name(),
+        "task": task,
+        "source": source,
+        "pane": info.get("pane") or "—",
+        "ctx": "unknown",
+        "ctx_unknown_allowed": 1,
+        "result": "ctx-unknown-allowed",
+        "reason": ctx_note[:200],
+    })
+
+
 def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path,
                       *, compact: bool | None = None,
                       task: str | None = None,
-                      bootstrap: bool = False) -> str:
-    # T69①：worker ctx 硬性限制（>40% 拒派新切片、≥60% 拒派关闭重建、解析不出
-    # fail-closed；helm 豁免；firstmate 读 helm.ctxWarn/ctxHandoff 判定）。
+                      source: str = "prompt") -> str:
+    # T69①：worker ctx 阈值门（已知 >40% 拒新切片、≥60% 拒派关闭重建；helm
+    # 豁免；firstmate 读 helm.ctxWarn/ctxHandoff 判定）。
     # 安全门（聚焦/审批）在其后照常。
-    # S-4：拒派必须落 agent-log（result=refused-ctx），事后可查「为何没派出去」。
+    # S-4：已知超阈拒派必须落 agent-log（result=refused-ctx），事后可查。
     # T144/P2-2：flush 逐条传 compact/task（队列项语义），普通 prompt 缺省取 args。
-    # T223：bootstrap=首单（start-message）且 ctx 未知时自动放行；ctx 有数值时
-    # 仍走阈值门，不放宽其他未知场景（allow_unknown 只在 ratio=None 生效）。
+    # T223/Captain 口径：ctx 未知一律放行并审计 ctx_unknown_allowed=1；已知
+    # 数值仍走阈值门，不放宽超限场景。
     if compact is None:
         compact = bool(getattr(args, "compact", False))
     if task is None:
         task = getattr(args, "task", None)
     role_l = str(info.get("role") or "").strip().lower()
-    allow_unknown = bool(getattr(args, "allow_unknown_ctx", False)) or bootstrap
     try:
         _ctx_ratio, ctx_note = check_worker_ctx(
             args.agent, info.get("role"),
-            allow_unknown, compact=compact,
+            bool(getattr(args, "allow_unknown_ctx", False)), compact=compact,
             root=root)
-        if bootstrap and "ctx 未知" in ctx_note:
-            ctx_note = "ctx 未知（首单 start-message bootstrap 自动放行）"
+        if _ctx_ratio is None and "ctx 未知" in ctx_note:
+            _audit_ctx_unknown_allowed(
+                root, args.agent, info, task, source, ctx_note)
         if role_l == "firstmate" and "ctx 未知" in ctx_note:
             print(f"dispatch: warning: {args.agent} {ctx_note}", file=sys.stderr)
     except DispatchError as exc:
@@ -5145,13 +5166,11 @@ def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
             "last_receipt": str(receipt.get("ts") or ""),
             "receipt_task": str(receipt.get("task") or ""),
             "ctx": "未知" if ratio is None else f"{ratio:.0%}",
-            # T203：ctx 未知不排除，但标注；dispatch 默认 fail-closed，人工确认后
-            # 才用 --allow-unknown-ctx 放行。
+            # T203/T223：ctx 未知不排除，prompt 门默认放行并审计
+            # ctx_unknown_allowed=1，无需再带 --allow-unknown-ctx。
             "ctx_unknown": ratio is None,
             "suggestion": (f"python3 scripts/dispatch.py prompt --agent {name} "
-                           f"--message-file <工单文件> --task {task} --force"
-                           + (" --allow-unknown-ctx"
-                              if ratio is None else "")),
+                           f"--message-file <工单文件> --task {task} --force"),
         })
     candidates.sort(key=lambda item: item["last_receipt"], reverse=True)
     return {"task": task, "normalized": crew_taskstate.normalize_task(task),
@@ -5175,8 +5194,8 @@ def _reuse_text(data: dict) -> str:
                           for item in data["excluded"][:3])
         lines.append(f"- 已排除 {len(data['excluded'])}：{names}")
     if any(item.get("ctx_unknown") for item in candidates):
-        lines.append("- 注意：存在 ctx 未知候选；dispatch 默认 fail-closed，"
-                     "派单前人工确认（必要时 --allow-unknown-ctx）")
+        lines.append("- 注意：存在 ctx 未知候选；prompt 门将放行并审计 "
+                     "ctx_unknown_allowed=1（已知超阈仍拒）")
     lines.append("- 仅提示不自动发送；确认后人工执行建议命令")
     out: list[str] = []
     size = 0
@@ -5261,7 +5280,7 @@ def _add_prompt_parser(sub) -> None:
     prompt_p.add_argument("--task", help="任务/工单标识（agent-log 归因用）")
     prompt_p.add_argument(
         "--allow-unknown-ctx", action="store_true",
-        help="ctx 解析不出时显式放行（默认 fail-closed 拒派，T69①）")
+        help="保留兼容：ctx 未知已默认放行（T223），无需再指定")
     prompt_p.add_argument(
         "--compact", action="store_true",
         help="投递裸 /compact 压缩命令（T144/FB-092）：worker ctx >40%% 时仍放行"

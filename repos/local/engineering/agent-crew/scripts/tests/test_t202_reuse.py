@@ -150,7 +150,7 @@ class ReuseCandidateTest(ReuseFixture):
         self.assertEqual([], self.query()["candidates"])
 
     def test_ctx_unknown_annotated_not_excluded(self):
-        """T203：ctx 未知不排除，候选标注并提示 fail-closed 放行参数。"""
+        """T203/T223：ctx 未知不排除，候选标注；未知已默认放行并审计。"""
         self.agent("builder-a", "builder", "p1")
         self.receipt("r1", "builder-a", "T202")
         data = self.query()
@@ -158,9 +158,10 @@ class ReuseCandidateTest(ReuseFixture):
         item = data["candidates"][0]
         self.assertEqual("未知", item["ctx"])
         self.assertTrue(item["ctx_unknown"])
-        self.assertIn("--allow-unknown-ctx", item["suggestion"])
+        self.assertNotIn("--allow-unknown-ctx", item["suggestion"])
         text = d._reuse_text(data)
         self.assertIn("ctx 未知", text)
+        self.assertIn("ctx_unknown_allowed", text)
 
     def test_reuse_busy_exception_warns_not_silent(self):
         """T203：在途查询异常必须留痕，不再静默按无在途。"""
