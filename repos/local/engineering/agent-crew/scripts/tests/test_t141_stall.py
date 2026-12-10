@@ -739,25 +739,31 @@ class StallWatchTest(GuardBase):
             self.scan(guard, registry, self.agent(self.NAME))
         self.assertEqual(self.prompts, [], "captain 工位不催")
 
-    def test_focused_defer_skips_without_consuming_retry(self):
-        # P1-1：聚焦时复用 defer 门，不注入、不耗重试；解除后从 1/2 开始。
+    def test_trusted_content_defers_without_consuming_retry(self):
+        # T228：聚焦只审计；输入区可信草稿才延后，不注入、不耗重试。
         self.write_start(self.NAME, self.start)
         registry = self.write_registry(self.NAME)
         self.panes = [{"pane_id": "wQ:p1", "focused": True}]
         guard = self.make_guard()
+        guard.prompt_box_state = lambda _target: {
+            "verdict": "content", "reason": "preview_non_empty",
+            "samples": 1, "evidence": {}}
         self.scan(guard, registry, self.agent(self.NAME))
         for offset in (190, 250, 320):
             self.now[0] = self.start + offset
             self.scan(guard, registry, self.agent(self.NAME))
-        self.assertEqual(self.prompts, [], "聚焦时不得注入")
+        self.assertEqual(self.prompts, [], "输入区可信草稿时不得注入")
         skips = self.audit_rows("stall-skip")
         self.assertEqual(len(skips), 1, "同一 defer 原因只审计一次")
-        self.assertIn("聚焦", skips[0]["reason"])
+        self.assertIn("可信草稿", skips[0]["reason"])
 
-        self.panes = [{"pane_id": "wQ:p1", "focused": False}]
+        # T228：聚焦不再挡；输入区为空即重投，并从 1/2 开始。
+        guard.prompt_box_state = lambda _target: {
+            "verdict": "empty", "reason": "empty_input",
+            "samples": 1, "evidence": {}}
         self.now[0] = self.start + 400
         self.scan(guard, registry, self.agent(self.NAME))
-        self.assertEqual(len(self.prompts), 1, "解除后立即重投")
+        self.assertEqual(len(self.prompts), 1, "聚焦但输入区空应立即重投")
         self.assertEqual(self.audit_rows("stall-inject")[0]["retry"], 1,
                          "defer 期间不得消耗重试次数")
         self.now[0] = self.start + 600

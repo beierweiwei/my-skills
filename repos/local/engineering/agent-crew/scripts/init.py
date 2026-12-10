@@ -140,6 +140,7 @@ SCRIPT_MANIFEST = [
     "plan-status.py",
     "crew-state.py",
     "crew-guard.py",
+    "crew-guard-watchdog.sh",  # T227：外部 watchdog（self-check 失败拉起 guard）
     "crew-workers.py",  # T130：单一口径命令（crew-workers --active）
     "crew-ticket.py",
     "crew-bug.py",  # T83/T97：一键 FB→T 立项（feedback + Backlog 原子追加）

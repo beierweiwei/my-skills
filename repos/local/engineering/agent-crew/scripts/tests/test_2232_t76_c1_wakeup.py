@@ -295,15 +295,32 @@ class UnconsumedWakeTest(unittest.TestCase):
         self.assertEqual(1, len(self.prompt_calls))
         self.assertIn("被拒派单", self.prompt_calls[0][1])
 
-    def test_focused_worker_deferred_not_injected(self):
+    def test_focused_worker_with_trusted_draft_deferred_not_injected(self):
+        # T228：聚焦只审计；输入区可信草稿才延后。
         self.write_receipt("r-b2-2", to="proj-worker-1")
         guard = self.make_guard(
             list_panes=lambda: [{"pane_id": "wQ:p1", "focused": True}])
+        guard.prompt_box_state = lambda _target: {
+            "verdict": "content", "reason": "preview_non_empty",
+            "samples": 1, "evidence": {}}
         agents = [self.agent("proj-worker-1")]
         self.settle_idle(guard, agents)
         guard._scan_unconsumed_wake(agents, self.now[0])
         self.assertEqual([], self.prompt_calls)
         self.assertTrue(any("延后" in line for line in self.logs), self.logs)
+
+    def test_focused_worker_empty_input_injected(self):
+        # T228：focused=true 不再挡，输入区 empty 即注入。
+        self.write_receipt("r-b2-2e", to="proj-worker-1")
+        guard = self.make_guard(
+            list_panes=lambda: [{"pane_id": "wQ:p1", "focused": True}])
+        guard.prompt_box_state = lambda _target: {
+            "verdict": "empty", "reason": "empty_input", "samples": 1,
+            "evidence": {}}
+        agents = [self.agent("proj-worker-1")]
+        self.settle_idle(guard, agents)
+        guard._scan_unconsumed_wake(agents, self.now[0])
+        self.assertEqual(1, len(self.prompt_calls))
 
     def test_same_receipt_wakes_only_once(self):
         self.write_receipt("r-b2-3", to="proj-worker-1")

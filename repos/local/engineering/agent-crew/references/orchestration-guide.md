@@ -14,5 +14,6 @@
 | 验证红线 VR1–VR6 | [verification-redlines.md](verification-redlines.md) |
 | plan 字段、看板与交接 | [plan-discipline.md](plan-discipline.md) |
 | Herdr 命令 | [herdr-cheatsheet.md](herdr-cheatsheet.md) |
+| guard 日志轮转/状态 TTL/`--self-check`/watchdog 运维 | [guard-ops.md](guard-ops.md) |
 
 > 旧项目不重装仍可用：本页与 `crew-rules.md` 均保留路径，旧链接不断链；重装/重渲染后角色文件切到新文档。

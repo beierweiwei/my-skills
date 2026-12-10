@@ -386,6 +386,20 @@ CTX_ALERT_JSON_FILE = "guard.ctxalert.json"
 CTX_ALERT_ARCHIVE_FILE = "guard.ctxalert.archive"
 CTX_ALERT_TTL_SECONDS = 7200  # 与 preflight 默认 TTL 一致；活跃告警每轮刷新
 CTX_ALERT_PANE_GONE_SECONDS = 600  # pane 连续消失超过 10 分钟即归档
+# T227：guard.log 滑动窗口——超过 max 时删除最早部分，只保留最新 keep；不备份。
+DEFAULT_GUARD_LOG_MAX_MB = 50
+DEFAULT_GUARD_LOG_KEEP_MB = 10
+GUARD_LOG_MB_MIN = 1
+GUARD_LOG_MB_MAX = 10240
+GUARD_LOG_LOCK_FILE = "guard.log.lock"
+# T227：状态文件 TTL / 归档份数（只处理已知前缀，活跃文件按 mtime 保护）。
+DEFAULT_STATE_TTL_HOURS = 24
+STATE_TTL_HOURS_MIN = 1
+STATE_TTL_HOURS_MAX = 720
+DEFAULT_CTX_ALERT_ARCHIVE_LINES = 2000
+CTX_ALERT_ARCHIVE_LINES_MIN = 100
+CTX_ALERT_ARCHIVE_LINES_MAX = 100000
+STATE_PRUNE_EVERY_ROUNDS = 30
 # 失败快照只留状态行邻域（最多 2 行、每行 160 字符），并打码凭据样长串。
 CTX_SNAPSHOT_MAX_LINES = 2
 CTX_SNAPSHOT_LINE_MAX = 160
@@ -670,6 +684,10 @@ def _config_defaults() -> dict:
             "focusedContentFallbackDryRun": False,
             "forceInjectAfterSeconds": DEFAULT_FORCE_INJECT_AFTER_SECONDS,
             "degradedBackoffSeconds": DEFAULT_DEGRADED_BACKOFF_SECONDS,
+            "logMaxMB": DEFAULT_GUARD_LOG_MAX_MB,
+            "logKeepMB": DEFAULT_GUARD_LOG_KEEP_MB,
+            "stateTtlHours": DEFAULT_STATE_TTL_HOURS,
+            "ctxAlertArchiveMaxLines": DEFAULT_CTX_ALERT_ARCHIVE_LINES,
         },
     }
 
@@ -751,10 +769,17 @@ def _config_guard(config: dict, guard: dict) -> None:
          FORCE_INJECT_AFTER_MAX),
         ("degradedBackoffSeconds", DEGRADED_BACKOFF_MIN,
          DEGRADED_BACKOFF_MAX),
+        ("logMaxMB", GUARD_LOG_MB_MIN, GUARD_LOG_MB_MAX),
+        ("logKeepMB", GUARD_LOG_MB_MIN, GUARD_LOG_MB_MAX),
+        ("stateTtlHours", STATE_TTL_HOURS_MIN, STATE_TTL_HOURS_MAX),
+        ("ctxAlertArchiveMaxLines", CTX_ALERT_ARCHIVE_LINES_MIN,
+         CTX_ALERT_ARCHIVE_LINES_MAX),
     ):
         value = guard.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             config[key] = max(low, min(high, value))
+    # T227：保留量不得超过触发阈值，否则轮转后仍会立即再次触发。
+    config["logKeepMB"] = min(config["logKeepMB"], config["logMaxMB"])
     # T226：0 = 关闭旧轮次提前清空；显式 1–2 仍按旧下限 3 夹取。
     rounds = config.get("focusedContentFallbackRounds")
     if (isinstance(rounds, int) and 0 < rounds < CONTENT_FALLBACK_ROUNDS_MIN):
@@ -1174,6 +1199,154 @@ atomic_write_text = crew_util.atomic_write_text
 atomic_write_json = crew_util.atomic_write_json
 
 
+def rotate_log_locked(path: Path, max_bytes: int, keep_bytes: int,
+                      *, stamp: str) -> dict | None:
+    """T227：日志滑动窗口（调用方必须持有 guard.log.lock 排他锁）。
+
+    超过 max_bytes 时删除最早部分、保留最新 keep_bytes；按换行字节对齐
+    （UTF-8 多字节字符不含 0x0A，中文不会截断）；原子替换、不留 .1/.gz 备份。
+    返回 {before, after, removed}；未触发返回 None。
+    """
+    try:
+        before = path.stat().st_size
+    except FileNotFoundError:
+        return None
+    if before <= max_bytes:
+        return None
+    keep = max(0, min(keep_bytes, before))
+    offset = before - keep
+    tmp = path.with_name(path.name + ".rotate.tmp")
+    try:
+        with path.open("rb") as handle:
+            if offset > 0:
+                handle.seek(offset - 1)
+                prev = handle.read(1)
+                handle.seek(offset)
+                tail = handle.read()
+                if prev != b"\n":
+                    # 起点落在行中：丢弃该残行，从下一行行首开始。
+                    newline = tail.find(b"\n")
+                    tail = tail[newline + 1:] if newline >= 0 else b""
+            else:
+                tail = handle.read()
+        mode = path.stat().st_mode & 0o777
+        note = (f"{stamp} 日志轮转：原 {before} 字节，删除最早 "
+                f"{before - len(tail)} 字节，保留 {len(tail)} 字节\n").encode()
+        with tmp.open("wb") as handle:
+            handle.write(note)
+            handle.write(tail)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass  # 权限继承失败不影响轮转结果
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {"before": before, "after": len(note) + len(tail),
+            "removed": before - len(tail)}
+
+
+def _remove_if_stale(path: Path, now: float, ttl_seconds: float) -> bool:
+    try:
+        stale = now - path.stat().st_mtime > ttl_seconds
+    except OSError:
+        return False
+    if not stale:
+        return False
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def prune_runtime_state(crew_dir: Path, now: float, ttl_seconds: float,
+                        archive_max_lines: int) -> dict:
+    """T227：清理过期状态文件；只命中已知前缀，活跃文件按 mtime 保护。"""
+    removed: list[str] = []
+    trimmed: list[str] = []
+    for path in crew_dir.glob("guard.ctxfail-*.txt"):
+        if _remove_if_stale(path, now, ttl_seconds):
+            removed.append(path.name)
+    for name in (CONTENT_STREAK_FILE, guard_wake_digest.DIGEST_FILE):
+        path = crew_dir / name
+        if path.exists() and _remove_if_stale(path, now, ttl_seconds):
+            removed.append(name)
+    notify = crew_dir / DEGRADED_NOTIFY_FILE
+    if notify.exists():
+        data = None
+        try:
+            data = json.loads(notify.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            kept = {
+                str(key): value for key, value in data.items()
+                if isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and now - float(value) <= ttl_seconds}
+            if kept != data:
+                try:
+                    if kept:
+                        atomic_write_json(notify, kept)
+                    else:
+                        notify.unlink()
+                    removed.append(
+                        f"{DEGRADED_NOTIFY_FILE}({len(data) - len(kept)} 条)")
+                except OSError:
+                    pass
+        elif _remove_if_stale(notify, now, ttl_seconds):
+            removed.append(DEGRADED_NOTIFY_FILE)
+    archive = crew_dir / CTX_ALERT_ARCHIVE_FILE
+    if archive.exists():
+        try:
+            lines = archive.read_text(encoding="utf-8").splitlines()
+            if len(lines) > archive_max_lines:
+                atomic_write_text(
+                    archive,
+                    "\n".join(lines[-archive_max_lines:]) + "\n", mode=0o600)
+                trimmed.append(
+                    f"{CTX_ALERT_ARCHIVE_FILE}({len(lines)}→{archive_max_lines})")
+        except OSError:
+            pass
+    return {"removed": removed, "trimmed": trimmed}
+
+
+def guard_self_check(crew_dir: Path) -> tuple[bool, str, int | None]:
+    """T227：guard 存活探测（供 watchdog/doctor 使用，退出码可判定）。
+
+    以单实例锁为准：锁被持有=运行中；锁空闲/缺失=未运行。pid 仅作展示。
+    """
+    path = Path(crew_dir) / "guard.lock"
+    if not path.exists():
+        return False, "guard.lock 缺失", None
+    pid: int | None = None
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if lines and lines[0].strip():
+            pid = int(lines[0].strip())
+    except (OSError, ValueError):
+        pid = None
+    try:
+        handle = path.open("a+", encoding="utf-8")
+    except OSError as exc:
+        return False, f"guard.lock 打开失败：{exc}", pid
+    try:
+        try:
+            crew_util.flock(handle, blocking=False)
+        except OSError:
+            return True, "guard 运行中（单实例锁被持有）", pid
+        crew_util.funlock(handle)
+        return False, "guard 未运行（单实例锁空闲）", pid
+    finally:
+        handle.close()
+
+
 def read_handoff_state(crew_dir: Path) -> dict[str, str]:
     return plan_doc.parse_handoff(crew_dir / "guard.handoff")
 
@@ -1416,6 +1589,8 @@ class Guard:
     wake_digest: bool = field(default=DEFAULT_WAKE_DIGEST, init=False)
     # T219：本轮是否已由普通通道 prompt 送达（仅 prompt 清零 content streak）。
     wake_prompt_this_round: bool = field(default=False, init=False)
+    # T228：本轮 `_wake` 的输入区判定缓存，供未消费唤醒求原因时复用（不重复采样）。
+    wake_input_verdict: dict | None = field(default=None, init=False)
     # P1-1：延后日志节流（key=状态指纹，value=上次记录时间）。
     wake_defer_logged: dict[str, float] = field(default_factory=dict, init=False)
     # D7 2026-11-28 / T132：聚焦且输入区空才注入（每轮从配置热读；默认开）。
@@ -1448,6 +1623,9 @@ class Guard:
     agent_idle_since: dict[str, float] = field(default_factory=dict, init=False)
     unconsumed_woken: dict[str, dict] = field(default_factory=dict, init=False)
     unconsumed_restored: bool = field(default=False, init=False)
+    # T228：未消费唤醒的聚焦状态仅审计；按 agent 记录上次状态，变化才落一行。
+    unconsumed_focus_audit: dict[str, str] = field(
+        default_factory=dict, init=False)
     # T47：完成边沿待发队列 {worker|seq: {worker, seq, queuedAt, nextAt, attempts}}
     # 持久化 guard.wake_queue.json；outbox 通知按 notification_id 文件幂等去重。
     pending_edges: dict[str, dict] = field(default_factory=dict, init=False)
@@ -1485,6 +1663,8 @@ class Guard:
     handoff_idle_rounds: int = field(default=0, init=False)
     handoff_idle_notified: bool = field(default=False, init=False)
     reaper_rounds: int = field(default=0, init=False)
+    # T227：状态 TTL 清理轮次计数（每 STATE_PRUNE_EVERY_ROUNDS 轮执行一次）。
+    state_prune_rounds: int = field(default=0, init=False)
     # T204-C：phase=done 后 handoff.new 与 registry 最新 helm 不一致的连续轮数。
     handoff_stale_rounds: int = field(default=0, init=False)
     # 2.2.31 工单 07B：容量叫醒签名（清单不变不重复叫醒）+ >hard 首见时间戳；
@@ -1504,11 +1684,21 @@ class Guard:
         if self.log_fn is not None:
             self.log_fn(message)
             return
+        line = f"{utc_now()} {_clip_log_message(message)}\n"
+        path = self.crew_dir / "guard.log"
         try:
-            path = self.crew_dir / "guard.log"
             path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                # T227：与轮转共用一把锁；轮转期间等待，避免写旧 inode 丢行。
+                with crew_util.file_lock(self.crew_dir / GUARD_LOG_LOCK_FILE,
+                                         blocking=True):
+                    with path.open("a", encoding="utf-8") as handle:
+                        handle.write(line)
+                return
+            except OSError:
+                pass
             with path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{utc_now()} {_clip_log_message(message)}\n")
+                handle.write(line)
         except OSError:
             pass
 
@@ -2392,7 +2582,7 @@ class Guard:
             self._audit_agent_log(
                 "stall-detect", name, fingerprint=fingerprint, retries=retries,
                 elapsed=int(now - float(entry.get("since") or now)))
-        # P1-1：复用未消费唤醒的聚焦/审批安全门；被延后不注入、不耗重试。
+        # P1-1/T228：复用未消费唤醒的审批/输入区安全门；被延后不注入、不耗重试。
         defer_reason = self._unconsumed_defer_reason(agent, now)
         if defer_reason:
             if entry.get("skipReason") != defer_reason:
@@ -2598,13 +2788,46 @@ class Guard:
         idle_since = self.agent_idle_since.get(name)
         return idle_since is not None and now - idle_since >= UNCONSUMED_MIN_IDLE_SECONDS
 
+    def _unconsumed_focus_audit(self, name: str, focused: bool | None,
+                                reason: str) -> None:
+        """T228：聚焦只记审计（状态变化时一行），不再作为注入门。"""
+        if not name:
+            return
+        state = ("focused" if focused is True
+                 else "unfocused" if focused is False
+                 else f"unknown:{reason}")
+        if self.unconsumed_focus_audit.get(name) == state:
+            return
+        if len(self.unconsumed_focus_audit) >= 200:
+            self.unconsumed_focus_audit.clear()
+        self.unconsumed_focus_audit[name] = state
+        self._audit_agent_log(
+            "unconsumed-focus", name, focused=focused, reason=reason)
+
     def _unconsumed_defer_reason(self, agent: dict, now: float) -> str | None:
+        """T228：与主 wake 通道对齐——聚焦只审计，按输入区 verdict 判定。
+
+        可信 content 才延后保护草稿；empty/unknown/degraded 均放行
+        （未知读屏不当内容拒绝，可靠性优先）。
+        """
+        name = str(agent.get("name") or "").strip()
         if self._detect_stuck([agent], now):
             return "目标有未闭合审批"
         focused, focus_reason = self._pane_focus_state(agent)
-        if focused is not False:
-            return ("目标 pane 聚焦" if focused
-                    else f"聚焦状态无法判定（{focus_reason}）")
+        self._unconsumed_focus_audit(name, focused, focus_reason)
+        if name == self.helm and self.wake_input_verdict is not None:
+            # 本轮 `_wake` 已判定过，直接复用，避免同一轮重复读屏。
+            verdict = self.wake_input_verdict
+        else:
+            verdict = self._input_verdict(name) if name else {
+                "verdict": "unknown", "reason": "agent_name_missing",
+                "evidence": {}}
+        vstate = str(verdict.get("verdict") or "")
+        if vstate == "content" and not self._verdict_degraded(verdict):
+            self._audit_agent_log(
+                "unconsumed-defer", name, reason="trusted-content",
+                focused=focused, **self._content_meta(verdict))
+            return "目标输入区有可信草稿"
         return None
 
     def _unconsumed_wake_one(self, name: str, pending: list[tuple[str, str]],
@@ -2991,7 +3214,8 @@ class Guard:
                               all_agents: list[dict] | None = None) -> None:
         """兜底桶主扫描：idle/done ≥300s 的在册工位名下有未消费回执/被拒派单 →
         注入固定消费模板。守卫链（安全矩阵不放松）：working/blocked 不叫；
-        probe/排除名单跳过；审批挂起或聚焦/不可判定 → 延后（不注入、不计数）；
+        probe/排除名单跳过；审批挂起或输入区有可信草稿 → 延后（不注入、不计数；
+        聚焦只审计，unknown/degraded 不放行拒绝）；
         注入失败按重试计，UNCONSUMED_RETRY_MAX 次后升级通知并停叫；
         按条目 key 只成功叫一次；候选上限 UNCONSUMED_QUEUE_MAX。
         P1/B2：额外接受 `all_agents`（含总舵），用于 `to==helm` 未读回执叫醒。"""
@@ -5215,6 +5439,57 @@ class Guard:
             self.log(f"周期回收失败（退出码 {code}）：{detail or '无输出'}"
                      "（不阻断值守）")
 
+    def _maintain_runtime(self, guard_cfg: dict, now: float) -> None:
+        """T227：每轮检查日志体量；每 N 轮清理过期状态（失败只记日志）。"""
+        self._maybe_rotate_log(guard_cfg)
+        self.state_prune_rounds += 1
+        if (self.state_prune_rounds == 1
+                or self.state_prune_rounds % STATE_PRUNE_EVERY_ROUNDS == 0):
+            self._prune_runtime_state_files(guard_cfg, now)
+
+    def _maybe_rotate_log(self, guard_cfg: dict) -> None:
+        """T227：>logMaxMB 时删最早部分、保留最新 logKeepMB，不生成备份。"""
+        path = self.crew_dir / "guard.log"
+        if not path.exists():
+            return
+        max_mb = int(guard_cfg.get("logMaxMB") or DEFAULT_GUARD_LOG_MAX_MB)
+        keep_mb = int(guard_cfg.get("logKeepMB") or DEFAULT_GUARD_LOG_KEEP_MB)
+        max_bytes = max(1, max_mb) * 1024 * 1024
+        keep_bytes = max(0, min(keep_mb, max_mb)) * 1024 * 1024
+        lock = self.crew_dir / GUARD_LOG_LOCK_FILE
+        try:
+            with crew_util.file_lock(lock, blocking=True):
+                info = rotate_log_locked(
+                    path, max_bytes, keep_bytes, stamp=utc_now())
+        except OSError as exc:  # noqa: BLE001 - 轮转失败不阻断值守
+            self.log(f"guard.log 轮转失败：{type(exc).__name__}: {exc}")
+            return
+        if info:
+            self.log(
+                f"guard.log 轮转完成：{info['before']} → {info['after']} 字节"
+                f"（删除最早 {info['removed']} 字节，无备份）")
+
+    def _prune_runtime_state_files(self, guard_cfg: dict, now: float) -> None:
+        """T227：状态文件 TTL/份数清理（只动已知前缀，活跃文件按 mtime 保护）。"""
+        ttl_seconds = int(
+            guard_cfg.get("stateTtlHours") or DEFAULT_STATE_TTL_HOURS) * 3600
+        max_lines = int(guard_cfg.get("ctxAlertArchiveMaxLines")
+                        or DEFAULT_CTX_ALERT_ARCHIVE_LINES)
+        try:
+            result = prune_runtime_state(
+                self.crew_dir, now, ttl_seconds, max_lines)
+        except Exception as exc:  # noqa: BLE001 - 清理失败不影响值守
+            self.log(f"状态清理异常：{type(exc).__name__}: {exc}")
+            return
+        removed, trimmed = result["removed"], result["trimmed"]
+        if removed or trimmed:
+            parts = []
+            if removed:
+                parts.append(f"删除 {len(removed)} 项（{'；'.join(removed)}）")
+            if trimmed:
+                parts.append(f"裁剪 {'；'.join(trimmed)}")
+            self.log("状态清理：" + "，".join(parts))
+
     def _freshness_note(self) -> str:
         """看板新鲜时返回空串（T86：不写「看板新鲜」噪声），仅过期/失败入正文。"""
         try:
@@ -5989,15 +6264,19 @@ class Guard:
             self._save_content_streak(None)
         self._audit_agent_log("content-streak-reset", self.helm, reason=reason)
 
-    def _content_sample(self) -> dict:
+    def _input_verdict(self, target: str) -> dict:
+        """单次输入区判定；检测器异常/结构非法一律 unknown（不动作）。"""
         try:
-            verdict = self.prompt_box_state(self.helm)
+            verdict = self.prompt_box_state(target)
         except Exception as exc:  # noqa: BLE001 - 检测器异常按 unknown 不动作
             return {"verdict": "unknown",
                     "reason": f"detector_error:{type(exc).__name__}",
                     "evidence": {}}
         return verdict if isinstance(verdict, dict) else {
             "verdict": "unknown", "reason": "schema_not_object", "evidence": {}}
+
+    def _content_sample(self) -> dict:
+        return self._input_verdict(self.helm)
 
     @staticmethod
     def _content_meta(verdict: dict) -> dict:
@@ -6655,6 +6934,8 @@ class Guard:
         if not self.focused_empty_inject:
             return None
         verdict = self._focused_empty_verdict()
+        # T228：缓存本轮判定，未消费回执求 defer 原因时复用（不重复读屏）。
+        self.wake_input_verdict = verdict
         vstate = str(verdict.get("verdict") or "")
         degraded = self._verdict_degraded(verdict)
         if vstate == "empty":
@@ -6764,6 +7045,7 @@ class Guard:
         """每轮前置：配置/巡检/清理，返回 (guard_cfg, rework, promises, agents, error)。"""
         guard_cfg = load_config(self.root)["guard"]  # 每轮重读（wakeMode 热切换）
         self._apply_wake_mode(guard_cfg)
+        self._maintain_runtime(guard_cfg, now)
         self.wake_digest = guard_cfg.get("wakeDigest") is not False
         self.focused_empty_inject = guard_cfg.get("focusedEmptyInject") is True
         self.content_fallback_dry_run = (
@@ -7410,6 +7692,7 @@ class Guard:
     def run_once(self) -> dict:
         now = self.clock()
         self.wake_prompt_this_round = False
+        self.wake_input_verdict = None
         guard_cfg, rework, promises, agents, error = self._round_prelude(now)
         if error is not None:
             return error
@@ -7592,6 +7875,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--helm", help="总舵 herdr agent 名（默认读配置 helm.agentName 或派生）")
     parser.add_argument("--interval", type=int, default=120, help="轮询秒数（默认 120）")
     parser.add_argument("--once", action="store_true", help="只跑一轮（测试/人工抽查）")
+    parser.add_argument(
+        "--self-check", action="store_true",
+        help="T227：只探测 guard 是否运行（锁判定；rc=0 存活，rc=1 未运行），"
+             "供 watchdog/doctor 使用")
     parser.add_argument("--json", action="store_true",
                         help="配合 --once 输出 JSON"
                              "（crewDir/planPath/pending/workers/claudeRuns/stuck/"
@@ -7606,6 +7893,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     root = resolve_root(args.root)
     crew_dir = Path(args.crew_dir) if args.crew_dir else default_crew_dir(root)
+    if args.self_check:
+        alive, detail, pid = guard_self_check(crew_dir)
+        suffix = f" pid={pid}" if pid is not None else ""
+        print(f"{'alive' if alive else 'not-running'}: {detail}{suffix}")
+        return 0 if alive else 1
     try:
         lock = acquire_lock(crew_dir)
     except OSError as exc:
