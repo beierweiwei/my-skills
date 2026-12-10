@@ -398,16 +398,17 @@ class DeliveryBoundaryTest(CrewDirTestBase):
         self.assertEqual(result["delivery"], "inbox_fallback")
         self.assertTrue(result["ok"])
         self.assertTrue(result["focused"])
-        self.assertTrue(result["notified"])
+        # T225：预期聚焦/忙导致的 inbox 兜底默认静默，只留 note。
+        self.assertFalse(result["notified"])
         self.assertEqual(prompt_calls, [])
-        notify.assert_called_once()
+        notify.assert_not_called()
         self.assertIn("聚焦", result["note"])
 
     def test_qoder_pane_state_unknown_is_fail_safe(self):
         receipt = make_receipt(runtime="qoder")
         fake, prompt_calls = self.fake_herdr_run(pane_ok=False)
         with mock.patch.object(cm.subprocess, "run", side_effect=fake), \
-                mock.patch.object(cm, "notify", return_value=False):
+                mock.patch.object(cm, "notify", return_value=False) as notify:
             result = cm.deliver_receipt(
                 receipt, self.crew, to="helm-qoder", target_runtime="qoder", via="herdr"
             )
@@ -416,6 +417,7 @@ class DeliveryBoundaryTest(CrewDirTestBase):
         self.assertIsNone(result["focused"])
         self.assertFalse(result["notified"])
         self.assertEqual(prompt_calls, [])
+        notify.assert_not_called()  # T225：预期聚焦/未知兜底默认静默
         self.assertIn("fail-safe", result["note"])
 
     def test_qoder_herdr_failure_falls_back_to_delegate_with_error(self):

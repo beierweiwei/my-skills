@@ -252,7 +252,7 @@ class CrewMsgFocusTest(unittest.TestCase):
         self.assertEqual([], fake.prompt_calls())
 
     def test_notification_failure_records_notified_false(self):
-        """A-3：herdr notification 非 0 退出 → notified=false，note 不虚报。"""
+        """A-3/T225：预期聚焦兜底默认静默 → notified=false，note 不虚报。"""
         fake = FakeHerdr(
             [{"name": "helm-qoder", "pane_id": "wQ:p1"}],
             [{"pane_id": "wQ:p1", "focused": True}], notify_rc=1)
@@ -264,7 +264,8 @@ class CrewMsgFocusTest(unittest.TestCase):
 
         self.assertEqual("inbox_fallback", result["push"]["delivery"])
         self.assertFalse(result["push"]["notified"])
-        self.assertIn("未发送", result["push"]["note"])
+        self.assertNotIn("已推送", result["push"]["note"])
+        self.assertIn("已跳过 herdr 注入", result["push"]["note"])
         self.assertEqual([], fake.prompt_calls())
 
 

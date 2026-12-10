@@ -10,6 +10,14 @@
 - `crew_paths.py` 解析 common-dir：linked worktree 共享主仓 inbox，回执**不需要合并带回**。
 - 读取用 `crew-msg.py ls --unread`，标记已读用 `crew-msg.py ls --mark-read <id>`（或 `--mark-read --quiet <id>`）；游标只记读取进度，不改回执状态、不删回执文件。
 
+### 推送注入与通知降噪（T225）
+
+`crew-msg.py` 推送回执时按以下顺序判定，`--via herdr` 同样不得绕过硬门：
+
+1. **硬门**：目标 `agent_status` 为 `working`/`blocked`/`awaiting_approval`，或存在未闭合审批 → 不注入，只写收件方 inbox。
+2. **非硬门**：以输入区双采样 verdict 为主——`empty` 注入；`content`/`unknown` 落 inbox。herdr `pane.focused` 只写入审计，不再单独决定是否注入；配置 `guard.focusedEmptyInject` 关闭时保留失焦直接注入、聚焦/未知保守落 inbox。
+3. **通知降噪**：预期的忙/聚焦/草稿兜底默认**不**发 Herdr 通知，只写输入区审计与投递 note；仅审批拦截、收件方 inbox 写入失败、判定异常发通知，并按 `(target, reason)` 合并，10 分钟内最多一条。
+
 ## 读 → 判 → 标读（FB-067）
 
 - `crew-msg.py read <id>` 默认只读不标；核收判定后必须显式标读，防重复叫醒（可一步 `read --mark-read <id>`，已注入回执用 `ls --mark-read --quiet <id>`）。

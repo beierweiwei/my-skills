@@ -115,6 +115,11 @@ VIA_MODES = ("auto", "herdr", "sendmessage")
 QODER_APPROVAL_WARNING = "需接收方人工确认（Qoder 跨会话审批），inbox 为真源"
 HERDR_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 STATUSES = ("done", "blocked", "captain")
+# T225：目标 agent 状态的注入硬门（与 dispatch T221 同口径）。
+INJECT_HARD_STATUSES = frozenset({"working", "blocked", "awaiting_approval"})
+# T225：异常通知按 (target, reason) 合并，窗口内最多一条。
+NOTIFY_THROTTLE_FILENAME = "notify-throttle.json"
+NOTIFY_THROTTLE_SECONDS = 600
 # T171：kind=work 回执的改动类型/证据类型/证据层级；枚举真源在 receipt_gate。
 CHANGE_TYPES = getattr(receipt_gate, "CHANGE_TYPES", ())
 EVIDENCE_TYPES = getattr(receipt_gate, "EVIDENCE_TYPES", ())
@@ -720,6 +725,40 @@ def notify(title: str, body: str) -> bool:
         return False
 
 
+def _notify_throttled(crew_dir: Path, target: str, reason: str,
+                      title: str, body: str, *,
+                      now: float | None = None) -> bool:
+    """按 (target, reason) 合并的异常通知：窗口内重复只发一条（T225）。
+
+    只用于需要人处理的异常（审批拦截、inbox 写入失败、判定异常）；预期的
+    忙/聚焦/草稿跳过默认不调用。节流状态不可读写时 fail-open（照常通知）。
+    """
+    ts = time.time() if now is None else now
+    key = f"{target}|{reason}"
+    path = Path(crew_dir) / NOTIFY_THROTTLE_FILENAME
+    try:
+        with crew_util.file_lock(path.with_suffix(".lock")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            row = data.get(key)
+            last = row.get("last_ts") if isinstance(row, dict) else None
+            if (isinstance(last, (int, float)) and not isinstance(last, bool)
+                    and 0 <= ts - last < NOTIFY_THROTTLE_SECONDS):
+                return False
+            data[key] = {"last_ts": ts}
+            try:
+                atomic_write_json(path, data)
+            except OSError:
+                pass
+    except OSError:
+        return notify(title, body)
+    return notify(title, body)
+
+
 def _notify_result(receipt: dict, crew_dir: Path, runtime: str, note: str) -> dict:
     path = inbox_dir(crew_dir) / f"{receipt['receipt_id']}.json"
     sent = notify(
@@ -762,67 +801,71 @@ def _herdr_target_name(to: str | None) -> str:
     return name if HERDR_NAME_RE.fullmatch(name) else ""
 
 
-def pane_focus_state(name: str, timeout: float = 10.0) -> tuple[bool | None, str, bool]:
+def pane_focus_state(
+    name: str, timeout: float = 10.0
+) -> tuple[bool | None, str, bool, str]:
     """目标 agent 的 pane 是否聚焦（T37）；None=无法判定，调用方按 fail-safe 不注入。
 
-    返回 (focused, reason, present)：present=False 表示目标不可达——不在本机
-    `herdr agent list`，或 agent list 调用失败/输出不可解析。调用方必须区分：
-    不可达 → 投递失败（ok=False，非 0 退出）；可达但 pane 聚焦/状态不可判定 →
-    fail-safe 不注入（inbox_fallback）。解析链：`herdr agent list` 取 pane_id →
-    `herdr pane list` 取该 pane 的 focused；pane list 不可用、pane 缺失或
-    focused 字段缺失一律返回 None + 原因。
+    返回 (focused, reason, present, agent_status)：present=False 表示目标不可达——
+    不在本机 `herdr agent list`，或 agent list 调用失败/输出不可解析。调用方必须
+    区分：不可达 → 投递失败（ok=False，非 0 退出）；可达但 pane 聚焦/状态不可判定
+    → fail-safe 不注入（inbox_fallback）。解析链：`herdr agent list` 取 pane_id →
+    `herdr pane list` 取该 pane 的 focused；pane list 不可用、pane 缺失或 focused
+    字段缺失一律返回 None + 原因。agent_status 归一化为小写，缺省为空串；T225 起
+    用作注入硬门（working/blocked/awaiting_approval）。
     """
     if not name:
-        return None, "缺目标 agent 名", False
+        return None, "缺目标 agent 名", False, ""
     try:
         proc = subprocess.run(
             ["herdr", "agent", "list"],
             text=True, capture_output=True, check=False, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"herdr agent list 调用失败：{exc}", False
+        return None, f"herdr agent list 调用失败：{exc}", False, ""
     if proc.returncode != 0:
-        return None, f"herdr agent list 退出码 {proc.returncode}", False
+        return None, f"herdr agent list 退出码 {proc.returncode}", False, ""
     try:
         data = json.loads(proc.stdout)
     except ValueError as exc:
-        return None, f"herdr agent list 输出非 JSON：{exc}", False
+        return None, f"herdr agent list 输出非 JSON：{exc}", False, ""
     result = data.get("result") if isinstance(data, dict) else None
     agents = result.get("agents") if isinstance(result, dict) else None
     if not isinstance(agents, list):
-        return None, "herdr agent list 缺 agents", False
+        return None, "herdr agent list 缺 agents", False, ""
     entry = next((agent for agent in agents
                   if isinstance(agent, dict) and agent.get("name") == name), None)
     if entry is None:
-        return None, f"目标 {name} 不在本机 herdr agent list", False
+        return None, f"目标 {name} 不在本机 herdr agent list", False, ""
+    status = str(entry.get("agent_status") or "").strip().lower()
     pane_id = str(entry.get("pane_id") or "").strip()
     if not pane_id:
-        return None, f"agent list 缺 {name} 的 pane_id", True
+        return None, f"agent list 缺 {name} 的 pane_id", True, status
     try:
         proc = subprocess.run(
             ["herdr", "pane", "list"],
             text=True, capture_output=True, check=False, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"herdr pane list 调用失败：{exc}", True
+        return None, f"herdr pane list 调用失败：{exc}", True, status
     if proc.returncode != 0:
-        return None, f"herdr pane list 退出码 {proc.returncode}", True
+        return None, f"herdr pane list 退出码 {proc.returncode}", True, status
     try:
         data = json.loads(proc.stdout)
     except ValueError as exc:
-        return None, f"herdr pane list 输出非 JSON：{exc}", True
+        return None, f"herdr pane list 输出非 JSON：{exc}", True, status
     result = data.get("result") if isinstance(data, dict) else None
     panes = result.get("panes") if isinstance(result, dict) else None
     if not isinstance(panes, list):
-        return None, "herdr pane list 缺 panes", True
+        return None, "herdr pane list 缺 panes", True, status
     pane = next((item for item in panes
                  if isinstance(item, dict) and str(item.get("pane_id") or "") == pane_id), None)
     if pane is None:
-        return None, f"herdr pane list 未找到 pane {pane_id}", True
+        return None, f"herdr pane list 未找到 pane {pane_id}", True, status
     focused = pane.get("focused")
     if not isinstance(focused, bool):
-        return None, f"pane {pane_id} 缺 focused 字段", True
-    return focused, "", True
+        return None, f"pane {pane_id} 缺 focused 字段", True, status
+    return focused, "", True, status
 
 
 def herdr_agent_entry(name: str, timeout: float = 10.0) -> tuple[dict | None, str]:
@@ -991,13 +1034,33 @@ def _inbox_fallback_result(
     *,
     focused: bool | None,
     reason: str,
+    peer_inbox: dict | None = None,
+    notify_reason: str | None = None,
 ) -> dict:
-    """聚焦/无法判定时跳过注入：回执落 inbox + Herdr 通知（T37）。"""
+    """跳过注入：回执落 inbox；默认静默，仅异常情形通知并合并（T225）。
+
+    notify_reason 由硬门/异常路径显式传入（审批拦截、判定异常）；此外 inbox
+    副本写入失败也通知。预期的忙/聚焦/草稿兜底不传，只留 note 与审计。
+    """
     path = inbox_dir(crew_dir) / f"{receipt['receipt_id']}.json"
-    sent = notify(
-        f"回执 {receipt['status']}: {receipt['receipt_id']}（未注入）",
-        f"{reason}\n{receipt['summary']}\n{path}",
-    )
+    inbox_failed = bool(
+        peer_inbox
+        and peer_inbox.get("status") == "skipped"
+        and "写入失败" in str(peer_inbox.get("reason") or ""))
+    reason_key = notify_reason or (
+        "inbox_write_failed" if inbox_failed else None)
+    sent = False
+    if reason_key:
+        sent = _notify_throttled(
+            crew_dir, target, reason_key,
+            f"回执 {receipt['status']}: {receipt['receipt_id']}（未注入）",
+            f"{reason}\n{receipt['summary']}\n{path}",
+        )
+    note = f"{reason}；已跳过 herdr 注入，回执已落 inbox"
+    if sent:
+        note += "（异常已推送 Herdr 通知）"
+    elif reason_key:
+        note += "（同类通知窗口内已发过，本条静默）"
     return {
         "target": target,
         "runtime": "qoder",
@@ -1005,10 +1068,7 @@ def _inbox_fallback_result(
         "ok": True,
         "focused": focused,
         "notified": sent,
-        "note": (
-            f"{reason}；已跳过 herdr 注入，回执已落 inbox"
-            + (" 并推送 Herdr 通知" if sent else "（Herdr 通知未发送）")
-        ),
+        "note": note,
     }
 
 
@@ -1036,37 +1096,66 @@ def _guard_injection(
     via: str,
     focused: bool | None,
     focus_reason: str,
+    agent_status: str,
+    peer_inbox: dict | None,
     timeout: float,
 ) -> tuple[dict | None, bool]:
-    """聚焦/未闭合审批守卫；返回 (inbox 兜底结果 或 None, 是否使用醒目前缀)。
+    """状态/审批硬门 + 输入区判定；返回 (inbox 兜底结果 或 None, 是否加醒目前缀)。
 
-    D7 2026-11-28 / T132：配置 `guard.focusedEmptyInject` 开且 pane 聚焦时，所有
-    注入目标（不再限 helm）按共享检测器 `crew_prompt_box` 判定——审批硬门先过，
-    双采样均空才放行注入；非空/unknown/异常一律回退 inbox+通知。失焦路径不变。
+    T225：硬门（目标 working/blocked/awaiting_approval 或未闭合审批）只落
+    inbox，通知仅限审批拦截；非硬门且 `guard.focusedEmptyInject` 开时，聚焦/
+    未知目标以 prompt-box verdict 为主——empty 注入，content/unknown 落
+    inbox 且默认静默（聚焦状态只写入审计）；失焦目标直接注入。开关关闭时
+    保留旧语义：聚焦/未知保守落 inbox 且静默。
     """
+    status = str(agent_status or "").strip().lower()
+    audit_extra = {"entry": "crew-msg", "role": _target_role(crew_dir, target)}
+    if status in INJECT_HARD_STATUSES:
+        reason = f"目标状态 {status}（硬门）：只写 inbox，不注入"
+        if via == "herdr":
+            reason += "（--via herdr 强制模式同此口径）"
+        crew_prompt_box.audit(
+            crew_dir, target,
+            {"verdict": "unknown", "reason": f"hard_status_{status}"},
+            "skip", {**audit_extra, "agent_status": status})
+        return _inbox_fallback_result(
+            receipt, crew_dir, target, focused=focused, reason=reason,
+            peer_inbox=peer_inbox), False
     approval_blocked, approval_reason = pending_approval_block(
         target, timeout=timeout)
-    if focused is True and _prompt_box_applies(crew_dir):
-        if approval_blocked:
-            reason = f"{approval_reason}；按安全矩阵跳过 herdr 注入"
-            if via == "herdr":
-                reason += "（--via herdr 强制模式同此口径：有未闭合审批不注入）"
-            return _inbox_fallback_result(
-                receipt, crew_dir, target, focused=focused, reason=reason), False
-        verdict = crew_prompt_box.focused_empty_inject(target, timeout=timeout)
+    if approval_blocked:
+        reason = (
+            f"{approval_reason}；按安全矩阵跳过 herdr 注入"
+            "（注入可能被审批对话框消费为批准）")
+        if via == "herdr":
+            reason += "（--via herdr 强制模式同此口径：有未闭合审批不注入）"
+        return _inbox_fallback_result(
+            receipt, crew_dir, target, focused=focused, reason=reason,
+            peer_inbox=peer_inbox, notify_reason="approval"), False
+    if focused is not False and _prompt_box_applies(crew_dir):
+        verdict_error = False
+        try:
+            verdict = crew_prompt_box.focused_empty_inject(
+                target, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - 判定异常按未知处理并通知
+            verdict_error = True
+            verdict = {"verdict": "unknown",
+                       "reason": f"verdict_error:{type(exc).__name__}"}
         crew_prompt_box.audit(
             crew_dir, target, verdict,
             "inject" if verdict.get("verdict") == "empty" else "skip",
-            {"entry": "crew-msg", "role": _target_role(crew_dir, target)})
+            audit_extra)
         if verdict.get("verdict") == "empty":
             return None, True
         warning = crew_prompt_box.drift_warning(crew_dir, verdict)
         if warning:
             print(warning, file=sys.stderr)
-        reason = (f"目标 pane 聚焦且输入区不可注入（{verdict.get('reason')}），"
-                  "按聚焦守卫跳过注入")
+        reason = (f"输入区不可注入（{verdict.get('reason')}），"
+                  "按输入区守卫跳过注入")
         return _inbox_fallback_result(
-            receipt, crew_dir, target, focused=focused, reason=reason), False
+            receipt, crew_dir, target, focused=focused, reason=reason,
+            peer_inbox=peer_inbox,
+            notify_reason="verdict_error" if verdict_error else None), False
     if focused is not False:
         reason = (
             "目标 pane 聚焦（Captain 正在使用），按聚焦守卫跳过注入"
@@ -1076,15 +1165,8 @@ def _guard_injection(
         if via == "herdr":
             reason += "（--via herdr 强制模式同此口径：聚焦/不可判定不注入）"
         return _inbox_fallback_result(
-            receipt, crew_dir, target, focused=focused, reason=reason), False
-    if approval_blocked:
-        reason = (
-            f"{approval_reason}；按安全矩阵跳过 herdr 注入"
-            "（注入可能被审批对话框消费为批准）")
-        if via == "herdr":
-            reason += "（--via herdr 强制模式同此口径：有未闭合审批不注入）"
-        return _inbox_fallback_result(
-            receipt, crew_dir, target, focused=focused, reason=reason), False
+            receipt, crew_dir, target, focused=focused, reason=reason,
+            peer_inbox=peer_inbox), False
     return None, False
 
 
@@ -1095,6 +1177,7 @@ def deliver_qoder(
     via: str,
     crew_dir: Path,
     timeout: float = 10.0,
+    peer_inbox: dict | None = None,
 ) -> dict:
     if via == "sendmessage":
         return _delegate_qoder(
@@ -1120,7 +1203,8 @@ def deliver_qoder(
             note="无可用 herdr 名，回退 DELEGATE（兼容行为）",
             warning=QODER_APPROVAL_WARNING,
         )
-    focused, focus_reason, present = pane_focus_state(target, timeout=timeout)
+    focused, focus_reason, present, agent_status = pane_focus_state(
+        target, timeout=timeout)
     if not present:
         return _delegate_qoder(
             receipt,
@@ -1134,7 +1218,8 @@ def deliver_qoder(
             error=f"目标不可达：{focus_reason}",
         )
     guard, focused_empty_prefix = _guard_injection(
-        receipt, crew_dir, target, via, focused, focus_reason, timeout)
+        receipt, crew_dir, target, via, focused, focus_reason, agent_status,
+        peer_inbox, timeout)
     if guard is not None:
         return guard
     message = format_message(receipt)
@@ -1361,7 +1446,8 @@ def deliver_receipt(
         # 矩阵不放松）。runtime 字段改写为 same-project + delivery_runtime 标注注入
         # 通道（S7），避免「runtime=qoder 通道注入 claude 工位」在 agent-log 误读。
         result = deliver_qoder(
-            receipt, to=to, via=via, crew_dir=crew_dir, timeout=timeout)
+            receipt, to=to, via=via, crew_dir=crew_dir, timeout=timeout,
+            peer_inbox=peer_inbox)
         result["runtime"] = "same-project"
         result["delivery_runtime"] = "herdr-prompt"
         return finish(result)
@@ -1382,7 +1468,8 @@ def deliver_receipt(
 
     if runtime == "qoder":
         return finish(deliver_qoder(
-            receipt, to=to, via=via, crew_dir=crew_dir, timeout=timeout))
+            receipt, to=to, via=via, crew_dir=crew_dir, timeout=timeout,
+            peer_inbox=peer_inbox))
 
     if route is None:
         raise RegistryError(f'目标 "{to}" 缺少 {runtime} 路由（registry.json）')
