@@ -559,7 +559,10 @@ class StuckGuardTest(GuardHarness):
             {"name": "worker-1", "agent_status": "working", "pane_id": "wX:pWORK"},
         ]
         self.approvals = [approval_entry(pane="wX:pWORK", age_seconds=16 * 60)]
-        guard = self.make_guard()
+        # T226：注入统一走输入区判空；本用例只验证 stuck 目标不误投，桩判空。
+        guard = self.make_guard(
+            focused_verdict_fn=lambda _target: {
+                "verdict": "empty", "reason": "test_empty", "evidence": {}})
 
         self.assertTrue(guard.run_once()["woke"])
 

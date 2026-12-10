@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.86 — 2026-12-10
+
+T221 notify 输入区判定 + T223 ctx 未知放行/排队通知去重 + T225 回执推送降噪 + T226 raamgate 下 wake 兜底与 1h 强制注入；合并点全量 `Ran 3699 tests, OK (skipped=43)`。
+
+- **T221 notify 以输入区判定替代 focused 单门（P1）**：硬门优先且 `--force-inject` 不可绕过；focused/未知以 prompt-box verdict 为准（empty 注入，content/unknown 默认 inbox）；新增 `--force-inject` 显式注入并在 prompt-box 审计与 agent-log 留痕。
+- **T223 ctx 未知放行与排队过期通知（P1）**：ctx 未知一律放行并审计（恰 40% 放行、>40% 拒绝）；排队过期通知按 sender 投递，`notification_id` 改稳定材料哈希（重复 flush 只落一条、只弹一次）；herdr 不可用按环境错误 rc=3。
+- **T225 回执推送未注入通知降噪（P2）**：硬门只落 inbox；非硬门 empty 注入、content/unknown 静默落 inbox；预期忙/聚焦/草稿不发 herdr 通知；判定异常按 (target, reason) 10 分钟合并一条。
+- **T226 raamgate 下 wake 兜底 + 1h 强制注入（P1）**：注入只看输入区，focused 仅审计；degraded/unknown 逐方法清空复核，失败 300–600s 短退避并升级通知；wake_pending 累计 ≥1h 强制注入（dry-run 只审计不清空/注入）。测试夹具迁移：旧假 herdr 补合法 explain/状态序号。
+
 ## 2.2.85 — 2026-12-10
 
 T217 prompt-box 移植 + T219 guard 连续 content 强制清空注入兜底；合并点全量 `Ran 3651 tests, OK (skipped=43)`。

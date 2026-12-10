@@ -466,13 +466,24 @@ elif args[:1] == ["notification"]:
         handle.write(" ".join(args) + "\n")
     sys.exit(0)
 elif args[:2] == ["agent", "explain"]:
-    out({})
+    # T226：guard 注入统一走 crew_prompt_box 判空，需返回合法 explain 结构。
+    out({"agent": args[2] if len(args) > 2 else "",
+         "manifest_version": "2026.10.11.1", "state": "idle",
+         "matched_rule": {"id": "live_prompt_box"},
+         "live_prompt_box": {"id": "live_prompt_box", "matched": True,
+                             "state": "idle",
+                             "evidence": {"region_bytes": 0,
+                                          "region_preview": ""}},
+         "visible_blocker": False, "visible_working": False,
+         "screen_detection_skipped": False, "warning": None})
 elif args[:2] == ["pane", "process-info"]:
     out({"result": {"process_info": {}}})
 elif args[:2] == ["tab", "list"]:
     out({"result": {"tabs": []}})
 elif args[:2] == ["pane", "read"]:
-    print("")
+    # 空输入框：两条边框之间 body 为空（T226 判空交叉校验）。
+    print("─────")
+    print("─────")
 else:
     out({"result": {}})
 '''
@@ -517,15 +528,16 @@ class CliSmokeTest(unittest.TestCase):
         # （缺失按「无法确认归属」包含，真实环境不受影响）。
         agents = [
             {"name": "helm-1", "agent_status": "idle",
-             "pane_id": "pane-helm"},
+             "pane_id": "pane-helm", "revision": 1, "state_change_seq": 1},
             {"name": "worker-1", "agent_status": worker1,
-             "pane_id": "pane-worker"},
+             "pane_id": "pane-worker", "revision": 1, "state_change_seq": 1},
         ]
         panes = [{"pane_id": "pane-helm", "focused": False},
                  {"pane_id": "pane-worker", "focused": False}]
         if worker2 is not None:
             agents.append({"name": "worker-2", "agent_status": worker2,
-                           "pane_id": "pane-worker2"})
+                           "pane_id": "pane-worker2", "revision": 1,
+                           "state_change_seq": 1})
             panes.append({"pane_id": "pane-worker2", "focused": False})
         state = {"agents": agents, "panes": panes, "prompt_rc": prompt_rc}
         (self.fake / "state.json").write_text(
