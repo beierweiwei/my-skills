@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.87 — 2026-12-11
+
+T227 guard 日志滑动窗口/状态 TTL/外部 watchdog + T228 未消费回执唤醒聚焦门对齐 + T229 progress 单条瘦身与按月归档；合并点全量 `Ran 3733 tests, OK (skipped=43)`。
+
+- **T227 guard 自清理 + 外部自愈（P1）**：日志 >50MB 时删最早 40MB（保留最新约 10MB，行首对齐、原子替换、不备份）；过期状态文件按 TTL 清理；新增 `--self-check` 与 watchdog 脚本/部署示例（systemd `KillMode=process`），guard 死亡可自动拉起。
+- **T228 未消费回执唤醒不再以 focused 为门（P1）**：`_unconsumed_defer_reason` 对齐主通道输入区判定——输入 empty 注入；可信 content 不注入；unknown/degraded 逐方法清空复核后注入，清空失败延后并审计。
+- **T229 progress rotate 单条瘦身 + 按月归档（P1）**：大条目截断至 ≤2KB 并全文归档 `progress-<YYYYMM>.md`（无损、同月追加）；受保护条目（待 Captain/未决/⏸/⚠）不截断、不归档；重复 rotate 幂等零写入。
+
 ## 2.2.86 — 2026-12-10
 
 T221 notify 输入区判定 + T223 ctx 未知放行/排队通知去重 + T225 回执推送降噪 + T226 raamgate 下 wake 兜底与 1h 强制注入；合并点全量 `Ran 3699 tests, OK (skipped=43)`。
