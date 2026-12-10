@@ -21,6 +21,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 
+import backlog_doc  # noqa: E402,F401  # 转导出给 test_t104_backlog_noise
 _spec = importlib.util.spec_from_file_location(
     "crew_guard_t141_t104", SCRIPTS / "crew-guard.py")
 cg = importlib.util.module_from_spec(_spec)
