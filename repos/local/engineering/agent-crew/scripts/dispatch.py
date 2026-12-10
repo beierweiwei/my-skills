@@ -2542,12 +2542,15 @@ def _prompt_is_first_report_pending(root: Path, agent: str, info: dict) -> bool:
 
 
 def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
-                   task: str | None, compact: bool = False) -> Path:
+                   task: str | None, compact: bool = False,
+                   source: str = "enqueue") -> Path:
     """把首报窗口内的派单原子追加到 `<crew-dir>/prompt-queue/<agent>.json`。
 
     P1-1：与 flush/restore 共用同一 flock，读改写串行；损坏 JSON 显式报错且
     不覆盖，结构空/非法则视为空队列重置（无可保留消息）。
-    T144/P2-2：compact 语义随队列项落盘（flush 逐条生效，整批 --compact 被拒）。"""
+    T144/P2-2：compact 语义随队列项落盘（flush 逐条生效，整批 --compact 被拒）。
+    T223：`source` 随项落盘；`start-message` 标记 `start --message-file` 首单，
+    flush 时 ctx 未知可 bootstrap 自动放行（旧队列项无该字段，按非首单处理）。"""
     path = prompt_queue_path(root, agent)
     lock_path = prompt_queue_lock_path(root, agent)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2570,6 +2573,7 @@ def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
             "sender": sender_agent_name(),
             "ts": utc_now(),
             "compact": bool(compact),
+            "source": source,
         })
         write_json_atomic(path, data)
     return path
@@ -3335,8 +3339,12 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
                          model_source, permission_mode, permission_source)
     if first_message_text is not None:
         enqueue_prompt(root, name, first_message_text, first_receipt_required,
-                       getattr(args, "task", None))
+                       getattr(args, "task", None), source="start-message")
         first_message = "queued"
+        # T223：首单入队时明确告知 ctx 门的放行口径（stderr，避免污染 --json）。
+        print(
+            "首单已入队（start-message）：首报后 flush；ctx 未知时自动 bootstrap "
+            "放行，ctx 有数值仍走正常门。", file=sys.stderr)
         append_log(root, {
             "ts": utc_now(), "action": "prompt", "agent": name,
             "role": args.role, "runtime": runtime, "delivery": "queued",
@@ -3556,6 +3564,65 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
     return 0
 
 
+def _notify_stale_prompt_queue(root: Path, agent: str, queued: list[dict],
+                               path: Path) -> None:
+    """T223：排队消息过期转人工时主动通知 sender（inbox + Herdr 醒目标记）。
+
+    notification_id 内容寻址：同一队列重复触发只落一条 inbox 通知，已存在时
+    不重复弹窗（避免 guard/人工反复 flush 刷屏）。写失败只告警，不改变 rc=2
+    的转人工语义。
+    """
+    now = time.time()
+    ages: list[float] = []
+    for item in queued:
+        ts = parse_iso_ts(item.get("ts"))
+        if ts is None:
+            try:
+                ts = path.stat().st_mtime
+            except OSError:
+                ts = now
+        ages.append(now - ts)
+    oldest = int(max(ages or [0]))
+    tasks = sorted({str(item.get("task") or "—") for item in queued})
+    message = (
+        f"排队消息超过 {PROMPT_QUEUE_MAX_AGE_SECONDS}s 未投递（最旧 {oldest}s），"
+        f"已降级人工确认：{path}；共 {len(queued)} 条，task={','.join(tasks)}。"
+        f"请人工确认工位状态后执行 `dispatch.py prompt --agent {agent} --flush`，"
+        f"必要时加 --allow-unknown-ctx。")
+    source_project = project_identity(root)
+    sender = sender_agent_name()
+    inbox = crew_dir(root) / "inbox"
+    payload = {
+        "kind": "notification",
+        "notification_id": notification_id_for(
+            f"{source_project}:{sender}", agent, message, False),
+        "from": f"{source_project}:{sender}",
+        "from_project": source_project,
+        "from_agent": sender,
+        "from_root": str(root),
+        "target": agent,
+        "ts": utc_now(),
+        "message": message,
+        "receipt_required": False,
+        "status": "pending",
+    }
+    status = "skipped"
+    try:
+        inbox.mkdir(parents=True, exist_ok=True)
+        status, _inbox_path = write_peer_notification(inbox, payload)
+    except OSError as exc:
+        print(f"排队过期通知落 inbox 失败（{inbox}）：{exc}", file=sys.stderr)
+    notified = False
+    if status == "written":
+        notified = herdr_notify("排队派单过期待人工", message)
+    append_log(root, {
+        "ts": utc_now(), "action": "prompt", "agent": agent,
+        "delivery": "none", "result": "queue-stale-notify",
+        "inbox": status, "herdr_notified": notified,
+        "reason": message[:200],
+    })
+
+
 def _prompt_flush(args: argparse.Namespace, root: Path, info: dict) -> int:
     """首报后重投：把 `prompt-queue/<agent>.json` 的消息逐条注入并清队列。
 
@@ -3591,32 +3658,49 @@ def _prompt_flush(args: argparse.Namespace, root: Path, info: dict) -> int:
             _print_flush_result(args, 0)
             return 0
         if prompt_queue_is_stale(queued, path):
+            # T223：过期转人工时主动通知 sender，不等人工下一次 flush 才看见。
+            _notify_stale_prompt_queue(root, args.agent, queued, path)
             raise DispatchError(
                 f"排队消息已过期（> {PROMPT_QUEUE_MAX_AGE_SECONDS}s，"
-                f"降级人工确认后重投）：{path}", 2)
+                f"降级人工确认后重投；已主动通知 sender）：{path}", 2)
         inflight = path.with_name(
             f"{path.name}.inflight-{os.getpid()}-{time.time_ns()}")
         os.replace(path, inflight)
     delivered, deferred = _flush_deliver_queue(
         args, info, root, queued, inflight, path)
-    _restore_prompt_queue(path, inflight, deferred)
+    deferred_items = [item for item, _reason in deferred]
+    _restore_prompt_queue(path, inflight, deferred_items)
+    details = "；".join(
+        f"task={item.get('task')}：{reason}" for item, reason in deferred)
     if deferred and not delivered:
+        # T223：全拒必须显式失败并给可操作标记，不再让调用方误以为成功。
+        unknown_ctx = any(
+            "ctx 未知" in reason or "ctx 解析不出" in reason
+            for _item, reason in deferred)
+        marker = "；needs_allow_unknown_ctx（可按需 --allow-unknown-ctx 人工放行）" \
+            if unknown_ctx else ""
         raise DispatchError(
-            f"排队消息均被 ctx 门拒绝（已保留排队）：{args.agent}", 1)
+            f"排队消息均被 ctx 门拒绝（已保留排队）：{args.agent}；"
+            f"{details}{marker}", 1)
     if deferred:
         print(f"已暂缓被 ctx 门拒绝的排队消息 {len(deferred)} 条（保留排队）："
-              f"{args.agent}", file=sys.stderr)
+              f"{args.agent}；{details}", file=sys.stderr)
     _print_flush_result(args, delivered)
     return 0
 
 
 def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
                          queued: list[dict], inflight: Path,
-                         path: Path) -> tuple[int, list[dict]]:
-    """逐条投递认领队列；单项 ctx 被拒保留排队，异常并回。返回 (投递数, 暂缓项)。"""
+                         path: Path) -> tuple[int, list[tuple[dict, str]]]:
+    """逐条投递认领队列；单项 ctx 被拒保留排队，异常并回。
+
+    T223：返回 (投递数, [(暂缓项, 拒绝原因)])；`source=start-message` 首单在
+    ctx 未知时 bootstrap 自动放行，非首单保持 fail-closed。
+    """
     delivered = 0
     handled = 0
-    deferred: list[dict] = []  # 单项 ctx 被拒、保留排队的消息（按原顺序）
+    # 单项 ctx 被拒、保留排队的消息 + 原因（按原顺序）
+    deferred: list[tuple[dict, str]] = []
     focused_empty: bool | None = None
     try:
         # T135：窗口内已投过的同 task+正文跳过，防队列重投与人工重投叠发。
@@ -3627,13 +3711,17 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
             item_compact = bool(item.get("compact"))
             # T144/P2-2：ctx 门按队列项逐条判定——compact 项豁免、普通项照常拒，
             # 不再用整批 flush 参数（否则 --flush --compact 会把豁免套给普通消息）。
+            # T223：start --message-file 的首单在 ctx 未知时自动放行；ctx 有
+            # 数值仍走阈值门，旧队列项/其他来源保持 fail-closed。
+            bootstrap = str(item.get("source") or "") == "start-message"
             try:
                 ctx_note = _prompt_check_ctx(
-                    args, info, root, compact=item_compact, task=item.get("task"))
+                    args, info, root, compact=item_compact,
+                    task=item.get("task"), bootstrap=bootstrap)
             except DispatchError as exc:
                 # T144/P2-1：单项被 ctx 拒不再中止整批——保留排队、继续投后面的项，
                 # 否则 [普通, compact] 里 compact 永远投不出去（混合队列饿死）。
-                deferred.append(item)
+                deferred.append((item, str(exc)))
                 print(
                     f"跳过被 ctx 门拒绝的排队消息（保留排队）：{args.agent} "
                     f"task={item.get('task')}：{exc}", file=sys.stderr)
@@ -3649,7 +3737,7 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
                                         compact=item_compact):
                     delivered += 1
             handled = index + 1
-            pending = deferred + queued[handled:]
+            pending = [entry for entry, _reason in deferred] + queued[handled:]
             if pending:
                 # journal：每处理一条后原子收缩 inflight；中断后按剩余恢复。
                 write_json_atomic(
@@ -3657,7 +3745,9 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,
             else:
                 inflight.unlink(missing_ok=True)
     except (DispatchError, OSError) as exc:
-        _restore_prompt_queue(path, inflight, deferred + queued[handled:])
+        _restore_prompt_queue(
+            path, inflight,
+            [entry for entry, _reason in deferred] + queued[handled:])
         if isinstance(exc, OSError):
             raise DispatchError(
                 f"排队 journal 写入失败，已并回队列：{exc}", 1) from exc
@@ -3686,22 +3776,28 @@ def _print_flush_result(args: argparse.Namespace, delivered: int) -> None:
 
 def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path,
                       *, compact: bool | None = None,
-                      task: str | None = None) -> str:
+                      task: str | None = None,
+                      bootstrap: bool = False) -> str:
     # T69①：worker ctx 硬性限制（>40% 拒派新切片、≥60% 拒派关闭重建、解析不出
     # fail-closed；helm 豁免；firstmate 读 helm.ctxWarn/ctxHandoff 判定）。
     # 安全门（聚焦/审批）在其后照常。
     # S-4：拒派必须落 agent-log（result=refused-ctx），事后可查「为何没派出去」。
     # T144/P2-2：flush 逐条传 compact/task（队列项语义），普通 prompt 缺省取 args。
+    # T223：bootstrap=首单（start-message）且 ctx 未知时自动放行；ctx 有数值时
+    # 仍走阈值门，不放宽其他未知场景（allow_unknown 只在 ratio=None 生效）。
     if compact is None:
         compact = bool(getattr(args, "compact", False))
     if task is None:
         task = getattr(args, "task", None)
     role_l = str(info.get("role") or "").strip().lower()
+    allow_unknown = bool(getattr(args, "allow_unknown_ctx", False)) or bootstrap
     try:
         _ctx_ratio, ctx_note = check_worker_ctx(
             args.agent, info.get("role"),
-            getattr(args, "allow_unknown_ctx", False), compact=compact,
+            allow_unknown, compact=compact,
             root=root)
+        if bootstrap and "ctx 未知" in ctx_note:
+            ctx_note = "ctx 未知（首单 start-message bootstrap 自动放行）"
         if role_l == "firstmate" and "ctx 未知" in ctx_note:
             print(f"dispatch: warning: {args.agent} {ctx_note}", file=sys.stderr)
     except DispatchError as exc:
