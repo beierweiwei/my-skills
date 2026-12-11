@@ -132,7 +132,10 @@ class HandoffIdleTest(GuardTestBase):
              ["tab", "close", "--tab", OLD_TAB, "--caller", "guard"]],
             self.closes(),
         )
-        self.assertTrue(any("首报回执" in line for line in self.logs))
+        # T230 起首报记录统一走 _record_first_report：日志改为「首报完成」，
+        # firstReportAt 取回执 ts，仍证明确实按首报回执判定接手（语义不削弱）。
+        self.assertEqual("2026-11-10T16:18:30Z", fields["firstReportAt"])
+        self.assertTrue(any("首报完成" in line for line in self.logs))
 
     def test_read_bytes_without_status_counts_as_first_report(self):
         """带 handoff_read_bytes 且无 status 的回执同样证明继任已接手。"""
@@ -257,7 +260,7 @@ class HandoffIdleTest(GuardTestBase):
         self.write_receipt(ts="2026-11-10T16:18:30Z")
 
         guard = self.make_guard()
-        result = guard.run_once()
+        guard.run_once()
 
         fields = self.handoff_fields()
         self.assertEqual("done", fields["phase"])
@@ -361,7 +364,8 @@ class HandoffIdleTest(GuardTestBase):
         result = guard.run_once()
         self.assertEqual("started", result["handoff"]["action"])
         self.assertEqual("helm-1-2", self.handoff_fields()["old"])
-        self.assertEqual("helm-1-2-2", self.handoff_fields()["new"])
+        # T230 扁平递增命名：夹具未落 helm.name-seq，旧名剥离后 seq 从 1 起。
+        self.assertEqual("helm-r1", self.handoff_fields()["new"])
 
     def test_failed_handoff_with_live_successor_keeps_scene_no_retry(self):
         """P2-2：失败继任仍在册时不新建继任（避免孤儿/双活），保留现场等人工。"""

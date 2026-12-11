@@ -466,21 +466,6 @@ class UnknownCurrentHelmTest(ReaperCliBase):
             ["pane", "close", "--pane", "w12:p3", "--caller", "crew-reaper"],
             calls)
 
-    def test_failed_handoff_unknown_not_registry_successor(self):
-        registry = {
-            "helm-old": registry_entry("w12:p1", "2026-11-10T08:00:00Z"),
-            "helm-new": registry_entry("w12:p3", "2026-11-12T09:00:00Z"),
-        }
-        handoff = {**CASE_HANDOFF, "result": "failed", "error": "pane close"}
-        rc, _out, err, calls, payload = self.run_cli(
-            snapshot(CASE_TABS, CASE_PANES, CASE_AGENTS),
-            handoff=handoff, registry=registry, extra=["--apply"],
-        )
-        self.assertEqual(rc, 0, err)
-        self.assertEqual([], calls)
-        self.assertEqual("unknown", payload["source"])
-        self.assertIn("失败", payload["current_helm"]["reason"])
-
     def test_registry_only_source_resolved(self):
         registry = {"helm-new": registry_entry("w12:p3", "2026-11-12T09:00:00Z")}
         rc, _out, err, calls, payload = self.run_cli(
@@ -491,6 +476,48 @@ class UnknownCurrentHelmTest(ReaperCliBase):
         self.assertEqual("registry:helm-new", payload["source"])
         self.assertIn(["pane", "close", "--pane", "w12:p1", "--caller", "crew-reaper"], calls)
         self.assertIn(["tab", "close", "--tab", "tGS", "--caller", "crew-reaper"], calls)
+
+
+class FailedHandoffRegistryAuthorityTest(ReaperCliBase):
+    """T230：failed 交接不再直接短路，registry 唯一最新且可三源定位时按 T204 权威继续。"""
+
+    def test_failed_handoff_registry_authority_resolves(self):
+        registry = {
+            "helm-old": registry_entry("w12:p1", "2026-11-10T08:00:00Z"),
+            "helm-new": registry_entry("w12:p3", "2026-11-12T09:00:00Z"),
+        }
+        handoff = {**CASE_HANDOFF, "result": "failed", "error": "pane close"}
+        rc, _out, err, calls, payload = self.run_cli(
+            snapshot(CASE_TABS, CASE_PANES, CASE_AGENTS),
+            handoff=handoff, registry=registry, extra=["--apply"],
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertEqual("registry:helm-new", payload["source"])
+        self.assertEqual("helm-new", payload["current_helm"]["agent"])
+        self.assertIn(
+            ["pane", "close", "--pane", "w12:p1", "--caller", "crew-reaper"],
+            calls)
+        self.assertIn(
+            ["tab", "close", "--tab", "tGS", "--caller", "crew-reaper"], calls)
+        self.assertNotIn(
+            ["pane", "close", "--pane", "w12:p3", "--caller", "crew-reaper"],
+            calls)
+
+    def test_failed_handoff_without_locatable_registry_stays_unknown(self):
+        # 唯一最新 helm 无法在 agent/pane/tab 三源定位 → 保守 unknown、零关闭。
+        registry = {
+            "helm-old": registry_entry("w12:p1", "2026-11-10T08:00:00Z"),
+            "helm-new": registry_entry("w12:pX", "2026-11-12T09:00:00Z"),
+        }
+        handoff = {**CASE_HANDOFF, "result": "failed", "error": "pane close"}
+        rc, _out, err, calls, payload = self.run_cli(
+            snapshot(CASE_TABS, CASE_PANES, CASE_AGENTS),
+            handoff=handoff, registry=registry, extra=["--apply"],
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([], calls)
+        self.assertEqual("unknown", payload["source"])
+        self.assertIn("failed 交接无唯一可定位现役", payload["current_helm"]["reason"])
 
 
 class IdempotencyTest(ReaperCliBase):

@@ -135,8 +135,8 @@ class HandoffWritesAgentNameTest(GuardTestBase):
         self.prepare()
         result = self.make_guard().run_once()
         self.assertEqual("started", result["handoff"]["action"])
-        self.assertEqual("helm-1-2", self.configured())
-        self.assertTrue(any("helm.agentName 已更新为 helm-1-2" in line
+        self.assertEqual("helm-r1", self.configured())
+        self.assertTrue(any("helm.agentName 已更新为 helm-r1" in line
                             for line in self.logs))
 
     def test_done_handoff_keeps_successor(self):
@@ -146,15 +146,15 @@ class HandoffWritesAgentNameTest(GuardTestBase):
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "workspace_id": "wX", "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
+            {"name": "helm-r1", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "workspace_id": "wX", "agent_status": "working"},
         ]
         guard.run_once()
         self.agents[1]["agent_status"] = "idle"
         done = guard.run_once()
         self.assertEqual("done", done["handoff"]["action"])
-        self.assertEqual("helm-1-2", self.configured())
-        self.assertEqual("helm-1-2", guard.helm)
+        self.assertEqual("helm-r1", self.configured())
+        self.assertEqual("helm-r1", guard.helm)
 
 
 class DoctorHelmNameTest(unittest.TestCase):
