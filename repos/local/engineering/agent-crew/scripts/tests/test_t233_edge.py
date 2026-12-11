@@ -158,6 +158,10 @@ class EdgeEngineTest(unittest.TestCase):
                 "nextAt": 0, "attempts": 2}
             edge.process(fake, {}, T0, [], CFG)
             self.assertEqual(len(fake.notifications), 1)
+            self.assertEqual(len(fake.wake_files), 1)  # wake-file 与通知同判定
+            store = cw.WakeStore(fake.crew_dir / "wake-state.json")
+            item = store.get_item(cw.state_key("helm", "edge:w1|1"))
+            self.assertEqual(item.notify_count, 1)
             fake.pending_edges["edge:w1|1"]["nextAt"] = 0
             edge.process(fake, {}, T0 + 60, [], CFG)  # 30m 内不重发
             self.assertEqual(len(fake.notifications), 1)
@@ -167,6 +171,7 @@ class EdgeEngineTest(unittest.TestCase):
             fake.pending_edges["edge:w1|1"]["nextAt"] = 0
             edge.process(fake, {}, T0 + 3600, [], CFG)  # 上限 2
             self.assertEqual(len(fake.notifications), 2)
+            self.assertEqual(len(fake.wake_files), 2)  # 不重写 stale wake-file
 
     def test_rebuild_from_wake_queue_preserves_attempts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,6 +195,17 @@ class EdgeEngineTest(unittest.TestCase):
             for worker, seq in (("w1", 1), ("w2", 2)):
                 item = store.get_item(cw.state_key("helm", f"edge:{worker}|{seq}"))
                 self.assertEqual(item.phase, "resolved")
+
+    def test_dualwrite_failure_logs_and_still_persists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _root, fake = self._guard(tmp)
+            with mock.patch.object(cw.WakeStore, "apply_patches",
+                                   side_effect=OSError("disk")):
+                edge.process(fake, {"finished_seqs": {"w1": 1}}, T0, [], CFG)
+            self.assertEqual(fake.pending_edges, {})  # 内存/旧队列仍推进
+            self.assertGreaterEqual(fake.persisted, 1)
+            self.assertTrue(any("wake-dualwrite-error" in line
+                                for line in fake.logs))
 
     def test_engine_records_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -244,6 +260,7 @@ class EdgeGatingTest(unittest.TestCase):
             fake._edge_error_streak = 0
             fake._edge_circuit_until = 0
             fake._edge_engine_error = self.Guard._edge_engine_error.__get__(fake)
+            fake._edge_owned = self.Guard._edge_owned.__get__(fake)
             fake.pending_edges = {"edge:w1|1": {
                 "worker": "w1", "seq": 1, "queuedAt": T0, "nextAt": 0,
                 "attempts": 0}}
@@ -269,6 +286,7 @@ class EdgeGatingTest(unittest.TestCase):
             fake._edge_error_streak = 0
             fake._edge_circuit_until = 0
             fake._edge_engine_error = self.Guard._edge_engine_error.__get__(fake)
+            fake._edge_owned = self.Guard._edge_owned.__get__(fake)
             fake.pending_edges = {}
             with mock.patch.object(edge, "process",
                                    side_effect=RuntimeError("boom")):
@@ -276,10 +294,42 @@ class EdgeGatingTest(unittest.TestCase):
                     self.Guard._edge_engine_step(
                         fake, {"edge_facts": {}}, {}, [], T0)
             self.assertFalse(self.Guard._edge_owned(fake))  # 熔断回退
+            self.assertEqual(fake._edge_error_streak, 0)  # 恢复后重新计数
             audit = (fake.crew_dir / "wake-decisions.jsonl").read_text("utf-8")
             self.assertIn("wake-engine-circuit-open", audit)
+            # 熔断期旧三入口恢复，且 process 不再被调用
+            with mock.patch.object(edge, "process") as proc:
+                self.Guard._edge_engine_step(fake, {"edge_facts": {}}, {}, [], T0)
+                proc.assert_not_called()
+            fake._queue_pending_edges = mock.Mock()
+            self.Guard._queue_edges_pre_wake(
+                fake, {}, True, {"w"}, {"w": 1}, T0,
+                {"wakeCooldownMinutes": 10})
+            fake._queue_pending_edges.assert_called_once()
             fake._edge_circuit_until = 0  # 冷却结束可恢复
             self.assertTrue(self.Guard._edge_owned(fake))
+            with mock.patch.object(edge, "process") as proc:
+                self.Guard._edge_engine_step(fake, {"edge_facts": {}}, {}, [], T0)
+                proc.assert_called_once()
+
+    def test_restore_keeps_notify_limit_across_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            queue = root / ".crew" / "guard.wake_queue.json"
+            queue.parent.mkdir(parents=True, exist_ok=True)
+            queue.write_text(json.dumps({"version": 1, "edges": {
+                "edge:w1|1": {"worker": "w1", "seq": 1, "queuedAt": T0 - 100,
+                              "nextAt": 0, "attempts": 2,
+                              "notifyCount": 1, "notifiedAt": T0}}}),
+                encoding="utf-8")
+            fake = mock.Mock()
+            fake.pending_edges = {}
+            fake.log = mock.Mock()
+            fake._wake_queue_path.return_value = queue
+            self.Guard._restore_pending_edges(fake)
+            restored = fake.pending_edges["edge:w1|1"]
+            self.assertEqual(restored["notifyCount"], 1)
+            self.assertEqual(restored["notifiedAt"], T0)
 
     def test_build_reason_has_no_edge_text_when_owned(self):
         fake = mock.Mock()

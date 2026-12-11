@@ -85,6 +85,17 @@ def _rebuild_state(guard) -> dict:
     return {"version": 2, "items": items, "meta": {}}
 
 
+def _safe_projection(guard, fn, *args, **kwargs):
+    """双写/状态写入失败不阻断旧队列持久化，记 wake-dualwrite-error。"""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        guard.log(f"wake-dualwrite-error "
+                  f"{getattr(fn, '__name__', 'projection')}: "
+                  f"{type(exc).__name__}")
+        return None
+
+
 def _notify_due(edge: dict, now: float) -> bool:
     """升级通知限频：无 ack 每 30m 最多 2 次。"""
     count = int(edge.get("notifyCount") or 0)
@@ -96,7 +107,7 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
     """接管 edge：ingest → decide → 注入一次 → 双写投影。异常由调用方隔离。"""
     store = WakeStore(Path(guard.crew_dir) / "wake-state.json",
                       rebuild=lambda: _rebuild_state(guard))
-    store.load()  # 触发损坏恢复/从 wake_queue 重建
+    _safe_projection(guard, store.load)  # 触发损坏恢复/从 wake_queue 重建
     changed = False
     new_items = {}
     for worker, seq in ((facts or {}).get("finished_seqs") or {}).items():
@@ -111,7 +122,7 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
             phase="pending", created_at=now, first_blocked_at=now,
             first_failure_at=now)
         changed = True
-    store.upsert_items(new_items)
+    _safe_projection(guard, store.upsert_items, new_items)
 
     due: list[tuple[str, dict]] = []
     drop_keys: list[str] = []
@@ -173,7 +184,7 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
                     _message([e for _k, e, _d in inject], forced=True),
                     receipt_required=True)
             changed = True
-        store.apply_patches(patches, now=now)
+        _safe_projection(guard, store.apply_patches, patches, now=now)
 
     retry_patches = {}
     for key, edge, decision in decisions:
@@ -191,7 +202,7 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
         guard.log(f"wake-dualwrite-sync upsert {key} "
                   f"attempts={edge['attempts']} nextAt={edge.get('nextAt')}")
         changed = True
-    store.apply_patches(retry_patches, now=now)
+    _safe_projection(guard, store.apply_patches, retry_patches, now=now)
 
     escalated = [(k, e, d) for k, e, d in decisions if d.action == "escalate"]
     if escalated:
@@ -213,7 +224,7 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
                 "next_attempt_at": edge.get("nextAt") or 0}
             guard.log(f"wake-dualwrite-sync upsert {key} escalated "
                       f"attempts={edge['attempts']}")
-        store.apply_patches(patches, now=now)
+        _safe_projection(guard, store.apply_patches, patches, now=now)
         if notify_edges:
             message = _message(notify_edges, forced=False)
             guard._write_wake_file(message)  # 断言 8：escalate = wake-file + ack

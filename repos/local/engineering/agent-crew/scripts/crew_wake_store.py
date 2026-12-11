@@ -50,6 +50,7 @@ class WakeItem:
     ctx: int | None = None
     notified_at: float = 0
     escalated_at: float = 0
+    notify_count: int = 0
     ack_required: bool = False
     ack_at: float = 0
     delivered_at: float = 0

@@ -6042,13 +6042,18 @@ class Guard:
             if not worker:
                 continue
             try:
-                self.pending_edges[str(key)] = {
+                restored = {
                     "worker": worker,
                     "seq": edge.get("seq"),
                     "queuedAt": float(edge.get("queuedAt") or 0.0),
                     "nextAt": float(edge.get("nextAt") or 0.0),
                     "attempts": int(edge.get("attempts") or 0),
                 }
+                if "notifyCount" in edge:
+                    restored["notifyCount"] = int(edge.get("notifyCount") or 0)
+                if "notifiedAt" in edge:
+                    restored["notifiedAt"] = float(edge.get("notifiedAt") or 0.0)
+                self.pending_edges[str(key)] = restored
             except (TypeError, ValueError):
                 continue
 
@@ -8115,11 +8120,11 @@ class Guard:
 
     def _edge_engine_step(self, ctx: dict, guard_cfg: dict,
                           agents: list, now: float) -> None:
-        """T233 M2：edge 引擎每轮一次；异常审计+升级，连续异常熔断回退。"""
+        """T233 M2：edge 引擎每轮一次；熔断期与旧路径同门控，避免双处理。"""
+        if not self._edge_owned():
+            return
         try:
             import crew_wake_edge
-            if not crew_wake_edge.owns(self.root):
-                return
             crew_wake_edge.process(self, ctx.get("edge_facts") or {},
                                    now, agents, guard_cfg)
             self._edge_error_streak = 0
@@ -8157,14 +8162,16 @@ class Guard:
             pass
         if self._edge_error_streak >= EDGE_ENGINE_ERROR_LIMIT:
             self._edge_circuit_until = time.time() + EDGE_ENGINE_CIRCUIT_SECONDS
-            self.log(f"edge 引擎连续 {self._edge_error_streak} 轮异常，"
+            streak = self._edge_error_streak
+            self._edge_error_streak = 0  # 恢复后重新计数，避免首次异常再熔断
+            self.log(f"edge 引擎连续 {streak} 轮异常，"
                      f"熔断回退旧路径 {EDGE_ENGINE_CIRCUIT_SECONDS}s")
             try:
                 import crew_wake_edge
                 crew_wake_edge.audit_event(self.crew_dir, {
                     "ts": time.time(), "kind": "wake-engine-circuit-open",
                     "channel": "edge", "event_id": event_id,
-                    "streak": self._edge_error_streak})
+                    "streak": streak})
             except Exception:  # noqa: BLE001
                 pass
 
