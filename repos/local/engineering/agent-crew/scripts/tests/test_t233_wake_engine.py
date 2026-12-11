@@ -342,5 +342,58 @@ class Assertion11To13AndMatrixTest(unittest.TestCase):
         self.assertFalse(decision.force)
 
 
+class M0ReworkTest(unittest.TestCase):
+    """评审 P1-1/P2-2/P2-1 返工用例。"""
+
+    def test_p1_verdict_key_empty_real_shape_injects(self):
+        self.assertEqual(decide(verdict={"verdict": "empty"}).action, "inject")
+
+    def test_p1_verdict_key_content_real_shape_waits(self):
+        self.assertEqual(decide(verdict={"verdict": "content"}).action,
+                         "wait-retry")
+
+    def test_p1_verdict_key_degraded_real_shape_rechecks(self):
+        self.assertEqual(decide(verdict={"verdict": "degraded"}).action,
+                         "recheck-clear")
+
+    def test_p1_verdict_key_unknown_rechecked_short_backoff(self):
+        failed = decide(verdict={"verdict": "unknown", "rechecked": True})
+        self.assertEqual(failed.action, "wait-retry")
+        self.assertGreaterEqual(failed.next_at - T0, 300)
+        self.assertLessEqual(failed.next_at - T0, 600)
+
+    def test_p1_legacy_state_key_still_compatible(self):
+        self.assertEqual(decide(verdict={"state": "content"}).action,
+                         "wait-retry")
+
+    def test_p2_2_blocked_and_captain_inbox_require_ack(self):
+        blocked = decide(agent_status="working", receipt_status="blocked")
+        self.assertEqual(blocked.action, "inbox")
+        self.assertTrue(blocked.ack_required)
+        self.assertTrue(blocked.item_patch["ack_required"])
+        captain = decide(agent_status="working", receipt_status="captain")
+        self.assertEqual(captain.action, "inbox")
+        self.assertTrue(captain.ack_required)
+
+        # done 回执为通知型 inbox，不强制 ack（§3.2 done 语义）。
+        done = decide(target="worker", receipt_status="done",
+                      cfg=cw.WakeConfig(helm_targets=("helm",)))
+        self.assertEqual(done.action, "inbox")
+        self.assertFalse(done.ack_required)
+
+    def test_p2_1_acked_retry_suppresses_repeat_notification(self):
+        pending = cw.PendingView(
+            phase="acknowledged", attempts=2, ack_at=T0 - 100,
+            ack_required=True, first_failure_at=T0 - 100,
+            first_blocked_at=T0 - 100)
+        decision = decide(pending=pending, verdict={"verdict": "content"})
+        self.assertEqual(decision.action, "wait-retry")
+        self.assertEqual(decision.reason_code, "ack-wait-delivery")
+        self.assertFalse(decision.notify_captain)
+        self.assertTrue(decision.ack_required)
+        self.assertEqual(decision.item_patch["phase"], "acknowledged")
+        self.assertIsNotNone(decision.next_at)
+
+
 if __name__ == "__main__":
     unittest.main()
