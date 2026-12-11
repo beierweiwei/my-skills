@@ -17,6 +17,7 @@ from __future__ import annotations
 import fnmatch
 import importlib.util
 import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -564,15 +565,39 @@ def evaluate_ctx_gate(cfg: dict, runtime: str, ctx: int | None) -> dict:
             "staged": "S2a" if runtime == "claude" else "S3"}
 
 
+EVENT_RE = re.compile(r"^\s*firstReportAt\s*[:=]\s*(.+?)\s*$")
+
+
 def _guard_report_event(root: Path) -> str:
-    """现有事件键：guard.handoff 的 firstReportAt（同一首报重复识别不重复计数）。"""
-    path = resolve_crew_dir(root) / "guard.handoff"
+    """事件键：guard.handoff 的 firstReportAt（`key=value` 真实格式，兼容 `:`）。
+
+    缺失时回退 agent-log.jsonl 最近一条 handoff-first-report 的首报时间；
+    仍无则返回空，由 `record_degraded` 标 `event-missing` 并去重。
+    """
+    crew_dir = resolve_crew_dir(root)
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            key, sep, value = line.partition(":")
-            if sep and key.strip() == "firstReportAt":
-                return value.strip()
+        for line in (crew_dir / "guard.handoff").read_text(
+                encoding="utf-8").splitlines():
+            match = EVENT_RE.match(line)
+            if match:
+                return match.group(1)
     except (OSError, UnicodeDecodeError):
+        pass
+    log = crew_dir / "agent-log.jsonl"
+    try:
+        with log.open("rb") as handle:
+            handle.seek(0, 2)
+            handle.seek(max(0, handle.tell() - 65536))
+            lines = handle.read().decode("utf-8", errors="ignore").splitlines()
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if (row.get("action") == "handoff-first-report"
+                    and row.get("firstReportAt")):
+                return str(row["firstReportAt"])
+    except OSError:
         pass
     return ""
 
@@ -608,12 +633,13 @@ def record_degraded(root: Path, flow: str, *, valid: bool,
         row = data.get(flow)
         if not isinstance(row, dict):
             row = {"count": 0, "first_at": iso(now), "last_at": iso(now)}
-        if event and str(row.get("event") or "") == event:
+        key = event or "event-missing"
+        if str(row.get("event") or "") == key:
             return {"flow": flow, **row}
         row["count"] = int(row.get("count") or 0) + 1
         row["first_at"] = str(row.get("first_at") or iso(now))
         row["last_at"] = iso(now)
-        row["event"] = event
+        row["event"] = key
         data[flow] = row
         crew_util.atomic_write_json(path, data)
         return {"flow": flow, **row}
@@ -895,6 +921,12 @@ def render_pickup_text(summary: dict) -> str:
 
 def check_snapshots(root: Path, *, now: datetime | None = None) -> dict:
     now = now or utc_now()
+    try:
+        streams, _portfolio, _cfg = load_context(root)
+        multi = len(streams) > 1
+    except Exception:  # noqa: BLE001 - 活跃流派生失败按单流口径
+        multi = False
+    render_cap = READ_SNAPSHOT_MULTI if multi else SNAPSHOT_RENDER_MAX
     rows: dict[str, list[str]] = {}
     for flow in list_snapshot_flows(root):
         path = snapshot_path(root, flow)
@@ -907,7 +939,7 @@ def check_snapshots(root: Path, *, now: datetime | None = None) -> dict:
             size = 0
         if size > SNAPSHOT_MAX_BYTES:
             issues.append(f"snapshot-over-file-cap:{size}>{SNAPSHOT_MAX_BYTES}")
-        elif size > SNAPSHOT_RENDER_MAX:
-            issues.append(f"snapshot-over-read-cap:{size}>{SNAPSHOT_RENDER_MAX}")
+        elif size > render_cap:
+            issues.append(f"snapshot-over-read-cap:{size}>{render_cap}")
         rows[flow] = issues
     return {"ok": not any(rows.values()), "flows": rows}
