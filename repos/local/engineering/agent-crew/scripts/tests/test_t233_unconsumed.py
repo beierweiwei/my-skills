@@ -32,12 +32,11 @@ T0 = 1_700_000_000.0
 HELM = "helm"
 
 
-def make_root(tmp: str, channels=("unconsumed",)) -> Path:
+def make_root(tmp: str) -> Path:
     root = Path(tmp)
     (root / ".planning").mkdir(parents=True, exist_ok=True)
     (root / ".planning" / "orchestration.json").write_text(json.dumps({
-        "wakeEngine": {"mode": "on", "channels": list(channels)}}),
-        encoding="utf-8")
+        "helm": {"agentName": "helm"}}), encoding="utf-8")
     return root
 
 
@@ -143,13 +142,8 @@ class FakeGuard:
     def _sync_helm_wake_file(self, _receipts):
         pass
 
-    def _shadow_unconsumed(self, *_args):
-        pass
-
     def _defer_log_allowed(self, _key, _now):
         return self.defer_allowed
-
-    _unconsumed_owned = guard_mod.Guard._unconsumed_owned
 
     def _deliver_helm_wake(self, due, _agents, _now):
         self.delivered_legacy += 1
@@ -284,24 +278,16 @@ class UnconsumedEngineTest(unittest.TestCase):
             self.assertEqual(fake.delivered_legacy, 0)
             self.assertEqual(keys, {"receipt|r-1"})
 
-    def test_wiring_rollback_uses_legacy_delivery(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fake = self._guard(tmp, [receipt("r-1")])
-            (fake.root / ".planning" / "orchestration.json").write_text(
-                json.dumps({"wakeEngine": {"mode": "on", "channels": []}}))
-            guard_mod.Guard._wake_helm_unconsumed(
-                fake, [], fake.receipts, time.time())
-            self.assertEqual(fake.delivered_legacy, 1)
-
-    def test_wiring_exception_falls_back_and_alerts(self):
+    def test_wiring_exception_no_legacy_delivery_and_alert(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = self._guard(tmp, [receipt("r-1")])
             with mock.patch.object(un, "process",
                                    side_effect=RuntimeError("boom")):
                 guard_mod.Guard._wake_helm_unconsumed(
                     fake, [], fake.receipts, time.time())
-            self.assertEqual(fake.delivered_legacy, 1)
-            self.assertTrue(fake.notifications)
+            self.assertEqual(fake.delivered_legacy, 0)   # 不回退旧路径
+            self.assertEqual(len(fake.notifications), 1)  # 告警 1
+            self.assertTrue(fake.notifications[0][1])
 
     def test_wiring_injected_exception_does_not_fall_back(self):
         with tempfile.TemporaryDirectory() as tmp:

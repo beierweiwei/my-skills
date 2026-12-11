@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """crew_wake_main.py — T233 M2 最后一片：主 wake（guard-main）引擎接线。
 
-仅在 `wakeEngine.mode=on` 且 `channels` 含 `guard-main` 时接管
+统一唤醒引擎恒接管
 `crew_guard._wake_or_skip` 的注入判定：
 - episode 键 `sha16(sorted(receipt_ids + due_edge_keys + blocked + approval))`，
   与 content-fallback 共用同一公式与 receipt 存根；
@@ -26,18 +26,6 @@ TERMINAL = ("resolved", "superseded")
 FORCE_AFTER = 3600.0
 
 
-def owns(root: str | Path) -> bool:
-    try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
-        engine = data.get("wakeEngine") or {}
-        channels = set(engine.get("channels") or [])
-        return (str(engine.get("mode") or "off").lower() == "on"
-                and bool({"guard-main", "main"} & channels))
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
-
-
 def audit_event(crew_path: str | Path, record: dict) -> None:
     path = Path(crew_path) / "wake-decisions.jsonl"
     try:
@@ -51,8 +39,7 @@ def audit_event(crew_path: str | Path, record: dict) -> None:
 
 def _audit(crew_path: Path, decision, event_id: str) -> None:
     record = decision.audit_record()
-    record.update({"engine_owned": True, "event_id": event_id,
-                   "legacy_action": None})
+    record.update({"engine_owned": True, "event_id": event_id})
     audit_event(crew_path, record)
 
 

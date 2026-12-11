@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """crew_wake_edge.py — T233 M2 首片：完成边沿（edge）通道引擎接线。
 
-仅在 `wakeEngine.mode=on` 且 `channels` 含 `edge` 时接管：
+统一唤醒引擎恒接管：
 - 旧 `_queue_edges_pre_wake/_finish_pending_edges/_drop_pending_keys` 由 guard 门控短路；
 - 本模块 ingest 新边沿、跑 `decide_wake`、恰好一次批量注入；
 - `wake_queue` 由双写维护：delivered/superseded 删除，未完成项 attempts/nextAt 单向投影；
@@ -25,19 +25,6 @@ NOTIFY_INTERVAL = 1800
 NOTIFY_MAX = 2
 
 
-def owns(root: str | Path) -> bool:
-    """M2 所有权：mode=on 且 channels 含 edge；读失败按不接管。"""
-    try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
-        engine = data.get("wakeEngine") or {}
-        channels = engine.get("channels") or []
-        return (str(engine.get("mode") or "off").lower() == "on"
-                and "edge" in channels)
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
-
-
 def audit_event(crew_dir: Path, record: dict) -> None:
     """追加引擎审计（无正文）；失败静默。"""
     path = Path(crew_dir) / "wake-decisions.jsonl"
@@ -52,8 +39,7 @@ def audit_event(crew_dir: Path, record: dict) -> None:
 
 def _audit(crew_dir: Path, decision, event_id: str) -> None:
     record = decision.audit_record()
-    record.update({"engine_owned": True, "event_id": event_id,
-                   "legacy_action": None})
+    record.update({"engine_owned": True, "event_id": event_id})
     audit_event(crew_dir, record)
 
 
@@ -179,7 +165,16 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
                               agents, now)
         patches = {}
         if outcome == "prompt":
+            # M3b-1：边沿真实注入写 owner，主 wake 同轮不再二次注入。
+            first_edge = inject[0][1]
+            guard.round_wake_owner = {
+                "event_id": f"edge:{first_edge['worker']}|{first_edge['seq']}",
+                "channel": "edge"}
+            guard.last_wake_at = now
             for key, edge, decision in inject:
+                if isinstance(edge.get("seq"), int):
+                    guard.woken_completion[str(edge.get("worker"))] = {
+                        "seq": edge["seq"], "at": now}
                 guard.pending_edges.pop(key, None)
                 patches[_item_key(guard, edge["worker"], edge["seq"])] = {
                     "phase": "resolved", "delivered_at": now,

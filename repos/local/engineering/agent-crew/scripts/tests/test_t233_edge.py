@@ -25,19 +25,15 @@ def _load(name: str, filename: str | None = None):
 
 cw = _load("crew_wake")
 edge = _load("crew_wake_edge")
-shadow = _load("crew_wake_shadow")
-guard_shadow = _load("crew_wake_shadow_guard")
 T0 = 1_700_000_000.0
 CFG = {"pendingHeartbeatMinutes": 15, "wakeCooldownMinutes": 10}
 
 
-def make_root(tmp: str, mode: str = "on", channels=("edge",)) -> Path:
+def make_root(tmp: str) -> Path:
     root = Path(tmp)
     (root / ".planning").mkdir(parents=True, exist_ok=True)
     (root / ".planning" / "orchestration.json").write_text(json.dumps({
-        "wakeEngine": {"mode": mode, "channels": list(channels)},
-        "helm": {"agentName": "helm"},
-    }), encoding="utf-8")
+        "helm": {"agentName": "helm"}}), encoding="utf-8")
     return root
 
 
@@ -51,6 +47,7 @@ class FakeGuard:
         self.wake_input_verdict = None
         self.logs: list[str] = []
         self.injections: list[str] = []
+        self.woken_completion: dict = {}
         self.wake_files: list[str] = []
         self.notifications: list[tuple] = []
         self.persisted = 0
@@ -144,11 +141,6 @@ class EdgeEngineTest(unittest.TestCase):
             self.assertGreater(kept["nextAt"], T0)
             self.assertIn("wake-dualwrite-sync upsert", " ".join(fake.logs))
 
-    def test_rollback_config_returns_to_old_path(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_root(tmp, channels=())
-            self.assertFalse(edge.owns(root))
-
     def test_escalation_notification_rate_limited(self):
         with tempfile.TemporaryDirectory() as tmp:
             _root, fake = self._guard(tmp)
@@ -219,7 +211,6 @@ class EdgeEngineTest(unittest.TestCase):
             record = next(row for row in records if row.get("engine_owned"))
             self.assertTrue(record["engine_owned"])
             self.assertEqual(record["channel"], "edge")
-            self.assertIsNone(record["legacy_action"])
 
 
 class EdgeGatingTest(unittest.TestCase):
@@ -234,7 +225,6 @@ class EdgeGatingTest(unittest.TestCase):
 
     def test_old_three_entrypoints_short_circuit(self):
         fake = mock.Mock()
-        fake._edge_owned.return_value = True
         self.Guard._queue_edges_pre_wake(
             fake, {}, True, {"w"}, {"w": 1}, T0, {"wakeCooldownMinutes": 10})
         fake._queue_pending_edges.assert_not_called()
@@ -245,13 +235,6 @@ class EdgeGatingTest(unittest.TestCase):
         self.Guard._drop_pending_keys(fake, {"edge:w|1"}, "x")
         fake.pending_edges.get.assert_not_called()
 
-    def test_rollback_old_enqueue_resumes(self):
-        fake = mock.Mock()
-        fake._edge_owned.return_value = False
-        self.Guard._queue_edges_pre_wake(
-            fake, {}, True, {"w"}, {"w": 1}, T0, {"wakeCooldownMinutes": 10})
-        fake._queue_pending_edges.assert_called_once()
-
     def test_engine_exception_audits_notifies_and_keeps_edges(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
@@ -259,12 +242,7 @@ class EdgeGatingTest(unittest.TestCase):
             fake.root = root
             fake.crew_dir = root / ".crew"
             fake.crew_dir.mkdir(parents=True, exist_ok=True)
-            fake._edge_error_streak = 0
-            fake._edge_circuit_until = 0
-            fake._edge_owned_round = None
             fake._edge_engine_error = self.Guard._edge_engine_error.__get__(fake)
-            fake._edge_owned = self.Guard._edge_owned.__get__(fake)
-            fake._edge_owned_fresh = self.Guard._edge_owned_fresh.__get__(fake)
             fake.pending_edges = {"edge:w1|1": {
                 "worker": "w1", "seq": 1, "queuedAt": T0, "nextAt": 0,
                 "attempts": 0}}
@@ -279,44 +257,6 @@ class EdgeGatingTest(unittest.TestCase):
             self.assertIn("edge:w1|1", fake.pending_edges)  # 旧状态未损
             audit = (fake.crew_dir / "wake-decisions.jsonl").read_text("utf-8")
             self.assertIn("wake-engine-error", audit)
-
-    def test_circuit_breaker_falls_back_and_recovers(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_root(tmp)
-            fake = mock.Mock()
-            fake.root = root
-            fake.crew_dir = root / ".crew"
-            fake.crew_dir.mkdir(parents=True, exist_ok=True)
-            fake._edge_error_streak = 0
-            fake._edge_circuit_until = 0
-            fake._edge_owned_round = None
-            fake._edge_engine_error = self.Guard._edge_engine_error.__get__(fake)
-            fake._edge_owned = self.Guard._edge_owned.__get__(fake)
-            fake._edge_owned_fresh = self.Guard._edge_owned_fresh.__get__(fake)
-            fake.pending_edges = {}
-            with mock.patch.object(edge, "process",
-                                   side_effect=RuntimeError("boom")):
-                for _ in range(3):
-                    self.Guard._edge_engine_step(
-                        fake, {"edge_facts": {}}, {}, [], T0)
-            self.assertFalse(self.Guard._edge_owned(fake))  # 熔断回退
-            self.assertEqual(fake._edge_error_streak, 0)  # 恢复后重新计数
-            audit = (fake.crew_dir / "wake-decisions.jsonl").read_text("utf-8")
-            self.assertIn("wake-engine-circuit-open", audit)
-            # 熔断期旧三入口恢复，且 process 不再被调用
-            with mock.patch.object(edge, "process") as proc:
-                self.Guard._edge_engine_step(fake, {"edge_facts": {}}, {}, [], T0)
-                proc.assert_not_called()
-            fake._queue_pending_edges = mock.Mock()
-            self.Guard._queue_edges_pre_wake(
-                fake, {}, True, {"w"}, {"w": 1}, T0,
-                {"wakeCooldownMinutes": 10})
-            fake._queue_pending_edges.assert_called_once()
-            fake._edge_circuit_until = 0  # 冷却结束可恢复
-            self.assertTrue(self.Guard._edge_owned(fake))
-            with mock.patch.object(edge, "process") as proc:
-                self.Guard._edge_engine_step(fake, {"edge_facts": {}}, {}, [], T0)
-                proc.assert_called_once()
 
     def test_restore_keeps_notify_limit_across_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -357,17 +297,6 @@ class EdgeShadowFactsTest(unittest.TestCase):
                                   web_client=None, now=T0)
         self.assertIsNone(decision.audit["web_client"])
         self.assertTrue(decision.audit["web_client_unavailable"])
-
-    def test_registry_missing_marked(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_root(tmp, mode="shadow")
-            record = guard_shadow.main(
-                root, root / ".crew", target="helm", reason="ep",
-                agent_status="idle", verdict={"verdict": "empty"},
-                approval_open=False, registry_missing=True)
-            self.assertTrue(record["registry_missing"])
-            self.assertIsNone(record["web_client"])
-            self.assertTrue(record["web_client_unavailable"])
 
 
 if __name__ == "__main__":

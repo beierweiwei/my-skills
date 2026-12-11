@@ -4080,23 +4080,6 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
         target, target_entry, agents, message, list_error, root=root,
         force_inject=bool(getattr(args, "force_inject", False)),
         receipt_required=receipt_required, trace=trace)
-    try:  # T233 M1：notify 影子决策，只审计；异常不影响旧路径。
-        import crew_wake_shadow_dispatch as _shadow
-        _shadow.notify(
-            root, target=target,
-            notification_ref=notification_id_for(
-                f"{project_identity(root)}:notify", target, message, False),
-            agent_status=str((target_entry or {}).get("agent_status")
-                             or "unknown"),
-            approval_open="审批" in (skip_reason or ""),
-            focused=trace.get("focus"),
-            legacy_action=("inbox" if prompt_skipped else
-                           ("force-inject"
-                            if getattr(args, "force_inject", False)
-                            else "inject")),
-            pane=trace.get("pane"))
-    except Exception:  # noqa: BLE001
-        pass
     return _notify_finish(
         args, root, target, resolution, channel, prompt_skipped, focus_reason,
         notified, receipt_required, inbox_status, inbox_path, inbox_reason,
@@ -4315,17 +4298,6 @@ def _notify_prompt_box_inject(target: str, message: str, *, focused,
     return False, f"输入区不可注入（{verdict.get('reason')}）"
 
 
-def _notify_engine_owned(root: Path | None) -> bool:
-    """T233 M2：dispatch-notify 是否由统一引擎接管；异常按未接管。"""
-    if root is None:
-        return False
-    try:
-        import crew_wake_dispatch
-        return crew_wake_dispatch.owns(root)
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def _notify_deliver(target: str, target_entry: dict | None, agents: list,
                     message: str, list_error: str, *, root: Path | None = None,
                     force_inject: bool = False, receipt_required: bool = False,
@@ -4343,18 +4315,17 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
     if (target_entry is not None and target_status not in _NOTIFY_HARD_STATUSES
             and target_status != "done"):
         approvals = pending_approval_for(target, entry=target_entry)
-    # T233 M2：含 dispatch-notify 时旧注入判定/调用短路，由引擎统一决策；
-    # 引擎异常审计+告警后回退旧路径，不静默丢通知。
-    if _notify_engine_owned(root) and target_status != "done":
+    # T233 M3b：dispatch-notify 引擎恒为唯一决策路径；异常只审计+告警，
+    # 不注入、不回退旧路径。
+    if target_status != "done":
         try:
             return _notify_deliver_engine(
                 target, target_entry, agents, message, root=root,
                 receipt_required=receipt_required, force_inject=force_inject,
                 focused=focused, focus_reason=focus_reason, present=present,
                 approvals=approvals, trace=trace)
-        except Exception as exc:  # noqa: BLE001 - 回退旧路径并留痕
+        except Exception as exc:  # noqa: BLE001 - 审计+告警，不静默丢通知
             if trace.get("injected"):
-                # P2（notify 复审）：已注入则不再回退，避免双投递。
                 return ("herdr", None, focus_reason, False, "")
             now = time.time()
             try:
@@ -4366,14 +4337,15 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
                     crew_dir(root), f"notify:{notif_id}", exc, now)
                 herdr_notify(
                     "dispatch-notify 引擎异常",
-                    f"{target} 引擎异常（{type(exc).__name__}），已回退旧路径")
+                    f"{target} 引擎异常（{type(exc).__name__}），本轮未注入")
             except Exception:  # noqa: BLE001
                 pass
-            trace["decision"] = "legacy-fallback"
+            trace["decision"] = "engine-error"
             append_log(root, {
                 "ts": utc_now(), "action": "notify-engine-error",
                 "target": target, "error": type(exc).__name__,
                 "result": "degraded"})
+            return ("inbox", None, "引擎异常，本轮未注入", False, "")
     if target_status == "done":
         skip_reason = "目标已完成回合（agent_status=done）：只落收件方 inbox，不注入"
         channel, prompt_skipped, notified = _notify_defer(

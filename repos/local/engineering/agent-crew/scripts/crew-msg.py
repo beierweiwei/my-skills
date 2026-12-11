@@ -1184,15 +1184,6 @@ def _guard_injection(
     return None, False
 
 
-def _crewmsg_engine_owned(crew_dir: Path) -> bool:
-    """T233 M2：crew-msg 是否由统一引擎接管；异常按未接管。"""
-    try:
-        import crew_wake_crewmsg
-        return crew_wake_crewmsg.owns(_project_root_from_crew(crew_dir))
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def _engine_settle(module, result: dict, outcome: str,
                    crew_dir: Path) -> None:
     try:
@@ -1232,9 +1223,8 @@ def _deliver_qoder_engine(
     peer_inbox: dict | None,
     timeout: float,
     state: dict,
-    shadow,
 ) -> dict:
-    """T233 M2：crew-msg 注入判定整体交给引擎。"""
+    """T233 M3b：crew-msg 注入判定整体交给引擎（唯一路径）。"""
     import crew_wake_crewmsg
     rid = str(receipt.get("receipt_id") or receipt.get("id") or "")
     status = str(agent_status or "").strip().lower()
@@ -1250,8 +1240,11 @@ def _deliver_qoder_engine(
         approval_blocked, approval_reason = pending_approval_block(
             target, timeout=timeout)
     verdict = None
-    if (not approval_blocked and status not in INJECT_HARD_STATUSES
-            and focused is not False and _prompt_box_applies(crew_dir)):
+    if focused is None:
+        # 聚焦状态不可判定：fail-safe 不注入（仅 inbox）。
+        verdict = {"verdict": "unknown", "reason": "focus_unknown"}
+    elif (not approval_blocked and status not in INJECT_HARD_STATUSES
+            and focused is True and _prompt_box_applies(crew_dir)):
         try:
             verdict = crew_prompt_box.focused_empty_inject(
                 target, timeout=timeout)
@@ -1269,9 +1262,11 @@ def _deliver_qoder_engine(
 
     result = run(verdict)
     if result["action"] == "recheck-clear":
-        # 本适配器无清屏原语：立即复核一次，仍不可注入则短退避等待。
-        verdict = crew_prompt_box.focused_empty_inject(
-            target, timeout=timeout)
+        # 本适配器无清屏原语：聚焦已确认时立即复核一次；聚焦不可判定时
+        # 直接按复核失败落 inbox（fail-safe，不得借复核放行注入）。
+        if focused is True:
+            verdict = crew_prompt_box.focused_empty_inject(
+                target, timeout=timeout)
         result = run(verdict, rechecked=True)
     action = result["action"]
     decision = result.get("decision")
@@ -1289,7 +1284,6 @@ def _deliver_qoder_engine(
             state["injected"] = True
         _engine_settle(crew_wake_crewmsg, result,
                        "delivered" if ok else "unknown", crew_dir)
-        shadow("inject" if ok else "wait-retry")
         if ok:
             return {
                 "target": target,
@@ -1308,7 +1302,6 @@ def _deliver_qoder_engine(
             error=error,
         )
     if decision is None and result.get("reason_code") == "already-delivered":
-        shadow("inject")
         return {
             "target": target,
             "runtime": "qoder",
@@ -1319,7 +1312,6 @@ def _deliver_qoder_engine(
     _engine_settle(crew_wake_crewmsg, result, "not_delivered", crew_dir)
     reason, notify_reason = _engine_inbox_reason(
         decision, action, status, approval_blocked, approval_reason, verdict)
-    shadow("inbox")
     return _inbox_fallback_result(
         receipt, crew_dir, target, focused=focused, reason=reason,
         peer_inbox=peer_inbox, notify_reason=notify_reason)
@@ -1372,77 +1364,38 @@ def deliver_qoder(
             warning=QODER_APPROVAL_WARNING,
             error=f"目标不可达：{focus_reason}",
         )
-    def _shadow_msg(legacy: str) -> None:
-        """T233 M1：旧动作完成后旁路审计；异常不影响旧路径。"""
+    # T233 M3b：crew-msg 引擎恒为唯一决策路径；异常只审计+告警，
+    # 不注入、不回退旧投递路径。
+    engine_state: dict = {}
+    try:
+        return _deliver_qoder_engine(
+            receipt, target=target, crew_dir=crew_dir, focused=focused,
+            agent_status=agent_status, peer_inbox=peer_inbox,
+            timeout=timeout, state=engine_state)
+    except Exception as exc:  # noqa: BLE001 - 审计+告警，不回退
+        if engine_state.get("injected"):
+            return {
+                "target": target,
+                "runtime": "qoder",
+                "delivery": "herdr",
+                "ok": True,
+                "note": "引擎已注入（异常发生前已送达，不回退）",
+            }
+        rid = str(receipt.get("receipt_id") or receipt.get("id") or "")
         try:
-            import crew_wake_shadow_msg as shadow
-            rid = str(receipt.get("receipt_id") or receipt.get("id") or "")
-            if rid:
-                shadow.receipt(
-                    crew_dir, target=target, receipt_id=rid,
-                    receipt_status=str(receipt.get("status") or "") or None,
-                    agent_status=agent_status, focused=focused,
-                    legacy_action=legacy)
+            import crew_wake_crewmsg
+            crew_wake_crewmsg.audit_error(
+                crew_dir, f"receipt:{rid}", exc, time.time())
+            _notify_throttled(
+                crew_dir, target, "engine_error",
+                f"crew-msg 引擎异常：{rid}",
+                f"{type(exc).__name__}: {exc}\n本轮未注入，不回退旧路径")
         except Exception:  # noqa: BLE001
             pass
-
-    # T233 M2：含 crew-msg 时旧注入判定/调用短路，由引擎统一决策；
-    # 引擎异常审计+告警后回退旧路径；已注入则不再回退，避免双投递。
-    engine_state: dict = {}
-    if _crewmsg_engine_owned(crew_dir):
-        try:
-            return _deliver_qoder_engine(
-                receipt, target=target, crew_dir=crew_dir, focused=focused,
-                agent_status=agent_status, peer_inbox=peer_inbox,
-                timeout=timeout, state=engine_state, shadow=_shadow_msg)
-        except Exception as exc:  # noqa: BLE001 - 回退旧路径并留痕
-            if engine_state.get("injected"):
-                return {
-                    "target": target,
-                    "runtime": "qoder",
-                    "delivery": "herdr",
-                    "ok": True,
-                    "note": "引擎已注入（异常发生前已送达，不回退）",
-                }
-            rid = str(receipt.get("receipt_id") or receipt.get("id") or "")
-            try:
-                import crew_wake_crewmsg
-                crew_wake_crewmsg.audit_error(
-                    crew_dir, f"receipt:{rid}", exc, time.time())
-                _notify_throttled(
-                    crew_dir, target, "engine_error",
-                    f"crew-msg 引擎异常：{rid}",
-                    f"{type(exc).__name__}: {exc}\n"
-                    "已回退旧投递路径")
-            except Exception:  # noqa: BLE001
-                pass
-    guard, focused_empty_prefix = _guard_injection(
-        receipt, crew_dir, target, via, focused, focus_reason, agent_status,
-        peer_inbox, timeout)
-    if guard is not None:
-        _shadow_msg("inbox")
-        return guard
-    message = format_message(receipt)
-    if focused_empty_prefix:
-        message = crew_prompt_box.prefixed(message)
-    ok, error = herdr_prompt(target, message, timeout=timeout)
-    _shadow_msg("inject" if ok else "wait-retry")
-    if ok:
-        return {
-            "target": target,
-            "runtime": "qoder",
-            "delivery": "herdr",
-            "ok": True,
-            "note": "herdr agent prompt 直推（非交互、无跨会话审批）",
-        }
-    return _delegate_qoder(
-        receipt,
-        target,
-        ok=False,
-        note="herdr prompt 失败，已回退 DELEGATE；inbox 为真源，请调用方转发 message",
-        warning=QODER_APPROVAL_WARNING,
-        error=error,
-    )
+        return _inbox_fallback_result(
+            receipt, crew_dir, target, focused=focused,
+            reason=f"引擎异常（{type(exc).__name__}）：本轮未注入",
+            peer_inbox=peer_inbox)
 
 
 def _unrouted_reason(peer_inbox: dict) -> str | None:

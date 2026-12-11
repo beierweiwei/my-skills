@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """crew_wake_crewmsg.py — T233 M2 第六片：crew-msg 回执推送引擎接线。
 
-仅在 `wakeEngine.mode=on` 且 `channels` 含 `crew-msg` 时接管
-`crew-msg.py:deliver_qoder` 的注入判定：
+统一唤醒引擎恒接管 `crew-msg.py:deliver_qoder` 的注入判定：
 - 事件键 `receipt:<receipt_id>`（与 unconsumed 同键，先到先得、后到 W）；
 - 硬门（working/blocked/awaiting_approval）、approval、content/unknown/degraded、
   60m force 统一走 `decide_wake`；
@@ -24,19 +23,6 @@ from crew_wake import PendingView, WakeConfig, WakeItem, WakeStore, \
 FORCE_AFTER = 3600.0
 
 
-def owns(root: str | Path) -> bool:
-    """M2 所有权：mode=on 且 channels 含 crew-msg/crew_msg；读失败不接管。"""
-    try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
-        engine = data.get("wakeEngine") or {}
-        channels = set(engine.get("channels") or [])
-        return (str(engine.get("mode") or "off").lower() == "on"
-                and bool({"crew-msg", "crew_msg"} & channels))
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
-
-
 def audit_event(crew_path: str | Path, record: dict) -> None:
     path = Path(crew_path) / "wake-decisions.jsonl"
     try:
@@ -50,8 +36,7 @@ def audit_event(crew_path: str | Path, record: dict) -> None:
 
 def _audit(crew_path: Path, decision, event_id: str) -> None:
     record = decision.audit_record()
-    record.update({"engine_owned": True, "event_id": event_id,
-                   "legacy_action": None})
+    record.update({"engine_owned": True, "event_id": event_id})
     audit_event(crew_path, record)
 
 

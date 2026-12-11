@@ -96,7 +96,7 @@ class CompletionDedupTest(GuardTestBase):
         self.assertEqual(1, len(self.prompt_calls))
         # T226 契约更新：focused 不再决定注入通道，统一走输入区注入并加
         # `[guard 叫醒]` 前缀（原未聚焦直投路径已移除）。
-        self.assertEqual("[guard 叫醒] guard 叫醒：worker 完成待核收（1 条）",
+        self.assertEqual("[guard 叫醒] guard 叫醒：完成边沿待核收（1 条）：w-1#7",
                          self.prompt_calls[0][1])
         self.assertEqual(7, guard.woken_completion["w-1"]["seq"])
 

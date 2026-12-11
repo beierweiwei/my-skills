@@ -436,9 +436,6 @@ DEFAULT_WAKE_TTL_SECONDS = 7200
 WAKE_QUEUE_FILE = "guard.wake_queue.json"
 WAKE_QUEUE_VERSION = 1
 WAKE_EDGE_RETRY_MAX = 3
-# T233 M2：edge 引擎连续异常熔断（回退旧路径，可自动恢复）。
-EDGE_ENGINE_ERROR_LIMIT = 3
-EDGE_ENGINE_CIRCUIT_SECONDS = 600
 # T111/FB-082：新工位排队派单的重投节奏（首报完成即 idle；失败后按该间隔重试）。
 PROMPT_QUEUE_FLUSH_RETRY_SECONDS = 600
 # T111/P2-4：排队派单自动重投的最长年龄；超龄降级人工，不重复投旧工单。
@@ -2622,20 +2619,6 @@ class Guard:
             if name not in seen:
                 self.stall_watch.pop(name, None)
 
-    def _stall_owned(self) -> bool:
-        """T233 M2：stall 通道是否由引擎接管；熔断期内回退旧路径。"""
-        until = float(getattr(self, "_stall_circuit_until", 0) or 0)
-        if until:
-            if time.time() < until:
-                return False
-            self._stall_circuit_until = 0
-            self.log("stall 引擎熔断恢复，重新接管")
-        try:
-            import crew_wake_stall
-            return crew_wake_stall.owns(self.root)
-        except Exception:  # noqa: BLE001 - 模块/配置异常按未接管
-            return False
-
     def _stall_engine_step(self, agent: dict, name: str, entry: dict,
                            fingerprint: str, defer_reason: str | None,
                            now: float) -> None:
@@ -2664,21 +2647,6 @@ class Guard:
                                     "stall-engine-error")
             except Exception:  # noqa: BLE001
                 pass
-            if self._stall_error_streak >= EDGE_ENGINE_ERROR_LIMIT:
-                self._stall_circuit_until = time.time() + EDGE_ENGINE_CIRCUIT_SECONDS
-                streak = self._stall_error_streak
-                self._stall_error_streak = 0
-                self.log(f"stall 引擎连续 {streak} 轮异常，"
-                         f"熔断回退旧路径 {EDGE_ENGINE_CIRCUIT_SECONDS}s")
-                try:
-                    import crew_wake_edge
-                    crew_wake_edge.audit_event(self.crew_dir, {
-                        "ts": now, "kind": "wake-engine-circuit-open",
-                        "channel": "stall-reinject",
-                        "event_id": f"stall:{name}|{fingerprint}",
-                        "streak": streak})
-                except Exception:  # noqa: BLE001
-                    pass
 
     def _advance_stalled_worker(self, agent: dict, name: str, entry: dict,
                                 fingerprint: str, now: float) -> None:
@@ -2697,10 +2665,10 @@ class Guard:
                 elapsed=int(now - float(entry.get("since") or now)))
         # P1-1/T228：复用未消费唤醒的审批/输入区安全门；被延后不注入、不耗重试。
         defer_reason = self._unconsumed_defer_reason(agent, now)
-        if self._stall_owned():
-            self._stall_engine_step(
-                agent, name, entry, fingerprint, defer_reason, now)
-            return
+        # T233 M3b：stall 引擎恒为唯一决策路径。
+        self._stall_engine_step(
+            agent, name, entry, fingerprint, defer_reason, now)
+        return
         if defer_reason:
             if entry.get("skipReason") != defer_reason:
                 entry["skipReason"] = defer_reason
@@ -3350,32 +3318,28 @@ class Guard:
                 receipt_ids=", ".join(sorted(keys)), count=len(keys),
                 reason="helm-missing", outcome="deferred")
             return keys
-        # T233 M2：含 unconsumed 时旧 `_deliver_helm_wake` 不执行，由引擎统一
-        # 决策（含 busy/approval/verdict/force）；异常审计+告警后回退旧路径，
-        # 已注入则不回退，避免同一回执双投递。
-        if self._unconsumed_owned():
-            state = {"injected": False}
+        # T233 M3b：unconsumed 引擎恒为唯一决策路径；异常只审计+告警，
+        # 不注入、不回退旧路径。
+        state = {"injected": False}
+        try:
+            import crew_wake_unconsumed
+            crew_wake_unconsumed.process(
+                self, helm_receipts=helm_receipts, agents=agents,
+                now=now, state=state)
+            return keys
+        except Exception as exc:  # noqa: BLE001 - 审计+告警，不静默丢
+            self.log(f"unconsumed 引擎异常：{type(exc).__name__}: {exc}")
             try:
                 import crew_wake_unconsumed
-                crew_wake_unconsumed.process(
-                    self, helm_receipts=helm_receipts, agents=agents,
-                    now=now, state=state)
-                return keys
-            except Exception as exc:  # noqa: BLE001 - 回退旧路径并留痕
-                if state.get("injected"):
-                    return keys
-                self.log(f"unconsumed 引擎异常：{type(exc).__name__}: {exc}")
-                try:
-                    import crew_wake_unconsumed
-                    crew_wake_unconsumed.audit_error(
-                        self.crew_dir, exc, now)
-                    message = (f"unconsumed 引擎异常（{type(exc).__name__}），"
-                               "已回退旧路径")
-                    self._write_notification(message, receipt_required=True)
-                    self._notify_logged("guard 未消费引擎异常", message,
-                                        "unconsumed-engine-error")
-                except Exception:  # noqa: BLE001
-                    pass
+                crew_wake_unconsumed.audit_error(self.crew_dir, exc, now)
+                message = (f"unconsumed 引擎异常（{type(exc).__name__}），"
+                           "本轮未注入，下轮重试")
+                self._write_notification(message, receipt_required=True)
+                self._notify_logged("guard 未消费引擎异常", message,
+                                    "unconsumed-engine-error")
+            except Exception:  # noqa: BLE001
+                pass
+            return keys
         status = str(helm_agent.get("agent_status") or "")
         if status not in ("idle", "done"):
             self._log_wake_defer(
@@ -3388,7 +3352,6 @@ class Guard:
         due = self._helm_wake_due(helm_receipts, now, age_limit)
         if due:
             self._deliver_helm_wake(due, agents, now)
-        self._shadow_unconsumed(due, status)  # 旧动作完成后旁路审计
         return keys
 
     def _scan_unconsumed_wake(self, agents: list[dict], now: float,
@@ -6215,11 +6178,8 @@ class Guard:
 
         冷却/blocked/审批并存时按冷却补发；本轮其它叫醒通道送达后出队。
         """
-        if not fast_wake or self._edge_owned():
-            return
-        self._queue_pending_edges(
-            {key: finished_seqs.get(key) for key in finished}, now,
-            guard_cfg["wakeCooldownMinutes"] * 60)
+        # T233 M3b：edge 引擎独占决策，旧入队停用（第二刀删除）。
+        return
 
     def _edge_consumed_state(self, edge: dict) -> bool | None:
         """该边沿对应的回执是否已被消费（T140）。
@@ -6330,8 +6290,8 @@ class Guard:
 
         消费无法判定的边沿保留在队列（P2-1：保守保留，待再核）。
         """
-        if self._edge_owned():
-            return
+        # T233 M3b：edge 引擎独占决策，旧出队停用（第二刀删除）。
+        return
         removed: list[dict] = []
         for key in keys:
             edge = self.pending_edges.get(key)
@@ -6348,8 +6308,8 @@ class Guard:
     def _finish_pending_edges(self, edges: list[tuple[str, dict]], outcome: str,
                               now: float, guard_cfg: dict) -> None:
         """补发成功则出队；interrupt 档注入失败按心跳重试，耗尽落 inbox 兜底。"""
-        if not edges or self._edge_owned():
-            return
+        # T233 M3b：edge 引擎独占决策，旧补发停用（第二刀删除）。
+        return
         if self._wake_delivered(outcome):
             held = 0
             for key, edge in edges:
@@ -6391,7 +6351,6 @@ class Guard:
                 self._notify_logged("guard 叫醒兜底", message, "叫醒兜底")
             self.log(f"待发完成边沿重试 {WAKE_EDGE_RETRY_MAX} 次未成功（{names}），"
                      f"已落 inbox 兜底（{ident}，{status}）并停止重试")
-        self._shadow_edges(edges, outcome)  # 出队/重试/兜底完成后旁路审计
 
     def _project_identity(self) -> str:
         try:
@@ -7852,7 +7811,7 @@ class Guard:
         else:
             self._write_idle_state(buckets, None)
         self._prune_superseded_edges(working_keys)
-        edge_owned = self._edge_owned()
+        edge_owned = True
         if edge_owned:
             edge_facts = {"finished": set(finished),
                           "finished_seqs": {key: finished_seqs.get(key)
@@ -8170,8 +8129,9 @@ class Guard:
         if isinstance(epoch, (int, float)) and epoch > 0:
             return int(epoch)
         epoch = int(now)
+        # P2-2：沿用持久化 pendingNotify，禁止用 None 覆盖未落盘增量。
         self._write_idle_state(
-            ctx.get("buckets") or {}, ctx.get("pending_notify"),
+            ctx.get("buckets") or {}, state.get("pendingNotify"),
             idle_quiet_epoch=epoch)
         return epoch
 
@@ -8207,8 +8167,9 @@ class Guard:
             message="\n".join(lines), agents=agents, now=now)
         outcome = str(engine_result.get("outcome") or "error")
         if outcome != "error":
+            prev = self._read_idle_state() or {}
             self._write_idle_state(
-                ctx.get("buckets") or {}, ctx.get("pending_notify"),
+                ctx.get("buckets") or {}, prev.get("pendingNotify"),
                 idle_quiet_epoch=None)
         if self._wake_delivered(outcome):
             self._drop_pending_keys(
@@ -8239,14 +8200,6 @@ class Guard:
         result["idleChangeWake"] = True
         return True
 
-    def _main_owned(self) -> bool:
-        """T233 M2：主 wake 是否由引擎接管。"""
-        try:
-            import crew_wake_main
-            return crew_wake_main.owns(self.root)
-        except Exception:  # noqa: BLE001
-            return False
-
     def _main_engine_step(self, ctx: dict, agents: list, message: str,
                           reason: str, now: float, state: dict) -> str:
         import crew_wake_main
@@ -8256,57 +8209,37 @@ class Guard:
 
     def _active_engine_wake(self, *, event_id: str, reason: str,
                             message: str, agents: list, now: float) -> dict:
-        """T233 M3：4 处主动唤醒统一入口；未切 guard-main 时回退旧 `_wake`。"""
+        """T233 M3b：4 处主动唤醒统一入口；引擎恒为唯一决策路径。
+
+        引擎异常只写 `wake-engine-error` 审计 + receipt_required 告警，
+        不注入、不回退旧 `_wake`。
+        """
         state: dict = {}
-        if self._main_owned():
-            try:
-                import crew_wake_main
-                return crew_wake_main.process_active(
-                    self, event_id=event_id, reason=reason, message=message,
-                    agents=agents, now=now, state=state)
-            except Exception as exc:  # noqa: BLE001 - 回退旧路径并留痕
-                if state.get("injected"):
-                    return {"action": "inject", "outcome": "prompt",
-                            "injected": 1}
-                self._main_engine_error(exc, now)
-        outcome = "error"
         try:
-            outcome = self._wake(message, agents, now)
-        except Exception as exc:  # noqa: BLE001
-            self.log(f"主动唤醒失败：{type(exc).__name__}: {exc}")
-        return {"action": "inject" if outcome == "prompt" else "inbox",
-                "outcome": outcome,
-                "injected": 1 if outcome == "prompt" else 0}
+            import crew_wake_main
+            return crew_wake_main.process_active(
+                self, event_id=event_id, reason=reason, message=message,
+                agents=agents, now=now, state=state)
+        except Exception as exc:  # noqa: BLE001 - 审计+告警，不回退
+            if state.get("injected"):
+                return {"action": "inject", "outcome": "prompt",
+                        "injected": 1}
+            self._main_engine_error(exc, now)
+            return {"action": "inbox", "outcome": "error", "injected": 0}
 
     def _main_engine_error(self, exc: Exception, now: float) -> None:
-        """异常审计+告警；调用方决定是否回退旧路径。"""
+        """异常审计+告警；不注入、不回退旧路径。"""
         self.log(f"主 wake 引擎异常：{type(exc).__name__}: {exc}")
         try:
             import crew_wake_main
             crew_wake_main.audit_error(self.crew_dir, exc, now)
             message = (f"主 wake 引擎异常（{type(exc).__name__}），"
-                       "已回退旧路径")
+                       "本轮未注入，待下轮重试")
             self._write_notification(message, receipt_required=True)
             self._notify_logged("guard 主 wake 引擎异常", message,
                                 "main-engine-error")
         except Exception:  # noqa: BLE001
             pass
-
-    def _unconsumed_owned(self) -> bool:
-        """T233 M2：unconsumed 通道是否由引擎接管。"""
-        try:
-            import crew_wake_unconsumed
-            return crew_wake_unconsumed.owns(self.root)
-        except Exception:  # noqa: BLE001
-            return False
-
-    def _content_fallback_owned(self) -> bool:
-        """T233 M2：content-fallback 是否由引擎接管。"""
-        try:
-            import crew_wake_content
-            return crew_wake_content.owns(self.root)
-        except Exception:  # noqa: BLE001
-            return False
 
     def _content_engine_eligible(self, agent: dict) -> bool:
         """P1-3：复算 content 引擎本轮是否真会接管该目标（同 process 入口门）。
@@ -8314,8 +8247,6 @@ class Guard:
         仅凭配置 ≠ 本轮已处置；config 开关、目标身份、kind、status、pane
         任一不满足时，unconsumed 必须按原口径注入，不得被全局短路。
         """
-        if not self._content_fallback_owned():
-            return False
         if str(agent.get("name") or "").strip() != self.helm:
             return False
         guard_cfg = self.content_guard_cfg
@@ -8355,8 +8286,6 @@ class Guard:
         """引擎单轮处置；异常审计+ack 告警并视为已处置（不回退旧注入）。"""
         try:
             import crew_wake_content
-            if not crew_wake_content.owns(self.root):
-                return False
             result = crew_wake_content.process(
                 self, ctx=ctx, agents=agents, reason=reason,
                 ctx_alerts=ctx_alerts, now=now, guard_cfg=guard_cfg)
@@ -8379,42 +8308,18 @@ class Guard:
                 pass
             return True
 
-    def _edge_owned(self) -> bool:
-        """本轮统一门控：run_once 开头算一次，避免冷却边界一旧一引擎。"""
-        cached = getattr(self, "_edge_owned_round", None)
-        return cached if cached is not None else self._edge_owned_fresh()
-
-    def _edge_owned_fresh(self) -> bool:
-        """T233 M2：edge 通道是否由引擎接管；熔断期内回退旧路径。"""
-        until = float(getattr(self, "_edge_circuit_until", 0) or 0)
-        if until:
-            if time.time() < until:
-                return False
-            self._edge_circuit_until = 0
-            self.log("edge 引擎熔断恢复，重新接管")
-        try:
-            import crew_wake_edge
-            return crew_wake_edge.owns(self.root)
-        except Exception:  # noqa: BLE001 - 配置/模块异常按未接管
-            return False
-
     def _edge_engine_step(self, ctx: dict, guard_cfg: dict,
                           agents: list, now: float) -> None:
-        """T233 M2：edge 引擎每轮一次；熔断期与旧路径同门控，避免双处理。"""
-        if not self._edge_owned():
-            return
+        """T233 M3b：edge 引擎每轮一次，恒为唯一决策路径。"""
         try:
             import crew_wake_edge
             crew_wake_edge.process(self, ctx.get("edge_facts") or {},
                                    now, agents, guard_cfg)
-            self._edge_error_streak = 0
         except Exception as exc:  # noqa: BLE001 - 引擎异常不得静默丢边沿
             self._edge_engine_error(exc, ctx)
 
     def _edge_engine_error(self, exc: Exception, ctx: dict) -> None:
-        """异常：写审计 + ack 通知；连续 N 轮熔断回退旧路径（可恢复）。"""
-        self._edge_error_streak = int(
-            getattr(self, "_edge_error_streak", 0)) + 1
+        """异常：写 wake-engine-error 审计 + receipt_required 告警；不回退旧路径。"""
         self.log(f"edge 引擎异常：{type(exc).__name__}: {exc}")
         event_id = "edge-episode"
         try:
@@ -8433,147 +8338,11 @@ class Guard:
         except Exception:  # noqa: BLE001
             pass
         message = (f"edge 引擎异常（{type(exc).__name__}），"
-                   "边沿保留待重试/回退旧路径")
+                   "边沿保留待重试")
         try:
             self._write_notification(message, receipt_required=True)
             self._notify_logged("guard 边沿引擎异常", message,
                                 "edge-engine-error")
-        except Exception:  # noqa: BLE001
-            pass
-        if self._edge_error_streak >= EDGE_ENGINE_ERROR_LIMIT:
-            self._edge_circuit_until = time.time() + EDGE_ENGINE_CIRCUIT_SECONDS
-            streak = self._edge_error_streak
-            self._edge_error_streak = 0  # 恢复后重新计数，避免首次异常再熔断
-            self.log(f"edge 引擎连续 {streak} 轮异常，"
-                     f"熔断回退旧路径 {EDGE_ENGINE_CIRCUIT_SECONDS}s")
-            try:
-                import crew_wake_edge
-                crew_wake_edge.audit_event(self.crew_dir, {
-                    "ts": time.time(), "kind": "wake-engine-circuit-open",
-                    "channel": "edge", "event_id": event_id,
-                    "streak": streak})
-            except Exception:  # noqa: BLE001
-                pass
-
-    def _shadow_guard_main(self, ctx: dict, reason: str, agents: list,
-                           outcome: str) -> None:
-        """T233 M1：主 wake 影子决策（旧动作完成后），只审计。"""
-        try:
-            import crew_wake_shadow_guard as shadow
-            from crew_wake import PendingView
-            state = shadow.settings(self.root)
-            if not state.enabled:
-                return
-            helm_agent = next(
-                (agent for agent in agents
-                 if str(agent.get("name") or "") == self.helm), None)
-            streak = self._load_content_streak() or {}
-            blocked_at = streak.get("first_blocked_at")
-            receipt_ids: list[str] = []
-            registry_missing = False
-            try:
-                try:
-                    registry = self._dispatch_registry()
-                except Exception:  # noqa: BLE001
-                    registry = {}
-                    registry_missing = True
-                unread = self._unread_inbox_receipts()
-                _receipts, keys = self._helm_target_receipts(unread, registry)
-                receipt_ids = sorted(keys)
-            except Exception:  # noqa: BLE001 - 事实采集失败按空集合并标记
-                receipt_ids = []
-                registry_missing = True
-            blocked_keys = [key for agent in (ctx.get("blocked") or [])
-                            if (key := self._blocked_key(agent))]
-            approval_keys = [key for entry in (ctx.get("approval_due") or [])
-                             if (key := self._approval_key(entry))]
-            status = str((helm_agent or {}).get("agent_status") or "unknown")
-            verdict = self.wake_input_verdict
-            vstate = str((verdict or {}).get("verdict") or "")
-            if outcome == "prompt":
-                legacy = "inject"
-            elif (ctx.get("approval_due") or status in
-                  ("working", "blocked", "awaiting_approval")):
-                legacy = "inbox"
-            else:
-                legacy = ("wait-retry" if vstate in
-                          ("content", "unknown", "degraded") else "inbox")
-            ctx_value = (helm_agent or {}).get("ctx")
-            shadow.main(
-                self.root, self.crew_dir, target=self.helm,
-                reason=reason or "guard-wake", agent_status=status,
-                verdict=verdict,
-                approval_open=bool(ctx.get("approval_due")),
-                pending=PendingView(
-                    attempts=int(streak.get("attempts") or 0),
-                    first_blocked_at=(float(blocked_at)
-                                      if isinstance(blocked_at, (int, float))
-                                      else None)),
-                edges=ctx.get("due_edges") or (),
-                legacy_action=legacy,
-                receipt_ids=receipt_ids, blocked_keys=blocked_keys,
-                approval_keys=approval_keys, registry_missing=registry_missing,
-                ctx=(int(ctx_value) if isinstance(ctx_value, (int, float))
-                     else None),
-                pane=self._agent_pane(helm_agent) if helm_agent else None,
-                settings_obj=state)
-        except Exception:  # noqa: BLE001 - 影子失败不得影响旧路径
-            pass
-
-    def _shadow_unconsumed(self, due: list[dict], helm_status: str) -> None:
-        if not due:
-            return
-        try:
-            import crew_wake_shadow_guard as shadow
-            state = shadow.settings(self.root)
-            if not state.enabled:
-                return
-            for receipt in due:
-                rid = str(receipt.get("receipt_id")
-                          or receipt.get("id") or "")
-                if not rid:
-                    continue
-                shadow.unconsumed(
-                    self.root, self.crew_dir, target=self.helm,
-                    receipt_id=rid,
-                    receipt_status=str(receipt.get("status") or "") or None,
-                    agent_status=helm_status,
-                    verdict=self.wake_input_verdict, settings_obj=state)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _shadow_edges(self, edges: list[tuple[str, dict]],
-                      outcome: str) -> None:
-        try:
-            import crew_wake_shadow_guard as shadow
-            state = shadow.settings(self.root)
-            if not state.enabled:
-                return
-            delivered = self._wake_delivered(outcome)
-            for key, edge in edges:
-                attempts = int(edge.get("attempts") or 0)
-                # 失败路径旧逻辑已 +1；影子用输入快照，避免早一次 escalate。
-                shadow_attempts = attempts if delivered else max(0, attempts - 1)
-                if delivered:
-                    legacy = "inject"
-                elif attempts >= WAKE_EDGE_RETRY_MAX:
-                    legacy = "inbox"  # 旧路径耗尽后弹出并落 inbox
-                else:
-                    legacy = "wait-retry"
-                queued = edge.get("queuedAt")
-                shadow.edge(
-                    self.root, self.crew_dir, target=self.helm, key=key,
-                    worker=str(edge.get("worker") or ""), seq=edge.get("seq"),
-                    attempts=shadow_attempts,
-                    verdict=self.wake_input_verdict,
-                    legacy_action=legacy,
-                    first_blocked_at=(float(queued)
-                                      if isinstance(queued, (int, float))
-                                      else None),
-                    first_failure_at=(float(queued)
-                                      if isinstance(queued, (int, float))
-                                      else None),
-                    settings_obj=state)
         except Exception:  # noqa: BLE001
             pass
 
@@ -8618,31 +8387,18 @@ class Guard:
             return result
         woke_ok = True
         outcome = "error"
-        # T233 M2：含 guard-main 时旧 `_wake`（含输入区判定）不执行，引擎单次
-        # 决策；异常审计+告警后回退旧路径，已注入则不回退，避免双投递。
-        if self._main_owned():
-            state = {"injected": False}
-            try:
-                outcome = self._main_engine_step(
-                    ctx, agents, message, reason, now, state)
-            except Exception as exc:  # noqa: BLE001
-                if state.get("injected"):
-                    outcome = "prompt"
-                else:
-                    self._main_engine_error(exc, now)
-                    try:
-                        outcome = self._wake(message, agents, now)
-                    except Exception as fallback:  # noqa: BLE001
-                        self.log(f"叫醒失败：{type(fallback).__name__}: "
-                                 f"{fallback}")
-                        woke_ok = False
-        else:
-            try:
-                outcome = self._wake(message, agents, now)
-            except Exception as exc:  # noqa: BLE001
-                self.log(f"叫醒失败：{type(exc).__name__}: {exc}")
+        # T233 M3b：主 wake 引擎恒为唯一决策路径；异常只审计+告警，
+        # 不注入、不回退旧 `_wake`。
+        state = {"injected": False}
+        try:
+            outcome = self._main_engine_step(
+                ctx, agents, message, reason, now, state)
+        except Exception as exc:  # noqa: BLE001
+            if state.get("injected"):
+                outcome = "prompt"
+            else:
+                self._main_engine_error(exc, now)
                 woke_ok = False
-            self._shadow_guard_main(ctx, reason, agents, outcome)
         if woke_ok:
             seq_source = dict(ctx.get("finished_seqs") or {})
             seq_source.update(self._digest_consume_seqs)
@@ -8722,7 +8478,6 @@ class Guard:
         self.wake_prompt_this_round = False
         self.wake_input_verdict = None
         self.round_wake_owner = None
-        self._edge_owned_round = self._edge_owned_fresh()
         guard_cfg, rework, promises, agents, error = self._round_prelude(now)
         if error is not None:
             return error
@@ -8731,7 +8486,6 @@ class Guard:
         ctx = self._collect_round(agents, guard_cfg, now)
         ctx["agents"] = agents
         ctx["guard_cfg"] = guard_cfg
-        self._edge_engine_step(ctx, guard_cfg, agents, now)
         # T117：先归档过期/失联 pane 的告警，再进入本轮交接/扫描（本轮的活跃
         # pane 不会被误清；旧单文件在此迁移到结构化文件）。
         self._prune_ctx_alerts({
@@ -8747,14 +8501,13 @@ class Guard:
             return result
         if self._idle_fallback_gate(result, ctx, agents, guard_cfg, now):
             return result
+        # T233 M3b-1：edge 引擎依赖 `_update_signals` 的 edge_facts，且须在
+        # 早退门（handoff/retro/idle）之后注入，避免交接轮越权叫醒。
+        self._edge_engine_step(ctx, guard_cfg, agents, now)
         # T219：早退门之后、普通叫醒之前，每轮一次 content 采样/兜底。
         # 命中触发轮直接返回，避免同轮再走 _wake_or_skip 造成双注入。
-        if self._content_fallback_owned():
-            handled = self._content_engine_step(
-                ctx, guard_cfg, agents, reason, ctx_alerts, now)
-        else:
-            handled = self._content_fallback_step(
-                ctx, guard_cfg, agents, reason, ctx_alerts, now)
+        handled = self._content_engine_step(
+            ctx, guard_cfg, agents, reason, ctx_alerts, now)
         if handled:
             result["contentFallback"] = True
             return result

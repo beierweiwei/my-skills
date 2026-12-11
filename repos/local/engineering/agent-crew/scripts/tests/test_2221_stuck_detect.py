@@ -398,7 +398,34 @@ class GuardHarness(unittest.TestCase):
             stuck_detect=self.fake_stuck,
         )
         kwargs.update(overrides)
-        return cg.Guard(**kwargs)
+        guard = cg.Guard(**kwargs)
+        # T233 M3b-1：条件回归沿用保留的 `_wake` 原语；引擎矩阵由
+        # test_t233_* 覆盖。edge 引擎补空输入 verdict（生产由输入区采样提供）。
+        def _step(_ctx, agents, message, _reason, now, _state):
+            if guard.round_wake_owner:
+                return "wake-file"
+            return guard._wake(message, agents, now)
+
+        def _active(**kw):
+            try:
+                outcome = guard._wake(kw["message"], kw["agents"], kw["now"])
+            except Exception as exc:  # noqa: BLE001
+                guard.log(f"主动唤醒失败：{type(exc).__name__}: {exc}")
+                return {"action": "inbox", "outcome": "error", "injected": 0}
+            return {"action": "inject", "outcome": outcome,
+                    "injected": 1 if outcome == "prompt" else 0}
+
+        def _edge(ctx, guard_cfg, agents, now):
+            guard.wake_input_verdict = {
+                "verdict": "empty", "reason": "empty_input", "evidence": {}}
+            import crew_wake_edge
+            return crew_wake_edge.process(
+                guard, ctx.get("edge_facts") or {}, now, agents, guard_cfg)
+
+        guard._main_engine_step = _step
+        guard._active_engine_wake = _active
+        guard._edge_engine_step = _edge
+        return guard
 
     def run_main(self, argv: list[str]) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()

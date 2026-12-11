@@ -31,12 +31,11 @@ CFG = {"focusedContentFallback": True,
        "focusedContentFallbackAgents": ("qoder",)}
 
 
-def make_root(tmp: str, mode: str = "on", channels=("content-fallback",)) -> Path:
+def make_root(tmp: str) -> Path:
     root = Path(tmp)
     (root / ".planning").mkdir(parents=True, exist_ok=True)
     (root / ".planning" / "orchestration.json").write_text(json.dumps({
-        "wakeEngine": {"mode": mode, "channels": list(channels)}}),
-        encoding="utf-8")
+        "helm": {"agentName": "helm"}}), encoding="utf-8")
     return root
 
 
@@ -294,14 +293,6 @@ class ContentEngineTest(unittest.TestCase):
                 fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
                 now=T0, guard_cfg=CFG)
             self.assertFalse(result["handled"])
-
-    def test_owns_and_rollback(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_root(tmp)
-            self.assertTrue(content.owns(root))
-            (root / ".planning" / "orchestration.json").write_text(
-                json.dumps({"wakeEngine": {"mode": "on", "channels": []}}))
-            self.assertFalse(content.owns(root))
 
     def test_event_id_is_episode_key(self):
         key = content._episode_id({"receipt|r-1"}, "r")

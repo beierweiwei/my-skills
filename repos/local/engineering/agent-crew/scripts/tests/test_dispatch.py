@@ -1215,13 +1215,14 @@ class NotifyCommandTest(unittest.TestCase):
     def test_status_normalized_whitelist_accepted(self):
         # S3：大小写/空白归一化后 idle 正常放行；FB-052 后 done 同列可选。
         # T221：working 属注入硬门（只 inbox），归一化用例改用 idle 变体。
-        for status in (" Idle ", "IDLE"):
+        for idx, status in enumerate((" Idle ", "IDLE")):
             with self.subTest(status=status):
                 self.agents = [{"name": "helm-x-3", "workspace_id": "w1",
                                 "agent_status": status}]
                 code, _ = self.dispatch_main(
                     "notify", "--workspace", "w1", "--role", "helm",
-                    "--message-file", self.write_msg("hi"), "--no-require-receipt", "--json")
+                    "--message-file", self.write_msg(f"hi-{idx}"),
+                    "--no-require-receipt", "--json")
                 self.assertEqual(0, code)
                 self.assertEqual("helm-x-3", self.agent_log()[-1]["target"])
 

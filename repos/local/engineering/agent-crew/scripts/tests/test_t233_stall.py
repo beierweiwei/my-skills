@@ -27,12 +27,11 @@ stall = _load("crew_wake_stall")
 T0 = 1_700_000_000.0
 
 
-def make_root(tmp: str, mode: str = "on", channels=("stall",)) -> Path:
+def make_root(tmp: str) -> Path:
     root = Path(tmp)
     (root / ".planning").mkdir(parents=True, exist_ok=True)
     (root / ".planning" / "orchestration.json").write_text(json.dumps({
-        "wakeEngine": {"mode": mode, "channels": list(channels)}}),
-        encoding="utf-8")
+        "helm": {"agentName": "helm"}}), encoding="utf-8")
     return root
 
 
@@ -129,15 +128,6 @@ class StallEngineTest(unittest.TestCase):
             self.assertEqual(result["action"], "wait-retry")
             self.assertEqual(fake.prompts, [])
 
-    def test_owns_and_rollback(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_root(tmp)
-            self.assertTrue(stall.owns(root))
-            (root / ".planning" / "orchestration.json").write_text(
-                json.dumps({"wakeEngine": {"mode": "on", "channels": []}}),
-                encoding="utf-8")
-            self.assertFalse(stall.owns(root))
-
     def test_event_key_format(self):
         self.assertEqual(stall._event_id("w1", "fp", T0),
                          f"stall:w1|fp|{int(T0)}")
@@ -155,7 +145,6 @@ class StallGatingTest(unittest.TestCase):
 
     def test_owned_short_circuits_old_prompt(self):
         fake = mock.Mock()
-        fake._stall_owned.return_value = True
         fake._unconsumed_defer_reason.return_value = None
         item = entry()
         self.Guard._advance_stalled_worker(
@@ -163,19 +152,6 @@ class StallGatingTest(unittest.TestCase):
             "fp", T0)
         fake._stall_engine_step.assert_called_once()
         fake.prompt.assert_not_called()
-
-    def test_rollback_restores_old_prompt(self):
-        fake = mock.Mock()
-        fake._stall_owned.return_value = False
-        fake._unconsumed_defer_reason.return_value = None
-        fake.prompt.return_value = True
-        item = entry()
-        self.Guard._advance_stalled_worker(
-            fake, {"name": "w1", "agent_status": "done"}, "w1", item,
-            "fp", T0)
-        fake.prompt.assert_called_once()
-        fake._stall_engine_step.assert_not_called()
-        self.assertEqual(item["retries"], 1)
 
     def test_escalated_skips_further_engine(self):
         fake = mock.Mock()
@@ -186,23 +162,6 @@ class StallGatingTest(unittest.TestCase):
         fake._stall_engine_step.assert_not_called()
         fake.prompt.assert_not_called()
 
-    def test_rollback_boundary_escalates_after_retries(self):
-        fake = mock.Mock()
-        fake._stall_owned.return_value = False
-        fake._unconsumed_defer_reason.return_value = None
-        fake.prompt.return_value = True
-        item = entry(retries=1)
-        self.Guard._advance_stalled_worker(
-            fake, {"name": "w1", "agent_status": "done"}, "w1", item,
-            "fp", T0)
-        self.assertEqual(item["retries"], 2)
-        self.Guard._advance_stalled_worker(
-            fake, {"name": "w1", "agent_status": "done"}, "w1", item,
-            "fp", T0 + 200)
-        fake.prompt.assert_called_once()  # 达上限不再重投
-        fake.notify.assert_called_once()
-        self.assertTrue(item["escalated"])
-
     def test_stall_engine_exception_audits_and_alerts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
@@ -211,7 +170,6 @@ class StallGatingTest(unittest.TestCase):
             fake.crew_dir = root / ".crew"
             fake.crew_dir.mkdir(parents=True, exist_ok=True)
             fake._stall_error_streak = 0
-            fake._stall_circuit_until = 0
             fake._stall_engine_step = self.Guard._stall_engine_step.__get__(
                 fake)
             with mock.patch.object(stall, "process",
@@ -224,27 +182,6 @@ class StallGatingTest(unittest.TestCase):
                 "receipt_required"])
             audit = (fake.crew_dir / "wake-decisions.jsonl").read_text("utf-8")
             self.assertIn("wake-engine-error", audit)
-
-    def test_stall_circuit_falls_back_and_recovers(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_root(tmp)
-            fake = mock.Mock()
-            fake.root = root
-            fake.crew_dir = root / ".crew"
-            fake.crew_dir.mkdir(parents=True, exist_ok=True)
-            fake._stall_error_streak = 0
-            fake._stall_circuit_until = 0
-            fake._stall_engine_step = self.Guard._stall_engine_step.__get__(
-                fake)
-            with mock.patch.object(stall, "process",
-                                   side_effect=RuntimeError("boom")):
-                for _ in range(3):
-                    self.Guard._stall_engine_step(
-                        fake, {"name": "w1", "agent_status": "done"}, "w1",
-                        entry(), "fp", None, T0)
-            self.assertFalse(self.Guard._stall_owned(fake))
-            fake._stall_circuit_until = 0
-            self.assertTrue(self.Guard._stall_owned(fake))
 
 
 if __name__ == "__main__":

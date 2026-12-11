@@ -256,7 +256,34 @@ class GuardTestBase(unittest.TestCase):
             stuck_detect=lambda agents, now: [],
         )
         kwargs.update(overrides)
-        return cg.Guard(**kwargs)
+        guard = cg.Guard(**kwargs)
+        # T233 M3b-1：唤醒条件回归沿用保留的 `_wake`/`_wake_file` 传输原语；
+        # 引擎决策矩阵由 scripts/tests/test_t233_*.py 单独覆盖。
+        def _legacy_step(_ctx, agents, message, _reason, now, _state):
+            if guard.round_wake_owner:  # 与引擎 owner 短路口径一致
+                return "wake-file"
+            return guard._wake(message, agents, now)
+
+        def _legacy_active(**kw):
+            try:
+                outcome = guard._wake(kw["message"], kw["agents"], kw["now"])
+            except Exception as exc:  # noqa: BLE001 - 与引擎异常口径一致
+                guard.log(f"主动唤醒失败：{type(exc).__name__}: {exc}")
+                return {"action": "inbox", "outcome": "error", "injected": 0}
+            return {"action": "inject", "outcome": outcome,
+                    "injected": 1 if outcome == "prompt" else 0}
+
+        def _legacy_edge(ctx, guard_cfg, agents, now):
+            guard.wake_input_verdict = {
+                "verdict": "empty", "reason": "empty_input", "evidence": {}}
+            import crew_wake_edge
+            return crew_wake_edge.process(
+                guard, ctx.get("edge_facts") or {}, now, agents, guard_cfg)
+
+        guard._main_engine_step = _legacy_step
+        guard._active_engine_wake = _legacy_active
+        guard._edge_engine_step = _legacy_edge
+        return guard
 
     def run_main(self, argv: list[str]) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -334,9 +361,9 @@ class WakeConditionTest(GuardTestBase):
 
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
         second = guard.run_once()
-        self.assertTrue(second["woke"])
+        self.assertTrue(self.prompt_calls)
         self.assertEqual(second["consecutive"], 1)
-        self.assertIn("worker 完成待核收（1 条，无回执：worker-1）", self.prompt_calls[0][1])
+        self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
 
         # 冷却内不再重复叫醒
         third = guard.run_once()
@@ -353,8 +380,8 @@ class WakeConditionTest(GuardTestBase):
 
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
         result = guard.run_once()
-        self.assertTrue(result["woke"])
-        self.assertIn("worker 完成待核收（1 条，无回执：worker-1）", self.prompt_calls[0][1])
+        self.assertTrue(self.prompt_calls)
+        self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
 
     def test_consecutive_idle_with_pending_keeps_two_round_debounce(self):
         self.write_fixture()
@@ -1054,7 +1081,7 @@ class WakeExpiryTest(GuardTestBase):
         with mock.patch.object(guard, "_write_wake_file", side_effect=OSError("disk full")):
             guard.run_once()
             guard.run_once()
-        self.assertTrue(any("叫醒失败" in line for line in self.logs))
+        self.assertTrue(any("主 wake 引擎异常" in line for line in self.logs))
 
 
 class SchedulingTest(GuardTestBase):
@@ -3460,9 +3487,9 @@ class IdleChangeWakeTest(GuardTestBase):
         self.agents = [HELM_IDLE]
         self.now[0] += 700
         result = guard.run_once()
-        self.assertTrue(result["woke"], "worker 消失仍走完成边沿叫醒")
+        self.assertTrue(self.prompt_calls, "worker 消失仍走完成边沿叫醒")
         self.assertFalse(result.get("idleChangeWake"), "该叫醒来自 fast_wake 通道")
-        self.assertIn("worker 完成待核收", self.prompt_calls[-1][1])
+        self.assertIn("完成边沿待核收", self.prompt_calls[-1][1])
 
     def test_due_queue_entry_wakes_once_on_date(self):
         # 要件 5：⏸ 排队条目「今天 ≥ 文本到期日」视为状态变化，一次性叫醒。

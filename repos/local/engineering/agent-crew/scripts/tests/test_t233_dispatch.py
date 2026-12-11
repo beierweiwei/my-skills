@@ -29,13 +29,12 @@ cw = _load("crew_wake")
 dispatch_mod = _load("dispatch_t233", "dispatch.py")
 
 
-def make_root(tmp: str, channels=("dispatch-notify",)) -> Path:
+def make_root(tmp: str) -> Path:
     root = Path(tmp) / "proj"
     root.mkdir(parents=True)
     (root / ".planning").mkdir()
     (root / ".planning" / "orchestration.json").write_text(json.dumps({
-        "wakeEngine": {"mode": "on", "channels": list(channels)}}),
-        encoding="utf-8")
+        "helm": {"agentName": "helm"}}), encoding="utf-8")
     return root
 
 
@@ -78,12 +77,7 @@ class NotifyEngineTest(unittest.TestCase):
 
     def deliver(self, message="hello", *, status="idle", focused=False,
                 present=False, verdict=None, force=False,
-                verdicts=None, channels=None):
-        if channels is not None:
-            (self.root / ".planning" / "orchestration.json").write_text(
-                json.dumps({"wakeEngine": {"mode": "on",
-                                           "channels": list(channels)}}),
-                encoding="utf-8")
+                verdicts=None):
         self.focus = (focused, "", present)
         focused_empty = mock.patch.object(
             dispatch_mod.crew_prompt_box, "focused_empty_enabled",
@@ -183,14 +177,6 @@ class NotifyEngineTest(unittest.TestCase):
         self.assertEqual(result[0], "herdr")
         self.assertEqual(len(self.prompts), 1)
 
-    def test_rollback_uses_legacy_path(self):
-        with mock.patch.object(
-                sys.modules["crew_wake_dispatch"], "process") as proc:
-            result = self.deliver(channels=())
-        proc.assert_not_called()
-        self.assertEqual(result[0], "herdr")
-        self.assertEqual(len(self.prompts), 1)
-
     def test_backoff_window_waits_without_prompt(self):
         message = "backoff"
         notif_id = dispatch_mod.notification_id_for(
@@ -215,14 +201,14 @@ class NotifyEngineTest(unittest.TestCase):
         self.assertEqual(result[0], "herdr")
         self.assertEqual(len(self.prompts), 1)
 
-    def test_engine_exception_audits_and_falls_back(self):
+    def test_engine_exception_no_inject_no_fallback_and_alert(self):
         with mock.patch.object(
                 sys.modules["crew_wake_dispatch"], "process",
                 side_effect=RuntimeError("boom")):
             result = self.deliver()
-        self.assertEqual(result[0], "herdr")
-        self.assertEqual(len(self.prompts), 1)  # 回退旧路径，不静默丢通知
-        self.assertTrue(self.notifications)  # 异常告警
+        self.assertEqual(result[0], "inbox")   # 不注入
+        self.assertEqual(self.prompts, [])     # 不回退旧路径
+        self.assertTrue(self.notifications)     # 异常告警
         self.assertTrue(any(row.get("kind") == "wake-engine-error"
                             for row in self.audit()))
 

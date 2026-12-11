@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """crew_wake_content.py — T233 M2 第四片：content-fallback 通道引擎接线。
 
-仅在 `wakeEngine.mode=on` 且 `channels` 含 `content-fallback` 时接管：
+统一唤醒引擎恒接管：
 - content → wait（保护草稿）；empty → inject；unknown/degraded → 清空复核/短退避；
 - 清空/复核失败累计 clear_failures/attempts，达阈值 escalate（wake-file + ack）；
 - approval/busy → inbox；
@@ -23,19 +23,6 @@ from crew_wake import PendingView, WakeConfig, decide_wake, state_key  # noqa: E
 from crew_wake_store import WakeStore  # noqa: E402
 
 DEFAULT_FORCE_AFTER = 3600
-
-
-def owns(root: str | Path) -> bool:
-    try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
-        engine = data.get("wakeEngine") or {}
-        channels = set(engine.get("channels") or [])
-        return (str(engine.get("mode") or "off").lower() == "on"
-                and bool({"content-fallback", "guard-content-fallback"}
-                         & channels))
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
 
 
 def _sha16(text: str) -> str:
@@ -109,8 +96,9 @@ def _backoff_active(state: dict, guard_cfg: dict, now: float) -> bool:
 
 def _audit(crew_dir: Path, decision, event_id: str) -> None:
     record = decision.audit_record()
-    record.update({"engine_owned": True, "channel": "guard-content-fallback",
-                   "event_id": event_id, "legacy_action": None})
+    record.update({"engine_owned": True,
+                   "channel": "guard-content-fallback",
+                   "event_id": event_id})
     try:
         path = Path(crew_dir) / "wake-decisions.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)

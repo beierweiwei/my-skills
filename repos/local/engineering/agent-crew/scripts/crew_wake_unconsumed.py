@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """crew_wake_unconsumed.py — T233 M2 第七片：未消费回执（unconsumed）引擎接线。
 
-仅在 `wakeEngine.mode=on` 且 `channels` 含 `unconsumed` 时接管
+统一唤醒引擎恒接管
 `crew_guard._wake_helm_unconsumed` 的注入判定：
 - 事件键 `receipt:<receipt_id>`，与 crew-msg 同键；采集阶段剔除已 delivered 存根；
 - 多回执合并为一次注入；不可注入落 inbox/wake-file；
@@ -25,17 +25,6 @@ _SEVERITY = {"inject": 0, "force-inject": 0, "wait-retry": 1,
              "inbox": 2, "escalate": 3}
 
 
-def owns(root: str | Path) -> bool:
-    try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
-        engine = data.get("wakeEngine") or {}
-        return (str(engine.get("mode") or "off").lower() == "on"
-                and "unconsumed" in set(engine.get("channels") or []))
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
-
-
 def audit_event(crew_path: str | Path, record: dict) -> None:
     path = Path(crew_path) / "wake-decisions.jsonl"
     try:
@@ -49,8 +38,7 @@ def audit_event(crew_path: str | Path, record: dict) -> None:
 
 def _audit(crew_path: Path, decision, event_id: str) -> None:
     record = decision.audit_record()
-    record.update({"engine_owned": True, "event_id": event_id,
-                   "legacy_action": None})
+    record.update({"engine_owned": True, "event_id": event_id})
     audit_event(crew_path, record)
 
 

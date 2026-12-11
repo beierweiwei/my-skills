@@ -30,13 +30,12 @@ cw = _load("crew_wake")
 TARGET = "worker1"
 
 
-def make_root(tmp: str, channels=("crew-msg",)) -> Path:
+def make_root(tmp: str) -> Path:
     root = Path(tmp) / "proj"
     root.mkdir(parents=True)
     (root / ".planning").mkdir()
     (root / ".planning" / "orchestration.json").write_text(json.dumps({
-        "wakeEngine": {"mode": "on", "channels": list(channels)}}),
-        encoding="utf-8")
+        "helm": {"agentName": "helm"}}), encoding="utf-8")
     (root / ".crew" / "inbox").mkdir(parents=True)
     return root
 
@@ -86,13 +85,7 @@ class CrewMsgEngineTest(unittest.TestCase):
             "verdict": "empty", "reason": "ok"}
 
     def deliver(self, *, status="idle", focused=False,
-                verdicts=None, receipt_id="r-1", receipt_status="done",
-                channels=None):
-        if channels is not None:
-            (self.root / ".planning" / "orchestration.json").write_text(
-                json.dumps({"wakeEngine": {"mode": "on",
-                                           "channels": list(channels)}}),
-                encoding="utf-8")
+                verdicts=None, receipt_id="r-1", receipt_status="done"):
         self.focus = (focused, "", True, status)
         self.verdicts = list(verdicts or [])
         return cm.deliver_qoder(
@@ -190,14 +183,6 @@ class CrewMsgEngineTest(unittest.TestCase):
         self.assertNotEqual(cw.state_key(TARGET, "receipt:r-1"),
                             cw.state_key(TARGET, "notify:r-1"))
 
-    def test_rollback_uses_legacy_path(self):
-        with mock.patch.object(
-                sys.modules["crew_wake_crewmsg"], "process") as proc:
-            result = self.deliver(focused=True, channels=())
-        proc.assert_not_called()
-        self.assertEqual(result["delivery"], "herdr")
-        self.assertEqual(len(self.prompts), 1)
-
     def test_store_rebuild_from_inbox_marks_delivered(self):
         import crew_wake_crewmsg
         (self.crew / "inbox" / "r-1.json").write_text(json.dumps({
@@ -210,13 +195,15 @@ class CrewMsgEngineTest(unittest.TestCase):
         self.assertEqual(state["items"][cw.state_key(TARGET, "receipt:r-2")][
             "phase"], "pending")
 
-    def test_engine_exception_audits_and_falls_back(self):
+    def test_engine_exception_no_inject_no_fallback_and_alert(self):
         with mock.patch.object(
                 sys.modules["crew_wake_crewmsg"], "process",
                 side_effect=RuntimeError("boom")):
             result = self.deliver(focused=True)
-        self.assertEqual(result["delivery"], "herdr")
-        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(result["delivery"], "inbox_fallback")  # 不注入
+        self.assertEqual(len(self.prompts), 0)                  # 不回退旧路径
+        self.assertTrue(any(row.get("kind") == "wake-engine-error"
+                            for row in self.audit()))  # 审计告警
         self.assertTrue(any(row.get("kind") == "wake-engine-error"
                             for row in self.audit()))
 

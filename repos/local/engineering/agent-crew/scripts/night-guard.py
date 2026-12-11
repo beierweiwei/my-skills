@@ -20,9 +20,7 @@ DONE = PLAN_DIR / "DONE"
 LOG = ROOT / ".crew/night-guard.log"
 INTERVAL = 300
 DEBOUNCE = 2
-ENGINE_ERROR_LIMIT = 3
-ENGINE_CIRCUIT_SECONDS = 600
-ENGINE_STATE = {"error_streak": 0, "circuit_until": 0.0}
+ENGINE_STATE = {"error_streak": 0}
 NIGHT_STATE_FILE = "night-guard-state.json"
 
 
@@ -74,14 +72,13 @@ def resolve_crew_dir(root: Path) -> Path:
 
 
 def load_engine_state(crew_dir: Path) -> dict:
-    """加载持久化熔断状态；缺失/损坏按清零（不阻断值守）。"""
+    """加载持久化引擎错误计数；缺失/损坏按清零（不阻断值守）。"""
     try:
         data = json.loads((Path(crew_dir) / NIGHT_STATE_FILE)
                           .read_text(encoding="utf-8"))
-        return {"error_streak": int(data.get("error_streak") or 0),
-                "circuit_until": float(data.get("circuit_until") or 0.0)}
+        return {"error_streak": int(data.get("error_streak") or 0)}
     except (OSError, ValueError, AttributeError, TypeError):
-        return {"error_streak": 0, "circuit_until": 0.0}
+        return {"error_streak": 0}
 
 
 def save_engine_state(crew_dir: Path, state: dict | None = None) -> None:
@@ -94,32 +91,8 @@ def save_engine_state(crew_dir: Path, state: dict | None = None) -> None:
         pass
 
 
-def engine_allowed(root: Path, now: float,
-                   crew_dir: Path | None = None) -> bool:
-    """night 引擎门控；熔断期回退旧 prompt，恢复后重新接管。"""
-    until = float(ENGINE_STATE.get("circuit_until") or 0)
-    if until:
-        if now < until:
-            return False
-        ENGINE_STATE["circuit_until"] = 0.0
-        if crew_dir is not None:
-            save_engine_state(crew_dir)
-        log("夜巡引擎熔断恢复，重新接管")
-    try:
-        import crew_wake_nightguard as night
-        return night.owns(root)
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def record_engine_error(now: float, crew_dir: Path | None = None) -> None:
     ENGINE_STATE["error_streak"] = int(ENGINE_STATE["error_streak"]) + 1
-    if ENGINE_STATE["error_streak"] >= ENGINE_ERROR_LIMIT:
-        ENGINE_STATE["circuit_until"] = now + ENGINE_CIRCUIT_SECONDS
-        streak = ENGINE_STATE["error_streak"]
-        ENGINE_STATE["error_streak"] = 0
-        log(f"夜巡引擎连续 {streak} 次异常，熔断回退旧路径 "
-            f"{ENGINE_CIRCUIT_SECONDS}s")
     if crew_dir is not None:
         save_engine_state(crew_dir)
 
@@ -189,30 +162,28 @@ def main() -> int:
             )
             wake_now = time.time()
             since = idle_since if idle_since is not None else wake_now
-            engine = engine_allowed(ROOT, wake_now, crew_dir)
-            if engine:
+            # T233 M3b：夜巡引擎恒为唯一决策路径；异常只审计+告警，
+            # 不注入、不回退旧 prompt_helm。
+            try:
+                import crew_wake_nightguard as night
+                night.process(
+                    ROOT, crew_dir=crew_dir, helm=helm_name,
+                    idle_since=since, status=helm_status, message=msg,
+                    prompt_fn=prompt_helm, now=wake_now)
+                ENGINE_STATE["error_streak"] = 0
+                save_engine_state(crew_dir)
+                log(f"ENGINE WAKE {helm_name} "
+                    f"(working={working} status={helm_status})")
+            except Exception as exc:  # noqa: BLE001 - 审计+告警不静默
+                log(f"夜巡引擎异常：{type(exc).__name__}: {exc}")
+                record_engine_error(wake_now, crew_dir)
                 try:
-                    import crew_wake_nightguard as night
-                    night.process(
-                        ROOT, crew_dir=crew_dir, helm=helm_name,
-                        idle_since=since, status=helm_status, message=msg,
-                        prompt_fn=prompt_helm, now=wake_now)
-                    ENGINE_STATE["error_streak"] = 0
-                    save_engine_state(crew_dir)
-                    log(f"ENGINE WAKE {helm_name} "
-                        f"(working={working} status={helm_status})")
-                except Exception as exc:  # noqa: BLE001 - 审计+告警不静默
-                    log(f"夜巡引擎异常：{type(exc).__name__}: {exc}")
-                    record_engine_error(wake_now, crew_dir)
-                    try:
-                        night.audit_error(crew_dir, helm_name, since,
-                                          type(exc).__name__)
-                        night.notify_error(crew_dir, helm_name, since,
-                                           wake_now)
-                    except Exception:  # noqa: BLE001
-                        pass
-            else:
-                prompt_helm(helm_name, msg)
+                    night.audit_error(crew_dir, helm_name, since,
+                                      type(exc).__name__)
+                    night.notify_error(crew_dir, helm_name, since,
+                                       wake_now)
+                except Exception:  # noqa: BLE001
+                    pass
                 log(f"WAKE {helm_name} "
                     f"(working={working} status={helm_status})")
             idle = 0

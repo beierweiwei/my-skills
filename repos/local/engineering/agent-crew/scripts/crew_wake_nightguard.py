@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """crew_wake_nightguard.py — T233 M2 第三片：night-guard 通道引擎接线。
 
-仅在 `wakeEngine.mode=on` 且 `channels` 含 `night-guard` 时接管：
+统一唤醒引擎恒接管：
 - 事件键 `night:<helm>|<idle_since>`；done/idle 为唤醒信号（`done_inject=allow`）；
 - 与 guard 共享 `wake-state.json` lease/CAS，保证跨进程不双 prompt；
 - 审计写 `wake-decisions.jsonl`，无正文；正文仍由调用方原样传入。
@@ -19,18 +19,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_wake import WakeConfig, decide_wake, state_key  # noqa: E402
 from crew_wake_store import WakeStore  # noqa: E402
-
-
-def owns(root: str | Path) -> bool:
-    try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
-        engine = data.get("wakeEngine") or {}
-        channels = set(engine.get("channels") or [])
-        return (str(engine.get("mode") or "off").lower() == "on"
-                and bool({"night-guard", "night"} & channels))
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
 
 
 def _audit(crew_dir: Path, record: dict) -> None:
@@ -105,7 +93,6 @@ def process(root: str | Path, *, crew_dir: str | Path, helm: str,
         cfg=WakeConfig(helm_targets=(helm,)))
     record = decision.audit_record()
     record.update({"engine_owned": True, "event_id": event_id,
-                   "legacy_action": None,
                    "approval_unavailable": approval_open is None})
     _audit(crew_dir, record)
     if decision.action in ("inject", "force-inject"):

@@ -33,12 +33,11 @@ T0 = 1_700_000_000.0
 HELM = "helm"
 
 
-def make_root(tmp: str, channels=("guard-main",)) -> Path:
+def make_root(tmp: str) -> Path:
     root = Path(tmp)
     (root / ".planning").mkdir(parents=True, exist_ok=True)
     (root / ".planning" / "orchestration.json").write_text(json.dumps({
-        "wakeEngine": {"mode": "on", "channels": list(channels)}}),
-        encoding="utf-8")
+        "helm": {"agentName": "helm"}}), encoding="utf-8")
     return root
 
 
@@ -81,7 +80,6 @@ class FakeGuard:
         self._digest_consume_seqs: dict = {}
         self.digest_finished_seqs: dict = {}
         self.seq_dropped: list = []
-        self.shadowed = 0
         self.round_wake_owner = None
         self.capacity_wake_signature = None
         self.capacity_first_hard_at = None
@@ -176,9 +174,6 @@ class FakeGuard:
     def _fresh_edge_keys(self, _ctx):
         return set()
 
-    def _shadow_guard_main(self, *_args):
-        self.shadowed += 1
-
     def _capacity_persist(self, _value):
         pass
 
@@ -209,7 +204,6 @@ class FakeGuard:
     _idle_change_wake = guard_mod.Guard._idle_change_wake
     _idle_quiet_epoch = guard_mod.Guard._idle_quiet_epoch
     _active_engine_wake = guard_mod.Guard._active_engine_wake
-    _main_owned = guard_mod.Guard._main_owned
     _main_engine_step = guard_mod.Guard._main_engine_step
     _main_engine_error = guard_mod.Guard._main_engine_error
 
@@ -408,25 +402,11 @@ class MainEngineTest(unittest.TestCase):
                     [], time.time())
             proc.assert_called_once()
             self.assertEqual(fake.legacy_wakes, [])
-            self.assertEqual(fake.shadowed, 0)
 
-    def test_wiring_rollback_uses_legacy_wake(self):
+    def test_engine_exception_no_inject_no_legacy_and_alert(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = self._guard(tmp, [])
-            (fake.root / ".planning" / "orchestration.json").write_text(
-                json.dumps({"wakeEngine": {"mode": "on", "channels": []}}))
-            guard_mod.Guard._wake_or_skip(
-                fake, {"woke": False}, run_ctx(), "测试", [], {
-                    "wakeCooldownMinutes": 10,
-                    "blockedRepeatMinutes": 30,
-                    "pendingHeartbeatMinutes": 10,
-                    "wakeDigestMinutes": 0},
-                [], time.time())
-            self.assertEqual(len(fake.legacy_wakes), 1)
-
-    def test_wiring_exception_falls_back_and_alerts(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fake = self._guard(tmp, [])
+            fake.round_wake_owner = None
             with mock.patch.object(main, "process",
                                    side_effect=RuntimeError("boom")):
                 guard_mod.Guard._wake_or_skip(
@@ -436,8 +416,26 @@ class MainEngineTest(unittest.TestCase):
                         "pendingHeartbeatMinutes": 10,
                         "wakeDigestMinutes": 0},
                     [], time.time())
-            self.assertEqual(len(fake.legacy_wakes), 1)
-            self.assertTrue(fake.notifications)
+            self.assertEqual(fake.prompts, [])             # 注入 0
+            self.assertEqual(fake.legacy_wakes, [])        # 不回退旧 `_wake`
+            self.assertEqual(len(fake.notifications), 1)   # 告警 1
+            self.assertTrue(fake.notifications[0][1])      # receipt_required
+            self.assertIsNone(fake.round_wake_owner)       # 无 owner 双注入窗口
+
+    def test_active_engine_exception_no_inject_and_alert(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._guard(tmp, [])
+            with mock.patch.object(main, "process_active",
+                                   side_effect=RuntimeError("boom")):
+                result = guard_mod.Guard._active_engine_wake(
+                    fake, event_id="idle-quiet:1", reason="idle-quiet",
+                    message="m", agents=[], now=time.time())
+            self.assertEqual(result["injected"], 0)
+            self.assertEqual(fake.prompts, [])
+            self.assertEqual(fake.legacy_wakes, [])
+            self.assertEqual(len(fake.notifications), 1)
+            self.assertTrue(fake.notifications[0][1])
+
 
     def test_wiring_injected_exception_does_not_fall_back(self):
         with tempfile.TemporaryDirectory() as tmp:

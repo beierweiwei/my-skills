@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """crew_wake_stall.py — T233 M2 第二片：stall-reinject 通道引擎接线。
 
-仅在 `wakeEngine.mode=on` 且 `channels` 含 `stall`/`stall-reinject` 时接管：
+统一唤醒引擎恒接管：
 - 旧 `_advance_stalled_worker` 的 `prompt` 调用短路，改由本模块 `decide_wake`；
 - `busy_inject=allow`（working 是重投对象），approval/content 硬门照常；
 - 事件键 `stall:<agent>|<fingerprint>|<since>`；每次处置至多一次注入。
@@ -24,19 +24,6 @@ STALL_REINJECT_TEMPLATE = (
     "遇阻立即停止并按 blocked 回执（--missing 写清事实/授权/数据/环境）上报总舵。")
 
 
-def owns(root: str | Path) -> bool:
-    """mode=on 且 channels 含 stall/stall-reinject；读失败不接管。"""
-    try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
-        engine = data.get("wakeEngine") or {}
-        channels = set(engine.get("channels") or [])
-        return (str(engine.get("mode") or "off").lower() == "on"
-                and bool({"stall", "stall-reinject"} & channels))
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
-
-
 def _facts(defer_reason: str | None) -> tuple[bool, dict]:
     """把旧安全门结果映射为引擎事实；未知一律按已复核失败处理。"""
     if defer_reason == "目标有未闭合审批":
@@ -55,7 +42,7 @@ def _event_id(name: str, fingerprint: str, since: float) -> str:
 def _audit(crew_dir: Path, decision, event_id: str) -> None:
     record = decision.audit_record()
     record.update({"engine_owned": True, "channel": "stall-reinject",
-                   "event_id": event_id, "legacy_action": None})
+                   "event_id": event_id})
     try:
         path = Path(crew_dir) / "wake-decisions.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)

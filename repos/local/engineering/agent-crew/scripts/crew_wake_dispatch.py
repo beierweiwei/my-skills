@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """crew_wake_dispatch.py — T233 M2 第五片：dispatch notify 通道引擎接线。
 
-仅在 `wakeEngine.mode=on` 且 `channels` 含 `dispatch-notify`（或别名 `notify`）
-时接管 `dispatch.py:_notify_deliver` 的注入判定：
+统一唤醒引擎恒接管 `dispatch.py:_notify_deliver` 的注入判定：
 - 事件键 `notify:<notification_id>`（内容寻址，同通知幂等、新 id 新建）；
 - 硬门（working/blocked/awaiting_approval）、approval、content/unknown/degraded、
   force（60m 或显式 `--force-inject`）统一走 `decide_wake`；
@@ -26,19 +25,6 @@ from crew_wake import PendingView, WakeConfig, WakeStore, decide_wake, \
 FORCE_AFTER = 3600.0
 
 
-def owns(root: str | Path) -> bool:
-    """M2 所有权：mode=on 且 channels 含 dispatch-notify/notify；读失败不接管。"""
-    try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
-        engine = data.get("wakeEngine") or {}
-        channels = set(engine.get("channels") or [])
-        return (str(engine.get("mode") or "off").lower() == "on"
-                and bool({"dispatch-notify", "notify"} & channels))
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
-
-
 def audit_event(crew_path: str | Path, record: dict) -> None:
     """追加引擎审计（无正文）；失败静默。"""
     path = Path(crew_path) / "wake-decisions.jsonl"
@@ -53,8 +39,7 @@ def audit_event(crew_path: str | Path, record: dict) -> None:
 
 def _audit(crew_path: Path, decision, event_id: str) -> None:
     record = decision.audit_record()
-    record.update({"engine_owned": True, "event_id": event_id,
-                   "legacy_action": None})
+    record.update({"engine_owned": True, "event_id": event_id})
     audit_event(crew_path, record)
 
 

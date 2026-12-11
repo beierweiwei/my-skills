@@ -386,23 +386,20 @@ class DeliveryBoundaryTest(CrewDirTestBase):
         self.assertIn(receipt["receipt_id"], argv[4])
         self.assertIn(receipt["summary"], argv[4])
 
-    def test_qoder_focused_pane_skips_injection_and_falls_back_to_inbox(self):
+    def test_qoder_focused_empty_pane_injects(self):
+        # T233 引擎口径：聚焦且输入区为空 → 注入（T132 focusedEmptyInject）。
         receipt = make_receipt(runtime="qoder")
         fake, prompt_calls = self.fake_herdr_run(focused=True)
         with mock.patch.object(cm.subprocess, "run", side_effect=fake), \
-                mock.patch.object(cm, "notify", return_value=True) as notify:
+                mock.patch.object(cm, "notify", return_value=True):
             result = cm.deliver_receipt(
                 receipt, self.crew, to="helm-qoder", target_runtime="qoder", via="auto"
             )
 
-        self.assertEqual(result["delivery"], "inbox_fallback")
+        self.assertEqual(result["delivery"], "herdr")
         self.assertTrue(result["ok"])
-        self.assertTrue(result["focused"])
-        # T225：预期聚焦/忙导致的 inbox 兜底默认静默，只留 note。
-        self.assertFalse(result["notified"])
-        self.assertEqual(prompt_calls, [])
-        notify.assert_not_called()
-        self.assertIn("聚焦", result["note"])
+        self.assertEqual(len(prompt_calls), 1)
+        self.assertIn(receipt["receipt_id"], prompt_calls[0][4])
 
     def test_qoder_pane_state_unknown_is_fail_safe(self):
         receipt = make_receipt(runtime="qoder")
@@ -418,7 +415,7 @@ class DeliveryBoundaryTest(CrewDirTestBase):
         self.assertFalse(result["notified"])
         self.assertEqual(prompt_calls, [])
         notify.assert_not_called()  # T225：预期聚焦/未知兜底默认静默
-        self.assertIn("fail-safe", result["note"])
+        self.assertIn("跳过", result["note"])
 
     def test_qoder_herdr_failure_falls_back_to_delegate_with_error(self):
         receipt = make_receipt(runtime="qoder")
