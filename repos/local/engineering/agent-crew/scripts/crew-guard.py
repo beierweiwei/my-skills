@@ -2937,6 +2937,13 @@ class Guard:
                 "evidence": {}}
         vstate = str(verdict.get("verdict") or "")
         degraded = self._verdict_degraded(verdict)
+        if self._content_fallback_owned() and (
+                vstate in ("content", "unknown", "degraded") or degraded):
+            crew_prompt_box.audit(
+                self.crew_dir, self.helm, verdict, "skip",
+                {"entry": "guard", "role": "helm",
+                 "content_owned_by_engine": True})
+            return "wake-file"
         if vstate == "empty":
             return None
         if vstate == "content" and not degraded:
@@ -8166,6 +8173,44 @@ class Guard:
         result["idleChangeWake"] = True
         return True
 
+    def _content_fallback_owned(self) -> bool:
+        """T233 M2：content-fallback 是否由引擎接管。"""
+        try:
+            import crew_wake_content
+            return crew_wake_content.owns(self.root)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _content_engine_step(self, ctx: dict, guard_cfg: dict,
+                             agents: list, reason: str,
+                             ctx_alerts: list, now: float) -> bool:
+        """引擎单轮处置；异常审计+ack 告警并视为已处置（不回退旧注入）。"""
+        try:
+            import crew_wake_content
+            if not crew_wake_content.owns(self.root):
+                return False
+            result = crew_wake_content.process(
+                self, ctx=ctx, agents=agents, reason=reason,
+                ctx_alerts=ctx_alerts, now=now, guard_cfg=guard_cfg)
+            return bool(result.get("handled"))
+        except Exception as exc:  # noqa: BLE001 - 不得静默丢 content 兜底
+            self.log(f"content 引擎异常：{type(exc).__name__}: {exc}")
+            message = (f"content-fallback 引擎异常（{type(exc).__name__}），"
+                       "本轮未处置，下轮重试")
+            try:
+                import crew_wake_edge
+                crew_wake_edge.audit_event(self.crew_dir, {
+                    "ts": now, "kind": "wake-engine-error",
+                    "channel": "guard-content-fallback",
+                    "event_id": "content-episode",
+                    "error": type(exc).__name__})
+                self._write_notification(message, receipt_required=True)
+                self._notify_logged("guard content 引擎异常", message,
+                                    "content-engine-error")
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+
     def _edge_owned(self) -> bool:
         """本轮统一门控：run_once 开头算一次，避免冷却边界一旧一引擎。"""
         cached = getattr(self, "_edge_owned_round", None)
@@ -8515,8 +8560,13 @@ class Guard:
             return result
         # T219：早退门之后、普通叫醒之前，每轮一次 content 采样/兜底。
         # 命中触发轮直接返回，避免同轮再走 _wake_or_skip 造成双注入。
-        if self._content_fallback_step(ctx, guard_cfg, agents, reason,
-                                       ctx_alerts, now):
+        if self._content_fallback_owned():
+            handled = self._content_engine_step(
+                ctx, guard_cfg, agents, reason, ctx_alerts, now)
+        else:
+            handled = self._content_fallback_step(
+                ctx, guard_cfg, agents, reason, ctx_alerts, now)
+        if handled:
             result["contentFallback"] = True
             return result
         if not reason:
