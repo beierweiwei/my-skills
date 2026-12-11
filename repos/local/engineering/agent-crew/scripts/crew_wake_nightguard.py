@@ -52,10 +52,19 @@ def audit_error(crew_dir: Path, helm: str, idle_since: float,
                       "error": error})
 
 
+def notification_ident(source: str, target: str, message: str,
+                       receipt_required: bool = False) -> str:
+    """与 guard `_notification_ident` 同口径；source 命名空间不同，不互相去重。"""
+    material = "\x1f".join(
+        [source, target, message, "1" if receipt_required else "0"])
+    return "notify-" + hashlib.sha256(
+        material.encode("utf-8")).hexdigest()[:16]
+
+
 def _write_inbox(crew_dir: Path, helm: str, event_id: str, message: str,
                  receipt_required: bool, now: float) -> None:
-    ident = "notify-" + hashlib.sha256(
-        f"{helm}|{event_id}|{message}".encode("utf-8")).hexdigest()[:16]
+    ident = notification_ident(f"night-guard|{event_id}", helm, message,
+                               receipt_required)
     path = Path(crew_dir) / "inbox" / f"{ident}.json"
     if path.exists():
         return
@@ -117,8 +126,9 @@ def process(root: str | Path, *, crew_dir: str | Path, helm: str,
             return {"action": decision.action, "injected": 1}
         attempts = int((pending.attempts if pending else 0) or 0) + 1
         next_at = now + min(600, 60 * (2 ** min(attempts, 4)))
+        first_failure = ((pending.first_failure_at if pending else None) or now)
         store.apply_patch(key, {
-            "attempts": attempts, "first_failure_at": now,
+            "attempts": attempts, "first_failure_at": first_failure,
             "next_attempt_at": next_at, "phase": "retry"}, now=now)
         store.settle(key, lease, "not_delivered", channel="night-guard",
                      now=now)

@@ -171,6 +171,46 @@ class NightGuardEngineTest(unittest.TestCase):
             self.assertEqual(len(inbox), 1)
             self.assertTrue(json.loads(inbox[0].read_text())["receipt_required"])
 
+    def test_circuit_state_persists_across_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            crew = root / ".crew"
+            crew.mkdir(parents=True, exist_ok=True)
+            night_guard.ENGINE_STATE.update(
+                {"error_streak": 0, "circuit_until": 0.0})
+            for _ in range(3):
+                night_guard.record_engine_error(T0, crew)
+            self.assertTrue((crew / night_guard.NIGHT_STATE_FILE).exists())
+            # 模拟进程重启：内存清零后从磁盘加载
+            night_guard.ENGINE_STATE.update(
+                {"error_streak": 0, "circuit_until": 0.0})
+            night_guard.ENGINE_STATE.update(
+                night_guard.load_engine_state(crew))
+            self.assertFalse(night_guard.engine_allowed(root, T0 + 1, crew))
+
+    def test_first_failure_at_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            fn = lambda h, m: False
+            night.process(root, crew_dir=root / ".crew", helm="helm",
+                          idle_since=T0, status="idle", message=MESSAGE,
+                          prompt_fn=fn, now=T0)
+            night.process(root, crew_dir=root / ".crew", helm="helm",
+                          idle_since=T0, status="idle", message=MESSAGE,
+                          prompt_fn=fn, now=T0 + 10)
+            item = cw.WakeStore(root / ".crew" / "wake-state.json").get_item(
+                cw.state_key("helm", f"night:helm|{int(T0)}"))
+            self.assertEqual(item.attempts, 2)
+            self.assertEqual(item.first_failure_at, T0)
+
+    def test_notification_ident_matches_guard_formula(self):
+        import hashlib
+        material = "\x1f".join(["src", "helm", "m", "1"])
+        expected = "notify-" + hashlib.sha256(
+            material.encode("utf-8")).hexdigest()[:16]
+        self.assertEqual(night.notification_ident("src", "helm", "m", True),
+                         expected)
+
     def test_owns_and_rollback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
@@ -237,8 +277,41 @@ class NightGuardMainTest(unittest.TestCase):
             agents = [{"name": night_guard.HELM, "agent_status": "idle",
                        "pane_id": "p1"}]
             prompts = []
-            night_guard.ENGINE_STATE.update(
+            night_guard.save_engine_state(
+                root / ".crew",
                 {"error_streak": 0, "circuit_until": time.time() + 600})
+            night_guard.ENGINE_STATE.update(
+                {"error_streak": 0, "circuit_until": 0.0})
+            with mock.patch.object(night_guard, "ROOT", root), \
+                    mock.patch.object(night_guard, "DONE", done), \
+                    mock.patch.object(night_guard, "LOG", root / "ng.log"), \
+                    mock.patch.object(night_guard, "herdr_agents",
+                                      return_value=agents), \
+                    mock.patch.object(night_guard, "workspace_id",
+                                      return_value=""), \
+                    mock.patch.object(night_guard, "prompt_helm",
+                                      side_effect=lambda h, m: (
+                                          prompts.append((h, m)), True)[1]), \
+                    mock.patch.object(night_guard.time, "sleep"), \
+                    mock.patch.object(night, "process") as proc:
+                self.assertEqual(night_guard.main(), 0)
+            proc.assert_not_called()
+            self.assertEqual(len(prompts), 1)
+
+    def test_main_restart_honors_persisted_circuit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            crew = root / ".crew"
+            crew.mkdir(parents=True, exist_ok=True)
+            night_guard.save_engine_state(
+                crew, {"error_streak": 0, "circuit_until": time.time() + 600})
+            night_guard.ENGINE_STATE.update(
+                {"error_streak": 0, "circuit_until": 0.0})  # 模拟新进程
+            done = mock.Mock()
+            done.exists.side_effect = [False, False, True]
+            agents = [{"name": night_guard.HELM, "agent_status": "idle",
+                       "pane_id": "p1"}]
+            prompts = []
             with mock.patch.object(night_guard, "ROOT", root), \
                     mock.patch.object(night_guard, "DONE", done), \
                     mock.patch.object(night_guard, "LOG", root / "ng.log"), \
