@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.88 — 2026-12-11
+
+T230 handoff 命名扁平化与失败自愈 + T230fix 旧契约测试迁移 + T231 收件箱/plan/运行目录定期清理归档；合并点全量 `Ran 3774 tests, OK (skipped=43)`。
+
+- **T230 handoff 命名扁平化与失败自愈（P1）**：继任名改为 `helm-<slug>-r<seq>`（seq 持久化、符合 herdr 32 字符约束、兼容旧代名）；failed 交接按 registry/config 唯一现役自愈，blocked/unknown/审批中不自愈、不关旧舵；旧 tab/pane 关闭失败入 `guard.cleanup.queue` 幂等重试 ≤3 次；首报写 `firstReportAt/firstReportSec` 与 agent-log 事件，brief 路径写 `briefFile`。
+- **T230fix 旧契约测试迁移**：t102/t162/t2220 迁移到新命名与「首报完成」口径；failed 交接按 registry 三源权威继续，不可定位时保守 unknown、零关闭。
+- **T231 收件箱与 plan/运行目录清理归档（P1）**：inbox 的 done/processed + 已读 + 超期回执归档 `inbox/archive/YYYYMM/`（unread/blocked/captain/pending/损坏永不归档，游标损坏 fail-safe）；`cleanup` 删除 7 天前 compose、agent-log/dispatch-log 超 50MB 保留最新 10MB；plan `--archive-done` 归档完成超期条目与单流，在途/blocked/待 Captain 不动，归档读失败中止不覆盖。
+
 ## 2.2.87 — 2026-12-11
 
 T227 guard 日志滑动窗口/状态 TTL/外部 watchdog + T228 未消费回执唤醒聚焦门对齐 + T229 progress 单条瘦身与按月归档；合并点全量 `Ran 3733 tests, OK (skipped=43)`。
