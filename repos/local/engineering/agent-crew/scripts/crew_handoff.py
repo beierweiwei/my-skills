@@ -23,11 +23,28 @@ from pathlib import Path
 
 import crew_paths
 import crew_util
+from crew_handoff_snapshot import (
+    FIELD_LIMITS,
+    LIST_ITEM_MAX,
+    LIST_LIMITS,
+    REQUIRED_FIELDS,  # noqa: F401 - 供调用方/测试按 crew_handoff 统一取字段表
+    SNAPSHOT_MAX_BYTES,
+    SNAPSHOT_NAME,
+    SNAPSHOT_RENDER_MAX,
+    HandoffStateError,
+    clip,
+    compact_fields,
+    iso,
+    parse_iso,
+    parse_snapshot,
+    render_snapshot,
+    text_bytes,
+    utc_now,
+    validate_fields,
+    validate_snapshot,
+)
 
-SNAPSHOT_NAME = "handoff-state.md"
 PORTFOLIO_INDEX_NAME = "handoff-state.md"
-SNAPSHOT_MAX_BYTES = 8192       # 设计 §3.1 文件上限
-SNAPSHOT_RENDER_MAX = 5120      # 单流首报读取上限（生成即控，避免读时截断）
 PORTFOLIO_MAX_BYTES = 4096
 READ_SNAPSHOT_SINGLE = 5120
 READ_SNAPSHOT_MULTI = 2048
@@ -38,35 +55,11 @@ READ_CTX = 512
 READ_MULTI_TOTAL = 9728
 READ_SINGLE_TOTAL = 8704
 DEGRADED_TOTAL = 8192
-DEGRADED_TTL_SECONDS = 7200
 DEGRADED_FAIL_MINUTES = 10
 DEGRADED_FILE = "handoff-degraded.json"
 OBSERVE_FILE = "handoff-observe.jsonl"
 DEFAULT_NEXT_CHECK_MINUTES = 15
 DEGRADED_POINTER_MAX = 200
-
-FIELD_LIMITS = {
-    "goal": 200,
-    "phase": 100,
-    "next_step": 300,
-    "history": 200,
-    "process_index": 200,
-}
-LIST_LIMITS = {
-    "decisions": 8,
-    "deviation": 5,
-    "pending_receipts": 10,
-    "evidence": 8,
-    "occupancy": 8,
-    "acceptance": 5,
-    "running_agents": 10,
-    "risks": 5,
-}
-LIST_ITEM_MAX = 300
-REQUIRED_FIELDS = (
-    "flow", "goal", "phase", "next_step", "decisions", "timestamps",
-    "pending_receipts", "evidence", "acceptance", "history", "process_index",
-)
 BLOCKING_STATUSES = ("blocked", "captain")
 STATUS_RANK = {"blocked": 0, "captain": 1, "normal": 2}
 
@@ -80,43 +73,6 @@ CTX_GATE_DEFAULTS = {
     "ctxGateMaxReadBytes": READ_MULTI_TOTAL,
     "ctxGateMaxReadBytesSingle": READ_SINGLE_TOTAL,
 }
-
-
-class HandoffStateError(ValueError):
-    """快照字段/体积校验失败。"""
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def iso(value: datetime) -> str:
-    return value.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace(
-        "+00:00", "Z")
-
-
-def parse_iso(text: str) -> datetime | None:
-    value = str(text or "").strip()
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-
-def clip(text: object, limit: int) -> str:
-    value = " ".join(str(text or "").split())
-    if len(value) <= limit:
-        return value
-    return value[: max(0, limit - 1)] + "…"
-
-
-def text_bytes(text: str) -> int:
-    return len(text.encode("utf-8"))
 
 
 _MODULE_CACHE: dict[str, object] = {}
@@ -350,101 +306,6 @@ def build_snapshot(root: Path, flow: str, plan, portfolio, cfg: dict,
     return fields
 
 
-def validate_fields(fields: dict) -> None:
-    if not isinstance(fields, dict):
-        raise HandoffStateError("快照字段必须是对象")
-    missing = [name for name in REQUIRED_FIELDS if name not in fields]
-    if missing:
-        raise HandoffStateError(f"快照缺必填字段：{', '.join(missing)}")
-    for name, limit in FIELD_LIMITS.items():
-        value = fields.get(name, "")
-        if not isinstance(value, str) or len(value) > limit:
-            raise HandoffStateError(f"{name} 须为 ≤{limit} 字符字符串")
-    for name, limit in LIST_LIMITS.items():
-        value = fields.get(name, [])
-        if not isinstance(value, list) or len(value) > limit:
-            raise HandoffStateError(f"{name} 须为 ≤{limit} 项数组")
-        for item in value:
-            if isinstance(item, str):
-                if len(item) > LIST_ITEM_MAX:
-                    raise HandoffStateError(
-                        f"{name} 单项须 ≤{LIST_ITEM_MAX} 字符")
-            elif not isinstance(item, dict):
-                raise HandoffStateError(f"{name} 项须为字符串或对象")
-    stamps = fields.get("timestamps")
-    if not isinstance(stamps, dict):
-        raise HandoffStateError("timestamps 必须是对象")
-    for key in ("last_business_at", "snapshot_at", "next_check_at"):
-        if parse_iso(stamps.get(key, "")) is None:
-            raise HandoffStateError(f"timestamps.{key} 须为 ISO-8601 UTC")
-    for row in fields.get("pending_receipts", []):
-        if not isinstance(row, dict) or not row.get("id") or not row.get("status"):
-            raise HandoffStateError("pending_receipts 项须含 id/status")
-        if not isinstance(row.get("required"), bool):
-            raise HandoffStateError("pending_receipts.required 须为布尔")
-
-
-def _body(fields: dict, recent: list[str], captain: list[str]) -> str:
-    lines = ["## 当前进展"]
-    lines += [f"- {clip(line, 200)}" for line in recent[:2]] or ["- —"]
-    lines += ["## Next Step", f"- {fields['next_step']}"]
-    lines.append("## 待回执与待 Captain")
-    for row in fields["pending_receipts"][:3]:
-        lines.append(f"- {row['status']} {row['id']}（required={row['required']}）")
-    lines += [f"- {clip(line, 200)}" for line in captain[:2]] or ["- 无"]
-    lines.append("## 证据入口")
-    lines += [f"- {item}" for item in fields["evidence"][:5]] or ["- 无"]
-    lines.append("## 验收断言")
-    lines += [f"- {item}" for item in fields["acceptance"][:5]] or ["- 无"]
-    return "\n".join(lines)
-
-def render_snapshot(fields: dict, *, recent: list[str] | None = None,
-                    captain: list[str] | None = None) -> str:
-    front = json.dumps(fields, ensure_ascii=False, indent=2, sort_keys=True)
-    body = _body(fields, recent or [], captain or [])
-    text = f"---\n{front}\n---\n\n{body}\n"
-    if text_bytes(text) > SNAPSHOT_RENDER_MAX:
-        raise HandoffStateError(
-            f"快照 {text_bytes(text)}B 超首报读取上限 {SNAPSHOT_RENDER_MAX}B；"
-            f"先删指针/缩短字段（文件硬上限 {SNAPSHOT_MAX_BYTES}B）")
-    return text
-
-
-def parse_snapshot(text: str) -> tuple[dict | None, str]:
-    if not text.startswith("---\n"):
-        return None, text
-    end = text.find("\n---", 4)
-    if end < 0:
-        return None, text
-    raw = text[4:end]
-    body = text[end + 4:].lstrip("\n")
-    try:
-        fields = json.loads(raw)
-    except ValueError:
-        return None, body
-    return (fields if isinstance(fields, dict) else None), body
-
-
-def validate_snapshot(fields: dict | None, *, now: datetime | None = None) -> list[str]:
-    """返回失效原因；空列表表示有效（TTL 2h 且 snapshot_at ≥ last_business_at）。"""
-    if not fields:
-        return ["snapshot-missing"]
-    try:
-        validate_fields(fields)
-    except HandoffStateError as exc:
-        return [f"snapshot-invalid:{exc}"]
-    now = now or utc_now()
-    stamps = fields["timestamps"]
-    snapshot_at = parse_iso(stamps["snapshot_at"])
-    last_business = parse_iso(stamps["last_business_at"])
-    if snapshot_at is None or last_business is None:
-        return ["snapshot-invalid:timestamps"]
-    if snapshot_at < last_business:
-        return ["snapshot-stale:snapshot_at<last_business_at"]
-    if (now - snapshot_at).total_seconds() > DEGRADED_TTL_SECONDS:
-        return ["snapshot-stale:ttl>2h"]
-    return []
-
 
 def write_snapshot(root: Path, flow: str, fields: dict, text: str) -> Path:
     validate_fields(fields)
@@ -514,12 +375,15 @@ def write_all(root: Path, *, now: datetime | None = None,
         streams, portfolio, cfg = load_context(root)
     except Exception as exc:  # noqa: BLE001 - guard 交接路径不因快照失败中断
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "flows": []}
+    all_streams = streams
     if only:
         wanted = set(only)
         streams = [(name, plan) for name, plan in streams
                    if plan.path.parent.name in wanted]
     if not streams:
         return {"ok": True, "flows": [], "portfolio": ""}
+    multi = len(all_streams) > 1
+    render_cap = READ_SNAPSHOT_MULTI if multi else SNAPSHOT_RENDER_MAX
     ps = _plan_status()
     receipts = _receipt_rows(root, limit=100)
     captain_by_rel: dict[str, list[str]] = {}
@@ -544,19 +408,26 @@ def write_all(root: Path, *, now: datetime | None = None,
             fields = build_snapshot(
                 root, flow, plan, portfolio, cfg, now=now, receipts=receipts,
                 history=(history_map or {}).get(flow))
-            text = render_snapshot(fields, recent=recent,
-                                   captain=captain_by_rel.get(plan.rel, []))
+            try:
+                text = render_snapshot(fields, recent=recent,
+                                       captain=captain_by_rel.get(plan.rel, []),
+                                       max_bytes=render_cap)
+            except HandoffStateError:
+                if not multi:
+                    raise
+                fields = compact_fields(fields)
+                text = render_snapshot(fields, max_bytes=render_cap)
             write_snapshot(root, flow, fields, text)
             written.append(snapshot_path(root, flow).relative_to(root).as_posix())
         except Exception as exc:  # noqa: BLE001 - 单流失败继续其余
             errors.append(f"{flow}: {type(exc).__name__}: {exc}")
     index_written = ""
-    if len(streams) > 1:
-        rows = _portfolio_rows(root, streams, cfg, now)
+    if multi and not errors:
+        rows = _portfolio_rows(root, all_streams, cfg, now)
         path = portfolio_index_path(root, cfg)
         crew_util.atomic_write_text(path, render_portfolio(rows))
         index_written = path.relative_to(root).as_posix()
-    else:
+    elif not multi and not only:
         stale = portfolio_index_path(root, cfg)
         try:
             stale.unlink()
@@ -754,6 +625,17 @@ def record_degraded_for_current_state(root: Path, *,
     return {"flows": flows, "rows": rows}
 
 
+def load_degraded_row(root: Path, flow: str) -> dict | None:
+    """只读 degraded 记账；写入者固定为 guard（`record_degraded*`）。"""
+    path = resolve_crew_dir(root) / DEGRADED_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    row = data.get(flow) if isinstance(data, dict) else None
+    return row if isinstance(row, dict) else None
+
+
 def _fail_closed(row: dict | None, *, now: datetime) -> bool:
     if not row:
         return False
@@ -794,15 +676,17 @@ def _pickup_selection(root: Path, now: datetime) -> dict:
     portfolio_rows: list[dict] = []
     portfolio_read = False
     if multi:
-        text, portfolio_bytes, truncated = _read_capped(
+        text, portfolio_bytes, _truncated = _read_capped(
             portfolio_index_path(root), READ_PORTFOLIO)
         portfolio_read = bool(text)
         if not text:
             reasons.append("portfolio-missing")
-        elif truncated:
-            reasons.append("portfolio-truncated")
+        # portfolio 2KB 读帽截断属设计允许（blocked/captain 优先），不算 degraded。
         portfolio_rows = _parse_portfolio(text)
     candidates = _snapshot_candidates(root, portfolio_rows if multi else None)
+    if not multi:
+        candidates = [row for row in candidates
+                      if row.get("flow") in active_flows]
     limit = 2 if multi else 1
     cap = READ_SNAPSHOT_MULTI if multi else READ_SNAPSHOT_SINGLE
     chosen = candidates[:limit]
@@ -824,10 +708,12 @@ def _pickup_selection(root: Path, now: datetime) -> dict:
         snapshot_bytes += size
         fields, body = parse_snapshot(text)
         issues = validate_snapshot(fields, now=now)
-        if not fields:
-            issues = issues or ["snapshot-missing"]
         if truncated:
+            # 读帽截断只标 over-read-cap；截断导致解析失败时不得再标 missing。
+            issues = [issue for issue in issues if issue != "snapshot-missing"]
             issues.append("snapshot-over-read-cap")
+        elif not fields:
+            issues = issues or ["snapshot-missing"]
         snapshots.append({
             "flow": flow,
             "path": path.relative_to(root).as_posix() if path.exists() else "",
@@ -875,14 +761,13 @@ def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
     if degraded:
         flow = (snapshots[0]["flow"] if snapshots else
                 (portfolio_rows[0]["flow"] if portfolio_rows else "helm"))
-        row = record_degraded(root, flow, valid=False, now=now)
-        degraded_rows[flow] = row
+        # 只读观测：计数由 guard 在每次接手首报时写入（read 不 +1、也不清零）。
+        row = load_degraded_row(root, flow)
+        degraded_rows[flow] = row or {"flow": flow, "count": 0,
+                                      "first_at": "", "last_at": ""}
         fail_closed = _fail_closed(row, now=now)
         blocks, extra_bytes = _degraded_extras(
             root, flow, ctx=ctx, reasons=reasons)
-    else:
-        for flow in valid_flows:
-            record_degraded(root, flow, valid=True, now=now)
     read_total = portfolio_bytes + snapshot_bytes + receipt_bytes + extra_bytes
     try:
         cfg = _plan_status().load_config(root)
@@ -894,6 +779,8 @@ def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
                  or (READ_MULTI_TOTAL if multi else READ_SINGLE_TOTAL))
     if read_total > budget:
         reasons.append(f"over-budget:{read_total}>{budget}")
+        degraded = True
+    block = bool(fail_closed and strict)
     gate = evaluate_ctx_gate(cfg, runtime, ctx)
     first = "已收工单" if snapshots and valid_flows else "无"
     summary = {
@@ -913,7 +800,7 @@ def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
                    "receipts": receipt_bytes},
         "degraded": {"active": degraded, "reasons": reasons,
                      "rows": degraded_rows, "fail_closed": fail_closed,
-                     "block": fail_closed,
+                     "block": block, "strict": strict,
                      "blocks": sorted(blocks),
                      "received_receipts": receipt_count},
         "deferred_read": deferred,
@@ -937,19 +824,26 @@ def _observe_first_report(root: Path, runtime: str, ctx: int | None,
 
 
 def render_pickup_text(summary: dict) -> str:
+    deg = summary["degraded"]
     lines = [
         f"handoff_read_bytes={summary['handoff_read_bytes']}",
         f"first_report={summary['first_report']}",
         f"flow={','.join(summary['flows']) or '无'}",
         f"next_step={clip(summary.get('next_step') or '—', 160)}",
         f"pending={','.join(summary['pending_receipts']) or '无'}",
-        f"degraded={'yes' if summary['degraded']['active'] else 'no'}",
+        (f"degraded={'yes' if deg['active'] else 'no'}"
+         f" fail_closed={'yes' if deg['fail_closed'] else 'no'}"
+         f" block={'yes' if deg['block'] else 'no'}"),
         f"ctx_gate={summary['ctx_gate'].get('state', 'unknown')}",
     ]
+    if deg.get("reasons"):
+        lines.append(f"reason={clip(';'.join(deg['reasons']), 240)}")
     text = "\n".join(lines) + "\n"
     if text_bytes(text) > 1024:
-        raw = text.encode("utf-8")[:1000]
-        text = raw.decode("utf-8", errors="ignore") + "\n…（首报输出截断）\n"
+        suffix = "\n…（首报输出截断）\n"
+        keep = 1024 - text_bytes(suffix)
+        text = (text.encode("utf-8")[:keep].decode("utf-8", errors="ignore")
+                + suffix)
     return text
 
 

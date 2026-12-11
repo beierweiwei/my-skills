@@ -48,22 +48,27 @@ def budget_line(text: str) -> str:
 
 
 class HandoffPackUnifiedTest(unittest.TestCase):
-    def test_guard_handoff_message_has_boot_and_shared_budget(self):
+    def test_guard_handoff_message_uses_snapshot_and_s1_budget(self):
         block = handoff_brief_block()
-        self.assertIn("--digest --boot", block)
-        self.assertIn("BOOT_BUDGET_ITEMS", block)
-        self.assertTrue(any("不派新活" in item for item in BUDGET_ITEM_LIST))
+        self.assertIn("crew-handoff.py read", block)
+        self.assertIn("handoff-state.md", block)
+        self.assertIn("handoff_read_bytes", block)
+        self.assertIn("快照是唯一交接状态源", block)
+        self.assertIn("只回「已收工单/无」", block)
+        self.assertIn("不派新活", block)
 
     def test_guard_handoff_no_longer_points_to_brief_handover(self):
         block = handoff_brief_block()
         self.assertNotIn("--brief` 一屏", block)
         self.assertNotIn("--handover` 摘要", block)
 
-    def test_start_helm_handoff_has_boot_and_shared_budget(self):
+    def test_start_helm_handoff_has_snapshot_and_s1_budget(self):
         text = START.read_text(encoding="utf-8")
-        self.assertIn("--digest --boot", text)
+        self.assertIn("crew-handoff.py read", text)
+        self.assertIn("handoff-state.md", text)
+        self.assertNotIn("plan-status.py --digest --boot", text)
         line = budget_line(text)
-        for item in BUDGET_ITEM_LIST:
+        for item in ("单流 ≤8.5KB", "多流 ≤9.5KB", "输出 ≤1KB", "累计 >64KB 停手收口"):
             with self.subTest(item=item):
                 self.assertIn(item, line)
 
@@ -82,7 +87,8 @@ class HandoffPackUnifiedTest(unittest.TestCase):
         """T107：>20KB 是读取范围条目，不得混进读取预算行。"""
         guard_line = budget_line(handoff_brief_block())
         self.assertNotIn(">20KB", guard_line)
-        self.assertIn("BOOT_BUDGET_ITEMS", guard_line)
+        self.assertIn("单流 ≤8.5KB", guard_line)
+        self.assertIn("多流 ≤9.5KB", guard_line)
         start_line = budget_line(START.read_text(encoding="utf-8"))
         self.assertNotIn(">20KB", start_line)
         self.assertIn("累计 >64KB 停手收口", start_line)

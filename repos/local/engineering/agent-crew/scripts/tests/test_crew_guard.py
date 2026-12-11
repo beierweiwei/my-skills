@@ -1616,9 +1616,9 @@ class HandoffTest(GuardTestBase):
         # 2.2.32/T76/B3：交接消息落 <crew>/handoff-message-*.md，prompt 传文件路径
         self.assertIn("--message-file", prompts[0])
         message = Path(prompts[0][-1]).read_text(encoding="utf-8")
-        for token in ("--digest --boot", "Next Step", "feedback.md",
-                      "禁整读", "32KB", "20KB",
-                      "看板仅按关键词 grep", "首报"):
+        for token in ("crew-handoff.py read", "handoff-state.md", "Next Step",
+                      "禁整读", "8.5KB", "9.5KB", "20KB",
+                      "看板仅按关键词 grep", "handoff_read_bytes", "首报"):
             self.assertIn(token, message)
         self.assertNotIn("派生看板（docs/进度追踪.md）+", message)
         self.assertNotIn("先读", message)

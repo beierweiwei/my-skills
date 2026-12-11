@@ -130,6 +130,61 @@ class SnapshotWriteTest(unittest.TestCase):
                 h.text_bytes(picked["deferred_read"][0]), h.DEGRADED_POINTER_MAX)
             self.assertLessEqual(picked["handoff_read_bytes"], h.READ_MULTI_TOTAL)
 
+    def test_multi_flow_snapshots_rendered_within_2kb(self):
+        heavy = body("F1", extra=(
+            "## 证据入口\n" + "\n".join(f"- 证据{i} " + "e" * 200
+                                          for i in range(8)) + "\n"
+            "## 验收断言\n" + "\n".join(f"- 断言{i} " + "a" * 200
+                                          for i in range(5)) + "\n"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": heavy, "f2": body("F2")})
+            result = h.write_all(root)
+            self.assertTrue(result["ok"], result)
+            for flow in ("f1", "f2"):
+                size = (root / f".planning/{flow}/handoff-state.md").stat().st_size
+                self.assertLessEqual(size, h.READ_SNAPSHOT_MULTI,
+                                     f"{flow} 多流快照应 ≤2KB")
+            picked = h.read_pickup(root, runtime="claude")
+            self.assertFalse(picked["degraded"]["active"],
+                             picked["degraded"]["reasons"])
+            self.assertEqual(set(picked["flows"]), {"f1", "f2"})
+
+    def test_truncated_snapshot_only_marks_over_read_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1"), "f2": body("F2")})
+            h.write_all(root)
+            path = root / ".planning/f1/handoff-state.md"
+            text = path.read_text(encoding="utf-8")
+            pad = 3533 - h.text_bytes(text)
+            path.write_text(text + "\n<!-- " + "x" * max(1, pad - 10) + " -->\n",
+                            encoding="utf-8")
+            picked = h.read_pickup(root, runtime="claude")
+            reasons = picked["degraded"]["reasons"]
+            self.assertTrue(any("f1:snapshot-over-read-cap" in r for r in reasons))
+            self.assertFalse(any("f1:snapshot-missing" in r for r in reasons))
+            self.assertTrue(picked["degraded"]["active"])
+
+    def test_portfolio_truncation_is_not_degraded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1"), "f2": body("F2")})
+            h.write_all(root)
+            index = root / ".planning/portfolio/handoff-state.md"
+            text = index.read_text(encoding="utf-8")
+            pad = 3995 - h.text_bytes(text)
+            index.write_text(text + "# " + "p" * max(1, pad - 4) + "\n",
+                             encoding="utf-8")
+            self.assertGreater(h.text_bytes(index.read_text(encoding="utf-8")),
+                               h.READ_PORTFOLIO)
+            picked = h.read_pickup(root, runtime="claude")
+            self.assertTrue(picked["portfolio_read"])
+            self.assertFalse(picked["degraded"]["active"],
+                             picked["degraded"]["reasons"])
+            self.assertFalse(any("portfolio-truncated" in r
+                                 for r in picked["degraded"]["reasons"]))
+
     def test_receipts_scoped_per_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -143,6 +198,20 @@ class SnapshotWriteTest(unittest.TestCase):
                 (root / ".planning/f2/handoff-state.md").read_text(encoding="utf-8"))
             self.assertEqual([row["id"] for row in f1["pending_receipts"]], ["r1"])
             self.assertEqual([row["id"] for row in f2["pending_receipts"]], ["r2"])
+
+    def test_write_only_keeps_multi_flow_portfolio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1"), "f2": body("F2")})
+            h.write_all(root)
+            index = root / ".planning/portfolio/handoff-state.md"
+            self.assertTrue(index.is_file())
+            result = h.write_all(root, only=["f1"])
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["portfolio"],
+                             ".planning/portfolio/handoff-state.md")
+            self.assertTrue(index.is_file())
+            self.assertIn("f2", index.read_text(encoding="utf-8"))
 
     def test_snapshot_over_render_cap_rejected(self):
         fields = {
@@ -187,7 +256,23 @@ class ReadBudgetTest(unittest.TestCase):
             self.assertLessEqual(picked["budget"]["receipts"],
                                  h.READ_RECEIPTS_TOTAL)
 
+    def test_pickup_text_capped_with_suffix(self):
+        summary = {
+            "handoff_read_bytes": 12345,
+            "first_report": "无",
+            "flows": ["f" + "长" * 100],
+            "next_step": "下一步" * 100,
+            "pending_receipts": ["r" * 100],
+            "degraded": {"active": True, "fail_closed": True, "block": True,
+                         "reasons": ["原因" * 200]},
+            "ctx_gate": {"state": "warn"},
+        }
+        text = h.render_pickup_text(summary)
+        self.assertLessEqual(h.text_bytes(text), 1024)
+        self.assertIn("首报输出截断", text)
+
     def test_degraded_whitelist_then_fail_closed(self):
+        """按「接班次数」计数：read 只观测，guard 每次接手首报 +1。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".planning").mkdir()
@@ -197,15 +282,34 @@ class ReadBudgetTest(unittest.TestCase):
             self.assertEqual(first["commands"], 3)
             self.assertLessEqual(first["handoff_read_bytes"], h.DEGRADED_TOTAL)
             self.assertFalse(first["degraded"]["fail_closed"])
+            self.assertFalse(first["degraded"]["block"])
+            h.record_degraded_for_current_state(root)  # 第 1 次接班
             second = h.read_pickup(root, runtime="claude", ctx=22000, strict=True)
-            self.assertTrue(second["degraded"]["fail_closed"])
-            self.assertTrue(second["degraded"]["block"])
+            self.assertFalse(second["degraded"]["fail_closed"])
+            self.assertFalse(second["degraded"]["block"])
+            # 同一接班内重复 read 不计数，仍不 fail-closed。
+            h.read_pickup(root, runtime="claude", ctx=22000, strict=True)
+            third = h.read_pickup(root, runtime="claude", ctx=22000, strict=True)
+            self.assertFalse(third["degraded"]["fail_closed"])
+            h.record_degraded_for_current_state(root)  # 第 2 次接班
+            fourth = h.read_pickup(root, runtime="claude", ctx=22000, strict=True)
+            self.assertTrue(fourth["degraded"]["fail_closed"])
+            self.assertTrue(fourth["degraded"]["block"])
             path = root / ".crew" / "handoff-degraded.json"
-            data = json.loads(path.read_text(encoding="utf-8"))
-            row = data["helm"]
+            row = json.loads(path.read_text(encoding="utf-8"))["helm"]
             self.assertEqual(row["count"], 2)
             self.assertIsNotNone(h.parse_iso(row["first_at"]))
             self.assertIsNotNone(h.parse_iso(row["last_at"]))
+
+    def test_strict_off_default_only_observes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            h.record_degraded_for_current_state(root)
+            h.record_degraded_for_current_state(root)
+            picked = h.read_pickup(root, runtime="claude")
+            self.assertTrue(picked["degraded"]["fail_closed"])
+            self.assertFalse(picked["degraded"]["block"])
 
     def test_multi_flow_missing_snapshot_is_degraded(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -222,7 +326,7 @@ class ReadBudgetTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".planning").mkdir()
-            h.read_pickup(root, runtime="claude")
+            h.record_degraded_for_current_state(root)
             path = root / ".crew" / "handoff-degraded.json"
             self.assertTrue(path.is_file())
             make_repo(root, {"f1": body("F1")})
