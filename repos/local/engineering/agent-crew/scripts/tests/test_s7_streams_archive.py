@@ -16,7 +16,6 @@ import contextlib
 import importlib.util
 import io
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -44,8 +43,9 @@ def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def stream_plan(status: str) -> str:
-    return ("# 流 plan\n\n## Goal\n目标。\n\n## Next Step\n- [ ] 继续。\n\n"
+def stream_plan(status: str, next_step: str = "- [x] 已完成。") -> str:
+    return ("# 流 plan\n\n## Goal\n目标。\n\n"
+            f"## Next Step\n{next_step}\n\n"
             f"## Phases\n\n### Phase 1: 阶段\n**Status:** {status}\n")
 
 
@@ -149,6 +149,17 @@ class OrphanArchiveTest(unittest.TestCase):
         rc, out = self.run_archive("--apply", "--owner", "tester", "--orphan-days", "1")
         self.assertEqual(0, rc, out)
         self.assertTrue((self.root / ".planning/active/task_plan.md").is_file())
+
+    def test_complete_but_open_next_step_not_moved(self):
+        # T231：Phase 全完成但 Next Step 仍有未完成项 → 不算可归档（待办未清）。
+        write(self.root / ".planning/open/task_plan.md",
+              stream_plan("complete", "- [ ] 还有待办。"))
+        write(self.root / ".planning/open/progress.md",
+              f"# Progress\n\n- {today(-40)} 旧。\n")
+        rc, out = self.run_archive("--apply", "--owner", "tester")
+        self.assertEqual(0, rc, out)
+        self.assertTrue((self.root / ".planning/open/task_plan.md").is_file())
+        self.assertIn("Next Step 仍有未完成项", out)
 
 
 if __name__ == "__main__":

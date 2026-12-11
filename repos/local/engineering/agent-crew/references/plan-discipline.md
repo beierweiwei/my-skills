@@ -153,5 +153,19 @@
 - **去向五值**：已改 <文件:条目>（附 commit）/ 已批 → <工单/流> / 转_correct（待 T12） / 已_inone #<id> / 归档（原因）；复盘后必填，明细按 R5。
 - **Bug 表冻结**：`## Bug 工单（历史，只读）` 自 2026-11-10 冻结，不加列、不改历史行；仍 open 的条目一次性归并为 `FB-*`（场景内注明原编号），原行保留。
 - **历史叙事**：F 段只读，段末补 `去向：…`；不删除、不改写正文。
-- **归档**：`待复盘` 永不归档；`已闭环/已转出` 且 `去向` 非空、复盘日期 >14 天 → `.planning/_archive/feedback-<YYYYMMDD>.md`，编号保留并在 feedback 尾部留指针；feedback 先入库（勿留 untracked），脚本不自动归档。
+- **归档**：`待复盘` 永不归档；`已闭环/已转/已处理/并入/关闭` 且表内日期 >N 天（T231 默认 30）→ `.planning/portfolio/_archive/feedback-<YYYYMM>.md`（保留原文）；feedback 先入库（勿留 untracked）。
 - **报告保留**：复盘报告 `<portfolio>/retro-YYYYMMDD.md` 保留最近 4 份，其余移 `.planning/_archive/`；progress 只留一行指针。
+
+### 5.5 定期清理（T231，默认 dry-run）
+
+| 对象 | 命令 | 规则 |
+|---|---|---|
+| inbox 回执 | `python3 scripts/crew-msg.py archive --older-than 30 [--apply]` | 仅 `status=done/processed` 且已读且回执 `ts` 超期 → `inbox/archive/YYYYMM/`；unread/blocked/captain/pending/损坏永不归档；游标损坏按全量未读 fail-safe |
+| Backlog T 行 | `python3 scripts/plan-status.py --archive-done --archive-scope backlog --older-than 30 [--apply]` | 完成（✅/已完成/已验收/已发布/终态）且最后活动超期 → `.planning/portfolio/_archive/backlog-YYYYMM.md`；⏸/待 Captain/阻塞保留 |
+| feedback | 同上 `--archive-scope feedback` | 已闭环/已转/已处理/并入/关闭且表内日期超期；待复盘保留 |
+| 单流目录 | 同上 `--archive-scope streams`（或 `plan-archive.py --orphan-streams`） | Phase 全 complete 且 Next Step 无未完成项、最近活动超期 → `.planning/_archive/<slug>/`（写 INDEX.md） |
+| compose | `python3 scripts/crew-msg.py cleanup --compose-days 7 [--apply]` | 超过 TTL 的运行目录删除；`_archive-*` 不动 |
+| 运行日志 | 同上，`--log-max-mb 50 --log-keep-mb 10` | `agent-log.jsonl`/`dispatch-log.jsonl` 超阈值删最早部分、保留最新，不备份（复用 T227 实现） |
+
+- 所有移动写清理记录：inbox/运行目录 → `.git/crew/cleanup-log.jsonl`；plan → `.planning/_archive/cleanup-log.jsonl`；dry-run 输出同等清单且零写入。
+- 默认 dry-run；`--apply` 才动。任何写失败即中止该文件，live 不变；同批重试按源 sha256 去重。
