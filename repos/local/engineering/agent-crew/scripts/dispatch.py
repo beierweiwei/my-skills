@@ -4078,7 +4078,8 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
     trace: dict = {}
     channel, prompt_skipped, focus_reason, notified, skip_reason = _notify_deliver(
         target, target_entry, agents, message, list_error, root=root,
-        force_inject=bool(getattr(args, "force_inject", False)), trace=trace)
+        force_inject=bool(getattr(args, "force_inject", False)),
+        receipt_required=receipt_required, trace=trace)
     try:  # T233 M1：notify 影子决策，只审计；异常不影响旧路径。
         import crew_wake_shadow_dispatch as _shadow
         _shadow.notify(
@@ -4177,6 +4178,116 @@ def _notify_defer(target: str, prompt_skipped: str, skip_reason: str,
     return "inbox_fallback", prompt_skipped, notified
 
 
+def _notify_engine_skip(target: str, decision, action: str, status: str,
+                        approvals: list[dict],
+                        verdict: dict | None) -> tuple[str, str]:
+    """引擎不注入时的 skip_reason 与 prompt_skipped 归因（保持旧文案口径）。"""
+    if approvals:
+        first = approvals[0]
+        return (f"目标 {target} 未闭合审批（callId "
+                f"{first.get('call_id') or '?'}，"
+                f"tool={first.get('tool') or '?'}）（硬门）：不注入；"
+                "已跳过注入，请查收件方 inbox", "approval")
+    if status in _NOTIFY_HARD_STATUSES:
+        return (f"目标状态 {status}（硬门）：只落收件方 inbox，不注入",
+                status)
+    if action == "escalate":
+        return ("目标持续不可注入，已升级（inbox + ack 通知）", "escalate")
+    state = str((verdict or {}).get("verdict") or "")
+    reason = str((verdict or {}).get("reason") or "")
+    if state == "content":
+        return (f"输入区有可信草稿（{reason or 'content'}），保护草稿暂不注入",
+                "content")
+    if state in ("unknown", "degraded"):
+        return (f"输入区不可信（{reason or state}），复核未通过，短退避后重试",
+                state)
+    code = decision.reason_code if decision is not None else "wait"
+    return (f"本轮暂不注入（{code}），已留待下一轮/人工处理", "wait")
+
+
+def _notify_settle(crew_wake_dispatch, result: dict, outcome: str,
+                   root: Path, target: str) -> None:
+    """settle 失败不阻断主流程，记引擎错误审计。"""
+    try:
+        crew_wake_dispatch.settle(result, outcome, time.time())
+    except Exception as exc:  # noqa: BLE001
+        crew_wake_dispatch.audit_error(
+            crew_dir(root), result.get("event_id") or f"notify:{target}",
+            exc, time.time())
+
+
+def _notify_deliver_engine(target: str, target_entry: dict | None,
+                           agents: list, message: str, *, root: Path,
+                           receipt_required: bool, force_inject: bool,
+                           focused, focus_reason, present: bool,
+                           approvals: list[dict], trace: dict):
+    """T233 M2：dispatch notify 的注入判定全部交给统一引擎。"""
+    import crew_wake_dispatch
+    crew = crew_dir(root)
+    status = str((target_entry or {}).get("agent_status")
+                 or "").strip().lower()
+    approval_open = bool(approvals)
+    notification_id = notification_id_for(
+        f"{project_identity(root)}:{sender_agent_name()}", target, message,
+        receipt_required)
+    verdict = None
+    sample = ((focused is True or (focused is None and present))
+              and not force_inject)
+    if (sample and not approval_open and status not in _NOTIFY_HARD_STATUSES
+            and crew_prompt_box.focused_empty_enabled(root)):
+        verdict = crew_prompt_box.focused_empty_inject(target)
+        trace["verdict"] = verdict
+
+    def run(value, *, rechecked: bool = False):
+        return crew_wake_dispatch.process(
+            crew, target=target, notification_id=notification_id,
+            status=status, approval_open=approval_open, verdict=value,
+            focused=focused, force_inject=force_inject, now=time.time(),
+            rechecked=rechecked)
+
+    result = run(verdict)
+    if result["action"] == "recheck-clear":
+        # 本适配器无清屏原语：立即复核一次，仍不可注入则短退避等待。
+        verdict = crew_prompt_box.focused_empty_inject(target)
+        trace["verdict"] = verdict
+        result = run(verdict, rechecked=True)
+    action = result["action"]
+    decision = result.get("decision")
+    if decision is not None and verdict is not None:
+        _audit_prompt_box(
+            root, target, verdict,
+            "inject" if action in ("inject", "force-inject") else "skip",
+            extra={"focus": focused, "pane": trace.get("pane"),
+                   "force_inject": 1 if force_inject else 0,
+                   "decision": action})
+    trace["decision"] = ("inject" if action in ("inject", "force-inject")
+                         else "inbox")
+    trace["forced"] = action == "force-inject"
+    if action in ("inject", "force-inject"):
+        text = (crew_prompt_box.prefixed(message) if verdict is not None
+                else message)
+        try:
+            run_herdr(["herdr", "agent", "prompt", target, text])
+        except Exception as exc:  # noqa: BLE001 - 不静默丢通知
+            _notify_settle(crew_wake_dispatch, result, "unknown", root, target)
+            skip_reason = (f"注入失败（{type(exc).__name__}）："
+                           "只落收件方 inbox")
+            channel, prompt_skipped, notified = _notify_defer(
+                target, "inject-error", skip_reason, message, trace)
+            return channel, prompt_skipped, focus_reason, notified, skip_reason
+        _notify_settle(crew_wake_dispatch, result, "delivered", root, target)
+        return "herdr", None, focus_reason, False, ""
+    if decision is None and result.get("reason_code") == "already-delivered":
+        return ("dedup", "dedup", focus_reason, False,
+                "同一通知已投递（幂等跳过注入）")
+    _notify_settle(crew_wake_dispatch, result, "not_delivered", root, target)
+    skip_reason, code = _notify_engine_skip(
+        target, decision, action, status, approvals, verdict)
+    channel, prompt_skipped, notified = _notify_defer(
+        target, code, skip_reason, message, trace)
+    return channel, prompt_skipped, focus_reason, notified, skip_reason
+
+
 def _notify_prompt_box_inject(target: str, message: str, *, focused,
                               force_inject: bool, root: Path | None,
                               trace: dict):
@@ -4203,9 +4314,20 @@ def _notify_prompt_box_inject(target: str, message: str, *, focused,
     return False, f"输入区不可注入（{verdict.get('reason')}）"
 
 
+def _notify_engine_owned(root: Path | None) -> bool:
+    """T233 M2：dispatch-notify 是否由统一引擎接管；异常按未接管。"""
+    if root is None:
+        return False
+    try:
+        import crew_wake_dispatch
+        return crew_wake_dispatch.owns(root)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _notify_deliver(target: str, target_entry: dict | None, agents: list,
                     message: str, list_error: str, *, root: Path | None = None,
-                    force_inject: bool = False,
+                    force_inject: bool = False, receipt_required: bool = False,
                     trace: dict | None = None):
     """T221：硬门只落 inbox；其余以输入区 verdict 为主，focused 仅审计。"""
     if trace is None:
@@ -4220,6 +4342,34 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
     if (target_entry is not None and target_status not in _NOTIFY_HARD_STATUSES
             and target_status != "done"):
         approvals = pending_approval_for(target, entry=target_entry)
+    # T233 M2：含 dispatch-notify 时旧注入判定/调用短路，由引擎统一决策；
+    # 引擎异常审计+告警后回退旧路径，不静默丢通知。
+    if _notify_engine_owned(root) and target_status != "done":
+        try:
+            return _notify_deliver_engine(
+                target, target_entry, agents, message, root=root,
+                receipt_required=receipt_required, force_inject=force_inject,
+                focused=focused, focus_reason=focus_reason, present=present,
+                approvals=approvals, trace=trace)
+        except Exception as exc:  # noqa: BLE001 - 回退旧路径并留痕
+            now = time.time()
+            try:
+                notif_id = notification_id_for(
+                    f"{project_identity(root)}:{sender_agent_name()}", target,
+                    message, receipt_required)
+                import crew_wake_dispatch
+                crew_wake_dispatch.audit_error(
+                    crew_dir(root), f"notify:{notif_id}", exc, now)
+                herdr_notify(
+                    "dispatch-notify 引擎异常",
+                    f"{target} 引擎异常（{type(exc).__name__}），已回退旧路径")
+            except Exception:  # noqa: BLE001
+                pass
+            trace["decision"] = "legacy-fallback"
+            append_log(root, {
+                "ts": utc_now(), "action": "notify-engine-error",
+                "target": target, "error": type(exc).__name__,
+                "result": "degraded"})
     if target_status == "done":
         skip_reason = "目标已完成回合（agent_status=done）：只落收件方 inbox，不注入"
         channel, prompt_skipped, notified = _notify_defer(

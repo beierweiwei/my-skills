@@ -263,6 +263,17 @@ class ContentEngineTest(unittest.TestCase):
             self.assertEqual(again["action"], "wait-retry")
             self.assertEqual(len(fake.wake_files), 1)
 
+    def test_force_inject_reports_actual_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuard(make_root(tmp), [{"verdict": "content"}])
+            fake.streak = {"first_blocked_at": T0 - 7200, "attempts": 1}
+            result = content.process(
+                fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
+                now=T0, guard_cfg=CFG)
+            self.assertEqual(result["action"], "force-inject")
+            self.assertEqual(result["injected"], 1)
+            self.assertEqual(fake.injections, ["force"])
+
     def test_episode_key_includes_round_facts(self):
         base = content._episode_id({"receipt|r-1"}, "r")
         self.assertEqual(base, content._episode_id({"receipt|r-1"}, "r"))
@@ -338,6 +349,9 @@ class UnconsumedDeferScopeTest(unittest.TestCase):
 
             def _agent_pane(self, _agent):
                 return "pane-1"
+
+            def _content_receipt_due(self):
+                return True
 
             def _clear_input_attempts(self, _pane, **_kwargs):
                 return self.cleared, {}

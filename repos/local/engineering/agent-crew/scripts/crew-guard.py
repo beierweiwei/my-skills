@@ -8207,7 +8207,22 @@ class Guard:
             return False
         if str(agent.get("agent_status") or "") not in ("idle", "done"):
             return False
-        return bool(self._agent_pane(agent))
+        # P2-1（content 复审）：本轮确有 helm 回执 due 才延后 unconsumed，
+        # 避免两通道数据源短暂不一致时被全局短路。
+        return bool(self._agent_pane(agent)) and self._content_receipt_due()
+
+    def _content_receipt_due(self) -> bool:
+        """content 引擎本轮是否有 helm 回执待叫醒（与 `_helm_wake_due` 同源）。"""
+        try:
+            registry = self._dispatch_registry()
+            unread = [receipt for receipt in self._unread_inbox_receipts()
+                      if str(receipt.get("kind") or "receipt")
+                      != "notification"]
+            receipts, _keys = self._helm_target_receipts(unread, registry)
+            return bool(self._helm_wake_due(
+                receipts, self.clock(), self._helm_wake_settings()))
+        except Exception:  # noqa: BLE001 - 读失败按可接管（保守延后）
+            return True
 
     def _content_engine_step(self, ctx: dict, guard_cfg: dict,
                              agents: list, reason: str,

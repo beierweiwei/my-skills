@@ -263,6 +263,8 @@ def process(guard, *, ctx: dict, agents: list, reason: str,
                          event_id, now)
     if decision.action == "force-inject":
         # 复用旧 force 原语：最后一次 best-effort 清空后直接注入。
+        # P2-2（content 复审）：原语成功时显式置 wake_prompt_this_round，
+        # 据此返回实际注入数（早退/失败保持 0）。
         guard._force_inject_after_threshold(
             state, message, helm_agent, guard_cfg, pane, now, receipt_keys,
             verdict)
