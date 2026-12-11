@@ -182,7 +182,8 @@ def _run_recheck(guard, *, state: dict, message: str, decision, verdict: dict,
     early_result 非 None 表示本轮已处置完；None 表示继续后续投递分支。
     """
     if getattr(guard, "content_fallback_dry_run", False):
-        # 防御：dry-run 下绝不进入清空解析（process 入口已短路）。
+        # 防御（调整后不可达）：process 仅在 applicable 时短路 dry-run，
+        # 任何进入本函数的路径 dry_run 均为 False；保留作纵深防御。
         return decision, verdict, {"handled": True, "injected": 0}
     if decision.action != "recheck-clear":
         return decision, verdict, None
@@ -237,10 +238,6 @@ def _escalate(guard, message: str, decision, state: dict, verdict: dict,
 def process(guard, *, ctx: dict, agents: list, reason: str,
             ctx_alerts: list, now: float, guard_cfg: dict) -> dict:
     """content-fallback 单轮决策；返回 {handled, action, injected}。"""
-    if getattr(guard, "content_fallback_dry_run", False):
-        # T226 安全语义：dry-run 只审计，不清屏/不采样/不注入。
-        _audit_dry_run(guard, reason)
-        return {"handled": True, "injected": 0}
     if getattr(guard, "round_wake_owner", None):
         # T233 M3：本轮已有主动唤醒真实注入，单决策源不再二次注入。
         return {"handled": True, "action": "wait-retry", "injected": 0}
@@ -261,6 +258,11 @@ def process(guard, *, ctx: dict, agents: list, reason: str,
         ctx, agents, reason, ctx_alerts, now)
     if not pending:
         return {"handled": False}
+    if getattr(guard, "content_fallback_dry_run", False):
+        # T226 安全语义：仅在 content fallback 实际适用时短路本轮；
+        # 只审计，不清屏/不采样/不注入（不适用时 handled=False 交还主 wake）。
+        _audit_dry_run(guard, reason)
+        return {"handled": True, "injected": 0}
     approval = bool(guard._helm_has_pending_ask(helm_agent, now))
     state = guard._load_content_state() or {}
     event_id = _episode_id(receipt_keys, reason,

@@ -42,8 +42,9 @@ def make_root(tmp: str) -> Path:
 class FakeGuard:
     def __init__(self, root: Path, verdicts, *, cleared=True,
                  pending=True, receipts=("receipt|r-1",), approval=False,
-                 kind="qoder"):
+                 kind="qoder", status="idle"):
         self.kind = kind
+        self.status = status
         self.root = root
         self.crew_dir = root / ".crew"
         self.crew_dir.mkdir(parents=True, exist_ok=True)
@@ -72,7 +73,7 @@ class FakeGuard:
         self.audits.append((action, args, kwargs))
 
     def _find_agent(self, _agents, name):
-        return {"name": name, "agent": self.kind, "agent_status": "idle"}
+        return {"name": name, "agent": self.kind, "agent_status": self.status}
 
     def _agent_pane(self, _agent):
         return "pane-1"
@@ -237,6 +238,41 @@ class ContentEngineTest(unittest.TestCase):
             self.assertEqual(0, fake.sample_calls)
             self.assertEqual(0, fake.clear_calls)
             self.assertEqual([], fake.injections)
+
+    # M3b-7：dry-run 只在 content fallback 实际适用时短路；否则交还主 wake。
+    def _assert_dry_run_inapplicable(self, fake, result):
+        self.assertFalse(result["handled"])
+        self.assertEqual([], fake.audits)
+        self.assertEqual(0, fake.sample_calls)
+        self.assertEqual(0, fake.clear_calls)
+        self.assertEqual([], fake.injections)
+
+    def test_dry_run_fallback_disabled_returns_unhandled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuard(make_root(tmp), [])
+            fake.content_fallback_dry_run = True
+            result = content.process(
+                fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
+                now=T0, guard_cfg={**CFG, "focusedContentFallback": False})
+            self._assert_dry_run_inapplicable(fake, result)
+
+    def test_dry_run_non_qoder_returns_unhandled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuard(make_root(tmp), [], kind="claude")
+            fake.content_fallback_dry_run = True
+            result = content.process(
+                fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
+                now=T0, guard_cfg=CFG)
+            self._assert_dry_run_inapplicable(fake, result)
+
+    def test_dry_run_busy_returns_unhandled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuard(make_root(tmp), [], status="working")
+            fake.content_fallback_dry_run = True
+            result = content.process(
+                fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
+                now=T0, guard_cfg=CFG)
+            self._assert_dry_run_inapplicable(fake, result)
 
     def test_approval_goes_inbox_without_inject(self):
         with tempfile.TemporaryDirectory() as tmp:

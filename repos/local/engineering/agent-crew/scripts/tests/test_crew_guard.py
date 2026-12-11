@@ -369,6 +369,24 @@ class WakeConditionTest(GuardTestBase):
         self.assertTrue(state.get("injected"))       # 引擎注入
         self.assertIsNone(guard.wake_input_verdict)  # 未写测试专用 seam
 
+    def test_content_dry_run_owns_round_without_inject(self):
+        """M3b-7：content fallback eligible + dry-run → 独占本轮，不注入。"""
+        self.write_fixture(
+            stream=EMPTY_STREAM, portfolio=BACKLOG_MIXED_PORTFOLIO,
+            config={"guard": {"focusedContentFallback": True,
+                              "focusedContentFallbackAgents": ["qodercli"],
+                              "focusedContentFallbackDryRun": True}})
+        self.agents = [{"name": "helm-1", "agent": "qodercli",
+                        "agent_status": "idle", "pane_id": "pane-helm-1"}]
+        self.panes = [{"pane_id": "pane-helm-1", "focused": True}]
+        guard = self.make_guard()
+        result = guard.run_once()
+        self.assertTrue(result.get("contentFallback"))
+        self.assertFalse(result["woke"])
+        self.assertEqual([], self.prompt_calls)
+        log = (self.crew / "agent-log.jsonl").read_text(encoding="utf-8")
+        self.assertIn("content-fallback-dry-run", log)
+
     def test_backlog_unfinished_rows_still_wake(self):
         self.write_fixture(stream=EMPTY_STREAM, portfolio=BACKLOG_MIXED_PORTFOLIO)
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
