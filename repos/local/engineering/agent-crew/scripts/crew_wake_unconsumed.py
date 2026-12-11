@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""crew_wake_unconsumed.py — T233 M2 第七片：未消费回执（unconsumed）引擎接线。
+
+仅在 `wakeEngine.mode=on` 且 `channels` 含 `unconsumed` 时接管
+`crew_guard._wake_helm_unconsumed` 的注入判定：
+- 事件键 `receipt:<receipt_id>`，与 crew-msg 同键；采集阶段剔除已 delivered 存根；
+- 多回执合并为一次注入；不可注入落 inbox/wake-file；
+- 旧 `_deliver_helm_wake` 不执行；双写旧 `unconsumed_woken` 便于回滚。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from crew_wake import PendingView, WakeConfig, WakeStore, decide_wake, \
+    state_key  # noqa: E402
+
+TERMINAL = ("resolved", "superseded")
+
+
+def owns(root: str | Path) -> bool:
+    try:
+        data = json.loads((Path(root) / ".planning" / "orchestration.json")
+                          .read_text(encoding="utf-8"))
+        engine = data.get("wakeEngine") or {}
+        return (str(engine.get("mode") or "off").lower() == "on"
+                and "unconsumed" in set(engine.get("channels") or []))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def audit_event(crew_path: str | Path, record: dict) -> None:
+    path = Path(crew_path) / "wake-decisions.jsonl"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            handle.flush()
+    except OSError:
+        pass
+
+
+def _audit(crew_path: Path, decision, event_id: str) -> None:
+    record = decision.audit_record()
+    record.update({"engine_owned": True, "event_id": event_id,
+                   "legacy_action": None})
+    audit_event(crew_path, record)
+
+
+def audit_error(crew_path: str | Path, exc: Exception, now: float) -> None:
+    audit_event(crew_path, {
+        "ts": now, "kind": "wake-engine-error", "channel": "unconsumed",
+        "event_id": "receipt:batch", "error": type(exc).__name__})
+
+
+def _receipt_id(receipt: dict) -> str:
+    return str(receipt.get("receipt_id") or "")
+
+
+def _decide_all(guard, kept: list[dict], *, status: str, approval: bool,
+                verdict: dict, now: float, store: WakeStore) -> list:
+    config = WakeConfig(helm_targets=(guard.helm,))
+    decisions = []
+    for item in kept:
+        view = store.pending_view(item["store_key"]) or PendingView(
+            phase="pending")
+        decision = decide_wake(
+            guard.helm, "unconsumed-receipt", channel="unconsumed",
+            event_id=item["event_id"], agent_status=status,
+            receipt_status=str(item["receipt"].get("status") or "") or None,
+            approval_open=approval, pending=view, verdict=verdict, now=now,
+            cfg=config)
+        _audit(guard.crew_dir, decision, item["event_id"])
+        decisions.append(decision)
+    return decisions
+
+
+def _apply(store: WakeStore, kept: list[dict], decisions: list,
+           now: float) -> None:
+    patches = {item["store_key"]: (decision.item_patch or {})
+               for item, decision in zip(kept, decisions)}
+    try:
+        store.apply_patches(patches, now=now)
+    except Exception:  # noqa: BLE001 - 投影失败按 at-least-once
+        pass
+
+
+def _settle(store: WakeStore, kept: list[dict], outcome: str,
+            now: float) -> None:
+    for item in kept:
+        try:
+            store.settle(item["store_key"], item["lease"], outcome,
+                         channel="unconsumed", now=now)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _mark(guard, kept: list[dict], *, done: bool, reason: str,
+          now: float) -> None:
+    for item in kept:
+        receipt = item["receipt"]
+        entry = guard.unconsumed_woken.setdefault(item["key"], {})
+        if done:
+            entry.update({"via": "helm-receipt", "pending": False,
+                          "done": True, "at": now, "skipLogged": False,
+                          "deferReason": None})
+            guard._audit_agent_log(
+                "wake-receipt", guard.helm,
+                receipt_id=receipt.get("receipt_id"), count=len(kept),
+                ageMinutes=(int(item["age"] // 60)
+                            if item.get("age") is not None else None),
+                outcome="prompt")
+        else:
+            entry.update({"via": "helm-receipt", "pending": True,
+                          "deferReason": reason})
+            entry.pop("done", None)
+            entry.pop("at", None)
+    try:
+        guard._persist_unconsumed()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _skip(guard, receipt: dict, reason: str, now: float) -> None:
+    try:
+        guard._audit_agent_log(
+            "wake-receipt-skip", guard.helm,
+            receipt_id=receipt.get("receipt_id"), reason=reason)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _defer_reason(action: str, decision, status: str,
+                  approval: bool) -> str:
+    if approval:
+        return "目标有未闭合审批"
+    if status in ("working", "blocked", "awaiting_approval"):
+        return f"helm-{status}"
+    if action == "escalate":
+        return "escalate"
+    code = decision.reason_code if decision is not None else "wait"
+    if code == "verdict-content":
+        return "目标输入区有可信草稿"
+    return f"输入区不可信（{code}）"
+
+
+def process(guard, *, helm_receipts: list[dict], agents: list[dict],
+            now: float, state: dict) -> dict:
+    """采集剔除 → 逐回执 acquire/decide → 批量注入一次或 inbox。"""
+    store = WakeStore(Path(guard.crew_dir) / "wake-state.json")
+    due = guard._helm_wake_due(
+        helm_receipts, now, guard._helm_wake_settings())
+    kept: list[dict] = []
+    for key, receipt, age in due:
+        rid = _receipt_id(receipt)
+        if not rid:
+            continue
+        event_id = f"receipt:{rid}"
+        store_key = state_key(guard.helm, event_id)
+        item = store.get_item(store_key)
+        if item is not None and (item.phase in TERMINAL
+                                 or item.delivered_at):
+            _skip(guard, receipt, "delivered-stub", now)
+            continue
+        lease = store.acquire(store_key, f"unconsumed:{os.getpid()}",
+                              target=guard.helm, event_id=event_id,
+                              scope="receipt", now=now)
+        if lease is None:
+            _skip(guard, receipt, "lease-held", now)
+            continue
+        state_item = store.get_item(store_key)
+        next_at = float(getattr(state_item, "next_attempt_at", 0) or 0)
+        first_blocked = float(getattr(state_item, "first_blocked_at", 0) or 0)
+        if (next_at > now
+                and not (first_blocked and now - first_blocked >= 3600)):
+            store.settle(store_key, lease, "not_delivered",
+                         channel="unconsumed", now=now)
+            _skip(guard, receipt, "backoff-window", now)
+            continue
+        kept.append({"key": key, "receipt": receipt, "age": age,
+                     "event_id": event_id, "store_key": store_key,
+                     "lease": lease})
+    if not kept:
+        return {"handled": True, "injected": 0, "skipped": len(due)}
+
+    helm_agent = guard._find_agent(agents, guard.helm)
+    status = str((helm_agent or {}).get("agent_status") or "")
+    approval = bool(guard._helm_has_pending_ask(helm_agent, now))
+    verdict = (guard.wake_input_verdict
+               if guard.wake_input_verdict is not None
+               else guard._input_verdict(guard.helm))
+    decisions = _decide_all(guard, kept, status=status, approval=approval,
+                            verdict=verdict, now=now, store=store)
+    if any(decision.action == "recheck-clear" for decision in decisions):
+        cleared, _meta = guard._clear_input_attempts(
+            guard._agent_pane(helm_agent))
+        verdict = (guard._input_verdict(guard.helm) if cleared
+                   else {**verdict, "rechecked": True})
+        decisions = _decide_all(
+            guard, kept, status=status, approval=approval, verdict=verdict,
+            now=now, store=store)
+        if any(decision.action == "recheck-clear" for decision in decisions):
+            verdict = {**verdict, "rechecked": True}
+            decisions = _decide_all(
+                guard, kept, status=status, approval=approval,
+                verdict=verdict, now=now, store=store)
+
+    action = decisions[0].action
+    message = guard._helm_wake_message([item["receipt"] for item in kept])
+    _apply(store, kept, decisions, now)
+    if action in ("inject", "force-inject"):
+        outcome = guard._wake(message, agents, now)
+        if outcome == "prompt":
+            state["injected"] = True
+            _settle(store, kept, "delivered", now)
+            _mark(guard, kept, done=True, reason="", now=now)
+            return {"handled": True, "injected": 1,
+                    "receipts": len(kept)}
+        _settle(store, kept, "not_delivered", now)
+        _mark(guard, kept, done=False, reason="safety-gate", now=now)
+        return {"handled": True, "injected": 0}
+    _settle(store, kept, "not_delivered", now)
+    reason = _defer_reason(action, decisions[0], status, approval)
+    _mark(guard, kept, done=False, reason=reason, now=now)
+    try:
+        guard._log_wake_defer(
+            f"receipt-batch|{reason}", now,
+            f"未消费回执引擎延后：{reason}（{len(kept)} 条）",
+            receipt_ids=", ".join(_receipt_id(item["receipt"])
+                                  for item in kept),
+            count=len(kept), reason=reason, outcome="deferred")
+    except Exception:  # noqa: BLE001
+        pass
+    if action in ("inbox", "escalate"):
+        guard._write_wake_file(message)
+        guard._write_notification(
+            message, receipt_required=bool(decisions[0].ack_required))
+        try:
+            guard._notify_logged("guard 未消费回执", message,
+                                 "unconsumed-inbox")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"handled": True, "injected": 0, "action": action}
+    return {"handled": True, "injected": 0, "action": action}

@@ -18,8 +18,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from crew_wake import PendingView, WakeConfig, WakeStore, decide_wake, \
-    state_key  # noqa: E402
+from crew_wake import PendingView, WakeConfig, WakeItem, WakeStore, \
+    decide_wake, state_key  # noqa: E402
 
 FORCE_AFTER = 3600.0
 
@@ -55,6 +55,38 @@ def _audit(crew_path: Path, decision, event_id: str) -> None:
     audit_event(crew_path, record)
 
 
+def _rebuild(crew_path: Path) -> dict:
+    """状态仓损坏时从回执 inbox 重建（真源）；delivery=herdr 视为已投递。
+
+    回执仍在 inbox 且未标 herdr → pending，按 at-least-once 重投。
+    """
+    items = {}
+    inbox = crew_path / "inbox"
+    try:
+        files = sorted(inbox.glob("*.json"))
+    except OSError:
+        files = []
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        rid = str(data.get("receipt_id") or path.stem)
+        target = str(data.get("to") or "")
+        if not target:
+            continue
+        event_id = f"receipt:{rid}"
+        delivered = str(data.get("delivery") or "") == "herdr"
+        items[state_key(target, event_id)] = WakeItem(
+            target=target, event_id=event_id, scope="receipt",
+            phase="resolved" if delivered else "pending",
+            delivered_at=1.0 if delivered else 0.0,
+            delivered_outcome="rebuilt" if delivered else "").to_dict()
+    return {"version": 2, "items": items, "meta": {}}
+
+
 def process(crew_path: str | Path, *, target: str, receipt_id: str,
             status: str, receipt_status: str | None, approval_open: bool,
             verdict: dict | None, focused, now: float,
@@ -64,7 +96,8 @@ def process(crew_path: str | Path, *, target: str, receipt_id: str,
     crew_path.mkdir(parents=True, exist_ok=True)
     event_id = f"receipt:{receipt_id}"
     key = state_key(target, event_id)
-    store = WakeStore(crew_path / "wake-state.json")
+    store = WakeStore(crew_path / "wake-state.json",
+                      rebuild=lambda: _rebuild(crew_path))
     owner = f"crew-msg:{os.getpid()}"
     lease = store.acquire(key, owner, target=target, event_id=event_id,
                           scope="receipt", now=now)

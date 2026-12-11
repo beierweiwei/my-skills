@@ -3348,6 +3348,32 @@ class Guard:
                 receipt_ids=", ".join(sorted(keys)), count=len(keys),
                 reason="helm-missing", outcome="deferred")
             return keys
+        # T233 M2：含 unconsumed 时旧 `_deliver_helm_wake` 不执行，由引擎统一
+        # 决策（含 busy/approval/verdict/force）；异常审计+告警后回退旧路径，
+        # 已注入则不回退，避免同一回执双投递。
+        if self._unconsumed_owned():
+            state = {"injected": False}
+            try:
+                import crew_wake_unconsumed
+                crew_wake_unconsumed.process(
+                    self, helm_receipts=helm_receipts, agents=agents,
+                    now=now, state=state)
+                return keys
+            except Exception as exc:  # noqa: BLE001 - 回退旧路径并留痕
+                if state.get("injected"):
+                    return keys
+                self.log(f"unconsumed 引擎异常：{type(exc).__name__}: {exc}")
+                try:
+                    import crew_wake_unconsumed
+                    crew_wake_unconsumed.audit_error(
+                        self.crew_dir, exc, now)
+                    message = (f"unconsumed 引擎异常（{type(exc).__name__}），"
+                               "已回退旧路径")
+                    self._write_notification(message, receipt_required=True)
+                    self._notify_logged("guard 未消费引擎异常", message,
+                                        "unconsumed-engine-error")
+                except Exception:  # noqa: BLE001
+                    pass
         status = str(helm_agent.get("agent_status") or "")
         if status not in ("idle", "done"):
             self._log_wake_defer(
@@ -8174,6 +8200,14 @@ class Guard:
         result["woke"] = True
         result["idleChangeWake"] = True
         return True
+
+    def _unconsumed_owned(self) -> bool:
+        """T233 M2：unconsumed 通道是否由引擎接管。"""
+        try:
+            import crew_wake_unconsumed
+            return crew_wake_unconsumed.owns(self.root)
+        except Exception:  # noqa: BLE001
+            return False
 
     def _content_fallback_owned(self) -> bool:
         """T233 M2：content-fallback 是否由引擎接管。"""

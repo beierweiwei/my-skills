@@ -198,6 +198,18 @@ class CrewMsgEngineTest(unittest.TestCase):
         self.assertEqual(result["delivery"], "herdr")
         self.assertEqual(len(self.prompts), 1)
 
+    def test_store_rebuild_from_inbox_marks_delivered(self):
+        import crew_wake_crewmsg
+        (self.crew / "inbox" / "r-1.json").write_text(json.dumps({
+            "receipt_id": "r-1", "to": TARGET, "delivery": "herdr"}))
+        (self.crew / "inbox" / "r-2.json").write_text(json.dumps({
+            "receipt_id": "r-2", "to": TARGET}))
+        state = crew_wake_crewmsg._rebuild(self.crew)
+        self.assertEqual(state["items"][cw.state_key(TARGET, "receipt:r-1")][
+            "phase"], "resolved")
+        self.assertEqual(state["items"][cw.state_key(TARGET, "receipt:r-2")][
+            "phase"], "pending")
+
     def test_engine_exception_audits_and_falls_back(self):
         with mock.patch.object(
                 sys.modules["crew_wake_crewmsg"], "process",
