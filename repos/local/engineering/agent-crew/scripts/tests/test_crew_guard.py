@@ -1465,8 +1465,8 @@ class HandoffTest(GuardTestBase):
             [["tab", "create", "--workspace", "wX", "--cwd", str(self.root),
               "--label", "总舵", "--no-focus"],
              ["start", "--role", "helm", "--pane", "wX:pNEW",
-              "--name", "helm-1-2", "--json"],
-             ["prompt", "--agent", "helm-1-2", "--message-file"]],
+              "--name", "helm-r1", "--json"],
+             ["prompt", "--agent", "helm-r1", "--message-file"]],
             [call[:4] if call[:1] == ["prompt"] else call
              for call in self.dispatch_calls],
         )
@@ -1475,7 +1475,7 @@ class HandoffTest(GuardTestBase):
         fields = self.handoff_fields()
         self.assertEqual("started", fields["phase"])
         self.assertEqual("helm-1", fields["old"])
-        self.assertEqual("helm-1-2", fields["new"])
+        self.assertEqual("helm-r1", fields["new"])
         self.assertEqual("wX:pNEW", fields["newPane"])
         self.assertEqual("wX:tOLD", fields["oldTab"])
         self.assertEqual("wX:tNEW", fields["newTab"])
@@ -1633,14 +1633,14 @@ class HandoffTest(GuardTestBase):
     def test_name_conflict_increments_successor_suffix(self):
         self.prepare_handoff(ctx_k=650)
         self.agents.extend([
-            {"name": "helm-1-2", "agent_status": "idle"},
-            {"name": "helm-1-3", "agent_status": "idle"},
+            {"name": "helm-r1", "agent_status": "idle"},
+            {"name": "helm-r2", "agent_status": "idle"},
         ])
         guard = self.make_guard()
         guard.run_once()
         starts = [c for c in self.dispatch_calls if c[:1] == ["start"]]
         self.assertEqual(1, len(starts))
-        self.assertEqual("helm-1-4", starts[0][starts[0].index("--name") + 1])
+        self.assertEqual("helm-r3", starts[0][starts[0].index("--name") + 1])
 
     def test_restart_resolver_uses_handoff_successor(self):
         self.write_fixture(
@@ -1681,7 +1681,7 @@ class HandoffTest(GuardTestBase):
 
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "working"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "working"},
         ]
         guard.run_once()
         self.assertEqual([], [c for c in self.dispatch_calls
@@ -1689,7 +1689,7 @@ class HandoffTest(GuardTestBase):
 
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "idle"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "idle"},
         ]
         guard.run_once()
         closes = [c for c in self.dispatch_calls
@@ -1715,7 +1715,7 @@ class HandoffTest(GuardTestBase):
         guard.run_once()
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "working"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "working"},
         ]
         guard.run_once()
 
@@ -1726,7 +1726,7 @@ class HandoffTest(GuardTestBase):
 
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "idle"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "idle"},
         ]
         guard.run_once()
         closes = [c for c in self.dispatch_calls
@@ -1742,12 +1742,12 @@ class HandoffTest(GuardTestBase):
         guard.run_once()
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "working"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "working"},
         ]
         guard.run_once()
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "idle"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "idle"},
         ]
 
         def override(args):
@@ -1775,12 +1775,12 @@ class HandoffTest(GuardTestBase):
         guard.run_once()
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "working"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "working"},
         ]
         guard.run_once()
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "idle"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "idle"},
         ]
         guard.run_once()
         closes = [c for c in self.dispatch_calls
@@ -1803,12 +1803,12 @@ class HandoffTest(GuardTestBase):
         guard.run_once()
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "working"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "working"},
         ]
         guard.run_once()
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "idle"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "idle"},
         ]
         guard.run_once()
         closes = [c for c in self.dispatch_calls
@@ -1888,12 +1888,12 @@ class HandoffTest(GuardTestBase):
 
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "working"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "working"},
         ]
         guard.run_once()
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": "wX:pNEW", "agent_status": "idle"},
+            {"name": "helm-r1", "pane_id": "wX:pNEW", "agent_status": "idle"},
         ]
 
         def override(args):
@@ -2281,14 +2281,14 @@ class Fb008CtxHandoffTest(GuardTestBase):
 
         self.agents = [
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
-            {"name": "helm-1-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
+            {"name": "helm-r1", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "workspace_id": "wX", "agent_status": "working"},
         ]
         guard.run_once()
         self.agents[1]["agent_status"] = "idle"
         done = guard.run_once()
         self.assertEqual("done", done["handoff"]["action"])
-        self.assertEqual("helm-1-2", guard.helm)
+        self.assertEqual("helm-r1", guard.helm)
 
         self.dispatch_calls.clear()
         self.pane_outputs[self.NEW_PANE] = "ctx 650k/1M"
@@ -2296,7 +2296,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
         self.assertEqual("started", again["handoff"]["action"])
         self.assertEqual(
             1, len([c for c in self.dispatch_calls if c[:2] == ["tab", "create"]]))
-        self.assertEqual("helm-1-2", self.handoff_fields()["old"])
+        self.assertEqual("helm-r1", self.handoff_fields()["old"])
 
     def test_cli_once_json_includes_handoff_action(self):
         self.write_fixture(stream=EMPTY_STREAM, portfolio=EMPTY_PORTFOLIO)
@@ -2547,12 +2547,17 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "agent_status": "idle"},
         ]
-        self.pane_outputs[self.OLD_PANE] = "ctx 650k/1M"
+        # T230：failed 交接按 config/registry 唯一现役自愈为 helm-1；ctx 留在
+        # warn 线以下，验证叫醒仍指向真实旧舵而不是失败继任名。
+        self.pane_outputs[self.OLD_PANE] = "ctx 420k/1M"
         guard = self.make_guard(helm=resolved)
         guard.run_once()
         guard.run_once()
         self.assertEqual("helm-1", self.prompt_calls[0][0])
         self.assertEqual([], self.dispatch_calls)
+        fields = self.handoff_fields()
+        self.assertEqual("ok", fields["result"])
+        self.assertEqual("failed", fields["recoveredFrom"])
 
     def test_failure_notify_includes_created_pane_and_tab(self):
         """B4：失败通知带已创建的 newPane/newTab，便于人工清理；不自动回滚。"""

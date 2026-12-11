@@ -126,7 +126,52 @@ systemctl list-timers crew-guard-watchdog.timer
 
 guard 存活时脚本立即退出（一次 self-check），每分钟执行无额外负担。
 
-## 5. 排障
+## 5. handoff 命名、失败自愈、清理队列与首报（T230）
+
+### 5.1 扁平递增命名
+
+- 继任名规则：`helm-<project-slug>-r<seq>`，例 `helm-case_zhiwan-r1`。
+  `project-slug` 取配置 `projectName`（无配置时从现役旧名剥离尾部代际段）。
+- `seq` 持久化在 `<crew-dir>/helm.name-seq`；每次生成避开 agent list / registry
+  现有名并递增。旧代名（如 `…-15-1-4-11-b3-2`）仍可原样路由，迁移期不破。
+- 生成前按 herdr 硬约束 `^[a-z][a-z0-9_-]{0,31}$`（≤32 字符）校验；超长时截断
+  基准名，仍非法则退回 `helm-r<seq>`。
+- `helm.agentName` 仍由既有 `_sync_helm_agent_name` 同步，start-helm 继续消费。
+
+### 5.2 failed 交接自愈
+
+- 顺序：显式 `reset=1` → 首报回执自愈（FB-104）→ registry 唯一现役自愈 →
+  原有界重试/停手。
+- registry 自愈条件：`pick_registry_helm` 唯一最新、agent list 同名唯一、
+  pane/tab 可定位且与 registry pane 一致；满足则把 handoff 改写
+  `phase=done result=ok`，记 `recoveredAt`/`recoveredFrom=failed`、清 `error`。
+- `crew-reaper` 读侧同步：failed 不再直接 unknown；registry 唯一最新且可三源定位
+  时按 `registry:<name>` 继续（与 T204 phase=done 权威口径一致），否则仍 unknown。
+- 显式 reset：人工在 `guard.handoff` 写 `reset=1`，下一轮清失败状态为 `ok`。
+- 成功交接（`_handoff_finish`）清空 `error`/`recoveredFrom`/`reset`。
+
+### 5.3 清理队列 `guard.cleanup.queue`
+
+- 旧 tab/pane 关闭失败按 `kind:target`（如 `tab:t12`）幂等入队；每轮处理，
+  单目标最多 `CLEANUP_MAX_ATTEMPTS=3` 次，达上限标 `exhausted` 不再自动重试。
+- 永不自动关：当前 helm pane/tab、聚焦目标、仍有剩余 pane 的 tab，以及 label 含
+  `总舵` 的 tab（仅 handoff 旧 tab 入队时带 `allowHelm=true` 例外）。
+- 队列上限 `CLEANUP_QUEUE_MAX_ITEMS=20`，超额淘汰最旧；`exhausted` 条目 7 天后
+  清理。文件损坏按空队列 fail-safe。
+- 成功关闭会同时移除同目标历史队列条目。
+
+### 5.4 首报可观测
+
+- 新舵首次满足首报判据（回执 done/带 `handoff_read_bytes`，或状态 done/idle 接手）
+  时写 handoff：
+  - `firstReportAt`：优先回执 `ts`，无回执取检测时刻；
+  - `firstReportSec`：`startedAt → firstReportAt` 秒数（缺失时留空）。
+- 同时追加 `agent-log.jsonl` 事件 `action=handoff-first-report`（含 `startedAt`、
+  `firstReportAt`、`durationSec`、`source`），幂等只记一次。
+- 交接 brief 路径写入 handoff `briefFile`（`<crew-dir>/handoff-message-<ts>.md`），
+  便于直接读取证据。
+
+## 6. 排障
 
 - `doctor.py --only runtime.guard --json`：看 pid 存活与启动命令提示。
 - 拉起失败：看 `<crew-dir>/guard.watchdog.log`；确认 `python3` 可用、

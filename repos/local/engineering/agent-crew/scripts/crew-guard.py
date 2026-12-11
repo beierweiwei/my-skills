@@ -108,14 +108,16 @@ detection → recent，总延迟 ≥4s，失败落 <crew-dir>/guard.ctxfail-<pan
 名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json（按名或最近 role=helm 条目反查，
 反查关系不可解释时 fail-safe），解析不到则 fail-safe 不动作。按 config
 `helm.ctxWarn`（默认 0.40）/`helm.ctxHandoff`（默认 0.60）写 <crew-dir>/guard.handoff
-并通知；≥交接阈值一次性新建 tab/继任/首报后关旧 pane 与旧 tab，失败只通知不循环；
+并通知；≥交接阈值一次性新建 tab/扁平递增继任（`helm-<slug>-r<seq>`，T230）/首报后
+关旧 pane 与旧 tab；关闭失败入 <crew-dir>/guard.cleanup.queue 有界重试（T230）。
 `tab create` 后按 pane list 校验新 tab pane 数=1，多出的明确空 pane 经
 `dispatch pane close` 关闭并记 guard.log（FB-038）；取数/关闭失败只告警不中断交接。
 旧舵一律按 handoff `old` 身份判定，working 不杀；继任缺失/blocked/unknown 或旧舵
 持续未收口连续 HANDOFF_STALL_ROUNDS 轮后记 failed 并通知人工；继任已产出首报/回执
 即视为接手（blocked 除外，旧舵保留；idle 属可达，不累计失败轮次，长窗提醒一次；
-FB-104），failed 后先按 startedAt 基准的回执自愈、否则按 config helm 有界重试
-（仅首报等待阶段且失败继任已不在册）。交接操作前以 oldPane
+FB-104），首报时间写 handoff `firstReportAt`/`firstReportSec` 与 agent-log（T230）；
+failed 后先按 startedAt 基准的回执自愈，其次按 registry 唯一现役自愈（T230），
+仍不可判定才按 config helm 有界重试（仅首报等待阶段且失败继任已不在册）。交接操作前以 oldPane
 反查 pane/tab（pane list 权威、agent list 兜底，FB-045）：oldTab 缺失/不一致以反查为准
 并写回 handoff；反查不到（pane/agent 消失）不按未验证 oldTab 操作。交接完成（phase=done）后
 继续监控继任总舵，不因 done 永久短路；并对残留旧 helm 做一次有界回收（idle/done 且
@@ -219,6 +221,19 @@ HANDOFF_IDLE_REMIND_ROUNDS = 15
 REAPER_EVERY_ROUNDS = 15
 # 残留回收白名单：Captain 个人窗口 / 流程优化专用 tab 不自动关
 RECLAIM_WHITELIST_PREFIXES = ("Captain·", "流程优化·")
+# T230：herdr agent 名硬约束 `[a-z][a-z0-9_-]{0,31}`（≤32 字符）。
+# 旧实现每代在现名后追加 `-2`，深层名超长触发 invalid_agent_name。
+HERDR_AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+HELM_NAME_MAX = 32
+# 旧代名尾部代际段：`-15-1-4-11-b3-2`、`-r3`；用于迁移期取扁平基准名。
+LEGACY_HELM_SUFFIX_RE = re.compile(r"(?:-(?:\d+|[a-z]\d+))+$")
+HELM_NAME_SEQ_FILE = "helm.name-seq"
+# T230：旧 tab/pane 关闭失败队列（JSON，key=kind:target，幂等）。
+CLEANUP_QUEUE_FILE = "guard.cleanup.queue"
+CLEANUP_MAX_ATTEMPTS = 3
+CLEANUP_QUEUE_MAX_ITEMS = 20
+CLEANUP_QUEUE_TTL_SECONDS = 7 * 24 * 3600
+HELM_TAB_LABEL_MARK = "总舵"
 # 创建阶段失败的 newPane/newTab 是孤儿资源；其它失败步骤下继任可能仍可用，提示保留。
 HANDOFF_CREATE_FAILURE_STEPS = ("tab create", "dispatch start", "dispatch prompt", "state")
 DEFAULT_TAB_LABEL = "总舵"
@@ -880,6 +895,44 @@ def resolve_helm_name(root: Path, explicit: str | None) -> str:
         return configured
     slug = re.sub(r"[^a-z0-9_-]+", "-", root.name.strip().lower()).strip("-")
     return f"helm-{slug or 'project'}"
+
+
+def helm_name_base(name: str, project_name: str = "") -> str:
+    """T230：继任名前缀基准。配置 projectName 优先，否则剥离旧代名尾部代际段。"""
+    slug = helm_agent_name.slugify(project_name or "")
+    if slug:
+        return f"helm-{slug}"
+    stripped = LEGACY_HELM_SUFFIX_RE.sub("", str(name or "").strip().lower())
+    stripped = stripped.strip("-_")
+    if stripped:
+        return stripped
+    return "helm-project"
+
+
+def fit_helm_name(base: str, seq: int) -> str:
+    """T230：生成 `base-r<seq>`，按 herdr 32 字符上限截 base 并校验合法性。"""
+    suffix = f"-r{seq}"
+    base = str(base or "").strip().lower()
+    if not base:
+        base = "helm"
+    if not ("a" <= base[0] <= "z"):
+        base = f"helm-{base}"
+    max_base = HELM_NAME_MAX - len(suffix)
+    if max_base < 1:
+        return f"helm-r{seq}"[:HELM_NAME_MAX]
+    candidate = base[:max_base].rstrip("-_") or "helm"
+    if not ("a" <= candidate[0] <= "z"):
+        candidate = "helm"
+    candidate = (candidate + suffix)[:HELM_NAME_MAX]
+    if not HERDR_AGENT_NAME_RE.match(candidate):
+        candidate = f"helm-r{seq}"[:HELM_NAME_MAX]
+    return candidate
+
+
+def parse_helm_seq(name: str) -> int:
+    """T230：从 `…-r<seq>` 解析持久序号；旧名/无序号返回 0。"""
+    match = re.search(r"-r(\d+)$", str(name or ""))
+    return int(match.group(1)) if match else 0
 
 
 def _strip_comments(lines: list[str]):
@@ -3856,7 +3909,27 @@ class Guard:
         info = registry.get(self.helm) if isinstance(registry, dict) else None
         return effective_helm_runtime(info)
 
+    def _read_helm_name_seq(self) -> int:
+        """T230：读持久序号；缺失/损坏时从现役 `-r<seq>` 兼容解析。"""
+        path = self.crew_dir / HELM_NAME_SEQ_FILE
+        try:
+            return max(0, int(path.read_text(encoding="utf-8").strip()))
+        except (OSError, ValueError):
+            return parse_helm_seq(self.helm)
+
+    def _write_helm_name_seq(self, seq: int) -> None:
+        try:
+            crew_util.atomic_write_text(
+                self.crew_dir / HELM_NAME_SEQ_FILE, f"{seq}\n")
+        except OSError as exc:
+            self.log(f"helm 命名序号写入失败：{type(exc).__name__}: {exc}")
+
     def _successor_name(self, agents: list[dict]) -> str:
+        """T230：扁平递增命名 `helm-<slug>-r<seq>`；seq 持久化并校验 herdr 约束。
+
+        先按配置 projectName（无则剥离旧代名尾部代际段）取基准名，再递增序号并
+        避开 agent/registry 现有名。生成结果必须匹配 `[a-z][a-z0-9_-]{0,31}`。
+        """
         names = {str(agent.get("name") or "") for agent in agents}
         names.add(self.helm)
         try:
@@ -3867,11 +3940,31 @@ class Guard:
                 names.update(str(name) for name in registry)
         except (OSError, ValueError):
             pass
-        number = 2
-        candidate = f"{self.helm}-{number}"
-        while candidate in names:
-            number += 1
-            candidate = f"{self.helm}-{number}"
+        project_name = ""
+        try:
+            project_name = str(
+                helm_agent_name.load_config(self.root).get("projectName") or "")
+        except (OSError, ValueError):
+            pass
+        base = helm_name_base(self.helm, project_name)
+        seq = self._read_helm_name_seq()
+        candidate = fit_helm_name(base, seq + 1)
+        for _ in range(1000):
+            seq += 1
+            candidate = fit_helm_name(base, seq)
+            if (candidate not in names
+                    and HERDR_AGENT_NAME_RE.match(candidate)):
+                break
+        else:
+            # 极端撞名：退回最短合法名，仍保持扁平递增。
+            seq += 1
+            while f"helm-r{seq}" in names:
+                seq += 1
+            candidate = fit_helm_name("helm", seq)
+        self._write_helm_name_seq(seq)
+        self.log(
+            f"继任命名：{self.helm} → {candidate}"
+            f"（base={base}，seq={seq}，长度={len(candidate)}）")
         return candidate
 
     @staticmethod
@@ -4094,6 +4187,8 @@ class Guard:
         except OSError as exc:
             return self._handoff_fail(
                 "handoff message file", f"写入失败：{exc}", base)
+        # T230：brief 路径写回 handoff，交接证据可直接读取。
+        base["briefFile"] = str(message_file)
         code, output, error = self.dispatch(
             self.root, ["prompt", "--agent", ctx["successor"],
                         "--message-file", str(message_file)]
@@ -4118,7 +4213,8 @@ class Guard:
         # 新一轮交接：清掉上一轮 handoff 的校验/回收标记，避免误抑制本轮残留回收。
         self._write_handoff(
             **base, phase="started", result="ok", successorWasWorking="0",
-            tabCheck="", reclaim="", error="",
+            tabCheck="", reclaim="", error="", recoveredAt="",
+            recoveredFrom="", reset="", firstReportAt="", firstReportSec="",
         )
         name_note = self._sync_helm_agent_name(ctx["successor"])
         self._notify_handoff(
@@ -4179,15 +4275,24 @@ class Guard:
         # P2-3：blocked 继任不能靠回执直接关旧舵（唯一总舵可能 blocked），
         # 继续按 blocked 走有界等待，旧舵保留并最终失败通知。
         since = fields.get("startedAt") or fields.get("time", "")
-        reported = (status != "blocked"
-                    and self._successor_first_report(successor, since))
-        if reported and fields.get("successorWasWorking") != "1":
-            self._write_handoff(successorWasWorking="1")
-            fields["successorWasWorking"] = "1"
-            self.log(f"继任 {successor} 已有首报回执，视为已接手")
+        report_at = ""
+        if status != "blocked":
+            report_at = self._successor_first_report_at(successor, since)
+        reported = bool(report_at)
+        if reported:
+            self._record_first_report(
+                successor, fields, report_at, reason="receipt")
+            if fields.get("successorWasWorking") != "1":
+                self._write_handoff(successorWasWorking="1")
+                fields["successorWasWorking"] = "1"
+                self.log(f"继任 {successor} 已有首报回执，视为已接手")
         ready = status == "done" or (
             status == "idle" and fields.get("successorWasWorking") == "1"
         ) or reported
+        if ready and not fields.get("firstReportAt"):
+            # T230：无回执但状态已 done/idle 接手，按“首轮处理完成”记录一次。
+            self._record_first_report(
+                successor, fields, utc_now(), reason=f"status={status or 'unknown'}")
         if not ready:
             outcome = self._handoff_wait_round(successor, agent, status, base)
             if outcome is not None:
@@ -4244,8 +4349,8 @@ class Guard:
             )
         return None
 
-    def _successor_first_report(self, successor: str, since: str = "") -> bool:
-        """继任是否已产出首报/回执（FB-104）。
+    def _successor_first_report_at(self, successor: str, since: str = "") -> str:
+        """继任首报回执的 ts；未找到返回空串（FB-104/T230）。
 
         只认 from=继任 且（status=done 或带 `handoff_read_bytes`）的回执；handoff
         带起始时间时要求回执 ts 不早于该时间，避免旧任务回执误判。状态口径与
@@ -4261,12 +4366,124 @@ class Guard:
                 continue
             if receipt_status != "done" and "handoff_read_bytes" not in receipt:
                 continue
+            receipt_ts = str(receipt.get("ts") or "").strip()
             if since_epoch is not None:
-                ts_epoch = crew_util.parse_iso_epoch(receipt.get("ts"))
+                ts_epoch = crew_util.parse_iso_epoch(receipt_ts)
                 if ts_epoch is None or ts_epoch < since_epoch:
                     continue
-            return True
-        return False
+            return receipt_ts or utc_now()
+        return ""
+
+    def _successor_first_report(self, successor: str, since: str = "") -> bool:
+        return bool(self._successor_first_report_at(successor, since))
+
+    def _record_first_report(self, successor: str, fields: dict[str, str],
+                             report_at: str = "", reason: str = "") -> str:
+        """T230：记录新舵首报时间/耗时（幂等），并写 agent-log 事件。"""
+        existing = str(fields.get("firstReportAt") or "").strip()
+        if existing:
+            return existing
+        first_at = report_at or utc_now()
+        started_at = str(fields.get("startedAt") or fields.get("time") or "")
+        start_epoch = crew_util.parse_iso_epoch(started_at)
+        end_epoch = crew_util.parse_iso_epoch(first_at)
+        duration = ""
+        if start_epoch is not None and end_epoch is not None:
+            duration = str(max(0, int(round(end_epoch - start_epoch))))
+        self._write_handoff(
+            firstReportAt=first_at, firstReportSec=duration,
+            successorWasWorking="1",
+        )
+        fields["firstReportAt"] = first_at
+        fields["firstReportSec"] = duration
+        fields["successorWasWorking"] = "1"
+        self._audit_agent_log(
+            "handoff-first-report", successor,
+            startedAt=started_at, firstReportAt=first_at,
+            durationSec=duration, source=reason or "receipt",
+        )
+        self.log(
+            f"继任 {successor} 首报完成：{first_at}"
+            f"（startedAt={started_at or '缺失'}，耗时={duration or '未知'}s）"
+        )
+        return first_at
+
+    def _registry_live_helm(
+            self, agents: list[dict]) -> tuple[str, str, str] | None:
+        """T230：registry 唯一最新 helm 且在 agent list 可唯一定位 → (name,pane,tab)。"""
+        try:
+            registry = self._dispatch_registry()
+        except Exception:  # noqa: BLE001 - 注册表不可读时不自愈
+            return None
+        registry_helm, note = crew_identity.pick_registry_helm(registry)
+        if registry_helm is None and note.startswith("registry 无 role=helm"):
+            # T230：registry 无 helm 记录时回退配置 helm.agentName（唯一现役口径）。
+            configured = ""
+            try:
+                raw_cfg = helm_agent_name.load_config(self.root)
+                helm_cfg = raw_cfg.get("helm") if isinstance(raw_cfg, dict) else None
+                if isinstance(helm_cfg, dict):
+                    configured = str(helm_cfg.get("agentName") or "").strip()
+            except (OSError, ValueError):
+                configured = ""
+            if configured:
+                registry_helm = crew_identity.RegistryHelm(configured, {})
+        if registry_helm is None:
+            return None
+        matches = [
+            agent for agent in agents
+            if str(agent.get("name") or "") == registry_helm.name
+        ]
+        if len(matches) != 1:
+            return None
+        pane = str(matches[0].get("pane_id") or "").strip()
+        tab = str(matches[0].get("tab_id") or "").strip()
+        registry_pane = str(registry_helm.info.get("pane") or "").strip()
+        if not pane or not tab:
+            return None
+        if registry_pane and registry_pane != pane:
+            return None
+        return registry_helm.name, pane, tab
+
+    def _reset_failed_handoff(self, fields: dict[str, str]) -> dict:
+        """T230：显式 reset 清除失败状态（人工写 reset=1 到 guard.handoff）。"""
+        self._write_handoff(
+            phase="done", result="ok", error="", reset="",
+            recoveredAt=utc_now(), recoveredFrom="explicit-reset",
+            successorWasWorking=fields.get("successorWasWorking", "0"),
+        )
+        self.log("handoff 失败状态已按显式 reset 清除")
+        return {"action": "none"}
+
+    def _recover_failed_handoff_via_registry(
+            self, fields: dict[str, str], agents: list[dict]) -> bool:
+        """T230：failed 时按 registry 唯一现役自愈（与 T204 phase=done 权威一致）。"""
+        target = self._registry_live_helm(agents)
+        if target is None:
+            return False
+        name, pane, tab = target
+        self._write_handoff(
+            phase="done", result="ok", new=name, newPane=pane, newTab=tab,
+            successorWasWorking="1", doneAt=utc_now(), recoveredAt=utc_now(),
+            recoveredFrom="failed", error="", reclaim="", reset="",
+        )
+        self.helm = name
+        self.handoff_failed_noted = False
+        self.handoff_attempted = False
+        self.handoff_wait_rounds = 0
+        self.handoff_close_rounds = 0
+        self.handoff_wait_note = ""
+        self.handoff_idle_rounds = 0
+        self.handoff_idle_notified = False
+        self._notify_handoff(
+            "guard 交接",
+            f"交接失败已按 registry 唯一现役自愈：{name}"
+            f"（pane {pane}，tab {tab}）；请 Captain 知悉。",
+        )
+        self.log(
+            f"交接失败自愈（registry 唯一现役）：{fields.get('new') or '(空)'}"
+            f" → {name}（pane {pane}，tab {tab}）")
+        return True
 
     def _recover_failed_handoff(self, fields: dict[str, str],
                                 agents: list[dict]) -> bool:
@@ -4286,11 +4503,15 @@ class Guard:
             return False
         # P1-1：失败会把 time 重写为失败时刻，自愈基准用交接起始 startedAt。
         since = fields.get("startedAt") or fields.get("time", "")
-        if not self._successor_first_report(successor, since):
+        report_at = self._successor_first_report_at(successor, since)
+        if not report_at:
             return False
+        self._record_first_report(
+            successor, fields, report_at, reason="recovered-receipt")
         self._write_handoff(
             phase="done", result="ok", successorWasWorking="1",
             doneAt=utc_now(), recoveredAt=utc_now(), error="", reclaim="",
+            reset="",
         )
         self.helm = successor
         self.handoff_failed_noted = False
@@ -4397,17 +4618,20 @@ class Guard:
                 )
                 if code != 0:
                     detail = (error or output).strip()
-                    close_note += f"；旧 tab {old_tab} 关闭失败（{detail}），待人工或 pane-audit 兜底"
+                    close_note += f"；旧 tab {old_tab} 关闭失败（{detail}），已入清理队列重试"
                     self.log(f"旧 tab {old_tab} 关闭失败：{detail}")
+                    self._cleanup_enqueue(
+                        "tab", old_tab, detail, allow_helm=True)
                 else:
                     close_note += f"；旧 tab {old_tab} 已关闭"
+                    self._cleanup_remove("tab", old_tab)
         return close_note
 
     def _continue_handoff_finish(self, ctx: dict, close_note: str) -> dict:
         base, successor = ctx["base"], ctx["successor"]
         self._write_handoff(
             **base, phase="done", result="ok", successorWasWorking="1",
-            doneAt=utc_now(),
+            doneAt=utc_now(), error="", recoveredFrom="", reset="",
         )
         self.helm = successor
         # 一次交接已完成；新 helm 后续再达阈值时允许再次交接（防同进程永久短路）。
@@ -4439,6 +4663,227 @@ class Guard:
         close_note = self._continue_handoff_close_tab(
             ctx["base"]["oldTab"], pane_closed, close_note)
         return self._continue_handoff_finish(ctx, close_note)
+
+    def _cleanup_queue_path(self) -> Path:
+        return self.crew_dir / CLEANUP_QUEUE_FILE
+
+    def _load_cleanup_queue(self) -> dict:
+        path = self._cleanup_queue_path()
+        if not path.exists():
+            return {"version": 1, "items": {}}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            self.log(f"清理队列读取失败（按空队列继续）：{type(exc).__name__}: {exc}")
+            return {"version": 1, "items": {}}
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, dict):
+            return {"version": 1, "items": {}}
+        return {
+            "version": 1,
+            "items": {str(key): value for key, value in items.items()
+                      if isinstance(value, dict)},
+        }
+
+    def _save_cleanup_queue(self, data: dict) -> None:
+        try:
+            crew_util.atomic_write_json(self._cleanup_queue_path(), data)
+        except (OSError, TypeError, ValueError) as exc:
+            self.log(f"清理队列写入失败：{type(exc).__name__}: {exc}")
+
+    def _cleanup_enqueue(self, kind: str, target: str, reason: str = "",
+                         allow_helm: bool = False) -> None:
+        """T230：关闭失败入队（key=kind:target 幂等，队列有界）。"""
+        target = str(target or "").strip()
+        if not target:
+            return
+        key = f"{kind}:{target}"
+        data = self._load_cleanup_queue()
+        items = data["items"]
+        now = utc_now()
+        item = items.get(key)
+        if isinstance(item, dict):
+            item["reason"] = str(reason or item.get("reason") or "")[:300]
+            item["lastAt"] = now
+            if allow_helm:
+                item["allowHelm"] = True
+        else:
+            items[key] = {
+                "kind": kind, "target": target,
+                "reason": str(reason or "")[:300],
+                "attempts": 0, "firstAt": now, "lastAt": now,
+                "exhausted": False, "allowHelm": bool(allow_helm),
+            }
+            self.log(f"清理队列入队：{key}（{reason or '关闭失败'}）")
+        if len(items) > CLEANUP_QUEUE_MAX_ITEMS:
+            overflow = len(items) - CLEANUP_QUEUE_MAX_ITEMS
+            oldest = sorted(
+                items, key=lambda k: str(items[k].get("firstAt") or ""))
+            for drop in oldest[:overflow]:
+                items.pop(drop, None)
+            self.log(f"清理队列超过 {CLEANUP_QUEUE_MAX_ITEMS} 项，淘汰最旧 {overflow} 项")
+        self._save_cleanup_queue(data)
+
+    def _cleanup_remove(self, kind: str, target: str) -> None:
+        key = f"{kind}:{str(target or '').strip()}"
+        data = self._load_cleanup_queue()
+        if key in data["items"]:
+            data["items"].pop(key, None)
+            self._save_cleanup_queue(data)
+
+    def _cleanup_mark_failure(self, data: dict, key: str, reason: str) -> bool:
+        item = data["items"].get(key)
+        if not isinstance(item, dict):
+            return False
+        attempts = int(item.get("attempts") or 0) + 1
+        item["attempts"] = attempts
+        item["lastAt"] = utc_now()
+        item["reason"] = str(reason or item.get("reason") or "")[:300]
+        if attempts >= CLEANUP_MAX_ATTEMPTS:
+            item["exhausted"] = True
+            self.log(
+                f"清理队列：{key} 重试 {attempts} 次仍失败，停止自动重试"
+                f"（{reason}）")
+        else:
+            self.log(
+                f"清理队列：{key} 第 {attempts}/{CLEANUP_MAX_ATTEMPTS} 次"
+                f"关闭失败（{reason}）")
+        return True
+
+    def _cleanup_prune(self, data: dict, now_epoch: float) -> bool:
+        """清理 7 天未动作的过期条目；返回是否有改动。"""
+        items = data["items"]
+        changed = False
+        for key, item in list(items.items()):
+            last_epoch = crew_util.parse_iso_epoch(item.get("lastAt"))
+            if (last_epoch is not None
+                    and now_epoch - last_epoch > CLEANUP_QUEUE_TTL_SECONDS):
+                items.pop(key, None)
+                changed = True
+        return changed
+
+    def _cleanup_tab_allowed(self, item: dict, tab: dict | None,
+                             panes: list[dict],
+                             current_tab: str) -> tuple[bool, str]:
+        """T230：清理队列的 tab 保护；返回 (可关闭, 跳过原因)。"""
+        target = str(item.get("target") or "")
+        if tab is None:
+            return False, "gone"
+        label = str(tab.get("label") or "")
+        if target == current_tab:
+            return False, "current-tab"
+        if HELM_TAB_LABEL_MARK in label and not item.get("allowHelm"):
+            return False, "helm-label"
+        if tab.get("focused") is True:
+            return False, "focused"
+        remaining = [
+            pane for pane in panes
+            if isinstance(pane, dict)
+            and str(pane.get("tab_id") or "") == target
+        ]
+        if remaining:
+            return False, "remaining-panes"
+        return True, ""
+
+    def _cleanup_pane_allowed(self, item: dict, pane: dict | None,
+                              tabs: dict[str, dict], current_pane: str,
+                              current_tab: str) -> tuple[bool, str]:
+        target = str(item.get("target") or "")
+        if pane is None:
+            return False, "gone"
+        if target == current_pane:
+            return False, "current-pane"
+        tab_id = str(pane.get("tab_id") or "")
+        tab = tabs.get(tab_id)
+        if tab_id and tab_id == current_tab:
+            return False, "current-tab"
+        label = str(tab.get("label") or "") if tab is not None else ""
+        if HELM_TAB_LABEL_MARK in label and not item.get("allowHelm"):
+            return False, "helm-label"
+        if pane.get("focused") is not False:
+            return False, "focused"
+        return True, ""
+
+    def _process_cleanup_queue(self, agents: list[dict]) -> None:
+        """T230：每轮有界重试旧 tab/pane 关闭；总舵/现役/聚焦一律不自动关。"""
+        if not self._cleanup_queue_path().exists():
+            return
+        data = self._load_cleanup_queue()
+        items = data["items"]
+        if not items:
+            return
+        try:
+            tabs = self._tabs_by_id()
+            panes = self.list_panes()
+        except Exception as exc:  # noqa: BLE001 - 取数失败本轮不动作
+            self.log(f"清理队列：tab/pane 取数失败：{type(exc).__name__}: {exc}")
+            return
+        if tabs is None:
+            return
+        panes = [pane for pane in panes if isinstance(pane, dict)]
+        panes_by_id = {
+            str(pane.get("pane_id")): pane
+            for pane in panes if pane.get("pane_id")
+        }
+        current_agent = self._find_agent(agents, self.helm)
+        if current_agent is None:
+            # 交接窗口内 self.helm 可能尚未切到继任；以 handoff.new 兜底保护现役。
+            try:
+                state = self._read_handoff()
+            except Exception:  # noqa: BLE001 - 读不到时按 self.helm 口径
+                state = {}
+            if state.get("phase") in ("started", "done"):
+                current_agent = self._find_agent(
+                    agents, str(state.get("new") or "").strip())
+        current_pane = self._agent_pane(current_agent) if current_agent else ""
+        current_tab = str(current_agent.get("tab_id") or "") if current_agent else ""
+        changed = self._cleanup_prune(data, self.clock())
+        for key, item in sorted(items.items()):
+            if not isinstance(item, dict) or item.get("exhausted"):
+                continue
+            kind, target = str(item.get("kind") or ""), str(item.get("target") or "")
+            if kind == "tab":
+                allowed, note = self._cleanup_tab_allowed(
+                    item, tabs.get(target), panes, current_tab)
+                if note in ("gone", "current-tab", "current-pane", "helm-label"):
+                    items.pop(key, None)
+                    changed = True
+                    self.log(f"清理队列：{key} 不再自动关闭（{note}）")
+                    continue
+                if not allowed:
+                    continue
+                code, output, error = self.dispatch(
+                    self.root, ["tab", "close", "--tab", target,
+                                "--caller", "guard"])
+            elif kind == "pane":
+                allowed, note = self._cleanup_pane_allowed(
+                    item, panes_by_id.get(target), tabs, current_pane, current_tab)
+                if note in ("gone", "current-pane", "current-tab", "helm-label"):
+                    items.pop(key, None)
+                    changed = True
+                    self.log(f"清理队列：{key} 不再自动关闭（{note}）")
+                    continue
+                if not allowed:
+                    continue
+                code, output, error = self.dispatch(
+                    self.root, ["pane", "close", "--pane", target,
+                                "--caller", "guard"])
+            else:
+                items.pop(key, None)
+                changed = True
+                self.log(f"清理队列：未知类型 {kind}，已丢弃 {target}")
+                continue
+            if code == 0:
+                items.pop(key, None)
+                changed = True
+                self.log(f"清理队列：{key} 已关闭")
+            else:
+                detail = (error or output).strip().splitlines()
+                reason = detail[0] if detail else f"退出码 {code}"
+                if self._cleanup_mark_failure(data, key, reason):
+                    changed = True
+        if changed:
+            self._save_cleanup_queue(data)
 
     def _tabs_by_id(self) -> dict[str, dict] | None:
         """tab_id → tab（含 label/focused）；取数失败返回 None（调用方按无法判定处理）。"""
@@ -4581,8 +5026,10 @@ class Guard:
             reason = detail[0] if detail else f"退出码 {code}"
             self._write_handoff(reclaim="skipped:close-failed")
             self.log(f"残留回收：旧 helm {old_name} pane {pane_id} 关闭失败"
-                     f"（{reason}），不再重试")
+                     f"（{reason}），已入清理队列重试")
+            self._cleanup_enqueue("pane", pane_id, reason, allow_helm=True)
             return "skipped"
+        self._cleanup_remove("pane", pane_id)
         remaining = [
             pane for pane in panes
             if isinstance(pane, dict)
@@ -4599,12 +5046,13 @@ class Guard:
             )
             if tcode == 0:
                 note += f"；旧 tab {tab_id} 已关闭"
+                self._cleanup_remove("tab", tab_id)
             else:
                 detail = (terr or tout).strip().splitlines()
                 reason = detail[0] if detail else f"退出码 {tcode}"
-                note += f"；旧 tab {tab_id} 关闭失败（{reason}）"
-                self.log(f"残留回收：旧 tab {tab_id} 关闭失败，待人工或 "
-                         "pane-audit 兜底")
+                note += f"；旧 tab {tab_id} 关闭失败（{reason}），已入清理队列重试"
+                self.log(f"残留回收：旧 tab {tab_id} 关闭失败，已入清理队列重试")
+                self._cleanup_enqueue("tab", tab_id, reason, allow_helm=True)
         self._write_handoff(reclaim="done")
         self.log(f"残留回收：旧 helm {old_name}（{note}）")
         return "done"
@@ -4669,7 +5117,11 @@ class Guard:
 
         返回 (fields, retry_next, failed_retry, early)；early 非空表示本轮直接返回。
         """
+        if str(fields.get("reset") or "").strip().lower() in ("1", "true", "yes"):
+            return fields, 0, False, self._reset_failed_handoff(fields)
         if self._recover_failed_handoff(fields, agents):
+            return self._read_handoff(), 0, False, None
+        if self._recover_failed_handoff_via_registry(fields, agents):
             return self._read_handoff(), 0, False, None
         retry = _int_or_zero(fields.get("retry"))
         # 只对「首报等待」失败自动重试——创建/关闭阶段失败重试会重复建资源
@@ -7113,6 +7565,10 @@ class Guard:
             error = {"error": str(exc), "woke": False, "rework": rework,
                      "promises": promise_drifts}
             return guard_cfg, rework, promise_drifts, [], error
+        try:
+            self._process_cleanup_queue(agents)
+        except Exception as exc:  # noqa: BLE001 - 清理重试失败不阻断值守
+            self.log(f"清理队列处理异常：{type(exc).__name__}: {exc}")
         return guard_cfg, rework, promise_drifts, agents, None
 
     def _collect_round(self, agents: list[dict], guard_cfg: dict, now: float) -> dict:

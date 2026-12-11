@@ -890,9 +890,10 @@ def s2_snapshot(specs: list[tuple[str, str, str, str]]) -> dict:
 
 
 class HelmResolutionParityTest(unittest.TestCase):
-    """S-2：pane-audit 与 crew-reaper 的现役判定口径一致性（同一组夹具）。
+    """S-2：pane-audit 与 crew-reaper 的现役判定口径。
 
-    约定口径：failed→unknown（不回退 registry）、warn→old、started/done(ok)→new、
+    T230 起 reaper 对 failed 交接在 registry 唯一可定位时按 T204 权威继续；
+    pane-audit 保持只读保守 unknown。其余：warn→old、started/done(ok)→new、
     多候选并列→unknown、缺记录→unknown。只读调用 reaper，不改其文件。
     """
 
@@ -933,19 +934,19 @@ class HelmResolutionParityTest(unittest.TestCase):
             "oldTab=t1\nnew=helm-new\nnewPane=p2\nnewTab=t2\n"
         )
 
-    def test_failed_is_unknown_without_registry_fallback(self):
-        self._assert_parity(
+    def test_failed_policy_split(self):
+        # T230：reaper 按 registry 唯一可定位现役继续；pane-audit 保持只读保守。
+        handoff, reg = self._write_inputs(
             self._handoff("done", "failed"),
-            {
-                "helm-old": {"role": "helm", "pane": "p1",
-                             "startedAt": "2026-11-10T08:00:00Z"},
-                "helm-new": {"role": "helm", "pane": "p2",
-                             "startedAt": "2026-11-12T09:00:00Z"},
-            },
-            [("helm-old", "p1", "t1", "idle"),
-             ("helm-new", "p2", "t2", "idle")],
-            "", "unknown",
-        )
+            {"helm-new": {"role": "helm", "pane": "p2",
+                          "startedAt": "2026-11-12T09:00:00Z"}})
+        specs = [("helm-old", "p1", "t1", "idle"),
+                 ("helm-new", "p2", "t2", "idle")]
+        current = rr.resolve_current_helm(handoff, reg, s2_snapshot(specs))
+        self.assertEqual("registry:helm-new", current.source)
+        self.assertEqual("helm-new", current.handoff_stale)
+        audit = pa.resolve_helm_context(self.root, self.crew)
+        self.assertEqual("unknown", audit.source)
 
     def test_warn_uses_old(self):
         self._assert_parity(

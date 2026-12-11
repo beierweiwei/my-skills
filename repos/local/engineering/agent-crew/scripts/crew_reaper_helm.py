@@ -3,6 +3,7 @@
 
 纯判定：输入 handoff/registry/snapshot，输出 `CurrentHelm`；不取数、不写盘。
 handoff 优先、registry 次选；两源矛盾/字段不一致/多候选 → unknown（只报告）。
+T230：failed 交接不再直接短路；registry 唯一最新且可三源定位时按 T204 权威继续。
 """
 
 from __future__ import annotations
@@ -250,10 +251,20 @@ def resolve_current_helm(
         return _resolve_assumed(
             assume, registry, agents_by_name, panes_by_id, tab_ids)
     if _is_failed_handoff(handoff):
-        # 失败继任可能已 dispatch start 进 registry：不信任 registry 次选，直接只报告。
+        # T230：failed 不再直接短路。registry 存在唯一最新且能在 agent/pane/tab
+        # 三源定位的 helm 时，按 T204 phase=done 权威口径继续；否则保守 unknown。
+        registry_helm, registry_note = pick_registry_helm(registry)
+        resolved = _resolve_from_registry(
+            registry_helm, registry_note, phase, handoff,
+            agents_by_name, panes_by_id, tab_ids)
+        if resolved.source != "unknown":
+            return CurrentHelm(
+                resolved.agent, resolved.pane, resolved.tab, resolved.source,
+                handoff_stale=str(handoff.get("new") or "").strip(),
+            )
         return CurrentHelm(
             source="unknown",
-            reason="handoff 上次交接失败（result=failed），现役不确定，只用报告",
+            reason=(f"{resolved.reason}；failed 交接无唯一可定位现役，只用报告"),
         )
     handoff_name, pane, tab, source, error = _handoff_candidate(handoff, phase)
     if error is not None:
