@@ -47,6 +47,7 @@
 | 派生 | `decisions_needed[]`、`phase`、`to`、`handoff_read_bytes` |
 | 闸门结果 | `gate`（写入时附加，只观测，不改变 rc） |
 
+- `handoff_read_bytes`（首报派生字段）：S1 起取「实际读取的 portfolio/快照字节 + 指定回执字节」；degraded 模式另加 `guard.handoff` + Next Step grep + process-index grep + digest 的实际字节。只计实际读入，不计被截断/未读指针；R2 字段名不变，历史回执不追溯。S1 启用前仍取 digest 末 `<!-- digest_bytes=N -->`。
 - 字段增删必须同 commit 改本文与测试；`receipt_gate.py` 是执行真源。
 - 返工/修复/升级类任务的 `findings[]` 首条写「根因：成立」或「根因：修正为…」，形成派单—回执闭环。
 - 一次性写全；已发回执不改写，发现错误另发更正并说明作废（FB-068）。

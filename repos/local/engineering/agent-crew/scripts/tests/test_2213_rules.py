@@ -448,18 +448,18 @@ class HandoverBudgetTest(unittest.TestCase):
     """H1/H4：交接只读白名单 + 读取量 ≤32KB 预算。"""
 
     def test_helm_templates_handover_whitelist_and_budget(self):
+        # S1：首报入口改为 handoff-state 快照；断言快照/预算新口径，不削弱结构。
         for rel in HELM:
             text = read(rel)
-            whitelist = next(
-                line for line in text.splitlines() if "交接读取范围（硬）" in line
+            scope = next(
+                line for line in text.splitlines() if "首报读取范围（硬，S1 起）" in line
             )
-            self.assertIn("只读白名单", whitelist)
-            for item in HANDOVER_WHITELIST_ITEMS:
-                self.assertIn(item, whitelist, f"{rel} 白名单缺项：{item}")
+            for item in ("portfolio", "快照", "pending_receipts", "≤2 命令"):
+                self.assertIn(item, scope, f"{rel} 读取范围缺项：{item}")
             budget = next(
-                line for line in text.splitlines() if "读取量预算（硬）" in line
+                line for line in text.splitlines() if "读取量预算（硬，S1 起）" in line
             )
-            for item in HANDOVER_BUDGET_ITEMS:
+            for item in ("9.5KB", "8.5KB", "≤1KB", "degraded", "≤3"):
                 self.assertIn(item, budget, f"{rel} 读取量预算缺项：{item}")
 
     def test_rules_f11_has_read_budget(self):

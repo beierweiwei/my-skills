@@ -437,7 +437,7 @@ class GuardHookContractTest(unittest.TestCase):
         init_text = (_SCRIPTS / "init.py").read_text(encoding="utf-8")
         match = re.search(r"SCRIPT_MANIFEST = \[(.*?)\]", init_text, re.DOTALL)
         names = re.findall(r'"([^"]+)"', match.group(1))
-        self.assertEqual(74, len(names), f"受管清单应 74 项（2.2.33 的 37 项 + 2.2.35/W1 backlog_doc/crew_identity + W3 receipt_gate + T83 crew-bug + T130 crew_workers/crew-workers + T135 crew-report + T158 worktree 拆分 4 模块 + T164 crew_queue_cleanup + T167 reaper 拆分 6 模块 + T176 guard_wake_digest/dispatch_dedupe/crew_reaper_compose + T187 crew-read + T185 crew_taskstate + T186 crew_evidence + T227 crew-guard-watchdog + T233 crew_wake* 11 模块 + P0 crew_prompt_adapters），实际 {len(names)}")
+        self.assertEqual(77, len(names), f"受管清单应 77 项（2.2.33 的 37 项 + 2.2.35/W1 backlog_doc/crew_identity + W3 receipt_gate + T83 crew-bug + T130 crew_workers/crew-workers + T135 crew-report + T158 worktree 拆分 4 模块 + T164 crew_queue_cleanup + T167 reaper 拆分 6 模块 + T176 guard_wake_digest/dispatch_dedupe/crew_reaper_compose + T187 crew-read + T185 crew_taskstate + T186 crew_evidence + T227 crew-guard-watchdog + T233 crew_wake* 11 模块 + P0 crew_prompt_adapters + CTX-HANDOFF S1 crew_handoff/crew_handoff_snapshot/crew-handoff），实际 {len(names)}")
         self.assertIn("crew_gitops.py", names)
         self.assertIn("crew-guard-watchdog.sh", names)
         for name in ("worktree_common.py", "worktree_herdr.py",

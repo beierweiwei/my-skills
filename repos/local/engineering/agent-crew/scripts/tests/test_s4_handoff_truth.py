@@ -7,8 +7,8 @@
 - Next Step 终态措辞 / plan mtime 超阈值 → digest 新鲜度告警（不静默）。
 - digest 增加「未落盘决策」段（Decisions 待办措辞 + Deviation 未解决行）。
 - 末尾 `<!-- digest_bytes=N -->` 的 N == 输出总字节；digest 硬 ≤8192B。
-- start-helm 接手指令走 digest+grep，不再整读 portfolio 三文件；helm 模板首报
-  引用机器测量字节、不自报。
+- start-helm 接手指令走 S1 快照 + 指定回执，不再整读 portfolio 三文件；helm 模板
+  首报引用快照实际读取字节（handoff_read_bytes）、不自报。
 
 运行：python3 -m unittest scripts/tests/test_s4_handoff_truth.py -v
 """
@@ -202,24 +202,25 @@ class RecentProgressByTimeTest(unittest.TestCase):
 
 
 class HandoffInstructionTest(unittest.TestCase):
-    def test_start_helm_uses_digest_not_full_three_files(self):
+    def test_start_helm_uses_snapshot_not_full_three_files(self):
         text = (REPO_ROOT / "scripts" / "start-helm.sh").read_text(encoding="utf-8")
-        self.assertIn("plan-status.py --digest", text)
-        self.assertIn("digest_bytes", text)
-        self.assertIn("不整读 portfolio 三文件", text)
+        self.assertIn("crew-handoff.py read", text)
+        self.assertIn("handoff-state.md", text)
+        self.assertIn("handoff_read_bytes", text)
+        self.assertIn("快照是唯一交接状态源", text)
         self.assertNotIn("task_plan.md/findings.md/progress.md", text)
 
     def test_start_helm_caps_startup_commands_and_reads(self):
-        """BOOT 首报：命令预算 2 条，读取白名单防回退到整读 portfolio。"""
+        """S1 首报：命令 ≤2，快照优先，禁止 BOOT/digest 作首报必读。"""
         text = (REPO_ROOT / "scripts" / "start-helm.sh").read_text(encoding="utf-8")
-        for command in ("plan-status.py --digest --boot", "Next Step"):
+        for command in ("crew-handoff.py read", "Next Step", "handoff_read_bytes"):
             self.assertIn(command, text)
-        self.assertIn("命令上限 2 条", text)
-        self.assertIn("首报协议：确认 BOOT", text)
-        self.assertIn("head -n 10 .planning/portfolio/progress.md", text)
-        self.assertNotIn("tail -10", text)  # progress 倒序（最新在顶部），tail 只拿到归档指针
-        self.assertIn("task_plan.md 禁止 Read", text)
-        self.assertIn("grep Next Step|Current Phase|Status", text)
+        self.assertIn("首报前 ≤2 命令", text)
+        self.assertIn("首报协议（R2）", text)
+        self.assertIn("只回「已收工单/无」", text)
+        self.assertIn("禁止 --digest --boot / history / process-index 作为首报必读",
+                      text)
+        self.assertIn("累计 >64KB 停手收口", text)
         self.assertIn("首报格式不变", text)
 
     def test_helm_templates_reference_machine_bytes(self):
@@ -227,8 +228,9 @@ class HandoffInstructionTest(unittest.TestCase):
             text = template_loader.read_template(
                 f"templates/agents/{stack}/helm.md", REPO_ROOT)
             with self.subTest(stack=stack):
-                self.assertIn("digest_bytes=N", text)
-                self.assertIn("不自报", text)
+                # S1：首报改引用快照/回执实际字节，不再自报 digest 字节。
+                self.assertIn("handoff_read_bytes", text)
+                self.assertIn("实际字节", text)
 
 
 if __name__ == "__main__":

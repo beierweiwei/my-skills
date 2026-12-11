@@ -235,7 +235,8 @@ class S6HandoffReadBytesTest(CrewDirTestBase):
                           f"{runtime} helm 首报格式")
             self.assertIn("--handoff-read-bytes", helm, f"{runtime} helm 写入命令")
         guard = (_SCRIPTS / "crew-guard.py").read_text(encoding="utf-8")
-        self.assertIn("须带 handoff_read_bytes=<n>", guard, "guard 继任 prompt 提醒")
+        self.assertIn("只回「已收工单/无」+ handoff_read_bytes=<n>", guard,
+                      "guard 继任 prompt 提醒")
 
 
 # ---------------------------------------------------------------------------
@@ -436,9 +437,10 @@ class S4HandoverHardCapTest(unittest.TestCase):
         self.assertNotIn("≤32KB 交接摘要", src, "模块头注释口径同步")
         for runtime in ("qoder", "opencode", "claude"):
             text = template_loader.read_template(f"templates/agents/{runtime}/helm.md", _SKILL_ROOT_REL)
-            self.assertIn("输出自身硬 ≤8KB", text,
+            self.assertIn("输出 ≤1KB", text,
                           f"{runtime} helm 模板输出上限表述同步")
-            self.assertIn("交接必读 ≤32KB", text, "读取预算 32KB 保持")
+            self.assertIn("degraded ≤8KB", text, "degraded 读取预算保持")
+            self.assertIn("handoff_read_bytes", text, "首报字节字段同步")
 
 
 class S5NextStepUnfinishedTest(unittest.TestCase):
@@ -487,8 +489,9 @@ class S5NextStepUnfinishedTest(unittest.TestCase):
     def test_s5_templates_grep_six_files(self):
         for runtime in ("qoder", "opencode", "claude"):
             helm = template_loader.read_template(f"templates/agents/{runtime}/helm.md", _SKILL_ROOT_REL)
-            self.assertIn("Next Step **未完成**首条", helm, f"{runtime} helm 读取范围")
-            self.assertIn("跳过 `- [x]` 已完成项，折叠计数", helm, f"{runtime} helm 口径")
+            self.assertIn("首报读取范围（硬，S1 起）", helm, f"{runtime} helm 读取范围")
+            self.assertIn("快照", helm, f"{runtime} helm 快照口径")
+            self.assertIn("pending_receipts", helm, f"{runtime} helm 回执口径")
             firstmate = template_loader.read_template(f"templates/agents/{runtime}/firstmate.md", _SKILL_ROOT_REL)
             self.assertIn("Next Step 未完成首条", firstmate, f"{runtime} firstmate 换舵段")
 

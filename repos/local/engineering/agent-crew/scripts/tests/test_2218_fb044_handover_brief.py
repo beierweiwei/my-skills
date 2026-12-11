@@ -107,21 +107,20 @@ class TemplateRulesTest(unittest.TestCase):
         for rel in HELM:
             text = read(rel)
             with self.subTest(rel=rel):
-                whitelist = next(
-                    line for line in text.splitlines() if "交接读取范围（硬）" in line)
-                self.assertIn(BRIEF_FIRST_ITEM, whitelist)
-                self.assertNotIn("只读白名单＝看板", whitelist)
-                # S-5：White list 的 Status grep 只是核对手段，不计入交接必读预算。
-                self.assertIn("活跃流 plan 的 Next Step **未完成**首条", whitelist)
-                self.assertIn("Status 仅核对", whitelist)
-                self.assertIn("不计入", whitelist)
-                self.assertIn("单文件 >20KB 禁 Read", whitelist)
-                self.assertIn("看板仅按关键词 grep", whitelist)
+                scope = next(
+                    line for line in text.splitlines()
+                    if "首报读取范围（硬，S1 起）" in line)
+                self.assertIn("快照", scope)
+                self.assertIn("pending_receipts", scope)
+                self.assertIn("不得突破 2 份", scope)
+                self.assertIn("整读 >20KB", scope)
+                self.assertIn("读整看板/plan/feedback", scope)
                 budget = next(
-                    line for line in text.splitlines() if "读取量预算（硬）" in line)
-                self.assertIn("交接必读 ≤32KB", budget)
-                self.assertIn("超阈值先摘要/关键词 grep", budget)
-                self.assertIn("写明只读段", budget)
+                    line for line in text.splitlines()
+                    if "读取量预算（硬，S1 起）" in line)
+                self.assertIn("9.5KB", budget)
+                self.assertIn("8.5KB", budget)
+                self.assertIn("degraded", budget)
 
     def test_plan_discipline_rule4_synced(self):
         text = read(DISCIPLINE)

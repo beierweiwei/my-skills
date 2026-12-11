@@ -180,6 +180,7 @@ from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E40
 import crew_identity  # noqa: E402  # T199：收件人解析唯一实现
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
+import crew_handoff  # noqa: E402  # CTX-HANDOFF S1：快照生成/degraded 记账唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 import backlog_doc  # noqa: E402  # Backlog 状态词表/表解析唯一实现（v0.7 §7.1）
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
@@ -189,7 +190,6 @@ import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一�
 import crew_prompt_adapters  # noqa: E402  # P0：runtime 判定/清空/ctx 唯一接口
 import guard_core  # noqa: E402  # 检测规则唯一实现
 import guard_wake_digest  # noqa: E402  # T176：叫醒聚合缓冲唯一实现
-from plan_digest import BOOT_BUDGET_ITEMS  # noqa: E402  # T107：读取预算唯一措辞
 from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
@@ -4105,18 +4105,20 @@ class Guard:
 
     def _handoff_send_brief(self, ctx: dict) -> dict | None:
         base = ctx["base"]
-        portfolio = load_config(self.root)["portfolioDir"]
         message = (
             f"交接接手：原总舵 {self.helm} 的 ctx 已达 {ctx['ctx_k']:g}k/1M（{ctx['pct']:.0%}）。\n"
-            "按「交接读取范围（硬）」读取：`python3 scripts/plan-status.py --digest --boot` 一屏"
-            "（≤8KB；`## 0. BOOT` 已含首报信息，末尾 `<!-- digest_bytes=N -->` 为机器测量字节，"
-            "首报引用该 N，不自报）；缺项时按编号/关键词一次 grep"
-            f"（活跃流 Next Step / {portfolio}/feedback.md 待复盘 / 未读回执）。\n"
+            "首报前 ≤2 命令：`python3 scripts/crew-handoff.py read --json --strict`"
+            "（读快照 .planning/<flow>/handoff-state.md；>1 活跃流同批读 portfolio + ≤2 快照，"
+            "单流不读 portfolio）；仅当快照缺 pending_receipts 时读指定回执前 ≤3 条。"
+            "快照是唯一交接状态源。\n"
             "禁整读 看板/progress/task_plan/feedback/findings/历史流 plan/共识；"
-            "单文件 >20KB 禁 Read；看板仅按关键词 grep。\n"
-            f"读取预算（硬）：{BOOT_BUDGET_ITEMS}。\n"
-            "完成接手首报（当前进度/在跑 agent/待办/下一步，须带 handoff_read_bytes=<n>），"
-            "首报后 guard 会确认并关闭旧舵 pane 与旧 tab。"
+            "单文件 >20KB 禁 Read；看板仅按关键词 grep；Next Step 取快照字段。\n"
+            "读取预算（硬）：单流 ≤8.5KB、多流 ≤9.5KB、输出 ≤1KB；累计 >64KB 停手收口；"
+            "首报前 ≤2 命令且不派新活。\n"
+            "degraded 白名单 ≤8KB（guard.handoff/Next Step/process-index/回执/ctx），命令 ≤3；"
+            "连续 2 次接班仍无效 fail-closed：停止派活并报 Captain 重生成快照。\n"
+            "完成接手首报：只回「已收工单/无」+ handoff_read_bytes=<n>"
+            "（取命令 1 实际字节，不自报）；首报后 guard 会确认并关闭旧舵 pane 与旧 tab。"
         )
         # 2.2.32/T76/B3：交接 prompt 走文件（dispatch --message 只收文件路径，
         # 内联文本被拒；先落 <crew>/handoff-message-<ts>.md 再传 --message-file）。
@@ -4167,6 +4169,13 @@ class Guard:
 
     def _start_handoff(self, agents: list[dict], ctx_k: float, old_pane: str,
                        retry: int = 0) -> dict:
+        # CTX-HANDOFF S1：交接前生成快照（失败只告警，不阻断既有交接）。
+        try:
+            snap = crew_handoff.write_all(self.root)
+            if not snap.get("ok"):
+                self.log(f"交接快照生成失败：{snap.get('error') or snap.get('errors')}")
+        except Exception as exc:  # noqa: BLE001 - 快照非交接前置硬门
+            self.log(f"交接快照生成异常：{type(exc).__name__}: {exc}")
         ctx, early = self._handoff_init(agents, ctx_k, old_pane, retry=retry)
         if early is not None:
             return early
@@ -4341,6 +4350,11 @@ class Guard:
             startedAt=started_at, firstReportAt=first_at,
             durationSec=duration, source=reason or "receipt",
         )
+        # CTX-HANDOFF S1：guard 是 handoff-degraded.json 的唯一写入者；快照有效即清零。
+        try:
+            crew_handoff.record_degraded_for_current_state(self.root)
+        except Exception as exc:  # noqa: BLE001 - degraded 记账不影响首报判定
+            self.log(f"handoff degraded 记账失败：{type(exc).__name__}: {exc}")
         self.log(
             f"继任 {successor} 首报完成：{first_at}"
             f"（startedAt={started_at or '缺失'}，耗时={duration or '未知'}s）"
