@@ -25,14 +25,14 @@ class StartMessageQueueTest(GuardTestBase):
         (self.crew / "inbox").mkdir(parents=True)
 
     def write_queue(self, *, now: float, source: str = "start-message",
-                    age: float = 0) -> Path:
+                    age: float = 0, deadline_offset: float = 900) -> Path:
         path = self.crew / "prompt-queue" / "w-1.json"
         path.write_text(json.dumps({
             "agent": "w-1",
             "messages": [{
                 "message": "首单正文\n", "receipt_required": True,
                 "task": "P0", "ts": iso(now - age), "source": source,
-                "deadline": iso(now + 900),
+                "deadline": iso(now + deadline_offset),
             }],
         }, ensure_ascii=False), encoding="utf-8")
         return path
@@ -97,6 +97,41 @@ class StartMessageQueueTest(GuardTestBase):
             "notified": True, "escalated": False}
         guard._flush_prompt_queues(self.ready_agent(), set(), 1000.0)
         self.assertNotIn("w-1", guard.prompt_flush_failures)
+
+    def test_not_ready_deadline_expired_fail_loud_without_storm(self):
+        guard = self.make_guard()
+        self.write_queue(now=1000.0, deadline_offset=-100)
+        working = [{"name": "w-1", "agent_status": "working",
+                    "interactive_ready": False}]
+        guard._flush_prompt_queues(working, set(), 1000.0)
+        notes = self.notifications()
+        self.assertTrue(any("reason=not-ready" in note["message"]
+                            for note in notes), notes)
+        self.assertTrue(all(note["receipt_required"] for note in notes), notes)
+        self.assertTrue(any("升级 Captain" in note["message"]
+                            for note in notes), notes)
+        self.assertTrue(self.notify_calls)
+        guard._flush_prompt_queues(working, set(), 1001.0)
+        self.assertEqual(len(notes), len(self.notifications()),
+                         "同签名不得重复通知")
+        self.assertEqual([], self.dispatch_calls, "未就绪不得投递")
+
+    def test_not_ready_deadline_future_stays_silent(self):
+        guard = self.make_guard()
+        self.write_queue(now=1000.0, deadline_offset=900)
+        guard._flush_prompt_queues([], set(), 1000.0)
+        self.assertEqual([], self.notifications())
+        self.assertEqual([], self.notify_calls)
+
+    def test_enqueue_source_does_not_flush_on_interactive_ready(self):
+        guard = self.make_guard()
+        self.dispatch_override = lambda _args: (0, "", "")
+        self.write_queue(now=1000.0, source="enqueue")
+        guard._flush_prompt_queues(
+            [{"name": "w-1", "agent_status": "ready",
+              "interactive_ready": True}], set(), 1000.0)
+        self.assertEqual([], self.dispatch_calls,
+                         "enqueue 队列仍要求 idle/done 或首报")
 
 
 if __name__ == "__main__":

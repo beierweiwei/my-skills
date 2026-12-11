@@ -459,10 +459,15 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         ticket.write_text("首条工单正文\n", encoding="utf-8")
         proc = self._start_claude("--message-file", str(ticket), "--task", "P0")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        queue_dir = dispatch_mod.crew_dir(self.root) / "prompt-queue"
+        inflight = queue_dir / "proj-builder.json.inflight-999-123"
+        inflight.write_text((queue_dir / "proj-builder.json").read_text(
+            encoding="utf-8"), encoding="utf-8")
         listed = self.run_dispatch("list", "--queues", "--json")
         self.assertEqual(0, listed.returncode, listed.stdout + listed.stderr)
         rows = json.loads(listed.stdout)["promptQueues"]
-        self.assertEqual(1, len(rows), rows)
+        self.assertEqual(2, len(rows), rows)
+        self.assertTrue(any(row.get("inflight") for row in rows), rows)
         row = rows[0]
         self.assertEqual("proj-builder", row["agent"])
         self.assertEqual("start-message", row["source"])
@@ -472,7 +477,7 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertIn("首单待投", row["reason"])
         status = self.run_dispatch("status", "--json")
         self.assertEqual(0, status.returncode, status.stdout + status.stderr)
-        self.assertEqual(1, len(json.loads(status.stdout)["promptQueues"]))
+        self.assertEqual(2, len(json.loads(status.stdout)["promptQueues"]))
 
     def test_start_claude_delivers_via_herdr_kind_claude_with_first_inject(self):
         proc = self._start_claude()

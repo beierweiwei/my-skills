@@ -564,6 +564,35 @@ def parse_iso_ts(value: object) -> float | None:
     return ts.replace(tzinfo=timezone.utc).timestamp()
 
 
+def _queue_first_message(path: Path) -> dict | None:
+    """队列文件首条有效消息（损坏/空返回 None）。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    messages = data.get("messages") if isinstance(data, dict) else None
+    for item in messages or []:
+        if isinstance(item, dict) and item.get("message"):
+            return item
+    return None
+
+
+def _queue_deadline(first: dict | None, path: Path) -> float | None:
+    """首项 deadline（P1-1 消费者）；缺省 ts + 升级窗口。"""
+    if not first:
+        return None
+    deadline = parse_iso_ts(first.get("deadline"))
+    if deadline is not None:
+        return deadline
+    sent = parse_iso_ts(first.get("ts"))
+    if sent is None:
+        try:
+            sent = path.stat().st_mtime
+        except OSError:
+            return None
+    return sent + PROMPT_FLUSH_ESCALATE_SECONDS
+
+
 def parse_wake_generated_at(text: str) -> datetime | None:
     """解析 guard.wake 首行生成时间：新格式 `generated_at: <ISO>` 或旧格式裸 ISO。
 
@@ -1574,6 +1603,73 @@ def _clip_log_message(message: str, json_limit: int = 500,
     if len(text) > line_limit:
         text = text[:line_limit] + f"…(行截断{len(text) - line_limit}字符)"
     return text
+
+
+def _flush_prompt_queue_one(guard: "Guard", name: str, files: list[Path],
+                            signature: str, now: float, agents: list[dict],
+                            idle_done: set[str], start_ready: set[str],
+                            finished_names: set[str]) -> None:
+    first = _queue_first_message(files[0])
+    source = str((first or {}).get("source") or "enqueue")
+    # 有 inflight 残留：交给 dispatch 先恢复再投（at-least-once）；
+    # 无则按主队列新鲜度决定是否自动重投。
+    has_inflight = any(".inflight-" in path.name for path in files)
+    if has_inflight:
+        guard.log(f"检测到中断残留 inflight，按 at-least-once 恢复"
+                 f"（可能重复投递）：{name}")
+    else:
+        state = guard._prompt_queue_state(files[0], now)
+        if state == "empty":
+            files[0].unlink(missing_ok=True)
+            guard.log(f"排队队列为空/非法，已清理：{name}")
+            return
+        if state in ("stale", "corrupt"):
+            guard.prompt_flush_manual[name] = signature
+            reason = ("队列已过期（>"
+                      f"{PROMPT_QUEUE_MAX_AGE_SECONDS}s）"
+                      if state == "stale" else "队列 JSON 损坏")
+            guard._prompt_flush_fail_loud(
+                name, signature, reason, now, kind=state, escalate=True)
+            return
+    # P1-1：未就绪工位也要巡检 deadline，首单静默不能无通知。
+    if source == "start-message" and name not in start_ready:
+        deadline = _queue_deadline(first, files[0])
+        if deadline is not None and now >= deadline:
+            status = next(
+                (str(agent.get("agent_status") or "未知")
+                 for agent in agents
+                 if agent.get("name") == name),
+                "未出现在 herdr agent list")
+            guard._prompt_flush_fail_loud(
+                name, signature,
+                f"agent 未就绪（{status}）且已过 deadline "
+                f"{int(now - deadline)}s", now, kind="not-ready",
+                escalate=True)
+        return
+    # P2-1：普通队列维持首报完成/idle 语义，不因 interactive_ready 提前投。
+    if source != "start-message" and name not in (idle_done | finished_names):
+        return
+    last = guard.prompt_flush_last.get(name)
+    if last is not None and now - last < PROMPT_QUEUE_FLUSH_RETRY_SECONDS:
+        return
+    guard.prompt_flush_last[name] = now
+    try:
+        code, output, error = guard.dispatch(
+            guard.root, ["prompt", "--agent", name, "--flush"])
+    except Exception as exc:  # noqa: BLE001 - 单次失败不中断值守
+        guard._prompt_flush_fail_loud(
+            name, signature, f"{type(exc).__name__}: {exc}", now,
+            kind="exception")
+        return
+    if code == 0:
+        guard.prompt_flush_manual.pop(name, None)
+        guard.prompt_flush_failures.pop(name, None)
+        guard.log(f"排队任务已重投：{name}")
+        return
+    detail = (error or output).strip().splitlines()
+    reason = detail[0] if detail else f"退出码 {code}"
+    kind = "gate-refused" if code == 2 else "flush-error"
+    guard._prompt_flush_fail_loud(name, signature, reason, now, kind=kind)
 
 
 @dataclass
@@ -7133,25 +7229,29 @@ class Guard:
                              now: float) -> None:
         """T111/FB-082 + P0/FB-032：排队派单重投。
 
-        — `source=start-message` 不依赖首报：agent idle（或 interactive_ready
-          且非 working/blocked）即 flush；
-        — 普通排队项保持「首报完成 / idle」语义；
-        — rc=2/ctx/聚焦/审批/过期/异常一律 fail-loud（helm inbox + 横幅），
-          连续 3 次或 >10 分钟升级 Captain，不再静默转人工。
+        — `source=start-message`：agent idle 或 interactive_ready 且非
+          working/blocked 即 flush（不依赖首报）；未就绪时持续巡检 deadline，
+          到期 fail-loud（kind=not-ready，升级 Captain）。
+        — `source=enqueue`：保持「首报完成 / idle」语义。
+        — 过期/损坏队列在就绪判断之前 fail-loud，未就绪工位同样巡检。
         """
         queued = self._queued_prompt_agents()
         if not queued:
             return
-        ready = {
+        status_by_name = {
+            str(agent.get("name") or ""):
+                str(agent.get("agent_status") or "").strip().lower()
+            for agent in agents if agent.get("name")}
+        idle_done = {name for name, status in status_by_name.items()
+                     if status in ("idle", "done")}
+        start_ready = idle_done | {
             str(agent.get("name") or "") for agent in agents
-            if str(agent.get("agent_status") or "") in ("idle", "done")
-            or (bool(agent.get("interactive_ready"))
-                and str(agent.get("agent_status") or "").strip().lower()
-                not in ("working", "blocked"))
-        }
+            if bool(agent.get("interactive_ready"))
+            and str(agent.get("agent_status") or "").strip().lower()
+            not in ("working", "blocked")}
         finished_names = {str(key) for key in finished
                           if not str(key).startswith("claude:")}
-        for name in sorted((queued & ready) | (queued & finished_names)):
+        for name in sorted(queued):
             if not name or name == self.helm:
                 continue
             files = self._prompt_queue_files(name)
@@ -7165,49 +7265,9 @@ class Guard:
                 continue
             if self.prompt_flush_manual.get(name) == signature:
                 continue
-            # 有 inflight 残留：交给 dispatch 先恢复再投（at-least-once）；
-            # 无则按主队列新鲜度决定是否自动重投。
-            has_inflight = any(".inflight-" in path.name for path in files)
-            if has_inflight:
-                self.log(f"检测到中断残留 inflight，按 at-least-once 恢复"
-                         f"（可能重复投递）：{name}")
-            else:
-                state = self._prompt_queue_state(files[0], now)
-                if state == "empty":
-                    files[0].unlink(missing_ok=True)
-                    self.log(f"排队队列为空/非法，已清理：{name}")
-                    continue
-                if state in ("stale", "corrupt"):
-                    self.prompt_flush_manual[name] = signature
-                    reason = ("队列已过期（>"
-                              f"{PROMPT_QUEUE_MAX_AGE_SECONDS}s）"
-                              if state == "stale" else "队列 JSON 损坏")
-                    self._prompt_flush_fail_loud(
-                        name, signature, reason, now, kind=state,
-                        escalate=True)
-                    continue
-            last = self.prompt_flush_last.get(name)
-            if last is not None and now - last < PROMPT_QUEUE_FLUSH_RETRY_SECONDS:
-                continue
-            self.prompt_flush_last[name] = now
-            try:
-                code, output, error = self.dispatch(
-                    self.root, ["prompt", "--agent", name, "--flush"])
-            except Exception as exc:  # noqa: BLE001 - 单次失败不中断值守
-                self._prompt_flush_fail_loud(
-                    name, signature,
-                    f"{type(exc).__name__}: {exc}", now, kind="exception")
-                continue
-            if code == 0:
-                self.prompt_flush_manual.pop(name, None)
-                self.prompt_flush_failures.pop(name, None)
-                self.log(f"排队任务已重投：{name}")
-                continue
-            detail = (error or output).strip().splitlines()
-            reason = detail[0] if detail else f"退出码 {code}"
-            kind = "gate-refused" if code == 2 else "flush-error"
-            self._prompt_flush_fail_loud(
-                name, signature, reason, now, kind=kind)
+            _flush_prompt_queue_one(
+                self, name, files, signature, now, agents, idle_done,
+                start_ready, finished_names)
 
     def _build_reason(self, ctx: dict, now: float) -> tuple[str, list[dict]]:
         """reason 与 worker ctx 告警（ctx 告警在 reason 定型后追加）。"""

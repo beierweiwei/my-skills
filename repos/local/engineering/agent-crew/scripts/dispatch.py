@@ -2523,17 +2523,21 @@ def prompt_queue_rows(root: Path, now: float | None = None) -> list[dict]:
     now = time.time() if now is None else now
     base = crew_dir(root) / "prompt-queue"
     try:
-        paths = sorted(base.glob("*.json"))
+        paths = sorted([*base.glob("*.json"), *base.glob("*.json.inflight-*")])
     except OSError:
         return []
     rows: list[dict] = []
     for path in paths:
+        inflight = ".json.inflight-" in path.name
+        agent = (path.name.split(".json.inflight-", 1)[0]
+                 if inflight else path.stem)
         try:
             data = load_json(path)
         except (OSError, ValueError) as exc:
             rows.append({
-                "agent": path.stem, "source": "?", "task": None, "count": 0,
+                "agent": agent, "source": "?", "task": None, "count": 0,
                 "ageSeconds": None, "deadline": None,
+                "file": path.name, "inflight": inflight,
                 "reason": f"队列损坏：{exc}",
             })
             continue
@@ -2555,12 +2559,14 @@ def prompt_queue_rows(root: Path, now: float | None = None) -> list[dict]:
         else:
             reason = "首报窗口排队，待 flush"
         rows.append({
-            "agent": path.stem,
+            "agent": agent,
             "source": source,
             "task": first.get("task"),
             "count": len(items),
             "ageSeconds": int(now - ts) if ts is not None else None,
             "deadline": deadline,
+            "file": path.name,
+            "inflight": inflight,
             "reason": reason,
         })
     return rows
@@ -3450,9 +3456,26 @@ def _start_handle_first_message(args: argparse.Namespace, root: Path,
         # 投递行由 _prompt_deliver 记 source=start-message/result=ok。
         return "herdr"
     deadline = iso_after(START_MESSAGE_DEADLINE_SECONDS)
-    enqueue_prompt(root, name, message, receipt_required,
-                   getattr(args, "task", None), source="start-message",
-                   deadline=deadline)
+    try:
+        enqueue_prompt(root, name, message, receipt_required,
+                       getattr(args, "task", None), source="start-message",
+                       deadline=deadline)
+    except DispatchError as exc:
+        # P2-3：队列损坏等显式报错不能只让 start 失败退出；落日志 + 恢复命令。
+        recovery = (f"python3 scripts/dispatch.py prompt --agent {name} "
+                    f"--message-file {getattr(args, 'message_file', '<file>')}")
+        append_log(root, {
+            "ts": utc_now(), "action": "prompt", "agent": name,
+            "role": args.role, "runtime": runtime, "delivery": "none",
+            "focus": "start-message-queue-error",
+            "sender": sender_agent_name(),
+            "task": getattr(args, "task", None),
+            "source": "start-message", "result": "queue-error",
+            "reason": str(exc)[:200], "recovery": recovery,
+        })
+        print(f"首单入队失败（工位已启动）：{exc}\n"
+              f"恢复命令：{recovery}", file=sys.stderr)
+        return "queue-error"
     # ctx 未知按 T223 默认放行；未就绪/门拒绝都给出可执行原因。
     print(f"首单已入队（start-message）：{why}；deadline={deadline}，"
           "agent 就绪（idle）即由 guard flush，不依赖首报；"
