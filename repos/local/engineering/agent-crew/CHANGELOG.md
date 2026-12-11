@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.91 — 2026-12-12
+
+CTX-HANDOFF S1：交接快照成为唯一交接状态源，首报定向读取与字节预算、degraded 白名单与 fail-closed、start-helm 首报门限。
+
+- **交接快照**：新增 `crew_handoff.py`/`crew_handoff_snapshot.py`/`crew-handoff.py`；单流 `.planning/<flow>/handoff-state.md`（≤8KB，渲染 ≤5KB），多流 `.planning/portfolio/handoff-state.md` 索引（>1 活跃流才读）；字段/条目/单项长度校验，快照为交接唯一状态源。
+- **首报读取预算**：首报前 ≤2 命令，读快照 + `pending_receipts` 前 ≤3 条；多流 ≤9728B（portfolio 2048 + 快照 2048×2 + 回执 3072 + ctx 512），单流 ≤8704B，输出 ≤1KB；`handoff_read_bytes` 取实际读入字节，不自报；禁止 `--digest --boot`/history/process-index 作为首报必读。
+- **degraded 与 fail-closed**：快照缺失/过期（>2h 或早于 `last_business_at`）走固定白名单（≤8KB、命令 ≤3）；`handoff-degraded.json` 以 flock+原子写按 flow 计数去重；连续 2 次或超 10 分钟仍无效 → fail-closed 停止派活并通知 Captain 重生成（S1 只观测）。
+- **start-helm 与角色模板**：接手提示改为读交接快照并回 `handoff_read_bytes=<n>`；新增 `helm.ctxGate*`（S2a 30k、S3 前 interim 55k 仅告警、S3 后 40k，`off` 回滚告警）；session-pickup 剧本与三栈 helm 模板同步。
+- **事件与聚合修复**：handoff 事件键支持真实 `key=value` 与空事件回退；多流 degraded 聚合 fail-closed、事件幂等。
+
 ## 2.2.90 — 2026-12-11
 
 客户视角汇报契约接入（REPORTING-CONTRACT）与 P0 唤醒注入适配器/fail-loud：A5.4 四段映射、A5.6 四段模板、新增 A5.9 方案呈报与 F17 方案成本检查；引用同步。
