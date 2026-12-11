@@ -161,9 +161,9 @@
 | 对象 | 命令 | 规则 |
 |---|---|---|
 | inbox 回执 | `python3 scripts/crew-msg.py archive --older-than 30 [--apply]` | 仅 `status=done/processed` 且已读且回执 `ts` 超期 → `inbox/archive/YYYYMM/`；unread/blocked/captain/pending/损坏永不归档；游标损坏按全量未读 fail-safe |
-| Backlog T 行 | `python3 scripts/plan-status.py --archive-done --archive-scope backlog --older-than 30 [--apply]` | 完成（✅/已完成/已验收/已发布/终态）且最后活动超期 → `.planning/portfolio/_archive/backlog-YYYYMM.md`；⏸/待 Captain/阻塞保留 |
+| Backlog T 行 | `python3 scripts/plan-status.py --archive-done --archive-scope backlog --older-than 30 [--apply]` | 完成（✅/已完成/已验收/已发布/终态）且最后活动超期 → `.planning/portfolio/_archive/backlog-YYYYMM.md`；任一命中 `⏸/待 Captain/在途/working/🔄/blocked/阻塞` 即保留（完成与在途同时命中也不归档） |
 | feedback | 同上 `--archive-scope feedback` | 已闭环/已转/已处理/并入/关闭且表内日期超期；待复盘保留 |
-| 单流目录 | 同上 `--archive-scope streams`（或 `plan-archive.py --orphan-streams`） | Phase 全 complete 且 Next Step 无未完成项、最近活动超期 → `.planning/_archive/<slug>/`（写 INDEX.md） |
+| 单流目录 | 同上 `--archive-scope streams`（或 `plan-archive.py --orphan-streams`） | Phase 全 complete 且 Next Step 无未完成项、最近活动超期 → `.planning/_archive/<slug>/`（写 INDEX.md）；保守口径：只移动 `task_plan.md`/`progress.md`/`findings.md`，其他文件保留原目录 |
 | compose | `python3 scripts/crew-msg.py cleanup --compose-days 7 [--apply]` | 超过 TTL 的运行目录删除；`_archive-*` 不动 |
 | 运行日志 | 同上，`--log-max-mb 50 --log-keep-mb 10` | `agent-log.jsonl`/`dispatch-log.jsonl` 超阈值删最早部分、保留最新，不备份（复用 T227 实现） |
 

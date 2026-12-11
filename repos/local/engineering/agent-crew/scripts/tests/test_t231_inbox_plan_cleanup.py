@@ -20,6 +20,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 
@@ -104,6 +105,13 @@ class InboxArchiveTest(unittest.TestCase):
         self.receipt("blocked-old", status="blocked")
         self.receipt("captain-old", status="captain")
         self.receipt("pending-old", status="pending")
+        # 无 ts：无法证明超期，保留。
+        no_ts = self.receipt("no-ts-old")
+        data = json.loads(no_ts.read_text(encoding="utf-8"))
+        data.pop("ts", None)
+        write(no_ts, json.dumps(data, ensure_ascii=False))
+        # invalid：损坏 JSON 一律不归档。
+        write(self.inbox / "invalid-old.json", "{bad json")
         rc, out = self.archive("--apply")
         self.assertEqual(0, rc, out)
         target = self.inbox / "archive"
@@ -111,7 +119,7 @@ class InboxArchiveTest(unittest.TestCase):
         self.assertEqual(1, len(archives), out)
         self.assertEqual(1, len(list(target.rglob("processed-old.json"))), out)
         for name in ("done-new", "done-unread", "blocked-old", "captain-old",
-                     "pending-old"):
+                     "pending-old", "no-ts-old", "invalid-old"):
             self.assertTrue((self.inbox / f"{name}.json").is_file(), name)
         self.assertFalse(done.exists())
         cursor = json.loads(
@@ -153,6 +161,8 @@ class PlanArchiveDoneTest(unittest.TestCase):
             "| T2 | 待办 | P1 | - | 待办 |",
             f"| T3 | 新完成 | P1 | - | **已完成**（{today}） |",
             "| T4 | 已完成但待 Captain | P1 | - | ⏸ 待 Captain（2026-01-01） |",
+            "| T5 | 已完成但仍在途 | P1 | - | **已完成**（2026-01-01）；在途 |",
+            "| T6 | 已完成但 blocked | P1 | - | **已完成**（2026-01-01）；blocked |",
             "",
         ]) + "\n")
         rc, out = self.run_ps("--archive-done", "--archive-scope", "backlog")
@@ -165,14 +175,15 @@ class PlanArchiveDoneTest(unittest.TestCase):
         live = (self.planning / "portfolio" / "task_plan.md").read_text(
             encoding="utf-8")
         self.assertNotIn("T1 |", live)
-        self.assertIn("T2 |", live)
-        self.assertIn("T3 |", live)
-        self.assertIn("T4 |", live)
+        for kept in ("T2 |", "T3 |", "T4 |", "T5 |", "T6 |"):
+            self.assertIn(kept, live, kept)
         archives = list((self.planning / "portfolio" / "_archive").glob(
             "backlog-*.md"))
         self.assertEqual(1, len(archives))
         first = archives[0].read_text(encoding="utf-8")
         self.assertIn("T1 |", first)
+        self.assertNotIn("T5 |", first)
+        self.assertNotIn("T6 |", first)
         self.assertTrue((self.planning / "_archive" / "cleanup-log.jsonl").is_file())
         # 幂等：再次 apply 无候选、归档不重复追加
         rc, out = self.run_ps("--archive-done", "--archive-scope", "backlog",
@@ -180,6 +191,16 @@ class PlanArchiveDoneTest(unittest.TestCase):
         self.assertEqual(0, rc, out)
         self.assertIn("无可归档条目", out)
         self.assertEqual(first, archives[0].read_text(encoding="utf-8"))
+
+    def test_archive_read_failure_does_not_overwrite(self):
+        # T231 P2-1：旧归档不可读时中止，严禁用新文本覆盖旧文件。
+        target = (self.planning / "portfolio" / "_archive"
+                  / "backlog-202601.md")
+        write(target, "OLD-ARCHIVE")
+        with mock.patch.object(Path, "read_text", side_effect=OSError("boom")):
+            with self.assertRaises(OSError):
+                ps._merge_archive_text(target, "NEW-ARCHIVE", "digest")
+        self.assertEqual("OLD-ARCHIVE", target.read_text(encoding="utf-8"))
 
     def test_feedback_archive_closed_and_old_only(self):
         today = datetime.now().strftime("%Y-%m-%d")

@@ -262,6 +262,9 @@ ARCHIVE_DONE_DEFAULT_DAYS = 30
 ARCHIVE_DONE_DAYS_MAX = 3650
 ARCHIVE_DONE_SCOPES = ("backlog", "feedback", "streams")
 ARCHIVE_DONE_SCOPE_ALL = "all"
+# T231 P1：完成与在途/阻塞标记同时命中时一律不归档（任一命中即保留）。
+BACKLOG_ARCHIVE_HOLD_MARKS = ("在途", "working", "🔄", "blocked", "阻塞",
+                              "待 Captain", "待 C", "留 Captain")
 PORTFOLIO_ARCHIVE_SUBDIR = "_archive"
 ARCHIVE_DONE_LOG = ".planning/_archive/cleanup-log.jsonl"
 
@@ -2703,10 +2706,8 @@ def _merge_archive_text(path: Path, text: str, digest: str) -> str | None:
     """同月归档追加不覆盖；同一批重试按源 sha 去重（返回 None 表示已落）。"""
     if not path.exists():
         return text
-    try:
-        prior = path.read_text(encoding="utf-8")
-    except OSError:
-        return text
+    # T231 P2-1：读旧归档失败必须中止（异常上抛），严禁用新文本覆盖旧归档。
+    prior = path.read_text(encoding="utf-8")
     if f"<!-- archive-run: {digest} -->" in prior:
         return None
     return prior.rstrip("\n") + "\n\n---\n\n" + text
@@ -2740,6 +2741,17 @@ def _append_archive_done_log(root: Path, record: dict) -> str | None:
         return f"清理记录写入失败（{path}）：{exc}"
 
 
+def _backlog_archive_hold(row: PromiseRow) -> str:
+    """返回保留原因（paused/in_flight），空串表示可参与完成归档判定。"""
+    joined = " ".join(row.cells)
+    if "⏸" in joined or _promise_paused(row.cells):
+        return "paused"
+    low = joined.casefold()
+    if any(mark.casefold() in low for mark in BACKLOG_ARCHIVE_HOLD_MARKS):
+        return "in_flight"
+    return ""
+
+
 def _backlog_archive_plan(root: Path, cfg: dict, plans: list[Plan], days: int,
                           now: datetime | None = None) -> dict | None:
     """Backlog T 行按年龄归档：完成（✅/已完成/已验收/已发布/终态）且最后活动 >N 天。
@@ -2758,11 +2770,12 @@ def _backlog_archive_plan(root: Path, cfg: dict, plans: list[Plan], days: int,
     tickets = _promise_tickets(root)
     t_rows = [row.cells for row in rows]
     selected: list[tuple[PromiseRow, datetime]] = []
-    skipped = {"paused": 0, "no_time": 0}
+    skipped = {"paused": 0, "in_flight": 0, "no_time": 0}
     for row in rows:
         joined = " ".join(row.cells)
-        if "⏸" in joined or _promise_paused(row.cells):
-            skipped["paused"] += 1
+        hold = _backlog_archive_hold(row)
+        if hold:
+            skipped[hold] += 1
             continue
         done = (_promise_done(row.cells) or "已发布" in joined
                 or (bool(row.cells)
@@ -2921,6 +2934,7 @@ def _print_archive_done_plan(plan: dict, days: int) -> None:
     print(f"[archive-done] {plan['scope']}：{plan['rel']}")
     print(f"  可归档 {plan['removed']} 条；保留 {plan['kept']}"
           f"（paused {plan['skipped'].get('paused', 0)} / "
+          f"in_flight {plan['skipped'].get('in_flight', 0)} / "
           f"pending {plan['skipped'].get('pending', 0)} / "
           f"缺时间 {plan['skipped'].get('no_time', 0) + plan['skipped'].get('no_date', 0)}）")
     for item in plan["items"][:100]:
