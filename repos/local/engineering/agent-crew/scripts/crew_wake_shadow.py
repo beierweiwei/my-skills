@@ -92,9 +92,10 @@ def record(root: str | Path | None, crew_dir: str | Path, *,
            agent_status: str = "unknown", receipt_status: str | None = None,
            approval_open: bool = False, pending: PendingView | None = None,
            edges=(), focused: bool | None = None, ctx: int | None = None,
-           web_client: bool = False, pane: str | None = None,
+           web_client: bool | None = None, pane: str | None = None,
            cfg: WakeConfig | None = None, now: float | None = None,
-           settings_obj: ShadowSettings | None = None) -> dict | None:
+           settings_obj: ShadowSettings | None = None,
+           audit_extra: dict | None = None) -> dict | None:
     """采集一次影子决策；失败静默（最多记错误审计），返回落盘记录或 None。"""
     if root is None:
         candidate = Path(crew_dir).resolve()
@@ -125,6 +126,8 @@ def record(root: str | Path | None, crew_dir: str | Path, *,
             "pane": pane,
             "verdict_state": verdict_state(verdict),
         })
+        if audit_extra:
+            item.update(audit_extra)
         _append(path, item)
         return item
     except Exception as exc:  # noqa: BLE001 - 影子异常绝不影响旧路径

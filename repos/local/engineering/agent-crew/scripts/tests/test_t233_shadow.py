@@ -332,6 +332,7 @@ class HookOrderAndIsolationTest(unittest.TestCase):
     def test_edge_shadow_after_dequeue_and_retry(self):
         order = []
         fake = mock.Mock()
+        fake._edge_owned.return_value = False
         fake._wake_delivered.return_value = False
         fake.pending_edges = {"edge:w|1": {"worker": "w", "seq": 1,
                                            "attempts": 0}}

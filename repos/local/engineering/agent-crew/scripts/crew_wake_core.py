@@ -248,8 +248,8 @@ def _is_helm(target: str, cfg: WakeConfig) -> bool:
 def _build_audit(*, now: float, channel: str, target: str, event_id: str,
                  reason: str, action: str, source: str, reason_code: str,
                  verdict: str, attempts: int, age_s: float | None,
-                 focused: bool | None, ctx, web_client: bool, force: bool,
-                 ack_required: bool, notify_captain: bool) -> dict:
+                 focused: bool | None, ctx, web_client: bool | None,
+                 force: bool, ack_required: bool, notify_captain: bool) -> dict:
     return {
         "ts": now,
         "channel": channel,
@@ -267,6 +267,7 @@ def _build_audit(*, now: float, channel: str, target: str, event_id: str,
         "focused": focused,
         "ctx": ctx,
         "web_client": web_client,
+        "web_client_unavailable": web_client is None,
         "forced": force,
         "ack_required": ack_required,
         "notify_captain": notify_captain,
@@ -284,7 +285,7 @@ def decide_wake(target: str, reason: str, *, channel: str, event_id: str,
                 verdict: dict | None = None,
                 focused: bool | None = None,
                 ctx: int | None = None,
-                web_client: bool = False,
+                web_client: bool | None = None,
                 policy: ChannelPolicy | None = None,
                 cfg: WakeConfig | None = None,
                 now: float | None = None) -> WakeDecision:
@@ -447,13 +448,13 @@ def decide_wake(target: str, reason: str, *, channel: str, event_id: str,
                     item_patch={"phase": "pending", "last_reason": reason,
                                 "last_verdict": vstate,
                                 "first_blocked_at": first_blocked})
-    if vstate == "content" and not web_client:
+    if vstate == "content" and web_client is not True:
         return retry("verdict-content")
-    if vstate in ("unknown", "degraded") or web_client:
+    if vstate in ("unknown", "degraded") or web_client is True:
         if not _verdict_rechecked(verdict):
             return make(
                 ACTION_RECHECK,
-                "web-client-recheck" if web_client else f"verdict-{vstate}-recheck",
+                "web-client-recheck" if web_client is True else f"verdict-{vstate}-recheck",
                 "verdict",
                 item_patch={"last_reason": reason, "last_verdict": vstate,
                             "last_attempt_at": now})

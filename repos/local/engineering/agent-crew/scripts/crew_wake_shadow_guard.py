@@ -35,7 +35,7 @@ def main(root, crew_dir, *, target: str, reason: str, agent_status: str,
          legacy_action: str | None = None, pane: str | None = None,
          receipt_ids=(), blocked_keys=(), approval_keys=(),
          receipt_status: str | None = None,
-         settings_obj=None):
+         settings_obj=None, registry_missing: bool = False):
     refs = _edges(edges)
     event_id = shadow.episode_event_id(
         edges=[ref.key for ref in refs], receipt_ids=receipt_ids,
@@ -46,8 +46,8 @@ def main(root, crew_dir, *, target: str, reason: str, agent_status: str,
         agent_status=agent_status, receipt_status=receipt_status,
         approval_open=approval_open, pending=pending, edges=refs,
         focused=focused, ctx=ctx, pane=pane,
-        web_client=bool((verdict or {}).get("web_client")),
-        settings_obj=settings_obj)
+        web_client=None, settings_obj=settings_obj,
+        audit_extra={"registry_missing": True} if registry_missing else None)
 
 
 def unconsumed(root, crew_dir, *, target: str, receipt_id: str,

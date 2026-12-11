@@ -6108,7 +6108,7 @@ class Guard:
 
         冷却/blocked/审批并存时按冷却补发；本轮其它叫醒通道送达后出队。
         """
-        if not fast_wake:
+        if not fast_wake or self._edge_owned():
             return
         self._queue_pending_edges(
             {key: finished_seqs.get(key) for key in finished}, now,
@@ -6223,6 +6223,8 @@ class Guard:
 
         消费无法判定的边沿保留在队列（P2-1：保守保留，待再核）。
         """
+        if self._edge_owned():
+            return
         removed: list[dict] = []
         for key in keys:
             edge = self.pending_edges.get(key)
@@ -6239,7 +6241,7 @@ class Guard:
     def _finish_pending_edges(self, edges: list[tuple[str, dict]], outcome: str,
                               now: float, guard_cfg: dict) -> None:
         """补发成功则出队；interrupt 档注入失败按心跳重试，耗尽落 inbox 兜底。"""
-        if not edges:
+        if not edges or self._edge_owned():
             return
         if self._wake_delivered(outcome):
             held = 0
@@ -6303,7 +6305,8 @@ class Guard:
         return "notify-" + hashlib.sha256(
             material.encode("utf-8")).hexdigest()[:16]
 
-    def _write_notification(self, message: str) -> tuple[str, str]:
+    def _write_notification(self, message: str,
+                            *, receipt_required: bool = False) -> tuple[str, str]:
         """按 dispatch notify 契约落 pending 通知（kind=notification/notification_id）。
 
         同来源/目标/正文幂等：文件已存在即 dedup；收件方 `notify --ack <id>`
@@ -6311,7 +6314,8 @@ class Guard:
         """
         project = self._project_identity()
         source = f"{project}:guard"
-        ident = self._notification_ident(source, self.helm, message)
+        ident = self._notification_ident(
+            source, self.helm, message, receipt_required)
         path = self.crew_dir / "inbox" / f"{ident}.json"
         if path.exists():
             return "dedup", ident
@@ -6327,7 +6331,7 @@ class Guard:
             "target_inbox": str(self.crew_dir / "inbox"),
             "ts": utc_now(),
             "message": message,
-            "receipt_required": False,
+            "receipt_required": bool(receipt_required),
             "status": "pending",
         }
         try:
@@ -7731,18 +7735,29 @@ class Guard:
         else:
             self._write_idle_state(buckets, None)
         self._prune_superseded_edges(working_keys)
-        self._queue_edges_pre_wake(ctx, fast_wake, finished, finished_seqs,
-                                   now, guard_cfg)
-        due_edges = self._due_pending_edges(now)
-        display_due_edges = self._display_due_edges(
-            due_edges, fast_wake, finished, finished_seqs,
-            blocked, stuck, ctx["approval_due"])
+        edge_owned = self._edge_owned()
+        if edge_owned:
+            edge_facts = {"finished": set(finished),
+                          "finished_seqs": {key: finished_seqs.get(key)
+                                            for key in finished}}
+            due_edges: list[tuple[str, dict]] = []
+            display_due_edges: list[tuple[str, dict]] = []
+            fast_wake = False
+        else:
+            edge_facts = None
+            self._queue_edges_pre_wake(ctx, fast_wake, finished, finished_seqs,
+                                       now, guard_cfg)
+            due_edges = self._due_pending_edges(now)
+            display_due_edges = self._display_due_edges(
+                due_edges, fast_wake, finished, finished_seqs,
+                blocked, stuck, ctx["approval_due"])
         ctx.update({"working_keys": working_keys, "finished": finished,
                     "finished_seqs": {key: finished_seqs.get(key)
                                       for key in finished},
                     "fast_wake": fast_wake, "pending_idle": pending_idle,
                     "due_edges": due_edges,
                     "display_due_edges": display_due_edges,
+                    "edge_facts": edge_facts,
                     "active_extra": active_extra,
                     "idle_wake_cfg": idle_wake_cfg, "idle_quiet": idle_quiet,
                     "pending_notify": pending_notify, "buckets": buckets})
@@ -8081,6 +8096,26 @@ class Guard:
         result["idleChangeWake"] = True
         return True
 
+    def _edge_owned(self) -> bool:
+        """T233 M2：edge 通道是否已由引擎接管（mode=on + channels 含 edge）。"""
+        try:
+            import crew_wake_edge
+            return crew_wake_edge.owns(self.root)
+        except Exception:  # noqa: BLE001 - 配置/模块异常按未接管
+            return False
+
+    def _edge_engine_step(self, ctx: dict, guard_cfg: dict,
+                          agents: list, now: float) -> None:
+        """T233 M2：edge 引擎每轮一次；异常隔离，不回压/不影响旧路径。"""
+        try:
+            import crew_wake_edge
+            if not crew_wake_edge.owns(self.root):
+                return
+            crew_wake_edge.process(self, ctx.get("edge_facts") or {},
+                                   now, agents, guard_cfg)
+        except Exception as exc:  # noqa: BLE001 - 引擎异常只记日志
+            self.log(f"edge 引擎异常：{type(exc).__name__}: {exc}")
+
     def _shadow_guard_main(self, ctx: dict, reason: str, agents: list,
                            outcome: str) -> None:
         """T233 M1：主 wake 影子决策（旧动作完成后），只审计。"""
@@ -8096,12 +8131,19 @@ class Guard:
             streak = self._load_content_streak() or {}
             blocked_at = streak.get("first_blocked_at")
             receipt_ids: list[str] = []
+            registry_missing = False
             try:
+                try:
+                    registry = self._dispatch_registry()
+                except Exception:  # noqa: BLE001
+                    registry = {}
+                    registry_missing = True
                 unread = self._unread_inbox_receipts()
-                _receipts, keys = self._helm_target_receipts(unread, {})
+                _receipts, keys = self._helm_target_receipts(unread, registry)
                 receipt_ids = sorted(keys)
-            except Exception:  # noqa: BLE001 - 事实采集失败按空集合
+            except Exception:  # noqa: BLE001 - 事实采集失败按空集合并标记
                 receipt_ids = []
+                registry_missing = True
             blocked_keys = [key for agent in (ctx.get("blocked") or [])
                             if (key := self._blocked_key(agent))]
             approval_keys = [key for entry in (ctx.get("approval_due") or [])
@@ -8131,7 +8173,7 @@ class Guard:
                 edges=ctx.get("due_edges") or (),
                 legacy_action=legacy,
                 receipt_ids=receipt_ids, blocked_keys=blocked_keys,
-                approval_keys=approval_keys,
+                approval_keys=approval_keys, registry_missing=registry_missing,
                 ctx=(int(ctx_value) if isinstance(ctx_value, (int, float))
                      else None),
                 pane=self._agent_pane(helm_agent) if helm_agent else None,
@@ -8171,6 +8213,8 @@ class Guard:
             delivered = self._wake_delivered(outcome)
             for key, edge in edges:
                 attempts = int(edge.get("attempts") or 0)
+                # 失败路径旧逻辑已 +1；影子用输入快照，避免早一次 escalate。
+                shadow_attempts = attempts if delivered else max(0, attempts - 1)
                 if delivered:
                     legacy = "inject"
                 elif attempts >= WAKE_EDGE_RETRY_MAX:
@@ -8181,7 +8225,8 @@ class Guard:
                 shadow.edge(
                     self.root, self.crew_dir, target=self.helm, key=key,
                     worker=str(edge.get("worker") or ""), seq=edge.get("seq"),
-                    attempts=attempts, verdict=self.wake_input_verdict,
+                    attempts=shadow_attempts,
+                    verdict=self.wake_input_verdict,
                     legacy_action=legacy,
                     first_blocked_at=(float(queued)
                                       if isinstance(queued, (int, float))
@@ -8325,6 +8370,7 @@ class Guard:
         ctx = self._collect_round(agents, guard_cfg, now)
         ctx["agents"] = agents
         ctx["guard_cfg"] = guard_cfg
+        self._edge_engine_step(ctx, guard_cfg, agents, now)
         # T117：先归档过期/失联 pane 的告警，再进入本轮交接/扫描（本轮的活跃
         # pane 不会被误清；旧单文件在此迁移到结构化文件）。
         self._prune_ctx_alerts({
