@@ -115,13 +115,13 @@
 
 ### 5.2 归档 SOP（交接流程内动作）
 
-顺序：**① 归档 → ② 启动新舵 → ③ 新舵读文件 → ④ 关闭旧舵**。归档属交接流程内动作：guard 自动交接在创建继任 tab/pane **之前**执行 `python3 scripts/plan-status.py --rotate --apply --keep 10`（失败只告警、不阻断交接，不回落 split）；guard 未覆盖的场景（手动交接等）由旧 owner 兜底 dry-run → apply。apply 必须在无写者的静默窗口内，禁止定时自动归档。
+顺序：**① 归档 → ② 启动新舵 → ③ 新舵读文件 → ④ 关闭旧舵**。归档属交接流程内动作：guard 自动交接在创建继任 tab/pane **之前**执行 `python3 scripts/plan-status.py --rotate --apply --keep 10`（失败只告警、不阻断交接，不回落 split）；guard 未覆盖的场景（手动交接等）由旧 owner 兜底 dry-run → apply，或 `--handover --rotate-before-handover --keep 10` 一步完成预轮转 + 摘要（T234；rotate 正文不混入摘要）。apply 必须在无写者的静默窗口内，禁止定时自动归档。
 
 | 约束 | 做法 |
 |---|---|
 | 触发 | 交接前；progress ≥40KB 或条目 ≥100 时由 `plan-status.py --write` stderr 告警「建议交接时 --rotate」 |
 | 归属 | 一 plan 一 owner：portfolio 由总舵归档，各流由对应 owner 归档；Runner 只做只读 `--report` |
-| 命令 | `python3 scripts/plan-status.py --rotate`（默认 dry-run，预览归档范围与 before/after）→ 确认后 `--rotate --apply --keep 10`；保留最近 10 条（单条 >`--entry-max-bytes`（默认 2KB）截断为摘要，全文入归档；受保护条目不截断）+ 尾部非条目区块，其余写归档 |
+| 命令 | `python3 scripts/plan-status.py --rotate`（默认 dry-run，预览归档范围与 before/after）→ 确认后 `--rotate --apply --keep 10`；保留最近 10 条（单条 >`--entry-max-bytes`（默认 2KB）截断为摘要，全文入归档；受保护条目不截断）+ 尾部非条目区块，其余写归档。无 `## 自动驾驶里程` 时（T234）按通用条目口径：`## YYYY-MM-DD` 小节到下一个标题/条目，`- YYYY-MM-DD` 条目到下一个条目/空行；受保护的日期标题块保留标记行、其余截断归档 |
 | 静默校验 | 仅 owner 执行；apply 前后总量守恒（live 保留段 + 归档、行数与字节）；`flock .planning/.plan-rotate.lock`；活动 worker 检测（herdr 可用则查，否则显式确认）；mtime 仅提示 |
 | 落点 | `.planning/_archive/progress-<YYYYMM>.md`（入库，按月分片）；同月多次 rotate 在同一 `<YYYYMM>` 文件内以 `---` 追加分段，不覆盖；归档含被移出条目全文 + 被截断保留条目全文 |
 | 备份 | 先写归档文件并 fsync，再「临时文件 + 原子 rename」重写 live；归档失败即中止；**禁止无备份删除** |
@@ -130,7 +130,7 @@
 | live 指针 | 尾部留一行：「归档记录：<date> 移出 N 条/M 行 → `.planning/_archive/progress-<YYYYMM>.md`」（另注明保留条目截断条数） |
 | 回滚 | 归档文件与 live 改动同一 commit，`git revert` 一步还原；不提供 `--restore` |
 
-**保留粒度**：progress 目标 <40KB 且条目 <100（超阈值交接时 `--rotate --apply --keep 10`）；**live 保留**最近 10 条（单条 >2KB 截断为摘要、受保护条目不截断）+ 尾部非条目区块，其余归档；`--handover` 一屏只展示最近 3 条（`HANDOVER_RECENT=3`，受 ≤8KB 预算约束），不整读 archive——「最近 10 条摘要」指 live 持仓而非展示条数；Next Step 未完成全留，已完成只留最近 ≤10 条迁入 `## 最近完成`；Decisions/Errors/Backlog/未解决 Deviation/Phase 不动；Deviation 仅归档含「已解决」的行；findings 不归档（上限 50 行）。
+**保留粒度**：progress 目标 <40KB 且条目 <100（超阈值交接时 `--rotate --apply --keep 10`）；**live 保留**最近 10 条（单条 >2KB 截断为摘要、受保护条目不截断；日期标题块受保护时只保留标记行）+ 尾部非条目区块，其余归档；`--handover` 一屏只展示最近 3 条（`HANDOVER_RECENT=3`，受 ≤8KB 预算约束），不整读 archive——「最近 10 条摘要」指 live 持仓而非展示条数；Next Step 未完成全留，已完成只留最近 ≤10 条迁入 `## 最近完成`；Decisions/Errors/Backlog/未解决 Deviation/Phase 不动；Deviation 仅归档含「已解决」的行；findings 不归档（上限 50 行）。
 
 **禁止**：无备份删除、归档活跃项、删改 Phase/Status、跨 task 合并归档、写者活跃时 apply、`.scratch` 作唯一备份。
 

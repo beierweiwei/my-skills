@@ -41,12 +41,14 @@
                                               # 交接摘要一屏（≤8KB，七部分）：brief + handover 摘要（含新鲜度告警）+
                                               # 未读回执 + guard.handoff + 待 Captain + 承诺 +
                                               # 未落盘决策；末尾 digest_bytes 机器测量；只读不写
-    python3 scripts/plan-status.py --handover
+    python3 scripts/plan-status.py --handover [--rotate-before-handover] [--keep N]
                                               # ≤49 行、≤8KB 交接摘要到 stdout（只读：Goal
                                               # ≤2 行/Next Step/活跃流一行/待 Captain ≤3 条+
                                               # 溢出/未处理通知/最近 3 条 progress 与完成/
                                               # 证据入口/看板新鲜；超限确定性截断并标注；
                                               # 预算封顶/超预算时另报封顶前原值，不低报必读）
+                                              # --rotate-before-handover：先 apply 轮转 progress
+                                              # 再输出摘要（T234，显式开关；rotate 正文不进摘要）
     python3 scripts/plan-status.py --rotate [--keep N] [--apply] [--rotate-scope SCOPE]
                                               [--entry-max-bytes B]
                                               # portfolio 三台账轮转（SCOPE=progress|task_plan|
@@ -58,8 +60,11 @@
                                               # + os.replace；只归档不删除）
                                               # progress：`## 自动驾驶里程` 节内 `- YYYY-MM-DD`
                                               # 块含缩进续行，保留最近 N 条与尾部非条目区块；
-                                              # T229 保留集单条 > --entry-max-bytes（默认 2KB）即
-                                              # 截断为摘要，被截全文入归档（主文件只留摘要+指针）；
+                                              # 无该节时（T234）通用兜底：`## YYYY-MM-DD` 小节
+                                              # 到下一个 `## ` 标题、`- YYYY-MM-DD` 条目到下一个
+                                              # 条目/空行边界；T229 保留集单条 >
+                                              # --entry-max-bytes（默认 2KB）即截断为摘要，被截
+                                              # 全文入归档（主文件只留摘要+指针）；
                                               # task_plan：`## 最近完成` 保留最近 N 条，已完成
                                               # Phase 只留标题/- plan:/- owner:/**Status:** 骨架，
                                               # Next Step/Backlog/Decisions/Deviation 永不动；
@@ -106,9 +111,11 @@ backlog.captainBlocks（T→C 阻塞映射）。
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -1104,14 +1111,59 @@ def _progress_path(root: Path, cfg: dict) -> Path:
     return _portfolio_file(root, cfg, PROGRESS_NAME)
 
 
-def _entry_blocks(lines: list[str], *, fallback_stops_at_heading: bool = False
+_DATE_HEADING_RE = re.compile(r"^##\s+\d{4}-\d{2}-\d{2}(?:\s|$)")
+# rotate 生成的尾部归档指针（`> YYYY-MM-DD 归档：...`）：条目块到此终止，二次 rotate
+# 不会把指针并入条目（否则会被重复归档/被截断摘要吞掉）。
+_ARCHIVE_POINTER_RE = re.compile(r"^> \d{4}-\d{2}-\d{2} 归档：")
+
+
+def _fallback_entry_blocks(lines: list[str]) -> list[tuple[int, int]]:
+    """无 `## 自动驾驶里程` 时的通用条目块（T234）：
+    - `## YYYY-MM-DD[ HH:MM] ...` 小节：块延续到下一个 `## ` 标题或下一个条目起点前；
+    - `- YYYY-MM-DD ...` 列表条目：块延续到下一个条目起点或空行边界；位于日期小节内
+      的归入小节块，不单独切分（避免同一内容被计两次）。"""
+    blocks: list[tuple[int, int]] = []
+    i, total = 0, len(lines)
+    while i < total:
+        line = lines[i]
+        if _DATE_HEADING_RE.match(line):
+            j = i + 1
+            while (j < total and not lines[j].startswith("## ")
+                   and not PROGRESS_ENTRY_RE.match(lines[j])
+                   and not _ARCHIVE_POINTER_RE.match(lines[j])):
+                j += 1
+            blocks.append((i, j))
+            i = j
+            continue
+        if PROGRESS_ENTRY_RE.match(line):
+            j = i + 1
+            while j < total:
+                nxt = lines[j]
+                if (not nxt.strip() or PROGRESS_ENTRY_RE.match(nxt)
+                        or _DATE_HEADING_RE.match(nxt)
+                        or _ARCHIVE_POINTER_RE.match(nxt)):
+                    break
+                j += 1
+            blocks.append((i, j))
+            i = j
+            continue
+        i += 1
+    return blocks
+
+
+def _entry_blocks(lines: list[str], *, fallback_stops_at_heading: bool = False,
+                  include_heading_entries: bool = False
                   ) -> tuple[list[tuple[int, int]], bool]:
     """条目块行下标区间 [(start, end)) 与 fallback 标记：`- YYYY-MM-DD` 行首起 +
     后随缩进续行；仅 `## 自动驾驶里程` 节内计入，遇下一个 `## ` 标题停止；
     无该节时全文件按日期前缀兜底（fallback=True）；fallback_stops_at_heading=True 时
-    兜底模式遇 `## ` 标题即停止计条目（摘要/告警计数用，防 digest 日期行混入）。"""
+    兜底模式遇 `## ` 标题即停止计条目（摘要/告警计数用，防 digest 日期行混入）。
+    include_heading_entries=True 时兜底模式改用 T234 通用口径（`## YYYY-MM-DD` 小节 +
+    `- YYYY-MM-DD` 列表块），供 rotate 使用；默认保持摘要/告警原有计数。"""
     has_section = any(line.strip().startswith("## ") and PROGRESS_SECTION in line
                       for line in lines)
+    if not has_section and include_heading_entries:
+        return _fallback_entry_blocks(lines), True
     blocks, i = [], 0
     in_section = not has_section
     while i < len(lines):
@@ -1135,6 +1187,13 @@ def _entry_blocks(lines: list[str], *, fallback_stops_at_heading: bool = False
 
 
 _ENTRY_TIME_RE = re.compile(r"\b(\d{1,2}):(\d{2})\b")
+_ENTRY_DATE_RE = re.compile(r"^(?:- |##\s+)(\d{4}-\d{2}-\d{2})")
+
+
+def _entry_date(line: str) -> str:
+    """条目首行日期：`- YYYY-MM-DD ...` 或 `## YYYY-MM-DD ...`（T234）；无则空串。"""
+    m = _ENTRY_DATE_RE.match(line)
+    return m.group(1) if m else ""
 
 
 def _entry_time(line: str) -> str:
@@ -1149,8 +1208,7 @@ def _entry_time(line: str) -> str:
 def _entry_stamp(lines: list[str], block: tuple[int, int]) -> str:
     """条目时间戳（排序键的显示形态）：`YYYY-MM-DD` + 可解析的 ` HH:MM`。"""
     first = lines[block[0]]
-    m = re.match(r"- (\d{4}-\d{2}-\d{2})", first)
-    date = m.group(1) if m else "—"
+    date = _entry_date(first) or "—"
     t = _entry_time(first)
     return f"{date} {t}" if t else date
 
@@ -1159,8 +1217,7 @@ def _rotate_key(lines: list[str], block: tuple[int, int]) -> tuple[str, str, int
     """rotate 排序键：(日期, 时刻, 文件内起始行)。无时刻按 00:00 参与排序；
     同键（同日同时刻/同日均无时刻）按文件内相对顺序稳定 tie-break，确定性可复算。"""
     first = lines[block[0]]
-    m = re.match(r"- (\d{4}-\d{2}-\d{2})", first)
-    return (m.group(1) if m else "9999-99-99", _entry_time(first) or "00:00", block[0])
+    return (_entry_date(first) or "9999-99-99", _entry_time(first) or "00:00", block[0])
 
 
 def _progress_entry_protected(lines: list[str], block: tuple[int, int]) -> bool:
@@ -1185,13 +1242,29 @@ def _truncate_utf8(text: str, max_bytes: int) -> str:
     return ""
 
 
-def _trim_entry_block(raw_block: list[str], limit: int, archive_rel: str) -> str:
+def _trim_entry_block(raw_block: list[str], limit: int, archive_rel: str,
+                      protected: bool = False) -> str:
     """把超上限的保留条目压成 ≤limit 字节的摘要（首行时间戳保留），
     并追加缩进指针行（缩进续行，仍属同一条目块，不被二次 rotate 计为新条目）。
-    被截掉的全文由调用方写入归档；未超限时原样返回（逐字节不动）。"""
+    被截掉的全文由调用方写入归档；未超限时原样返回（逐字节不动）。
+
+    T234：protected=True 且块为 `## YYYY-MM-DD` 标题块时，首行 + 所有含标记的行逐字保留
+    （标记不截断，防二次 rotate 失去保护），其余内容省略并归档——块因此可能仍 >limit。
+    `- YYYY-MM-DD` 受保护条目维持 T229 契约：整条不截断（直接原样返回）。
+    已截断过的块（含 ROTATE_TRIM_MARK）原样返回，保证二次 rotate 幂等。"""
     text = "".join(raw_block)
-    if len(text.encode("utf-8")) <= limit:
+    if len(text.encode("utf-8")) <= limit or ROTATE_TRIM_MARK in text:
         return text
+    if protected:
+        if not _DATE_HEADING_RE.match(raw_block[0]):
+            return text  # T229：bullet 受保护条目整条不截断
+        keep = [raw_block[0]]
+        keep += [line for line in raw_block[1:]
+                 if any(marker in line for marker in ROTATE_PROTECT_MARKERS)]
+        body = "".join(keep)
+        if not body.endswith("\n"):
+            body += "\n"
+        return body + f"  > {ROTATE_TRIM_MARK} `{archive_rel}`\n"
     note = f"  > {ROTATE_TRIM_MARK} `{archive_rel}`\n"
     note_bytes = len(note.encode("utf-8"))
     budget = max(16, limit - note_bytes - 4)  # 预留省略号 "…\n" 4 字节
@@ -2284,13 +2357,15 @@ def _rotate_partition(lines: list[str], blocks: list[tuple[int, int]],
 
 def _rotate_rewrite_live(raw_lines: list[str], blocks: list[tuple[int, int]],
                          removed: list[tuple[int, int]], trimmed_idx: list[int],
-                         entry_max_bytes: int, archive_rel: str) -> str:
+                         entry_max_bytes: int, archive_rel: str,
+                         protected: set[int] | frozenset[int] = frozenset()) -> str:
     """移除归档块、把超长保留块替换为摘要，其余字节原样；返回新 live 正文。"""
     drop = {i for start, end in removed for i in range(start, end)}
     replacements = {
         blocks[i][0]: (blocks[i][1],
                        _trim_entry_block(raw_lines[blocks[i][0]:blocks[i][1]],
-                                         entry_max_bytes, archive_rel))
+                                         entry_max_bytes, archive_rel,
+                                         protected=i in protected))
         for i in trimmed_idx
     }
     parts: list[str] = []
@@ -2366,8 +2441,8 @@ def _rotate_plan(root: Path, cfg: dict, keep: int,
     受保护的条目，保留集=最新 keep 条 ∪ 受保护条目。
     T229：保留集单条超过 entry_max_bytes 即截断为摘要（首行时间戳保留），被截全文
     随归档落盘；归档按「轮转月份」分片 `_archive/progress-YYYYMM.md`（同月追加不覆盖）。
-    受保护条目（待 Captain/未决/⏸/⚠）不参与截断，始终逐字留在 live——避免标记被截掉
-    后二次 rotate 误归档（P1-1）。
+    受保护块（待 Captain/未决/⏸/⚠）不归档；超长时只保留首行 + 含标记行、其余截断归档，
+    标记不截掉，避免二次 rotate 误归档（P1-1/T234）。
     `total <= keep` 但存在超长保留条目时仍会瘦身（不再直接跳过）。"""
     path = _progress_path(root, cfg)
     if not path.is_file():
@@ -2376,16 +2451,20 @@ def _rotate_plan(root: Path, cfg: dict, keep: int,
     source = path.read_text(encoding="utf-8")
     raw_lines = source.splitlines(keepends=True)
     lines = [line.rstrip("\r\n") for line in raw_lines]
-    blocks, fallback = _entry_blocks(lines)
+    blocks, fallback = _entry_blocks(lines, include_heading_entries=True)
     total = len(blocks)
     kept_idx, removed_idx, protected = _rotate_partition(lines, blocks, keep)
     removed = [blocks[i] for i in sorted(removed_idx)]  # 归档块按文件顺序拼接
     # 保留集里超过单条上限的条目 → 截断摘要，被截全文进归档。
-    # 受保护条目不截断（P1-1）：标记若被截掉，二次 rotate 会失去保护并误归档。
+    # 受保护块（P1-1/T234）：日期标题块保留标记行、其余截断；bullet 条目维持 T229
+    # 整条不截断。已截断块不再重复处理（幂等）。
     trimmed_idx = [i for i in kept_idx
-                   if i not in protected
-                   and _entry_block_bytes(raw_lines[blocks[i][0]:blocks[i][1]])
-                   > entry_max_bytes]
+                   if _entry_block_bytes(raw_lines[blocks[i][0]:blocks[i][1]])
+                   > entry_max_bytes
+                   and ROTATE_TRIM_MARK not in "".join(
+                       raw_lines[blocks[i][0]:blocks[i][1]])
+                   and not (i in protected
+                            and not _DATE_HEADING_RE.match(lines[blocks[i][0]]))]
     if not removed_idx and not trimmed_idx:
         return None
     date = datetime.now().strftime("%Y%m%d")
@@ -2393,7 +2472,7 @@ def _rotate_plan(root: Path, cfg: dict, keep: int,
     archive_path = root / ARCHIVE_DIR / f"progress-{date[:6]}.md"
     archive_rel = archive_path.relative_to(root).as_posix()
     remaining = _rotate_rewrite_live(raw_lines, blocks, removed, trimmed_idx,
-                                     entry_max_bytes, archive_rel)
+                                     entry_max_bytes, archive_rel, protected)
     new_live = remaining + _rotate_pointer(
         len(removed), len(trimmed_idx), keep, entry_max_bytes, archive_rel, date_dash)
 
@@ -2450,7 +2529,8 @@ def _print_rotate_plan(plan: dict) -> None:
     trim_note = f" + 瘦身补档 {plan['trimmed']} 条" if plan.get("trimmed") else ""
     print(f"  归档：{plan['archive_rel']}（移出 {plan['removed']} 条{trim_note}）")
     if plan["fallback"]:
-        print(f"  提示：未找到 `## {PROGRESS_SECTION}` 节，已按行首 `- YYYY-MM-DD` 兜底计条目。")
+        print(f"  提示：未找到 `## {PROGRESS_SECTION}` 节，已按 `##`/`-` YYYY-MM-DD "
+              f"通用条目兜底计条目。")
 
 
 def _heading_sections(lines: list[str]) -> list[tuple[str, int, int]]:
@@ -3803,6 +3883,12 @@ def _add_maint_extra_args(parser: argparse.ArgumentParser) -> None:
              "只读 .planning，不写文件，progress 只读尾部",
     )
     parser.add_argument(
+        "--rotate-before-handover",
+        action="store_true",
+        help="配合 --handover：先对 progress 执行 --rotate --apply 再输出摘要（T234；"
+             "显式开关，handover 本身仍只读），避免新 helm 读整份 progress",
+    )
+    parser.add_argument(
         "--rotate",
         action="store_true",
         help="portfolio 三台账轮转归档（默认 dry-run；--apply 才落盘；"
@@ -3861,6 +3947,10 @@ def _add_maint_extra_args(parser: argparse.ArgumentParser) -> None:
 
 def _validate_modes(args) -> str | None:
     """模式组合校验：返回错误文案，None 表示合法（main 保持 ≤80 行）。"""
+    if args.rotate_before_handover and not args.handover:
+        return "--rotate-before-handover 只能与 --handover 一起使用。"
+    if args.rotate_before_handover and args.rotate:
+        return "--rotate-before-handover 与 --rotate 不能同时使用（前者隐含 apply）。"
     if args.apply and not (args.rotate or args.archive_done):
         return ("--apply 只能与 --rotate / --archive-done 一起使用"
                 "（台账轮转或按年龄归档落盘）。")
@@ -3914,6 +4004,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.digest or args.boot:
         return digest(root, cfg, plans, boot=args.boot)
     if args.handover:
+        if args.rotate_before_handover:
+            with contextlib.redirect_stdout(io.StringIO()):  # 不污染摘要正文
+                rc = rotate(root, cfg, args.keep, True, "progress",
+                            args.entry_max_bytes)
+            detail = "已落盘" if rc == 0 else f"rc={rc}（未写入或部分写入）"
+            print(f"[handover] progress 预轮转：{detail}。", file=sys.stderr)
+        else:
+            warning = progress_size_warning(root, cfg)
+            if warning:
+                print(f"{warning} 交接前可加 --rotate-before-handover 预轮转。",
+                      file=sys.stderr)
         return handover(root, cfg, plans)
     if args.brief:
         return brief(root, cfg, plans)
