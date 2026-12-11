@@ -564,9 +564,25 @@ def evaluate_ctx_gate(cfg: dict, runtime: str, ctx: int | None) -> dict:
             "staged": "S2a" if runtime == "claude" else "S3"}
 
 
+def _guard_report_event(root: Path) -> str:
+    """现有事件键：guard.handoff 的 firstReportAt（同一首报重复识别不重复计数）。"""
+    path = resolve_crew_dir(root) / "guard.handoff"
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key.strip() == "firstReportAt":
+                return value.strip()
+    except (OSError, UnicodeDecodeError):
+        pass
+    return ""
+
+
 def record_degraded(root: Path, flow: str, *, valid: bool,
-                    now: datetime | None = None) -> dict:
-    """唯一写入者：flock + 原子写；valid 时清该 flow，空表删文件。"""
+                    now: datetime | None = None, event: str = "") -> dict:
+    """唯一写入者：flock + 原子写；valid 时清该 flow，空表删文件。
+
+    event 非空时按事件幂等：同一 `firstReportAt` 只 +1 一次。
+    """
     now = now or utc_now()
     crew_dir = resolve_crew_dir(root)
     crew_dir.mkdir(parents=True, exist_ok=True)
@@ -592,9 +608,12 @@ def record_degraded(root: Path, flow: str, *, valid: bool,
         row = data.get(flow)
         if not isinstance(row, dict):
             row = {"count": 0, "first_at": iso(now), "last_at": iso(now)}
+        if event and str(row.get("event") or "") == event:
+            return {"flow": flow, **row}
         row["count"] = int(row.get("count") or 0) + 1
         row["first_at"] = str(row.get("first_at") or iso(now))
         row["last_at"] = iso(now)
+        row["event"] = event
         data[flow] = row
         crew_util.atomic_write_json(path, data)
         return {"flow": flow, **row}
@@ -610,9 +629,10 @@ def record_degraded_for_current_state(root: Path, *,
     except Exception:  # noqa: BLE001 - 活跃流派生失败时按快照目录
         active = set()
     flows = sorted(active) if active else list_snapshot_flows(root)
+    event = _guard_report_event(root)
     if not flows:
         return {"flows": ["helm"], "rows": {"helm": record_degraded(
-            root, "helm", valid=False, now=now)}}
+            root, "helm", valid=False, now=now, event=event)}}
     rows: dict[str, dict] = {}
     # 已有真实流快照后，清除首报前的 helm 哨兵行，避免恢复后仍残留。
     record_degraded(root, "helm", valid=True, now=now)
@@ -621,7 +641,8 @@ def record_degraded_for_current_state(root: Path, *,
                                                SNAPSHOT_MAX_BYTES)
         fields, _body = parse_snapshot(text)
         issues = validate_snapshot(fields, now=now)
-        rows[flow] = record_degraded(root, flow, valid=not issues, now=now)
+        rows[flow] = record_degraded(root, flow, valid=not issues, now=now,
+                                     event=event)
     return {"flows": flows, "rows": rows}
 
 
@@ -660,6 +681,7 @@ def record_observation(root: Path, row: dict) -> None:
 def _pickup_selection(root: Path, now: datetime) -> dict:
     """首报读取选择：活跃流数量、portfolio（仅多流）、≤2 快照与 deferred 指针。"""
     reasons: list[str] = []
+    degraded_flows: list[str] = []
     flows = list_snapshot_flows(root)
     try:
         streams, _portfolio, _cfg = load_context(root)
@@ -672,6 +694,7 @@ def _pickup_selection(root: Path, now: datetime) -> dict:
     for flow in active_flows:
         if not snapshot_path(root, flow).is_file():
             reasons.append(f"snapshot-missing:{flow}")
+            degraded_flows.append(flow)
     portfolio_bytes = 0
     portfolio_rows: list[dict] = []
     portfolio_read = False
@@ -724,12 +747,39 @@ def _pickup_selection(root: Path, now: datetime) -> dict:
         })
         if issues:
             reasons.extend(f"{flow}:{issue}" for issue in issues)
+            degraded_flows.append(flow)
         else:
             valid_flows.append(flow)
     return {"reasons": reasons, "multi": multi, "portfolio_bytes": portfolio_bytes,
             "portfolio_rows": portfolio_rows, "portfolio_read": portfolio_read,
             "snapshots": snapshots, "snapshot_bytes": snapshot_bytes,
-            "valid_flows": valid_flows, "deferred": deferred}
+            "valid_flows": valid_flows, "degraded_flows": degraded_flows,
+            "deferred": deferred}
+
+
+def _degraded_state(root: Path, sel: dict, *, ctx: int | None,
+                    now: datetime, reasons: list[str]) -> tuple:
+    """多流 degraded 聚合：返回全部相关流行、fail_closed、主读取流与白名单。"""
+    related: list[str] = []
+    for name in sel["degraded_flows"]:
+        if name not in related:
+            related.append(name)
+    if not related:
+        snapshots, portfolio_rows = sel["snapshots"], sel["portfolio_rows"]
+        related = [snapshots[0]["flow"] if snapshots else
+                   (portfolio_rows[0]["flow"] if portfolio_rows else "helm")]
+    rows: dict[str, dict] = {}
+    for flow in related:
+        row = load_degraded_row(root, flow)
+        rows[flow] = ({"flow": flow, **row} if row else
+                      {"flow": flow, "count": 0, "first_at": "", "last_at": ""})
+    counted = [row for row in rows.values() if row.get("first_at")]
+    fail_closed = any(_fail_closed(row, now=now) for row in counted)
+    primary = (max(counted, key=lambda row: int(row.get("count") or 0))["flow"]
+               if counted else related[0])
+    blocks, extra_bytes = _degraded_extras(
+        root, primary, ctx=ctx, reasons=reasons)
+    return rows, fail_closed, primary, blocks, extra_bytes
 
 
 def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
@@ -739,7 +789,7 @@ def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
     now = now or utc_now()
     sel = _pickup_selection(root, now)
     reasons, multi = sel["reasons"], sel["multi"]
-    portfolio_bytes, portfolio_rows = sel["portfolio_bytes"], sel["portfolio_rows"]
+    portfolio_bytes = sel["portfolio_bytes"]
     portfolio_read = sel["portfolio_read"]
     snapshots, snapshot_bytes = sel["snapshots"], sel["snapshot_bytes"]
     valid_flows, deferred = sel["valid_flows"], sel["deferred"]
@@ -759,15 +809,8 @@ def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
     extra_bytes = 0
     blocks: dict[str, str] = {}
     if degraded:
-        flow = (snapshots[0]["flow"] if snapshots else
-                (portfolio_rows[0]["flow"] if portfolio_rows else "helm"))
-        # 只读观测：计数由 guard 在每次接手首报时写入（read 不 +1、也不清零）。
-        row = load_degraded_row(root, flow)
-        degraded_rows[flow] = row or {"flow": flow, "count": 0,
-                                      "first_at": "", "last_at": ""}
-        fail_closed = _fail_closed(row, now=now)
-        blocks, extra_bytes = _degraded_extras(
-            root, flow, ctx=ctx, reasons=reasons)
+        degraded_rows, fail_closed, _primary, blocks, extra_bytes = \
+            _degraded_state(root, sel, ctx=ctx, now=now, reasons=reasons)
     read_total = portfolio_bytes + snapshot_bytes + receipt_bytes + extra_bytes
     try:
         cfg = _plan_status().load_config(root)
@@ -782,7 +825,10 @@ def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
         degraded = True
     block = bool(fail_closed and strict)
     gate = evaluate_ctx_gate(cfg, runtime, ctx)
-    first = "已收工单" if snapshots and valid_flows else "无"
+    if snapshots and valid_flows:
+        first = "已收工单（degraded）" if degraded else "已收工单"
+    else:
+        first = "无"
     summary = {
         "kind": "handoff-pickup",
         "first_report": first,
@@ -851,8 +897,17 @@ def check_snapshots(root: Path, *, now: datetime | None = None) -> dict:
     now = now or utc_now()
     rows: dict[str, list[str]] = {}
     for flow in list_snapshot_flows(root):
-        text, _size, _truncated = _read_capped(snapshot_path(root, flow),
-                                               SNAPSHOT_MAX_BYTES)
+        path = snapshot_path(root, flow)
+        text, _size, _truncated = _read_capped(path, SNAPSHOT_MAX_BYTES)
         fields, _body = parse_snapshot(text)
-        rows[flow] = validate_snapshot(fields, now=now)
+        issues = validate_snapshot(fields, now=now)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        if size > SNAPSHOT_MAX_BYTES:
+            issues.append(f"snapshot-over-file-cap:{size}>{SNAPSHOT_MAX_BYTES}")
+        elif size > SNAPSHOT_RENDER_MAX:
+            issues.append(f"snapshot-over-read-cap:{size}>{SNAPSHOT_RENDER_MAX}")
+        rows[flow] = issues
     return {"ok": not any(rows.values()), "flows": rows}

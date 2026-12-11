@@ -322,6 +322,45 @@ class ReadBudgetTest(unittest.TestCase):
             self.assertTrue(any("snapshot-missing:f2" in reason
                                 for reason in picked["degraded"]["reasons"]))
 
+    def test_multi_flow_non_first_missing_fail_closed(self):
+        """f1 正常、f2 缺快照：连续 2 次接班必须 block，不能被首个流掩盖。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1"), "f2": body("F2")})
+            h.write_all(root)
+            (root / ".planning/f2/handoff-state.md").unlink()
+            h.record_degraded_for_current_state(root)  # 第 1 次接班
+            first = h.read_pickup(root, runtime="claude", strict=True)
+            self.assertTrue(first["degraded"]["active"])
+            self.assertIn("f2", first["degraded"]["rows"])
+            self.assertEqual(first["degraded"]["rows"]["f2"]["count"], 1)
+            self.assertFalse(first["degraded"]["fail_closed"])
+            h.record_degraded_for_current_state(root)  # 第 2 次接班
+            second = h.read_pickup(root, runtime="claude", strict=True)
+            self.assertEqual(second["degraded"]["rows"]["f2"]["count"], 2)
+            self.assertTrue(second["degraded"]["fail_closed"])
+            self.assertTrue(second["degraded"]["block"])
+
+    def test_degraded_event_key_is_idempotent(self):
+        """同一 guard 首报事件 firstReportAt 重复识别不重复 +1。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".crew").mkdir(parents=True)
+            handoff = root / ".crew" / "guard.handoff"
+            handoff.write_text("firstReportAt: 2026-12-11T00:00:00Z\n",
+                               encoding="utf-8")
+            h.record_degraded_for_current_state(root)
+            h.record_degraded_for_current_state(root)
+            row = json.loads((root / ".crew" / "handoff-degraded.json")
+                             .read_text(encoding="utf-8"))["helm"]
+            self.assertEqual(row["count"], 1)
+            handoff.write_text("firstReportAt: 2026-12-11T00:10:00Z\n",
+                               encoding="utf-8")
+            h.record_degraded_for_current_state(root)
+            row = json.loads((root / ".crew" / "handoff-degraded.json")
+                             .read_text(encoding="utf-8"))["helm"]
+            self.assertEqual(row["count"], 2)
+
     def test_valid_snapshot_clears_degraded(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
