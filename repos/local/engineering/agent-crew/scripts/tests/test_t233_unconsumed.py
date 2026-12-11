@@ -70,6 +70,7 @@ class FakeGuard:
         self.unconsumed_woken: dict = {}
         self.logs: list[str] = []
         self.delivered_legacy = 0
+        self.defer_allowed = True
 
     # --- engine 依赖 ---
     def _helm_wake_due(self, _receipts, _now, _limit):
@@ -144,6 +145,9 @@ class FakeGuard:
 
     def _shadow_unconsumed(self, *_args):
         pass
+
+    def _defer_log_allowed(self, _key, _now):
+        return self.defer_allowed
 
     _unconsumed_owned = guard_mod.Guard._unconsumed_owned
 
@@ -311,6 +315,42 @@ class UnconsumedEngineTest(unittest.TestCase):
                 guard_mod.Guard._wake_helm_unconsumed(
                     fake, [], fake.receipts, time.time())
             self.assertEqual(fake.delivered_legacy, 0)
+
+    def test_inbox_notification_obeys_defer_throttle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._guard(tmp, [receipt("r-1")], status="working")
+            fake.defer_allowed = False
+            result = self.run_engine(fake)
+            self.assertEqual(result["action"], "inbox")
+            self.assertEqual(fake.wake_files, [])
+            self.assertEqual(fake.notifications, [])
+
+    def test_strictest_batch_action_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._guard(
+                tmp, [receipt("r-1"), receipt("r-2")],
+                verdicts=[{"verdict": "content", "reason": "draft"}])
+            store = cw.WakeStore(fake.crew_dir / "wake-state.json")
+            store.upsert_item(cw.state_key(HELM, "receipt:r-1"), cw.WakeItem(
+                target=HELM, event_id="receipt:r-1", scope="receipt",
+                phase="retry", attempts=3, first_failure_at=T0))
+            result = self.run_engine(fake)
+            self.assertEqual(result["action"], "escalate")
+            self.assertEqual(fake.wakes, [])
+
+    def test_rebuild_from_inbox_marks_delivered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._guard(tmp, [])
+            (fake.crew_dir / "inbox").mkdir(exist_ok=True)
+            (fake.crew_dir / "inbox" / "r-1.json").write_text(json.dumps({
+                "receipt_id": "r-1", "to": HELM, "delivery": "herdr"}))
+            (fake.crew_dir / "inbox" / "r-2.json").write_text(json.dumps({
+                "receipt_id": "r-2", "to": HELM}))
+            state = un._rebuild(fake.crew_dir)
+            self.assertEqual(state["items"][cw.state_key(
+                HELM, "receipt:r-1")]["phase"], "resolved")
+            self.assertEqual(state["items"][cw.state_key(
+                HELM, "receipt:r-2")]["phase"], "pending")
 
     def test_key_includes_target(self):
         self.assertNotEqual(cw.state_key("helm", "receipt:r-1"),

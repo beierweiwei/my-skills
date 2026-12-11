@@ -8201,6 +8201,35 @@ class Guard:
         result["idleChangeWake"] = True
         return True
 
+    def _main_owned(self) -> bool:
+        """T233 M2：主 wake 是否由引擎接管。"""
+        try:
+            import crew_wake_main
+            return crew_wake_main.owns(self.root)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _main_engine_step(self, ctx: dict, agents: list, message: str,
+                          reason: str, now: float, state: dict) -> str:
+        import crew_wake_main
+        return crew_wake_main.process(
+            self, ctx=ctx, agents=agents, message=message, reason=reason,
+            now=now, state=state)
+
+    def _main_engine_error(self, exc: Exception, now: float) -> None:
+        """异常审计+告警；调用方决定是否回退旧路径。"""
+        self.log(f"主 wake 引擎异常：{type(exc).__name__}: {exc}")
+        try:
+            import crew_wake_main
+            crew_wake_main.audit_error(self.crew_dir, exc, now)
+            message = (f"主 wake 引擎异常（{type(exc).__name__}），"
+                       "已回退旧路径")
+            self._write_notification(message, receipt_required=True)
+            self._notify_logged("guard 主 wake 引擎异常", message,
+                                "main-engine-error")
+        except Exception:  # noqa: BLE001
+            pass
+
     def _unconsumed_owned(self) -> bool:
         """T233 M2：unconsumed 通道是否由引擎接管。"""
         try:
@@ -8527,12 +8556,31 @@ class Guard:
             return result
         woke_ok = True
         outcome = "error"
-        try:
-            outcome = self._wake(message, agents, now)
-        except Exception as exc:  # noqa: BLE001
-            self.log(f"叫醒失败：{type(exc).__name__}: {exc}")
-            woke_ok = False
-        self._shadow_guard_main(ctx, reason, agents, outcome)
+        # T233 M2：含 guard-main 时旧 `_wake`（含输入区判定）不执行，引擎单次
+        # 决策；异常审计+告警后回退旧路径，已注入则不回退，避免双投递。
+        if self._main_owned():
+            state = {"injected": False}
+            try:
+                outcome = self._main_engine_step(
+                    ctx, agents, message, reason, now, state)
+            except Exception as exc:  # noqa: BLE001
+                if state.get("injected"):
+                    outcome = "prompt"
+                else:
+                    self._main_engine_error(exc, now)
+                    try:
+                        outcome = self._wake(message, agents, now)
+                    except Exception as fallback:  # noqa: BLE001
+                        self.log(f"叫醒失败：{type(fallback).__name__}: "
+                                 f"{fallback}")
+                        woke_ok = False
+        else:
+            try:
+                outcome = self._wake(message, agents, now)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"叫醒失败：{type(exc).__name__}: {exc}")
+                woke_ok = False
+            self._shadow_guard_main(ctx, reason, agents, outcome)
         if woke_ok:
             seq_source = dict(ctx.get("finished_seqs") or {})
             seq_source.update(self._digest_consume_seqs)

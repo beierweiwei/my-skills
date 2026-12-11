@@ -17,10 +17,12 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from crew_wake import PendingView, WakeConfig, WakeStore, decide_wake, \
-    state_key  # noqa: E402
+from crew_wake import PendingView, WakeConfig, WakeItem, WakeStore, \
+    decide_wake, state_key  # noqa: E402
 
 TERMINAL = ("resolved", "superseded")
+_SEVERITY = {"inject": 0, "force-inject": 0, "wait-retry": 1,
+             "inbox": 2, "escalate": 3}
 
 
 def owns(root: str | Path) -> bool:
@@ -60,6 +62,35 @@ def audit_error(crew_path: str | Path, exc: Exception, now: float) -> None:
 
 def _receipt_id(receipt: dict) -> str:
     return str(receipt.get("receipt_id") or "")
+
+
+def _rebuild(crew_path: Path) -> dict:
+    """状态仓损坏时从回执 inbox 重建（真源）；delivery=herdr 视为已投递。"""
+    items = {}
+    inbox = crew_path / "inbox"
+    try:
+        files = sorted(inbox.glob("*.json"))
+    except OSError:
+        files = []
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        rid = str(data.get("receipt_id") or path.stem)
+        target = str(data.get("to") or "")
+        if not target:
+            continue
+        event_id = f"receipt:{rid}"
+        delivered = str(data.get("delivery") or "") == "herdr"
+        items[state_key(target, event_id)] = WakeItem(
+            target=target, event_id=event_id, scope="receipt",
+            phase="resolved" if delivered else "pending",
+            delivered_at=1.0 if delivered else 0.0,
+            delivered_outcome="rebuilt" if delivered else "").to_dict()
+    return {"version": 2, "items": items, "meta": {}}
 
 
 def _decide_all(guard, kept: list[dict], *, status: str, approval: bool,
@@ -152,7 +183,9 @@ def _defer_reason(action: str, decision, status: str,
 def process(guard, *, helm_receipts: list[dict], agents: list[dict],
             now: float, state: dict) -> dict:
     """采集剔除 → 逐回执 acquire/decide → 批量注入一次或 inbox。"""
-    store = WakeStore(Path(guard.crew_dir) / "wake-state.json")
+    crew_path = Path(guard.crew_dir)
+    store = WakeStore(crew_path / "wake-state.json",
+                      rebuild=lambda: _rebuild(crew_path))
     due = guard._helm_wake_due(
         helm_receipts, now, guard._helm_wake_settings())
     kept: list[dict] = []
@@ -210,7 +243,9 @@ def process(guard, *, helm_receipts: list[dict], agents: list[dict],
                 guard, kept, status=status, approval=approval,
                 verdict=verdict, now=now, store=store)
 
-    action = decisions[0].action
+    # P2-1：批量取最严格动作（escalate > inbox > wait > inject），避免首条覆盖。
+    rep = max(decisions, key=lambda d: _SEVERITY.get(d.action, 1))
+    action = rep.action
     message = guard._helm_wake_message([item["receipt"] for item in kept])
     _apply(store, kept, decisions, now)
     if action in ("inject", "force-inject"):
@@ -225,25 +260,30 @@ def process(guard, *, helm_receipts: list[dict], agents: list[dict],
         _mark(guard, kept, done=False, reason="safety-gate", now=now)
         return {"handled": True, "injected": 0}
     _settle(store, kept, "not_delivered", now)
-    reason = _defer_reason(action, decisions[0], status, approval)
+    reason = _defer_reason(action, rep, status, approval)
     _mark(guard, kept, done=False, reason=reason, now=now)
+    # P2-3：延后审计/横幅并入 defer 节流，同一状态 10 分钟只记一次，避免刷屏。
+    allowed = True
     try:
-        guard._log_wake_defer(
-            f"receipt-batch|{reason}", now,
-            f"未消费回执引擎延后：{reason}（{len(kept)} 条）",
-            receipt_ids=", ".join(_receipt_id(item["receipt"])
-                                  for item in kept),
-            count=len(kept), reason=reason, outcome="deferred")
+        allowed = guard._defer_log_allowed(f"receipt-batch|{reason}", now)
     except Exception:  # noqa: BLE001
         pass
-    if action in ("inbox", "escalate"):
-        guard._write_wake_file(message)
-        guard._write_notification(
-            message, receipt_required=bool(decisions[0].ack_required))
+    if allowed:
         try:
-            guard._notify_logged("guard 未消费回执", message,
-                                 "unconsumed-inbox")
+            guard._audit_agent_log(
+                "wake-receipt-defer", guard.helm,
+                receipt_ids=", ".join(_receipt_id(item["receipt"])
+                                      for item in kept),
+                count=len(kept), reason=reason, outcome="deferred")
         except Exception:  # noqa: BLE001
             pass
-        return {"handled": True, "injected": 0, "action": action}
+        if action in ("inbox", "escalate"):
+            guard._write_wake_file(message)
+            guard._write_notification(
+                message, receipt_required=bool(rep.ack_required))
+            try:
+                guard._notify_logged("guard 未消费回执", message,
+                                     "unconsumed-inbox")
+            except Exception:  # noqa: BLE001
+                pass
     return {"handled": True, "injected": 0, "action": action}

@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""crew_wake_main.py — T233 M2 最后一片：主 wake（guard-main）引擎接线。
+
+仅在 `wakeEngine.mode=on` 且 `channels` 含 `guard-main` 时接管
+`crew_guard._wake_or_skip` 的注入判定：
+- episode 键 `sha16(sorted(receipt_ids + due_edge_keys + blocked + approval))`，
+  与 content-fallback 共用同一公式与 receipt 存根；
+- 同一 episode 先到先得；新 episode supersede 旧 pending/retry（§4.5）；
+- 旧 `_wake`/`_wake_input_box` 不执行，引擎单次注入或落 inbox。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from crew_wake import ACTIVE_PHASES, PendingView, WakeConfig, WakeStore, \
+    decide_wake, state_key  # noqa: E402
+from crew_wake_content import _episode_facts, _episode_id, _receipt_id  # noqa: E402
+
+TERMINAL = ("resolved", "superseded")
+FORCE_AFTER = 3600.0
+
+
+def owns(root: str | Path) -> bool:
+    try:
+        data = json.loads((Path(root) / ".planning" / "orchestration.json")
+                          .read_text(encoding="utf-8"))
+        engine = data.get("wakeEngine") or {}
+        channels = set(engine.get("channels") or [])
+        return (str(engine.get("mode") or "off").lower() == "on"
+                and bool({"guard-main", "main"} & channels))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def audit_event(crew_path: str | Path, record: dict) -> None:
+    path = Path(crew_path) / "wake-decisions.jsonl"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            handle.flush()
+    except OSError:
+        pass
+
+
+def _audit(crew_path: Path, decision, event_id: str) -> None:
+    record = decision.audit_record()
+    record.update({"engine_owned": True, "event_id": event_id,
+                   "legacy_action": None})
+    audit_event(crew_path, record)
+
+
+def audit_error(crew_path: str | Path, exc: Exception, now: float) -> None:
+    audit_event(crew_path, {
+        "ts": now, "kind": "wake-engine-error", "channel": "guard-main",
+        "event_id": "episode:batch", "error": type(exc).__name__})
+
+
+def _receipt_candidates(guard, now: float) -> list[dict]:
+    try:
+        registry = guard._dispatch_registry()
+        unread = [receipt for receipt in guard._unread_inbox_receipts()
+                  if str(receipt.get("kind") or "receipt") != "notification"]
+        receipts, _keys = guard._helm_target_receipts(unread, registry)
+        due = guard._helm_wake_due(
+            receipts, now, guard._helm_wake_settings())
+        return [receipt for _key, receipt, _age in due]
+    except Exception:  # noqa: BLE001 - 采集失败按无回执
+        return []
+
+
+def _collect_receipts(guard, store: WakeStore, now: float) -> list[dict]:
+    """采集剔除：已 delivered 存根/lease 被占的回执不进入 episode。"""
+    kept = []
+    for receipt in _receipt_candidates(guard, now):
+        rid = _receipt_id(f"receipt|{receipt.get('receipt_id') or ''}")
+        if not rid:
+            continue
+        event_id = f"receipt:{rid}"
+        key = state_key(guard.helm, event_id)
+        item = store.get_item(key)
+        if item is not None and (item.phase in TERMINAL or item.delivered_at):
+            guard._audit_agent_log("wake-receipt-skip", guard.helm,
+                                   receipt_id=rid, reason="delivered-stub")
+            continue
+        lease = store.acquire(key, f"guard-main:{os.getpid()}",
+                              target=guard.helm, event_id=event_id,
+                              scope="receipt", now=now)
+        if lease is None:
+            guard._audit_agent_log("wake-receipt-skip", guard.helm,
+                                   receipt_id=rid, reason="lease-held")
+            continue
+        kept.append({"receipt": receipt, "rid": rid, "event_id": event_id,
+                     "store_key": key, "lease": lease})
+    return kept
+
+
+def _supersede(store: WakeStore, helm: str, new_key: str,
+               now: float) -> dict:
+    """§4.5：supersede 同目标旧 episode，返回需继承的最早计时。"""
+    inherited = {"first_failure_at": None, "first_blocked_at": None}
+    try:
+        items = (store.load().get("items") or {})
+    except Exception:  # noqa: BLE001
+        return inherited
+    for key, raw in items.items():
+        if key == new_key or not isinstance(raw, dict):
+            continue
+        if (raw.get("target") == helm and raw.get("scope") == "episode"
+                and raw.get("phase") in ACTIVE_PHASES):
+            for name in ("first_failure_at", "first_blocked_at"):
+                value = raw.get(name)
+                if isinstance(value, (int, float)) and value > 0:
+                    old = inherited[name]
+                    inherited[name] = (value if old is None
+                                       else min(old, value))
+            store.apply_patch(key, {
+                "phase": "superseded", "superseded_by": new_key,
+                "next_attempt_at": 0}, now=now)
+    return inherited
+
+
+def _settle_receipts(store: WakeStore, kept: list[dict], outcome: str,
+                     now: float) -> None:
+    for item in kept:
+        try:
+            store.settle(item["store_key"], item["lease"], outcome,
+                         channel="guard-main", now=now)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _write_stubs(store: WakeStore, kept: list[dict], episode_id: str,
+                 now: float) -> None:
+    for item in kept:
+        try:
+            store.apply_patch(item["store_key"], {
+                "phase": "resolved", "delivered_at": now,
+                "delivered_outcome": "episode",
+                "source_event_id": episode_id, "next_attempt_at": 0},
+                now=now)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _mark_unconsumed_done(guard, kept: list[dict], now: float) -> None:
+    if not kept:
+        return
+    for item in kept:
+        entry = guard.unconsumed_woken.setdefault(
+            f"receipt|{item['rid']}", {})
+        entry.update({"via": "helm-receipt", "pending": False, "done": True,
+                      "at": now, "skipLogged": False, "deferReason": None})
+    try:
+        guard._persist_unconsumed()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _decide(guard, ep_id: str, status: str, approval: bool, view,
+            verdict: dict, now: float):
+    return decide_wake(
+        guard.helm, "guard-main", channel="guard-main", event_id=ep_id,
+        agent_status=status, approval_open=approval, pending=view,
+        verdict=verdict, now=now,
+        cfg=WakeConfig(helm_targets=(guard.helm,)))
+
+
+def process(guard, *, ctx: dict, agents: list[dict], message: str,
+            reason: str, now: float, state: dict) -> str:
+    """主 wake 单次决策；返回旧 `_wake` 兼容的 outcome 字符串。"""
+    store = WakeStore(Path(guard.crew_dir) / "wake-state.json")
+    helm_agent = guard._find_agent(agents, guard.helm)
+    status = str((helm_agent or {}).get("agent_status") or "")
+    approval = bool(guard._helm_has_pending_ask(helm_agent, now))
+    kept = _collect_receipts(guard, store, now)
+    receipt_keys = {f"receipt|{item['rid']}" for item in kept}
+    edges, blocked, approval_keys = _episode_facts(ctx, approval)
+    ep_id = _episode_id(receipt_keys, reason, edges, blocked, approval_keys)
+    ep_key = state_key(guard.helm, ep_id)
+    inherited = _supersede(store, guard.helm, ep_key, now)
+    lease = store.acquire(ep_key, f"guard-main:{os.getpid()}",
+                          target=guard.helm, event_id=ep_id,
+                          scope="episode", now=now)
+    if lease is None:
+        _settle_receipts(store, kept, "not_delivered", now)
+        return "wake-file"
+    if any(value for value in inherited.values()):
+        store.apply_patch(ep_key, {
+            name: value for name, value in inherited.items() if value},
+            now=now)
+    verdict = (guard.wake_input_verdict
+               if guard.wake_input_verdict is not None
+               else guard._input_verdict(guard.helm))
+    view = store.pending_view(ep_key) or PendingView(phase="pending")
+    decision = _decide(guard, ep_id, status, approval, view, verdict, now)
+    _audit(guard.crew_dir, decision, ep_id)
+    if decision.action == "recheck-clear":
+        cleared, _meta = guard._clear_input_attempts(
+            guard._agent_pane(helm_agent))
+        verdict = (guard._input_verdict(guard.helm) if cleared
+                   else {**verdict, "rechecked": True})
+        decision = _decide(guard, ep_id, status, approval, view, verdict, now)
+        _audit(guard.crew_dir, decision, ep_id)
+    store.apply_patch(ep_key, decision.item_patch, now=now)
+    if decision.action in ("inject", "force-inject"):
+        ok = bool(guard._prompt_wake(message, verdict))
+        if ok:
+            state["injected"] = True
+            store.settle(ep_key, lease, "delivered",
+                         channel="guard-main", now=now)
+            _write_stubs(store, kept, ep_id, now)
+            _mark_unconsumed_done(guard, kept, now)
+            return "prompt"
+        store.settle(ep_key, lease, "unknown",
+                     channel="guard-main", now=now)
+        _settle_receipts(store, kept, "not_delivered", now)
+        guard._write_wake_file(message)
+        return "wake-file"
+    store.settle(ep_key, lease, "not_delivered",
+                 channel="guard-main", now=now)
+    _settle_receipts(store, kept, "not_delivered", now)
+    guard._write_wake_file(message)
+    if decision.action in ("inbox", "escalate"):
+        guard._write_notification(
+            message, receipt_required=bool(decision.ack_required))
+        try:
+            guard._notify_logged("guard 主 wake", message, "main-inbox")
+        except Exception:  # noqa: BLE001
+            pass
+    return "wake-file"
