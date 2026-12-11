@@ -2619,7 +2619,13 @@ class Guard:
                 self.stall_watch.pop(name, None)
 
     def _stall_owned(self) -> bool:
-        """T233 M2：stall 通道是否由引擎接管（mode=on + channels 含 stall）。"""
+        """T233 M2：stall 通道是否由引擎接管；熔断期内回退旧路径。"""
+        until = float(getattr(self, "_stall_circuit_until", 0) or 0)
+        if until:
+            if time.time() < until:
+                return False
+            self._stall_circuit_until = 0
+            self.log("stall 引擎熔断恢复，重新接管")
         try:
             import crew_wake_stall
             return crew_wake_stall.owns(self.root)
@@ -2635,7 +2641,11 @@ class Guard:
             crew_wake_stall.process(
                 self, name=name, agent=agent, entry=entry,
                 fingerprint=fingerprint, defer_reason=defer_reason, now=now)
+            self._stall_error_streak = 0
+            return
         except Exception as exc:  # noqa: BLE001 - 不得静默丢停滞重投
+            self._stall_error_streak = int(
+                getattr(self, "_stall_error_streak", 0)) + 1
             self.log(f"stall 引擎异常：{type(exc).__name__}: {exc}")
             message = (f"stall 引擎异常（{type(exc).__name__}），"
                        f"{name} 停滞重投本轮跳过")
@@ -2650,6 +2660,21 @@ class Guard:
                                     "stall-engine-error")
             except Exception:  # noqa: BLE001
                 pass
+            if self._stall_error_streak >= EDGE_ENGINE_ERROR_LIMIT:
+                self._stall_circuit_until = time.time() + EDGE_ENGINE_CIRCUIT_SECONDS
+                streak = self._stall_error_streak
+                self._stall_error_streak = 0
+                self.log(f"stall 引擎连续 {streak} 轮异常，"
+                         f"熔断回退旧路径 {EDGE_ENGINE_CIRCUIT_SECONDS}s")
+                try:
+                    import crew_wake_edge
+                    crew_wake_edge.audit_event(self.crew_dir, {
+                        "ts": now, "kind": "wake-engine-circuit-open",
+                        "channel": "stall-reinject",
+                        "event_id": f"stall:{name}|{fingerprint}",
+                        "streak": streak})
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _advance_stalled_worker(self, agent: dict, name: str, entry: dict,
                                 fingerprint: str, now: float) -> None:

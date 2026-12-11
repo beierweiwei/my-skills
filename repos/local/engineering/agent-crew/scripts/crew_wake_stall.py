@@ -109,7 +109,8 @@ def process(guard, *, name: str, agent: dict, entry: dict,
     if decision.action == "inbox":
         message = (f"{name} 停滞但当前不可注入（审批/忙），"
                    "已落 inbox 待处理。")
-        guard._write_notification(message)
+        guard._write_notification(
+            message, receipt_required=bool(decision.ack_required))
         guard._notify_logged("guard 停滞延后", message, "stall-inbox")
         entry["skipReason"] = "stall-inbox"
         guard._audit_agent_log("stall-skip", name, reason="stall-inbox",

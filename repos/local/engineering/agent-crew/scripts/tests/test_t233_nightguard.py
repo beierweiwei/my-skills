@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""T233 S3/M2 第三片：night-guard 引擎接管（注入/inbox/lease/回滚）。"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parent.parent
+
+
+def _load(name: str, filename: str | None = None):
+    spec = importlib.util.spec_from_file_location(
+        name, SCRIPTS / (filename or f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+night = _load("crew_wake_nightguard")
+night_guard = _load("night_guard_t233", "night-guard.py")
+cw = _load("crew_wake")
+T0 = 1_700_000_000.0
+MESSAGE = "夜间巡检正文不变"
+
+
+def make_root(tmp: str, mode: str = "on", channels=("night-guard",)) -> Path:
+    root = Path(tmp)
+    (root / ".planning").mkdir(parents=True, exist_ok=True)
+    (root / ".planning" / "orchestration.json").write_text(json.dumps({
+        "wakeEngine": {"mode": mode, "channels": list(channels)}}),
+        encoding="utf-8")
+    return root
+
+
+class NightGuardEngineTest(unittest.TestCase):
+    def test_done_idle_injects_exactly_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            prompts = []
+            result = night.process(
+                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                status="idle", message=MESSAGE,
+                prompt_fn=lambda h, m: prompts.append((h, m)) or True, now=T0)
+            self.assertEqual(result["action"], "inject")
+            self.assertEqual(result["injected"], 1)
+            self.assertEqual(len(prompts), 1)
+            audit = (root / ".crew" / "wake-decisions.jsonl").read_text("utf-8")
+            self.assertIn("night-guard", audit)
+            self.assertNotIn(MESSAGE, audit)  # 审计无正文
+
+    def test_second_wake_same_event_waits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            prompts = []
+            fn = lambda h, m: prompts.append((h, m)) or True
+            night.process(root, crew_dir=root / ".crew", helm="helm",
+                          idle_since=T0, status="idle", message=MESSAGE,
+                          prompt_fn=fn, now=T0)
+            result = night.process(root, crew_dir=root / ".crew", helm="helm",
+                                   idle_since=T0, status="idle",
+                                   message=MESSAGE, prompt_fn=fn, now=T0 + 1)
+            self.assertEqual(result["action"], "wait-retry")
+            self.assertEqual(len(prompts), 1)
+
+    def test_approval_inbox_without_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            prompts = []
+            result = night.process(
+                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                status="idle", message=MESSAGE,
+                prompt_fn=lambda h, m: prompts.append(m) or True,
+                approval_open=True, now=T0)
+            self.assertEqual(result["action"], "inbox")
+            self.assertEqual(prompts, [])
+            inbox = list((root / ".crew" / "inbox").glob("notify-*.json"))
+            self.assertEqual(len(inbox), 1)
+            self.assertTrue(json.loads(inbox[0].read_text())["receipt_required"])
+
+    def test_busy_inbox_without_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            prompts = []
+            result = night.process(
+                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                status="working", message=MESSAGE,
+                prompt_fn=lambda h, m: prompts.append(m) or True, now=T0)
+            self.assertEqual(result["action"], "inbox")
+            self.assertEqual(prompts, [])
+
+    def test_lease_held_by_other_process_waits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            (root / ".crew").mkdir(parents=True, exist_ok=True)
+            key = cw.state_key("helm", f"night:helm|{int(T0)}")
+            store = cw.WakeStore(root / ".crew" / "wake-state.json")
+            self.assertIsNotNone(store.acquire(key, "guard",
+                                               target="helm",
+                                               event_id=f"night:helm|{int(T0)}",
+                                               now=T0))
+            prompts = []
+            result = night.process(
+                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                status="idle", message=MESSAGE,
+                prompt_fn=lambda h, m: prompts.append(m) or True, now=T0 + 1)
+            self.assertEqual(result["action"], "wait-retry")
+            self.assertEqual(prompts, [])
+
+    def test_prompt_failure_marks_not_delivered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            result = night.process(
+                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                status="done", message=MESSAGE,
+                prompt_fn=lambda h, m: False, now=T0)
+            self.assertEqual(result["injected"], 0)
+            item = cw.WakeStore(root / ".crew" / "wake-state.json").get_item(
+                cw.state_key("helm", f"night:helm|{int(T0)}"))
+            self.assertEqual(item.phase, "retry")
+
+    def test_owns_and_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            self.assertTrue(night.owns(root))
+            (root / ".planning" / "orchestration.json").write_text(
+                json.dumps({"wakeEngine": {"mode": "on", "channels": []}}))
+            self.assertFalse(night.owns(root))
+
+    def test_import_has_no_side_effects(self):
+        code = (
+            "import importlib.util, os, sys, threading;"
+            f"spec=importlib.util.spec_from_file_location('probe_ng', {str(SCRIPTS / 'crew_wake_nightguard.py')!r});"
+            "mod=importlib.util.module_from_spec(spec);"
+            "sys.modules['probe_ng']=mod;spec.loader.exec_module(mod);"
+            "assert threading.active_count()==1;"
+            "assert os.listdir('.')==[]"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            import subprocess
+            subprocess.run([sys.executable, "-I", "-c", code], cwd=tmp,
+                           check=True, capture_output=True, text=True)
+
+
+class NightGuardMainTest(unittest.TestCase):
+    def _run_main(self, tmp: str, channels):
+        root = make_root(tmp, channels=channels)
+        (root / ".crew").mkdir(parents=True, exist_ok=True)
+        done = mock.Mock()
+        done.exists.side_effect = [False, False, True]
+        agents = [{"name": night_guard.HELM, "agent_status": "idle",
+                   "pane_id": "p1"}]
+        prompts = []
+        with mock.patch.object(night_guard, "ROOT", root), \
+                mock.patch.object(night_guard, "DONE", done), \
+                mock.patch.object(night_guard, "LOG", root / "ng.log"), \
+                mock.patch.object(night_guard, "herdr_agents",
+                                  return_value=agents), \
+                mock.patch.object(night_guard, "workspace_id",
+                                  return_value=""), \
+                mock.patch.object(night_guard, "prompt_helm",
+                                  side_effect=lambda h, m: (
+                                      prompts.append((h, m)), True)[1]), \
+                mock.patch.object(night_guard.time, "sleep",
+                                  return_value=None), \
+                mock.patch.object(night, "process",
+                                  wraps=night.process) as proc:
+            self.assertEqual(night_guard.main(), 0)
+        return prompts, proc
+
+    def test_main_uses_engine_once_and_skips_old_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompts, proc = self._run_main(tmp, ("night-guard",))
+            self.assertEqual(proc.call_count, 1)
+            self.assertEqual(len(prompts), 1)  # prompt_fn 由引擎调用一次
+
+    def test_main_rollback_uses_old_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompts, proc = self._run_main(tmp, ())
+            self.assertEqual(proc.call_count, 0)
+            self.assertEqual(len(prompts), 1)  # 旧路径 prompt_helm
+
+
+if __name__ == "__main__":
+    unittest.main()
