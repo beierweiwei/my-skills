@@ -4,7 +4,7 @@
 文档断言：`crew-rules.md` R6 把 blocked 处置动作（re-task/close/escalate）
 映射到合法回执 `status`（done|blocked|captain）；`ticket.md` 回执要求引用
 R1–R6 并含映射要点；`references/*.md` 与 `templates/**/*.md` 无 F1–F12 残留，
-guide 与两 helm 模板引用 F1–F16。
+guide 与两 helm 模板引用 F1–F17。
 """
 
 from __future__ import annotations
