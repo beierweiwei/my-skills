@@ -15,6 +15,7 @@ import importlib.util
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -275,8 +276,145 @@ class LeaseProbeTest(unittest.TestCase):
             item = store.get_item(key)
             self.assertTrue(item.consumed_unknown)
             self.assertEqual(item.phase, "retry")
+            self.assertGreater(item.next_attempt_at, T0 + 200)
             self.assertIn("wake-lease-probe",
                           (Path(tmp) / "wake-decisions.jsonl").read_text("utf-8"))
+
+    def test_probe_runs_outside_lock_and_may_read_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wake-state.json"
+            key = cw.state_key("helm", "p-lock")
+            self._seed(path, key)
+            store = self._store(tmp)
+            seen = {}
+
+            def probe(k):
+                seen["lock_held"] = store.lock_held()
+                seen["item"] = store.get_item(k)
+                return "not_delivered"
+
+            lease = store.acquire(key, "new", probe=probe)
+            self.assertIsNotNone(lease)
+            self.assertFalse(seen["lock_held"])
+            self.assertIsNotNone(seen["item"])
+
+
+
+class HookOrderAndIsolationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "crew_guard_t233_shadow", SCRIPTS / "crew-guard.py")
+        cls.guard_mod = importlib.util.module_from_spec(spec)
+        sys.modules["crew_guard_t233_shadow"] = cls.guard_mod
+        spec.loader.exec_module(cls.guard_mod)
+        cls.msg_mod = _load("crew-msg")
+        cls.crew_util = _load("crew_util")
+
+    def test_unconsumed_shadow_after_deliver(self):
+        order = []
+        guard = self.guard_mod.Guard
+        fake = mock.Mock()
+        fake.helm = "helm"
+        fake._dispatch_registry.return_value = {}
+        fake._helm_wake_settings.return_value = 300
+        receipt = {"receipt_id": "r-1", "status": "done"}
+        fake._helm_target_receipts.return_value = ([receipt], {"r-1"})
+        fake._clear_stale_helm_wakes.return_value = None
+        fake._sync_helm_wake_file.return_value = None
+        fake._find_agent.return_value = {"name": "helm", "agent_status": "idle"}
+        fake._helm_wake_due.return_value = [receipt]
+        fake._deliver_helm_wake.side_effect = lambda *a: order.append("deliver")
+        fake._shadow_unconsumed.side_effect = lambda *a: order.append("shadow")
+        guard._wake_helm_unconsumed(fake, [{"name": "helm"}], [receipt], T0)
+        self.assertEqual(order, ["deliver", "shadow"])
+
+    def test_edge_shadow_after_dequeue_and_retry(self):
+        order = []
+        fake = mock.Mock()
+        fake._wake_delivered.return_value = False
+        fake.pending_edges = {"edge:w|1": {"worker": "w", "seq": 1,
+                                           "attempts": 0}}
+        fake._persist_pending_edges.side_effect = lambda: order.append("persist")
+        fake._shadow_edges.side_effect = lambda *a: order.append("shadow")
+        cfg = {"pendingHeartbeatMinutes": 15, "wakeCooldownMinutes": 10}
+        self.guard_mod.Guard._finish_pending_edges(
+            fake, [("edge:w|1", fake.pending_edges["edge:w|1"])],
+            "error", T0, cfg)
+        self.assertEqual(order, ["persist", "shadow"])
+
+    def test_msg_shadow_after_herdr_prompt(self):
+        order = []
+        msg = self.msg_mod
+        receipt = {"receipt_id": "r-1", "status": "blocked", "from": "w",
+                   "ts": "2026-12-11T00:00:00Z"}
+        with mock.patch.object(msg, "_guard_injection",
+                               return_value=(None, False)), \
+                mock.patch.object(msg, "pane_focus_state",
+                                  return_value=(True, "", True, "idle")), \
+                mock.patch.object(msg, "_herdr_target_name",
+                                  return_value="target"), \
+                mock.patch.object(msg, "format_message", return_value="m"), \
+                mock.patch.object(msg, "herdr_prompt",
+                                  side_effect=lambda *a, **k: (
+                                      order.append("prompt"), (True, ""))[1]), \
+                mock.patch("crew_wake_shadow_msg.receipt",
+                           side_effect=lambda *a, **k: order.append("shadow")):
+            msg.deliver_qoder(receipt, to="target", via="herdr",
+                              crew_dir=Path("/tmp"))
+        self.assertEqual(order, ["prompt", "shadow"])
+
+    def test_append_oserror_does_not_escape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            with mock.patch.object(shadow, "_append",
+                                   side_effect=OSError("disk full")):
+                result = shadow.record(
+                    root, root / ".crew", channel="edge", target="helm",
+                    reason="io", event_id="edge:w|1",
+                    verdict={"verdict": "empty"}, now=T0)
+            self.assertIsNone(result)  # 异常被吞掉，旧路径不受影响
+
+    def test_settings_read_once_with_precomputed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            state = shadow.settings(root)
+            with mock.patch.object(shadow, "settings",
+                                   wraps=shadow.settings) as spy:
+                shadow.record(root, root / ".crew", channel="edge",
+                              target="helm", reason="once",
+                              event_id="edge:w|1",
+                              verdict={"verdict": "empty"},
+                              settings_obj=state, now=T0)
+            self.assertEqual(spy.call_count, 0)
+
+    def test_public_verdict_state(self):
+        self.assertEqual(cw.verdict_state({"verdict": "degraded"}), "degraded")
+        self.assertEqual(cw.verdict_state({"state": "content"}), "content")
+
+    def test_guard_event_id_includes_all_episode_facts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            record = guard_shadow.main(
+                root, root / ".crew", target="helm", reason="ep",
+                agent_status="idle", verdict={"verdict": "empty"},
+                approval_open=False, receipt_ids=["r-1"],
+                blocked_keys=["w"], approval_keys=["a"])
+            expected = shadow.episode_event_id(
+                receipt_ids=["r-1"], blocked=["w"], approval=["a"])
+            self.assertEqual(record["event_id"], expected)
+
+    def test_edge_facts_drive_escalation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            record = guard_shadow.edge(
+                root, root / ".crew", target="helm", key="edge:w|1",
+                worker="w", seq=1, attempts=2,
+                verdict={"verdict": "content"}, legacy_action="inbox",
+                first_blocked_at=time.time() - 100,
+                first_failure_at=time.time() - 100)
+            self.assertEqual(record["decision"], "escalate")
+            self.assertEqual(record["attempts"], 3)
 
 
 if __name__ == "__main__":

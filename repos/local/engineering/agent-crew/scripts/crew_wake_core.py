@@ -195,12 +195,15 @@ def _ts(value) -> float | None:
     return number or None
 
 
-def _verdict_state(verdict: dict | None) -> str:
+def verdict_state(verdict: dict | None) -> str:
     if not verdict:
         return "empty"
     # 兼容真实 crew_prompt_box 输出键 `verdict` 与旧测试/适配器键 `state`。
     state = str(verdict.get("state") or verdict.get("verdict") or "").strip().lower()
     return state if state in VERDICT_STATES else "unknown"
+
+
+_verdict_state = verdict_state  # 兼容旧引用
 
 
 def _verdict_rechecked(verdict: dict | None) -> bool:
@@ -291,7 +294,7 @@ def decide_wake(target: str, reason: str, *, channel: str, event_id: str,
     now = time.time() if now is None else float(now)
     pending = pending or PendingView()
     edges = _coerce_edges(pending.edges)
-    vstate = _verdict_state(verdict)
+    vstate = verdict_state(verdict)
     first_blocked = pending.first_blocked_at
     first_failure = pending.first_failure_at
     age_s = (now - first_blocked) if first_blocked else None

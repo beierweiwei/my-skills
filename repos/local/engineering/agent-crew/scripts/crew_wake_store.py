@@ -141,6 +141,10 @@ class WakeStore:
         self.rebuild = rebuild
         self.recovery: dict = {}
 
+    def lock_held(self) -> bool:
+        """探测 `wake-state.lock` 是否被持有（probe 自检/排障用）。"""
+        return crew_util.lock_held(self.lock_path)[0]
+
     # --- 读取 / 写入 ---
     def load(self) -> dict:
         with crew_util.file_lock(self.lock_path, exclusive=False):
@@ -243,12 +247,54 @@ class WakeStore:
         return item
 
     # --- lease / CAS ---
+    @staticmethod
+    def _lease_signature(item: WakeItem) -> tuple:
+        lease = dict(item.lease or {})
+        return (str(lease.get("owner") or ""),
+                float(lease.get("expires_at") or 0),
+                int(lease.get("epoch") or 0),
+                float(item.injecting_at or 0))
+
+    def _grant_lease(self, item: WakeItem, owner: str, epoch: int,
+                     now: float) -> Lease:
+        item.lease = {"owner": owner,
+                      "expires_at": now + self.lease_seconds,
+                      "epoch": epoch}
+        item.injecting_at = now
+        item.last_attempt_at = now
+        return Lease(key="", owner=owner, epoch=epoch,
+                     expires_at=now + self.lease_seconds, injecting_at=now)
+
+    @staticmethod
+    def _run_probe(probe, key: str) -> str:
+        """probe 必须在锁外执行且只读；异常按 unknown。"""
+        try:
+            result = str(probe(key) or "unknown").strip().lower()
+        except Exception:  # noqa: BLE001 - probe 失败按 unknown
+            return "unknown"
+        return result if result in ("delivered", "not_delivered", "unknown") else "unknown"
+
+    def _fill_item(self, item: WakeItem, target: str, event_id: str,
+                   scope: str, now: float) -> None:
+        if not item.created_at:
+            item.created_at = now
+        if not item.target:
+            item.target = target
+        if not item.event_id:
+            item.event_id = event_id
+        if not item.scope:
+            item.scope = scope
+
     def acquire(self, key: str, owner: str, *, target: str = "",
                 event_id: str = "", scope: str = "episode",
                 now: float | None = None, probe=None) -> Lease | None:
+        """获取 lease；接管过期 lease 时 `probe(key)` 在锁外执行（必须只读）。
+
+        锁内只做快照/CAS/读写；probe 返回 delivered/not_delivered/unknown。
+        """
         now = self.clock() if now is None else float(now)
-        probe_result = None
-        granted = None
+        snapshot = None
+        snapshot_epoch = 0
         with crew_util.file_lock(self.lock_path):
             state = self._load_unlocked()
             raw = state["items"].get(key)
@@ -257,24 +303,35 @@ class WakeStore:
                 created_at=now)
             if item.phase in TERMINAL_PHASES:
                 return None
-            lease = dict(item.lease or {})
-            expires_at = float(lease.get("expires_at") or 0)
-            held_by = str(lease.get("owner") or "")
-            epoch = int(lease.get("epoch") or 0)
+            held_by, expires_at, epoch, _ = self._lease_signature(item)
             if held_by and expires_at > now and held_by != owner:
                 return None
             takeover = bool(held_by and expires_at <= now)
-            if takeover:
-                epoch += 1
-            elif held_by != owner:
-                epoch = epoch or 0
-            if takeover and probe is not None:
-                try:
-                    probe_result = str(probe(key) or "unknown").strip().lower()
-                except Exception:  # noqa: BLE001 - probe 失败按 unknown
-                    probe_result = "unknown"
-                if probe_result not in ("delivered", "not_delivered", "unknown"):
-                    probe_result = "unknown"
+            if not takeover:
+                granted = self._grant_lease(item, owner, epoch, now)
+                self._fill_item(item, target, event_id, scope, now)
+                state["items"][key] = item.to_dict()
+                self._save_unlocked(state)
+                return Lease(key=key, owner=granted.owner,
+                             epoch=granted.epoch,
+                             expires_at=granted.expires_at,
+                             injecting_at=granted.injecting_at)
+            snapshot = self._lease_signature(item)
+            snapshot_epoch = epoch
+        probe_result = self._run_probe(probe, key) if probe is not None else None
+        granted = None
+        with crew_util.file_lock(self.lock_path):
+            state = self._load_unlocked()
+            raw = state["items"].get(key)
+            if raw is None:
+                return None
+            item = WakeItem.from_dict(raw)
+            if item.phase in TERMINAL_PHASES:
+                return None
+            if self._lease_signature(item) != snapshot:
+                self._audit_event("wake-lease-race", key=key)
+                return None
+            epoch = snapshot_epoch + 1
             if probe_result == "delivered":
                 item.phase = "resolved"
                 item.delivered_at = now
@@ -286,23 +343,15 @@ class WakeStore:
                 item.phase = "retry"
                 item.lease = {"owner": "", "expires_at": 0, "epoch": epoch}
                 item.injecting_at = 0
+                item.next_attempt_at = now + _backoff(
+                    int(item.attempts or 0) + 1, self.backoff_base,
+                    self.backoff_cap)
             else:
-                item.lease = {"owner": owner,
-                              "expires_at": now + self.lease_seconds,
-                              "epoch": epoch}
-                item.injecting_at = now
-                item.last_attempt_at = now
-                granted = Lease(key=key, owner=owner, epoch=epoch,
-                                expires_at=now + self.lease_seconds,
-                                injecting_at=now)
-            if not item.created_at:
-                item.created_at = now
-            if not item.target:
-                item.target = target
-            if not item.event_id:
-                item.event_id = event_id
-            if not item.scope:
-                item.scope = scope
+                lease = self._grant_lease(item, owner, epoch, now)
+                granted = Lease(key=key, owner=lease.owner, epoch=lease.epoch,
+                                expires_at=lease.expires_at,
+                                injecting_at=lease.injecting_at)
+            self._fill_item(item, target, event_id, scope, now)
             state["items"][key] = item.to_dict()
             self._save_unlocked(state)
         if probe_result:

@@ -4089,7 +4089,10 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
                              or "unknown"),
             approval_open="审批" in (skip_reason or ""),
             focused=trace.get("focus"),
-            legacy_action="inbox" if prompt_skipped else "inject",
+            legacy_action=("inbox" if prompt_skipped else
+                           ("force-inject"
+                            if getattr(args, "force_inject", False)
+                            else "inject")),
             pane=trace.get("pane"))
     except Exception:  # noqa: BLE001
         pass

@@ -3284,9 +3284,9 @@ class Guard:
                 reason=f"helm-{status}", outcome="deferred")
             return keys
         due = self._helm_wake_due(helm_receipts, now, age_limit)
-        self._shadow_unconsumed(due, status)
         if due:
             self._deliver_helm_wake(due, agents, now)
+        self._shadow_unconsumed(due, status)  # 旧动作完成后旁路审计
         return keys
 
     def _scan_unconsumed_wake(self, agents: list[dict], now: float,
@@ -6241,7 +6241,6 @@ class Guard:
         """补发成功则出队；interrupt 档注入失败按心跳重试，耗尽落 inbox 兜底。"""
         if not edges:
             return
-        self._shadow_edges(edges, outcome)
         if self._wake_delivered(outcome):
             held = 0
             for key, edge in edges:
@@ -6283,6 +6282,7 @@ class Guard:
                 self._notify_logged("guard 叫醒兜底", message, "叫醒兜底")
             self.log(f"待发完成边沿重试 {WAKE_EDGE_RETRY_MAX} 次未成功（{names}），"
                      f"已落 inbox 兜底（{ident}，{status}）并停止重试")
+        self._shadow_edges(edges, outcome)  # 出队/重试/兜底完成后旁路审计
 
     def _project_identity(self) -> str:
         try:
@@ -8083,23 +8083,45 @@ class Guard:
 
     def _shadow_guard_main(self, ctx: dict, reason: str, agents: list,
                            outcome: str) -> None:
-        """T233 M1：主 wake 影子决策，只审计；任何异常不影响旧路径。"""
+        """T233 M1：主 wake 影子决策（旧动作完成后），只审计。"""
         try:
             import crew_wake_shadow_guard as shadow
             from crew_wake import PendingView
-            if not shadow.enabled(self.root):
+            state = shadow.settings(self.root)
+            if not state.enabled:
                 return
             helm_agent = next(
                 (agent for agent in agents
                  if str(agent.get("name") or "") == self.helm), None)
             streak = self._load_content_streak() or {}
             blocked_at = streak.get("first_blocked_at")
+            receipt_ids: list[str] = []
+            try:
+                unread = self._unread_inbox_receipts()
+                _receipts, keys = self._helm_target_receipts(unread, {})
+                receipt_ids = sorted(keys)
+            except Exception:  # noqa: BLE001 - 事实采集失败按空集合
+                receipt_ids = []
+            blocked_keys = [key for agent in (ctx.get("blocked") or [])
+                            if (key := self._blocked_key(agent))]
+            approval_keys = [key for entry in (ctx.get("approval_due") or [])
+                             if (key := self._approval_key(entry))]
+            status = str((helm_agent or {}).get("agent_status") or "unknown")
+            verdict = self.wake_input_verdict
+            vstate = str((verdict or {}).get("verdict") or "")
+            if outcome == "prompt":
+                legacy = "inject"
+            elif (ctx.get("approval_due") or status in
+                  ("working", "blocked", "awaiting_approval")):
+                legacy = "inbox"
+            else:
+                legacy = ("wait-retry" if vstate in
+                          ("content", "unknown", "degraded") else "inbox")
+            ctx_value = (helm_agent or {}).get("ctx")
             shadow.main(
                 self.root, self.crew_dir, target=self.helm,
-                reason=reason or "guard-wake",
-                agent_status=str((helm_agent or {}).get("agent_status")
-                                 or "unknown"),
-                verdict=self.wake_input_verdict,
+                reason=reason or "guard-wake", agent_status=status,
+                verdict=verdict,
                 approval_open=bool(ctx.get("approval_due")),
                 pending=PendingView(
                     attempts=int(streak.get("attempts") or 0),
@@ -8107,9 +8129,13 @@ class Guard:
                                       if isinstance(blocked_at, (int, float))
                                       else None)),
                 edges=ctx.get("due_edges") or (),
-                legacy_action=("inject" if outcome == "prompt"
-                               else "wait-retry"),
-                pane=self._agent_pane(helm_agent) if helm_agent else None)
+                legacy_action=legacy,
+                receipt_ids=receipt_ids, blocked_keys=blocked_keys,
+                approval_keys=approval_keys,
+                ctx=(int(ctx_value) if isinstance(ctx_value, (int, float))
+                     else None),
+                pane=self._agent_pane(helm_agent) if helm_agent else None,
+                settings_obj=state)
         except Exception:  # noqa: BLE001 - 影子失败不得影响旧路径
             pass
 
@@ -8118,7 +8144,8 @@ class Guard:
             return
         try:
             import crew_wake_shadow_guard as shadow
-            if not shadow.enabled(self.root):
+            state = shadow.settings(self.root)
+            if not state.enabled:
                 return
             for receipt in due:
                 rid = str(receipt.get("receipt_id")
@@ -8130,7 +8157,7 @@ class Guard:
                     receipt_id=rid,
                     receipt_status=str(receipt.get("status") or "") or None,
                     agent_status=helm_status,
-                    verdict=self.wake_input_verdict)
+                    verdict=self.wake_input_verdict, settings_obj=state)
         except Exception:  # noqa: BLE001
             pass
 
@@ -8138,16 +8165,31 @@ class Guard:
                       outcome: str) -> None:
         try:
             import crew_wake_shadow_guard as shadow
-            if not shadow.enabled(self.root):
+            state = shadow.settings(self.root)
+            if not state.enabled:
                 return
-            legacy = ("inject" if self._wake_delivered(outcome)
-                      else "wait-retry")
+            delivered = self._wake_delivered(outcome)
             for key, edge in edges:
+                attempts = int(edge.get("attempts") or 0)
+                if delivered:
+                    legacy = "inject"
+                elif attempts >= WAKE_EDGE_RETRY_MAX:
+                    legacy = "inbox"  # 旧路径耗尽后弹出并落 inbox
+                else:
+                    legacy = "wait-retry"
+                queued = edge.get("queuedAt")
                 shadow.edge(
                     self.root, self.crew_dir, target=self.helm, key=key,
                     worker=str(edge.get("worker") or ""), seq=edge.get("seq"),
-                    attempts=int(edge.get("attempts") or 0),
-                    verdict=self.wake_input_verdict, legacy_action=legacy)
+                    attempts=attempts, verdict=self.wake_input_verdict,
+                    legacy_action=legacy,
+                    first_blocked_at=(float(queued)
+                                      if isinstance(queued, (int, float))
+                                      else None),
+                    first_failure_at=(float(queued)
+                                      if isinstance(queued, (int, float))
+                                      else None),
+                    settings_obj=state)
         except Exception:  # noqa: BLE001
             pass
 

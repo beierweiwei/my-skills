@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_wake import (  # noqa: E402
     PendingView, WakeConfig, decide_wake,
 )
-from crew_wake_core import _verdict_state  # noqa: E402
+from crew_wake_core import verdict_state  # noqa: E402
 
 AUDIT_NAME = "wake-decisions.jsonl"
 SHADOW_MODES = ("shadow",)
@@ -32,21 +32,41 @@ def sha16(text: str) -> str:
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:16]
 
 
-def shadow_mode(root: str | Path | None = None) -> str:
-    """读配置；任何读取失败按 `off`（关配置即停）。"""
+@dataclass(frozen=True)
+class ShadowSettings:
+    """每事件只读一次配置的判定结果。"""
+
+    mode: str = "off"
+    helm_targets: tuple[str, ...] = ()
+
+    @property
+    def enabled(self) -> bool:
+        return self.mode in SHADOW_MODES
+
+
+def settings(root: str | Path | None = None) -> ShadowSettings:
+    """读配置；任何失败按 `off`（关配置即停）。每事件调用一次即可复用。"""
     base = Path(root) if root else Path.cwd()
     try:
         data = json.loads((base / ".planning" / "orchestration.json")
                           .read_text(encoding="utf-8"))
         engine = data.get("wakeEngine") if isinstance(data, dict) else None
         mode = str((engine or {}).get("mode") or "off").strip().lower()
+        helm = str((data.get("helm") or {}).get("agentName") or "")
     except (OSError, ValueError, AttributeError):
-        return "off"
-    return mode if mode in ("off", "shadow", "on") else "off"
+        return ShadowSettings()
+    if mode not in ("off", "shadow", "on"):
+        mode = "off"
+    return ShadowSettings(mode=mode,
+                          helm_targets=(helm,) if helm else ())
+
+
+def shadow_mode(root: str | Path | None = None) -> str:
+    return settings(root).mode
 
 
 def enabled(root: str | Path | None = None) -> bool:
-    return shadow_mode(root) in SHADOW_MODES
+    return settings(root).enabled
 
 
 def episode_event_id(*, edges=(), receipt_ids=(), blocked=(), approval=()) -> str:
@@ -63,8 +83,7 @@ def _append(path: Path, record: dict) -> None:
     line = json.dumps(record, ensure_ascii=False) + "\n"
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(line)
-        handle.flush()
-        os.fsync(handle.fileno())
+        handle.flush()  # 不逐条 fsync：旧动作已完成，审计不得回压主循环
 
 
 def record(root: str | Path | None, crew_dir: str | Path, *,
@@ -74,7 +93,8 @@ def record(root: str | Path | None, crew_dir: str | Path, *,
            approval_open: bool = False, pending: PendingView | None = None,
            edges=(), focused: bool | None = None, ctx: int | None = None,
            web_client: bool = False, pane: str | None = None,
-           cfg: WakeConfig | None = None, now: float | None = None) -> dict | None:
+           cfg: WakeConfig | None = None, now: float | None = None,
+           settings_obj: ShadowSettings | None = None) -> dict | None:
     """采集一次影子决策；失败静默（最多记错误审计），返回落盘记录或 None。"""
     if root is None:
         candidate = Path(crew_dir).resolve()
@@ -84,17 +104,11 @@ def record(root: str | Path | None, crew_dir: str | Path, *,
             if (candidate / ".planning" / "orchestration.json").is_file():
                 root = candidate
                 break
-    if not enabled(root):
+    state = settings_obj or settings(root)
+    if not state.enabled:
         return None
     if cfg is None:
-        helm_name = ""
-        try:
-            data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                              .read_text(encoding="utf-8"))
-            helm_name = str((data.get("helm") or {}).get("agentName") or "")
-        except (OSError, ValueError, AttributeError):
-            helm_name = ""
-        cfg = WakeConfig(helm_targets=(helm_name,) if helm_name else ())
+        cfg = WakeConfig(helm_targets=state.helm_targets)
     path = Path(crew_dir) / AUDIT_NAME
     try:
         decision = decide_wake(
@@ -109,7 +123,7 @@ def record(root: str | Path | None, crew_dir: str | Path, *,
             "legacy_action": legacy_action,
             "event_id": event_id,
             "pane": pane,
-            "verdict_state": _verdict_state(verdict),
+            "verdict_state": verdict_state(verdict),
         })
         _append(path, item)
         return item

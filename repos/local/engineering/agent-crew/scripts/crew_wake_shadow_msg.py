@@ -17,9 +17,10 @@ import crew_wake_shadow as shadow  # noqa: E402
 def receipt(crew_dir, *, target: str, receipt_id: str,
             receipt_status: str | None, agent_status: str,
             focused: bool | None, legacy_action: str | None,
-            pane: str | None = None):
+            pane: str | None = None, settings_obj=None):
     return shadow.record(
         None, crew_dir, channel="crew-msg", target=target,
         reason="crew-msg-receipt", event_id=f"receipt:{receipt_id}",
         legacy_action=legacy_action, receipt_status=receipt_status,
-        agent_status=agent_status, focused=focused, pane=pane)
+        agent_status=agent_status, focused=focused, pane=pane,
+        settings_obj=settings_obj)
