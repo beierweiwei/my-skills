@@ -228,6 +228,37 @@ class WakeStore:
             self._save_unlocked(state)
         return item
 
+    def apply_patches(self, patches: dict[str, dict], *,
+                      now: float | None = None) -> int:
+        """批量合并补丁：一次锁、一次落盘；返回更新条数。"""
+        if not patches:
+            return 0
+        now = self.clock() if now is None else float(now)
+        with crew_util.file_lock(self.lock_path):
+            state = self._load_unlocked()
+            for key, patch in patches.items():
+                raw = state["items"].get(key)
+                item = WakeItem.from_dict(raw) if raw else WakeItem()
+                for name, value in (patch or {}).items():
+                    if hasattr(item, name):
+                        setattr(item, name, value)
+                if not item.created_at:
+                    item.created_at = now
+                state["items"][key] = item.to_dict()
+            self._save_unlocked(state)
+        return len(patches)
+
+    def upsert_items(self, items: dict[str, WakeItem]) -> int:
+        """批量 upsert：一次锁、一次落盘。"""
+        if not items:
+            return 0
+        with crew_util.file_lock(self.lock_path):
+            state = self._load_unlocked()
+            for key, item in items.items():
+                state["items"][key] = item.to_dict()
+            self._save_unlocked(state)
+        return len(items)
+
     def apply_patch(self, key: str, patch: dict, *, phase: str | None = None,
                     now: float | None = None) -> WakeItem | None:
         now = self.clock() if now is None else float(now)

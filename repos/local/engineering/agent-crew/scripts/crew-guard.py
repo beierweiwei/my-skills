@@ -436,6 +436,9 @@ DEFAULT_WAKE_TTL_SECONDS = 7200
 WAKE_QUEUE_FILE = "guard.wake_queue.json"
 WAKE_QUEUE_VERSION = 1
 WAKE_EDGE_RETRY_MAX = 3
+# T233 M2：edge 引擎连续异常熔断（回退旧路径，可自动恢复）。
+EDGE_ENGINE_ERROR_LIMIT = 3
+EDGE_ENGINE_CIRCUIT_SECONDS = 600
 # T111/FB-082：新工位排队派单的重投节奏（首报完成即 idle；失败后按该间隔重试）。
 PROMPT_QUEUE_FLUSH_RETRY_SECONDS = 600
 # T111/P2-4：排队派单自动重投的最长年龄；超龄降级人工，不重复投旧工单。
@@ -8097,7 +8100,13 @@ class Guard:
         return True
 
     def _edge_owned(self) -> bool:
-        """T233 M2：edge 通道是否已由引擎接管（mode=on + channels 含 edge）。"""
+        """T233 M2：edge 通道是否由引擎接管；熔断期内回退旧路径。"""
+        until = float(getattr(self, "_edge_circuit_until", 0) or 0)
+        if until:
+            if time.time() < until:
+                return False
+            self._edge_circuit_until = 0
+            self.log("edge 引擎熔断恢复，重新接管")
         try:
             import crew_wake_edge
             return crew_wake_edge.owns(self.root)
@@ -8106,15 +8115,58 @@ class Guard:
 
     def _edge_engine_step(self, ctx: dict, guard_cfg: dict,
                           agents: list, now: float) -> None:
-        """T233 M2：edge 引擎每轮一次；异常隔离，不回压/不影响旧路径。"""
+        """T233 M2：edge 引擎每轮一次；异常审计+升级，连续异常熔断回退。"""
         try:
             import crew_wake_edge
             if not crew_wake_edge.owns(self.root):
                 return
             crew_wake_edge.process(self, ctx.get("edge_facts") or {},
                                    now, agents, guard_cfg)
-        except Exception as exc:  # noqa: BLE001 - 引擎异常只记日志
-            self.log(f"edge 引擎异常：{type(exc).__name__}: {exc}")
+            self._edge_error_streak = 0
+        except Exception as exc:  # noqa: BLE001 - 引擎异常不得静默丢边沿
+            self._edge_engine_error(exc, ctx)
+
+    def _edge_engine_error(self, exc: Exception, ctx: dict) -> None:
+        """异常：写审计 + ack 通知；连续 N 轮熔断回退旧路径（可恢复）。"""
+        self._edge_error_streak = int(
+            getattr(self, "_edge_error_streak", 0)) + 1
+        self.log(f"edge 引擎异常：{type(exc).__name__}: {exc}")
+        event_id = "edge-episode"
+        try:
+            seqs = ((ctx.get("edge_facts") or {}).get("finished_seqs") or {})
+            if seqs:
+                worker, seq = next(iter(seqs.items()))
+                event_id = f"edge:{worker}|{seq}"
+        except Exception:  # noqa: BLE001
+            pass
+        record = {"ts": time.time(), "kind": "wake-engine-error",
+                  "channel": "edge", "event_id": event_id,
+                  "error": type(exc).__name__}
+        try:
+            import crew_wake_edge
+            crew_wake_edge.audit_event(self.crew_dir, record)
+        except Exception:  # noqa: BLE001
+            pass
+        message = (f"edge 引擎异常（{type(exc).__name__}），"
+                   "边沿保留待重试/回退旧路径")
+        try:
+            self._write_notification(message, receipt_required=True)
+            self._notify_logged("guard 边沿引擎异常", message,
+                                "edge-engine-error")
+        except Exception:  # noqa: BLE001
+            pass
+        if self._edge_error_streak >= EDGE_ENGINE_ERROR_LIMIT:
+            self._edge_circuit_until = time.time() + EDGE_ENGINE_CIRCUIT_SECONDS
+            self.log(f"edge 引擎连续 {self._edge_error_streak} 轮异常，"
+                     f"熔断回退旧路径 {EDGE_ENGINE_CIRCUIT_SECONDS}s")
+            try:
+                import crew_wake_edge
+                crew_wake_edge.audit_event(self.crew_dir, {
+                    "ts": time.time(), "kind": "wake-engine-circuit-open",
+                    "channel": "edge", "event_id": event_id,
+                    "streak": self._edge_error_streak})
+            except Exception:  # noqa: BLE001
+                pass
 
     def _shadow_guard_main(self, ctx: dict, reason: str, agents: list,
                            outcome: str) -> None:

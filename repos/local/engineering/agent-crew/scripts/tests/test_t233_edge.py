@@ -123,6 +123,8 @@ class EdgeEngineTest(unittest.TestCase):
             self.assertEqual(result["escalated"], 1)
             self.assertTrue(fake.notifications)
             self.assertTrue(fake.notifications[0][1])  # receipt_required
+            self.assertTrue(fake.wake_files)
+            self.assertIn("w1#1", fake.wake_files[0])  # escalate = wake-file
             kept = fake.pending_edges["edge:w1|1"]
             self.assertEqual(kept["attempts"], 3)  # 边沿保留
             self.assertTrue(any("wake-dualwrite-sync upsert" in line
@@ -146,6 +148,48 @@ class EdgeEngineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp, channels=())
             self.assertFalse(edge.owns(root))
+
+    def test_escalation_notification_rate_limited(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _root, fake = self._guard(tmp)
+            fake.wake_input_verdict = {"verdict": "content"}
+            fake.pending_edges["edge:w1|1"] = {
+                "worker": "w1", "seq": 1, "queuedAt": T0 - 100,
+                "nextAt": 0, "attempts": 2}
+            edge.process(fake, {}, T0, [], CFG)
+            self.assertEqual(len(fake.notifications), 1)
+            fake.pending_edges["edge:w1|1"]["nextAt"] = 0
+            edge.process(fake, {}, T0 + 60, [], CFG)  # 30m 内不重发
+            self.assertEqual(len(fake.notifications), 1)
+            fake.pending_edges["edge:w1|1"]["nextAt"] = 0
+            edge.process(fake, {}, T0 + 1800, [], CFG)  # 第 2 次
+            self.assertEqual(len(fake.notifications), 2)
+            fake.pending_edges["edge:w1|1"]["nextAt"] = 0
+            edge.process(fake, {}, T0 + 3600, [], CFG)  # 上限 2
+            self.assertEqual(len(fake.notifications), 2)
+
+    def test_rebuild_from_wake_queue_preserves_attempts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _root, fake = self._guard(tmp)
+            (fake.crew_dir / "wake-state.json").write_text("{", encoding="utf-8")
+            fake.pending_edges["edge:w1|1"] = {
+                "worker": "w1", "seq": 1, "queuedAt": T0 - 100,
+                "nextAt": T0 + 999, "attempts": 2}
+            edge.process(fake, {}, T0, [], CFG)
+            item = cw.WakeStore(fake.crew_dir / "wake-state.json").get_item(
+                cw.state_key("helm", "edge:w1|1"))
+            self.assertEqual(item.attempts, 2)
+            self.assertEqual(item.first_failure_at, T0 - 100)
+
+    def test_two_edges_both_resolved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _root, fake = self._guard(tmp)
+            edge.process(fake, {"finished_seqs": {"w1": 1, "w2": 2}},
+                         T0, [], CFG)
+            store = cw.WakeStore(fake.crew_dir / "wake-state.json")
+            for worker, seq in (("w1", 1), ("w2", 2)):
+                item = store.get_item(cw.state_key("helm", f"edge:{worker}|{seq}"))
+                self.assertEqual(item.phase, "resolved")
 
     def test_engine_records_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -189,6 +233,53 @@ class EdgeGatingTest(unittest.TestCase):
         self.Guard._queue_edges_pre_wake(
             fake, {}, True, {"w"}, {"w": 1}, T0, {"wakeCooldownMinutes": 10})
         fake._queue_pending_edges.assert_called_once()
+
+    def test_engine_exception_audits_notifies_and_keeps_edges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            fake = mock.Mock()
+            fake.root = root
+            fake.crew_dir = root / ".crew"
+            fake.crew_dir.mkdir(parents=True, exist_ok=True)
+            fake._edge_error_streak = 0
+            fake._edge_circuit_until = 0
+            fake._edge_engine_error = self.Guard._edge_engine_error.__get__(fake)
+            fake.pending_edges = {"edge:w1|1": {
+                "worker": "w1", "seq": 1, "queuedAt": T0, "nextAt": 0,
+                "attempts": 0}}
+            with mock.patch.object(edge, "process",
+                                   side_effect=RuntimeError("boom")):
+                self.Guard._edge_engine_step(
+                    fake, {"edge_facts": {"finished_seqs": {"w1": 1}}},
+                    {"pendingHeartbeatMinutes": 15}, [], T0)
+            fake._write_notification.assert_called()
+            self.assertTrue(fake._write_notification.call_args.kwargs[
+                "receipt_required"])
+            self.assertIn("edge:w1|1", fake.pending_edges)  # 旧状态未损
+            audit = (fake.crew_dir / "wake-decisions.jsonl").read_text("utf-8")
+            self.assertIn("wake-engine-error", audit)
+
+    def test_circuit_breaker_falls_back_and_recovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            fake = mock.Mock()
+            fake.root = root
+            fake.crew_dir = root / ".crew"
+            fake.crew_dir.mkdir(parents=True, exist_ok=True)
+            fake._edge_error_streak = 0
+            fake._edge_circuit_until = 0
+            fake._edge_engine_error = self.Guard._edge_engine_error.__get__(fake)
+            fake.pending_edges = {}
+            with mock.patch.object(edge, "process",
+                                   side_effect=RuntimeError("boom")):
+                for _ in range(3):
+                    self.Guard._edge_engine_step(
+                        fake, {"edge_facts": {}}, {}, [], T0)
+            self.assertFalse(self.Guard._edge_owned(fake))  # 熔断回退
+            audit = (fake.crew_dir / "wake-decisions.jsonl").read_text("utf-8")
+            self.assertIn("wake-engine-circuit-open", audit)
+            fake._edge_circuit_until = 0  # 冷却结束可恢复
+            self.assertTrue(self.Guard._edge_owned(fake))
 
     def test_build_reason_has_no_edge_text_when_owned(self):
         fake = mock.Mock()
