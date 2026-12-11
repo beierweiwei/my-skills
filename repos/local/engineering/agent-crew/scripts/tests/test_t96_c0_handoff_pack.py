@@ -69,9 +69,12 @@ class HandoffPackUnifiedTest(unittest.TestCase):
 
     def test_session_pickup_points_to_boot_and_shared_budget(self):
         text = PICKUP.read_text(encoding="utf-8")
-        self.assertIn("--digest --boot", text)
+        # S1：接续剧本改快照协议；预算项与共享 body 同口径。
+        self.assertIn("handoff-state.md", text)
+        self.assertIn("快照", text)
+        self.assertIn("handoff_read_bytes", text)
         line = budget_line(text)
-        for item in BUDGET_ITEM_LIST:
+        for item in ("9.5KB", "8.5KB", "≤1KB"):
             with self.subTest(item=item):
                 self.assertIn(item, line)
 
@@ -80,11 +83,12 @@ class HandoffPackUnifiedTest(unittest.TestCase):
         guard_line = budget_line(handoff_brief_block())
         self.assertNotIn(">20KB", guard_line)
         self.assertIn("BOOT_BUDGET_ITEMS", guard_line)
-        for name, path in (("start-helm", START), ("session-pickup", PICKUP)):
-            line = budget_line(path.read_text(encoding="utf-8"))
-            with self.subTest(target=name):
-                self.assertNotIn(">20KB", line)
-                self.assertIn("累计 >64KB 停手收口", line)
+        start_line = budget_line(START.read_text(encoding="utf-8"))
+        self.assertNotIn(">20KB", start_line)
+        self.assertIn("累计 >64KB 停手收口", start_line)
+        pickup_line = budget_line(PICKUP.read_text(encoding="utf-8"))
+        self.assertNotIn(">20KB", pickup_line)
+        self.assertIn("9.5KB", pickup_line)
 
 
 if __name__ == "__main__":

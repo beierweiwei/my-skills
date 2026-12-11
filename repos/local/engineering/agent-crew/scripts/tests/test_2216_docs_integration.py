@@ -100,10 +100,11 @@ class PreflightIntegrationTest(unittest.TestCase):
 
     def test_handover_takeover_runs_boot(self):
         for rel in HELM:
-            handover = lines_with(read(rel), "交接读取范围（硬）")
+            handover = lines_with(read(rel), "首报读取范围（硬，S1 起）")
             self.assertEqual(1, len(handover), rel)
-            self.assertIn("plan-status.py --digest --boot", handover[0],
-                          f"{rel} 交接接手未接 BOOT 一屏")
+            self.assertIn("快照", handover[0], f"{rel} 首报未接快照")
+            self.assertIn("pending_receipts", handover[0],
+                          f"{rel} 首报未接指定回执")
         for rel in FIRSTMATE:
             handover = lines_with(read(rel), "必核 guard 存在")
             self.assertTrue(handover, rel)

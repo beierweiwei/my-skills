@@ -227,8 +227,9 @@ class HandoffInstructionTest(unittest.TestCase):
             text = template_loader.read_template(
                 f"templates/agents/{stack}/helm.md", REPO_ROOT)
             with self.subTest(stack=stack):
-                self.assertIn("digest_bytes=N", text)
-                self.assertIn("不自报", text)
+                # S1：首报改引用快照/回执实际字节，不再自报 digest 字节。
+                self.assertIn("handoff_read_bytes", text)
+                self.assertIn("实际字节", text)
 
 
 if __name__ == "__main__":

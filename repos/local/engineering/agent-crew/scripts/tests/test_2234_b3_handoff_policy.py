@@ -25,13 +25,12 @@ RUNTIME_HELM = (
 START = ROOT / "scripts" / "start-helm.sh"
 
 POLICY_KEYWORDS = (
-    "只读白名单",
-    "活跃流 plan 的 Next Step",
-    "feedback 待复盘条目（grep）",
-    "guard.handoff",
-    ">20KB 禁 Read",
-    "不读整看板",
-    "交接必读 ≤32KB",
+    "快照",
+    "portfolio",
+    "pending_receipts",
+    "handoff_read_bytes",
+    "degraded",
+    "首报前 ≤2 命令",
 )
 
 
@@ -45,8 +44,8 @@ class HandoffPolicySingleSourceTest(unittest.TestCase):
 
     def test_shared_body_has_single_policy_block(self):
         text = template_loader.read_template(SHARED)
-        self.assertEqual(1, text.count("交接读取范围（硬）"))
-        self.assertEqual(1, text.count("读取量预算（硬）"))
+        self.assertEqual(1, text.count("首报读取范围（硬，S1 起）"))
+        self.assertEqual(1, text.count("读取量预算（硬，S1 起）"))
 
     def test_start_helm_matches_shared_policy(self):
         shared = template_loader.read_template(SHARED)

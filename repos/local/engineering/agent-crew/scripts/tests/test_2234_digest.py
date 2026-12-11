@@ -274,10 +274,16 @@ class TemplateReadDisciplineTest(unittest.TestCase):
                 self.assertNotIn("读 portfolio 三文件", text)
                 action = next(line for line in text.splitlines()
                               if line.startswith("1. "))
-                self.assertIn("--digest", action)
-                # T182 9458ba5：动作 1 的规则检索改走 crew-read（不再让 agent 自行 grep）
-                self.assertIn("crew-read.py rule", action)
-                self.assertIn("20KB", action)
+                if "firstmate" in rel:
+                    self.assertIn("--digest", action)
+                    self.assertIn("crew-read.py rule", action)
+                    self.assertIn("20KB", action)
+                else:
+                    # S1：helm 动作 1 读快照 + 指定回执，不再读 digest/整份 portfolio。
+                    self.assertIn("快照", action)
+                    self.assertIn("pending_receipts", action)
+                    self.assertIn("handoff_read_bytes", action)
+                    self.assertIn("degraded", action)
 
 
 if __name__ == "__main__":

@@ -287,7 +287,7 @@ class GuardWiringTest(unittest.TestCase):
                     "templates/agents/qoder/helm.md",
                     "templates/agents/opencode/helm.md"):
             text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("仅当快照缺 `history` 且不超预算时同批 1 次", text)
+            self.assertIn("仅当快照缺 history 且不超预算时同批 1 次", text)
 
 
 if __name__ == "__main__":

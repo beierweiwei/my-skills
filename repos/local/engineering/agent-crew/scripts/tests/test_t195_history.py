@@ -204,17 +204,22 @@ class DoctorHistoryPickupTest(unittest.TestCase):
 
 class RoleRuleContractTest(unittest.TestCase):
     def test_role_templates_require_history_before_first_report(self):
-        for rel in ("templates/agents/_shared/helm.body.md",
-                    "templates/agents/_shared/firstmate.body.md"):
-            text = (SKILL / rel).read_text(encoding="utf-8")
-            self.assertIn("crew-read.py history", text, rel)
-            self.assertIn("未查不得断言", text, rel)
+        helm = (SKILL / "templates/agents/_shared/helm.body.md").read_text(
+            encoding="utf-8")
+        # S1：旧舵把 history 结论写入快照；新舵缺字段才允许 1 次 history。
+        self.assertIn("handoff-state.md", helm)
+        self.assertIn("history-unknown", helm)
+        self.assertIn("快照", helm)
+        firstmate = (SKILL / "templates/agents/_shared/firstmate.body.md").read_text(
+            encoding="utf-8")
+        self.assertIn("crew-read.py history", firstmate)
+        self.assertIn("未查不得断言", firstmate)
 
     def test_session_pickup_includes_history_step(self):
         text = (SKILL / "templates/playbooks/session-pickup.md").read_text(
             encoding="utf-8")
-        self.assertIn("crew-read.py history", text)
-        self.assertIn("未查历史不得断言", text)
+        self.assertIn("快照", text)
+        self.assertIn("history", text)
 
 
 if __name__ == "__main__":

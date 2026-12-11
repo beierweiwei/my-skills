@@ -500,21 +500,23 @@ class TemplateRulesSyncTest(unittest.TestCase):
     """V5：模板/规则同步新预算口径（grep 防回退；不削弱既有 FB-044 断言）。"""
 
     def test_helm_templates_state_digest_brief_next_step_not_whole_board(self):
+        # S1：首报改读 handoff-state 快照（portfolio+快照+回执），不再要求 digest。
         for rel in HELM:
             text = read(rel)
-            whitelist = next(
-                line for line in text.splitlines() if "交接读取范围（硬）" in line)
+            scope = next(
+                line for line in text.splitlines() if "首报读取范围（硬，S1 起）" in line)
             with self.subTest(rel=rel):
-                self.assertIn("--digest", whitelist)
-                self.assertIn("Next Step", whitelist)
-                self.assertIn("不读整看板", whitelist)
-                self.assertIn(">20KB 禁 Read", whitelist)
+                self.assertIn("portfolio", scope)
+                self.assertIn("快照", scope)
+                self.assertIn("pending_receipts", scope)
+                self.assertIn("整读 >20KB", scope)
+                self.assertIn("读整看板/plan/feedback", scope)
                 budget = next(
-                    line for line in text.splitlines() if "读取量预算（硬）" in line)
-                self.assertIn("实际要求读的段", budget)
-                self.assertIn("整看板/整 plan 不计入", budget)
-                self.assertIn("输出自身硬 ≤8KB", budget)
-                self.assertIn("已裁", budget)
+                    line for line in text.splitlines() if "读取量预算（硬，S1 起）" in line)
+                self.assertIn("9.5KB", budget)
+                self.assertIn("8.5KB", budget)
+                self.assertIn("输出 ≤1KB", budget)
+                self.assertIn("degraded", budget)
 
     def test_plan_discipline_and_crew_rules_synced(self):
         discipline = next(line for line in read(DISCIPLINE).splitlines()
@@ -535,12 +537,13 @@ class TemplateRulesSyncTest(unittest.TestCase):
         self.assertIn("Status 仅核对", discipline)
         self.assertIn("不计入", discipline)
         for rel in HELM:
-            whitelist = next(
-                line for line in read(rel).splitlines() if "交接读取范围（硬）" in line)
+            scope = next(
+                line for line in read(rel).splitlines() if "首报读取范围（硬，S1 起）" in line)
             with self.subTest(rel=rel):
-                self.assertIn("Next Step **未完成**首条", whitelist)
-                self.assertIn("Status 仅核对", whitelist)
-                self.assertIn("不计入", whitelist)
+                # S1：首报不再读 Status；快照+回执即状态源。
+                self.assertIn("快照", scope)
+                self.assertIn("pending_receipts", scope)
+                self.assertIn("≤2 命令", scope)
 
 
 if __name__ == "__main__":
