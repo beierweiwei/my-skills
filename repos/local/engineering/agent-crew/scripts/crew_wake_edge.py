@@ -120,6 +120,9 @@ def _notify_due(edge: dict, now: float) -> bool:
 
 def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> dict:
     """接管 edge：ingest → decide → 注入一次 → 双写投影。异常由调用方隔离。"""
+    if getattr(guard, "round_wake_owner", None):
+        # T233 M3：本轮已真实注入，单决策源留待下一轮再处理边沿。
+        return {"handled": True, "injected": 0}
     store = WakeStore(Path(guard.crew_dir) / "wake-state.json",
                       rebuild=lambda: _rebuild_state(guard))
     _safe_projection(guard, store.load)  # 触发损坏恢复/从 wake_queue 重建

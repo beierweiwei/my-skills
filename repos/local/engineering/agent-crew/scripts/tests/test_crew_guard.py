@@ -2754,7 +2754,7 @@ class RetroDueTest(GuardTestBase):
         first = guard.run_once()
         self.assertFalse(first["woke"])
         self.assertFalse((self.crew / "retro.wake").exists())
-        self.assertTrue(any("复盘叫醒失败" in line for line in self.logs))
+        self.assertTrue(any("唤醒失败" in line for line in self.logs))
 
         second = guard.run_once()
         self.assertTrue(second["woke"])

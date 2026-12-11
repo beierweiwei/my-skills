@@ -1644,6 +1644,8 @@ class Guard:
     wake_input_verdict: dict | None = field(default=None, init=False)
     # T233 P1-3：本轮 guard 配置缓存，供 content 引擎可接管门复算（不重复读配置）。
     content_guard_cfg: dict | None = field(default=None, init=False)
+    # T233 M3：本轮已真实注入的主动唤醒 event（同轮单决策源，不跨轮）。
+    round_wake_owner: dict | None = field(default=None, init=False)
     # P1-1：延后日志节流（key=状态指纹，value=上次记录时间）。
     wake_defer_logged: dict[str, float] = field(default_factory=dict, init=False)
     # D7 2026-11-28 / T132：聚焦且输入区空才注入（每轮从配置热读；默认开）。
@@ -6581,10 +6583,10 @@ class Guard:
                 except Exception as exc:  # noqa: BLE001
                     self.log(f"容量升级通知失败：{exc}")
                 self.capacity_escalated_signature = signature
-            try:
-                self._wake(message, agents, now)
-            except Exception as exc:  # noqa: BLE001
-                self.log(f"容量叫醒失败：{type(exc).__name__}: {exc}")
+            # T233 M3：guard-main 已切时走统一引擎（event 幂等 + owner + 硬门）。
+            self._active_engine_wake(
+                event_id=f"capacity:{signature}", reason="capacity-overlimit",
+                message=message, agents=agents, now=now)
             self.capacity_wake_signature = signature
 
     def _capacity_check(self, now: float, agents: list[dict]) -> None:
@@ -6631,7 +6633,11 @@ class Guard:
         return data
 
     def _write_idle_state(self, buckets: dict[str, list[str]],
-                          pending_notify: dict | None) -> None:
+                          pending_notify: dict | None, *,
+                          idle_quiet_epoch: int | None | str = "keep") -> None:
+        if idle_quiet_epoch == "keep":
+            prev = self._read_idle_state() or {}
+            idle_quiet_epoch = prev.get("idleQuietEpoch")
         payload = {
             "version": IDLE_CHANGE_STATE_VERSION,
             "ts": utc_now(),
@@ -6644,6 +6650,8 @@ class Guard:
             "unconsumedWake": self.unconsumed_woken,
             # T114：ctx 失败计数恒随写（同款两写入路径互不丢）
             "ctxRead": self.ctx_read_state,
+            # T233 M3：idle-quiet 主动唤醒 epoch（同安静期稳定，送达后清空）
+            "idleQuietEpoch": idle_quiet_epoch,
         }
         try:
             atomic_write_text(self.crew_dir / IDLE_CHANGE_STATE_FILE,
@@ -6786,10 +6794,14 @@ class Guard:
                      f"（{len(pending_notify['changes'])} 桶）")
             return None
         message = self._idle_change_message(pending_notify)
-        try:
-            self._wake(message, agents, now)
-        except Exception as exc:  # noqa: BLE001 - 叫醒失败保留增量下轮重试
-            self.log(f"状态变化叫醒失败：{type(exc).__name__}: {exc}")
+        epoch = pending_notify.get("epoch")
+        if not isinstance(epoch, (int, float)):
+            epoch = int(now)
+        result = self._active_engine_wake(
+            event_id=f"idle-change:{int(epoch)}", reason="idle-change",
+            message=message, agents=agents, now=now)
+        if result.get("outcome") == "error":
+            self.log("状态变化叫醒失败：引擎与旧路径均异常")
             return None
         self.last_wake_at = now
         return message
@@ -8131,11 +8143,16 @@ class Guard:
             return False
         result["reason"] = retro_reason
         result["retro"] = True
-        outcome = "error"
-        try:
-            outcome = self._wake(retro_reason, agents, now)
-        except Exception as exc:  # noqa: BLE001
-            self.log(f"复盘叫醒失败：{type(exc).__name__}: {exc}")
+        date = datetime.fromtimestamp(now).date().isoformat()
+        event_id = f"retro:{date}"
+        if "；" in retro_reason or "\n" in retro_reason:
+            # 同日多类复盘：同类批次同键，类别变化才新 event。
+            event_id += ":" + hashlib.sha256(
+                retro_reason.encode("utf-8")).hexdigest()[:8]
+        engine_result = self._active_engine_wake(
+            event_id=event_id, reason="retro-due", message=retro_reason,
+            agents=agents, now=now)
+        outcome = str(engine_result.get("outcome") or "error")
         if outcome != "error":
             self._mark_retro_wake()
             self.last_wake_at = now
@@ -8145,6 +8162,18 @@ class Guard:
                 self._drop_pending_keys(
                     self._fresh_edge_keys(ctx), "复盘叫醒通道已送达")
         return True
+
+    def _idle_quiet_epoch(self, ctx: dict, now: float) -> int:
+        """T233 M3：同一安静期稳定 epoch（持久化 guard.state.json，送达后清空）。"""
+        state = self._read_idle_state() or {}
+        epoch = state.get("idleQuietEpoch")
+        if isinstance(epoch, (int, float)) and epoch > 0:
+            return int(epoch)
+        epoch = int(now)
+        self._write_idle_state(
+            ctx.get("buckets") or {}, ctx.get("pending_notify"),
+            idle_quiet_epoch=epoch)
+        return epoch
 
     def _idle_fallback_gate(self, result: dict, ctx: dict, agents: list[dict],
                             guard_cfg: dict, now: float) -> bool:
@@ -8172,11 +8201,15 @@ class Guard:
         if freshness:
             lines.append(freshness)
         lines.append("请接手编排。")
-        outcome = "error"
-        try:
-            outcome = self._wake("\n".join(lines), agents, now)
-        except Exception as exc:  # noqa: BLE001
-            self.log(f"空闲兜底叫醒失败：{type(exc).__name__}: {exc}")
+        epoch = self._idle_quiet_epoch(ctx, now)
+        engine_result = self._active_engine_wake(
+            event_id=f"idle-quiet:{epoch}", reason="idle-quiet",
+            message="\n".join(lines), agents=agents, now=now)
+        outcome = str(engine_result.get("outcome") or "error")
+        if outcome != "error":
+            self._write_idle_state(
+                ctx.get("buckets") or {}, ctx.get("pending_notify"),
+                idle_quiet_epoch=None)
         if self._wake_delivered(outcome):
             self._drop_pending_keys(
                 self._fresh_edge_keys(ctx), "空闲兜底叫醒通道已送达")
@@ -8191,6 +8224,11 @@ class Guard:
                           guard_cfg: dict, now: float) -> bool:
         if not (ctx["idle_wake_cfg"] == 0 and ctx["idle_quiet"]):
             return False
+        pending = ctx["pending_notify"]
+        if pending and not isinstance(pending.get("epoch"), (int, float)):
+            # T233 M3：同一批增量稳定 epoch；旧状态首见补写。
+            pending["epoch"] = int(now)
+            self._write_idle_state(ctx["buckets"], pending)
         message = self._idle_change_wake(
             agents, now, guard_cfg["wakeCooldownMinutes"] * 60,
             ctx["pending_notify"])
@@ -8215,6 +8253,30 @@ class Guard:
         return crew_wake_main.process(
             self, ctx=ctx, agents=agents, message=message, reason=reason,
             now=now, state=state)
+
+    def _active_engine_wake(self, *, event_id: str, reason: str,
+                            message: str, agents: list, now: float) -> dict:
+        """T233 M3：4 处主动唤醒统一入口；未切 guard-main 时回退旧 `_wake`。"""
+        state: dict = {}
+        if self._main_owned():
+            try:
+                import crew_wake_main
+                return crew_wake_main.process_active(
+                    self, event_id=event_id, reason=reason, message=message,
+                    agents=agents, now=now, state=state)
+            except Exception as exc:  # noqa: BLE001 - 回退旧路径并留痕
+                if state.get("injected"):
+                    return {"action": "inject", "outcome": "prompt",
+                            "injected": 1}
+                self._main_engine_error(exc, now)
+        outcome = "error"
+        try:
+            outcome = self._wake(message, agents, now)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"主动唤醒失败：{type(exc).__name__}: {exc}")
+        return {"action": "inject" if outcome == "prompt" else "inbox",
+                "outcome": outcome,
+                "injected": 1 if outcome == "prompt" else 0}
 
     def _main_engine_error(self, exc: Exception, now: float) -> None:
         """异常审计+告警；调用方决定是否回退旧路径。"""
@@ -8659,6 +8721,7 @@ class Guard:
         now = self.clock()
         self.wake_prompt_this_round = False
         self.wake_input_verdict = None
+        self.round_wake_owner = None
         self._edge_owned_round = self._edge_owned_fresh()
         guard_cfg, rework, promises, agents, error = self._round_prelude(now)
         if error is not None:

@@ -317,6 +317,7 @@ class HookOrderAndIsolationTest(unittest.TestCase):
         fake = mock.Mock()
         fake.helm = "helm"
         fake._dispatch_registry.return_value = {}
+        fake._unconsumed_owned.return_value = False
         fake._helm_wake_settings.return_value = 300
         receipt = {"receipt_id": "r-1", "status": "done"}
         fake._helm_target_receipts.return_value = ([receipt], {"r-1"})

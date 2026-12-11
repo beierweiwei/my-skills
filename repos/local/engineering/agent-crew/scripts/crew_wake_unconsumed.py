@@ -183,6 +183,8 @@ def _defer_reason(action: str, decision, status: str,
 def process(guard, *, helm_receipts: list[dict], agents: list[dict],
             now: float, state: dict) -> dict:
     """采集剔除 → 逐回执 acquire/decide → 批量注入一次或 inbox。"""
+    if getattr(guard, "round_wake_owner", None):
+        return {"handled": True, "injected": 0, "action": "wait-retry"}
     crew_path = Path(guard.crew_dir)
     store = WakeStore(crew_path / "wake-state.json",
                       rebuild=lambda: _rebuild(crew_path))

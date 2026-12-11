@@ -195,6 +195,9 @@ def _escalate(guard, message: str, decision, state: dict, verdict: dict,
 def process(guard, *, ctx: dict, agents: list, reason: str,
             ctx_alerts: list, now: float, guard_cfg: dict) -> dict:
     """content-fallback 单轮决策；返回 {handled, action, injected}。"""
+    if getattr(guard, "round_wake_owner", None):
+        # T233 M3：本轮已有主动唤醒真实注入，单决策源不再二次注入。
+        return {"handled": True, "action": "wait-retry", "injected": 0}
     helm_agent = guard._find_agent(agents, guard.helm)
     if not (guard_cfg.get("focusedContentFallback")
             and guard.focused_empty_inject):

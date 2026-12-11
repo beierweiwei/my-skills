@@ -172,9 +172,122 @@ def _decide(guard, ep_id: str, status: str, approval: bool, view,
         cfg=WakeConfig(helm_targets=(guard.helm,)))
 
 
+def _supersede_active(store: WakeStore, helm: str, reason: str,
+                      new_key: str, now: float) -> int:
+    """同 reason 的新主动唤醒 event 置旧 active 项 superseded（批量一次落盘）。"""
+    patches = {}
+    try:
+        items = (store.load().get("items") or {})
+    except Exception:  # noqa: BLE001
+        return 0
+    for key, raw in items.items():
+        if key == new_key or not isinstance(raw, dict):
+            continue
+        if (raw.get("target") == helm and raw.get("scope") == "active"
+                and raw.get("last_reason") == reason
+                and raw.get("phase") in ACTIVE_PHASES):
+            patches[key] = {"phase": "superseded", "superseded_by": new_key,
+                            "next_attempt_at": 0}
+    if patches:
+        try:
+            store.apply_patches(patches, now=now)
+        except Exception:  # noqa: BLE001
+            return 0
+        audit_event(Path(store.path).parent, {
+            "ts": now, "kind": "wake-active-supersede",
+            "channel": "guard-main", "reason": reason,
+            "new_event_id": new_key, "count": len(patches)})
+    return len(patches)
+
+
+def process_active(guard, *, event_id: str, reason: str, message: str,
+                   agents: list[dict], now: float, state: dict) -> dict:
+    """4 处主动唤醒统一入口：owner 去重 → acquire → decide → 单次注入。
+
+    返回 {action, outcome, injected}；仅真实注入（prompt/force-prompt）写
+    `guard.round_wake_owner`，inbox/escalate/wait 不写。
+    """
+    owner = getattr(guard, "round_wake_owner", None)
+    if owner:
+        audit_event(Path(guard.crew_dir), {
+            "ts": now, "kind": "wake-decision", "channel": "guard-main",
+            "engine_owned": True, "event_id": event_id,
+            "action": "wait-retry", "reason_code": "owner-held"})
+        return {"action": "wait-retry", "outcome": "wake-file",
+                "injected": 0}
+    store = WakeStore(Path(guard.crew_dir) / "wake-state.json")
+    key = state_key(guard.helm, event_id)
+    _supersede_active(store, guard.helm, reason, key, now)
+    lease = store.acquire(key, f"guard-main:{os.getpid()}",
+                          target=guard.helm, event_id=event_id,
+                          scope="active", now=now)
+    if lease is None:
+        return {"action": "wait-retry", "outcome": "wake-file",
+                "injected": 0}
+    helm_agent = guard._find_agent(agents, guard.helm)
+    status = str((helm_agent or {}).get("agent_status") or "")
+    approval = bool(guard._helm_has_pending_ask(helm_agent, now))
+    verdict = (guard.wake_input_verdict
+               if guard.wake_input_verdict is not None
+               else guard._input_verdict(guard.helm))
+    view = store.pending_view(key) or PendingView(phase="pending")
+    decision = decide_wake(
+        guard.helm, reason, channel="guard-main", event_id=event_id,
+        agent_status=status, approval_open=approval, pending=view,
+        verdict=verdict, now=now,
+        cfg=WakeConfig(helm_targets=(guard.helm,)))
+    _audit(guard.crew_dir, decision, event_id)
+    if decision.action == "recheck-clear":
+        cleared, _meta = guard._clear_input_attempts(
+            guard._agent_pane(helm_agent))
+        verdict = (guard._input_verdict(guard.helm) if cleared
+                   else {**verdict, "rechecked": True})
+        decision = decide_wake(
+            guard.helm, reason, channel="guard-main", event_id=event_id,
+            agent_status=status, approval_open=approval, pending=view,
+            verdict=verdict, now=now,
+            cfg=WakeConfig(helm_targets=(guard.helm,)))
+        _audit(guard.crew_dir, decision, event_id)
+    store.apply_patch(key, decision.item_patch, now=now)
+    if decision.action in ("inject", "force-inject"):
+        ok = bool(guard._prompt_wake(message, verdict))
+        if ok:
+            state["injected"] = True
+            outcome = ("force-prompt" if decision.action == "force-inject"
+                       else "prompt")
+            store.settle(key, lease, "delivered",
+                         channel="guard-main", now=now)
+            store.apply_patch(key, {"delivered_outcome": outcome}, now=now)
+            guard.round_wake_owner = {"event_id": event_id,
+                                      "channel": "guard-main"}
+            return {"action": decision.action, "outcome": outcome,
+                    "injected": 1, "owner": event_id}
+        store.settle(key, lease, "unknown", channel="guard-main", now=now)
+        guard._write_wake_file(message)
+        return {"action": decision.action, "outcome": "wake-file",
+                "injected": 0}
+    store.settle(key, lease, "not_delivered", channel="guard-main", now=now)
+    guard._write_wake_file(message)
+    if decision.action in ("inbox", "escalate"):
+        guard._write_notification(
+            message, receipt_required=bool(decision.ack_required))
+        try:
+            guard._notify_logged("guard 主动唤醒", message,
+                                 "active-inbox")
+        except Exception:  # noqa: BLE001
+            pass
+    return {"action": decision.action, "outcome": "wake-file", "injected": 0}
+
+
 def process(guard, *, ctx: dict, agents: list[dict], message: str,
             reason: str, now: float, state: dict) -> str:
     """主 wake 单次决策；返回旧 `_wake` 兼容的 outcome 字符串。"""
+    if getattr(guard, "round_wake_owner", None):
+        audit_event(Path(guard.crew_dir), {
+            "ts": now, "kind": "wake-decision", "channel": "guard-main",
+            "engine_owned": True, "event_id": "episode:owner-held",
+            "action": "wait-retry", "reason_code": "owner-held"})
+        return "wake-file"
     store = WakeStore(Path(guard.crew_dir) / "wake-state.json")
     helm_agent = guard._find_agent(agents, guard.helm)
     status = str((helm_agent or {}).get("agent_status") or "")

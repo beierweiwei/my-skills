@@ -48,6 +48,8 @@ def receipt(rid: str, status="done") -> dict:
 
 
 class FakeGuard:
+    CAPACITY_HARD_ESCALATE_MINUTES = 60
+
     def __init__(self, root: Path, receipts=(), *, status="idle",
                  verdicts=None, approval=False, cleared=True,
                  wake_ok=True):
@@ -80,6 +82,15 @@ class FakeGuard:
         self.digest_finished_seqs: dict = {}
         self.seq_dropped: list = []
         self.shadowed = 0
+        self.round_wake_owner = None
+        self.capacity_wake_signature = None
+        self.capacity_first_hard_at = None
+        self.capacity_escalated_signature = ""
+        self.interval = 120
+        self.idle_quiet_rounds = 0
+        self.idle_state: dict = {}
+        self.retro_marked = 0
+        self.idle_state_writes: list = []
 
     # --- engine 依赖 ---
     def _dispatch_registry(self):
@@ -168,6 +179,36 @@ class FakeGuard:
     def _shadow_guard_main(self, *_args):
         self.shadowed += 1
 
+    def _capacity_persist(self, _value):
+        pass
+
+    def _idle_change_message(self, _pending):
+        return "idle-change-message"
+
+    def _retro_due(self, _running, _handoff):
+        return "周复盘到期：feedback 待复盘 1 条"
+
+    def _mark_retro_wake(self):
+        self.retro_marked += 1
+
+    def _freshness_note(self):
+        return ""
+
+    def _read_idle_state(self):
+        return dict(self.idle_state) if self.idle_state else None
+
+    def _write_idle_state(self, buckets, pending_notify, *,
+                          idle_quiet_epoch="keep"):
+        if idle_quiet_epoch == "keep":
+            idle_quiet_epoch = self.idle_state.get("idleQuietEpoch")
+        self.idle_state = {"buckets": buckets,
+                           "pendingNotify": pending_notify,
+                           "idleQuietEpoch": idle_quiet_epoch}
+        self.idle_state_writes.append(dict(self.idle_state))
+
+    _idle_change_wake = guard_mod.Guard._idle_change_wake
+    _idle_quiet_epoch = guard_mod.Guard._idle_quiet_epoch
+    _active_engine_wake = guard_mod.Guard._active_engine_wake
     _main_owned = guard_mod.Guard._main_owned
     _main_engine_step = guard_mod.Guard._main_engine_step
     _main_engine_error = guard_mod.Guard._main_engine_error
@@ -215,6 +256,14 @@ class MainEngineTest(unittest.TestCase):
             audit = [row for row in self.audit(fake) if row.get("engine_owned")]
             self.assertEqual(audit[-1]["channel"], "guard-main")
             self.assertTrue(audit[-1]["event_id"].startswith("episode:"))
+
+    def test_owner_blocks_main_episode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._guard(tmp, [])
+            fake.round_wake_owner = {"event_id": "capacity:x"}
+            outcome, _state = self.run_engine(fake)
+            self.assertEqual(outcome, "wake-file")
+            self.assertEqual(fake.prompts, [])
 
     def test_same_episode_not_reinjected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -407,6 +456,161 @@ class MainEngineTest(unittest.TestCase):
                         "wakeDigestMinutes": 0},
                     [], time.time())
             self.assertEqual(fake.legacy_wakes, [])
+
+
+class ActiveWakeTest(unittest.TestCase):
+    def _fake(self, tmp) -> FakeGuard:
+        return FakeGuard(make_root(tmp))
+
+    def _run(self, fake, event_id="capacity:hard:['a']",
+             reason="capacity-overlimit"):
+        return main.process_active(
+            fake, event_id=event_id, reason=reason, message="m", agents=[],
+            now=time.time(), state={})
+
+    def test_inject_writes_owner_and_resolves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            result = self._run(fake)
+            self.assertEqual(result["injected"], 1)
+            self.assertEqual(result["outcome"], "prompt")
+            self.assertEqual(fake.round_wake_owner["event_id"],
+                             "capacity:hard:['a']")
+            store = cw.WakeStore(fake.crew_dir / "wake-state.json")
+            self.assertEqual(store.get_item(
+                cw.state_key(HELM, "capacity:hard:['a']")).phase,
+                "resolved")
+
+    def test_same_event_replay_waits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            self._run(fake)
+            second = self._run(fake)
+            self.assertEqual(second["injected"], 0)
+            self.assertEqual(len(fake.prompts), 1)
+
+    def test_owner_blocks_other_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            fake.round_wake_owner = {"event_id": "other"}
+            result = self._run(fake)
+            self.assertEqual(result["injected"], 0)
+            self.assertEqual(fake.prompts, [])
+
+    def test_approval_inbox_does_not_write_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            fake.approval = True
+            result = self._run(fake)
+            self.assertEqual(result["action"], "inbox")
+            self.assertIsNone(fake.round_wake_owner)
+            self.assertEqual(fake.prompts, [])
+            self.assertTrue(fake.notifications)
+
+    def test_busy_inbox_does_not_write_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            fake.status = "working"
+            result = self._run(fake)
+            self.assertEqual(result["action"], "inbox")
+            self.assertIsNone(fake.round_wake_owner)
+            self.assertEqual(fake.prompts, [])
+
+    def test_same_reason_new_event_supersedes_old(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            store = cw.WakeStore(fake.crew_dir / "wake-state.json")
+            old_key = cw.state_key(HELM, "capacity:old")
+            store.upsert_item(old_key, cw.WakeItem(
+                target=HELM, event_id="capacity:old", scope="active",
+                phase="retry", last_reason="capacity-overlimit"))
+            self._run(fake)
+            self.assertEqual(store.get_item(old_key).phase, "superseded")
+            items = store.load()["items"].values()
+            self.assertTrue(any(item.get("superseded_by")
+                                == cw.state_key(
+                                    HELM, "capacity:hard:['a']")
+                                for item in items))
+
+    def test_wiring_capacity_uses_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            with mock.patch.object(
+                    main, "process_active",
+                    return_value={"outcome": "prompt", "injected": 1}
+            ) as proc:
+                guard_mod.Guard._capacity_escalate(
+                    fake, time.time(), [], {"names": ["a", "b"]},
+                    {"hard": 1}, 2)
+            proc.assert_called_once()
+            self.assertTrue(proc.call_args.kwargs["event_id"].startswith(
+                "capacity:hard:"))
+            self.assertEqual(fake.legacy_wakes, [])
+
+    def test_wiring_idle_change_uses_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            pending = {"changes": {"paused": ["x"]}, "epoch": 123}
+            with mock.patch.object(
+                    main, "process_active",
+                    return_value={"outcome": "prompt", "injected": 1}) as proc:
+                message = guard_mod.Guard._idle_change_wake(
+                    fake, [], time.time(), 0, pending)
+            self.assertEqual(message, "idle-change-message")
+            proc.assert_called_once()
+            self.assertEqual(proc.call_args.kwargs["event_id"],
+                             "idle-change:123")
+            self.assertEqual(fake.legacy_wakes, [])
+
+    def test_wiring_idle_change_epoch_persisted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            pending = {"changes": {"paused": ["x"]}}
+            ctx = run_ctx(idle_wake_cfg=0, idle_quiet=True,
+                          pending_notify=pending, buckets={"paused": ["x"]})
+            with mock.patch.object(
+                    main, "process_active",
+                    return_value={"outcome": "prompt", "injected": 1}):
+                guard_mod.Guard._idle_change_gate(
+                    fake, {"woke": False}, ctx, [],
+                    {"wakeCooldownMinutes": 10}, time.time())
+            self.assertIn("epoch", pending)
+            self.assertTrue(any(
+                (write.get("pendingNotify") or {}).get("epoch")
+                == pending["epoch"] for write in fake.idle_state_writes))
+
+    def test_wiring_retro_uses_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            result = {"woke": False, "handoff": {"action": "none"}}
+            with mock.patch.object(
+                    main, "process_active",
+                    return_value={"outcome": "prompt", "injected": 1}) as proc:
+                guard_mod.Guard._retro_gate(
+                    fake, result, run_ctx(running=[]), [], time.time())
+            proc.assert_called_once()
+            self.assertTrue(proc.call_args.kwargs["event_id"].startswith(
+                "retro:"))
+            self.assertEqual(fake.legacy_wakes, [])
+            self.assertEqual(fake.retro_marked, 1)
+
+    def test_wiring_idle_quiet_uses_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._fake(tmp)
+            fake.idle_quiet_rounds = 1
+            ctx = run_ctx(idle_wake_cfg=1, pending=[], paused=[],
+                          buckets={})
+            with mock.patch.object(
+                    main, "process_active",
+                    return_value={"outcome": "prompt", "injected": 1}) as proc:
+                guard_mod.Guard._idle_fallback_gate(
+                    fake, {"woke": False}, ctx, [],
+                    {"wakeCooldownMinutes": 10}, time.time())
+            proc.assert_called_once()
+            self.assertTrue(proc.call_args.kwargs["event_id"].startswith(
+                "idle-quiet:"))
+            self.assertEqual(fake.legacy_wakes, [])
+            self.assertEqual(fake.idle_quiet_rounds, 0)
 
 
 if __name__ == "__main__":
