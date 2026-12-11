@@ -82,6 +82,25 @@ def process(crew_path: str | Path, *, target: str, notification_id: str,
             "action": "wait-retry", "reason_code": reason})
         return {"action": "wait-retry", "decision": None, "event_id": event_id,
                 "reason_code": reason}
+    # P2（notify 复审）：退避窗内直接等待，避免高频重发立即重试/提前升级；
+    # 60m force 与显式 force 优先（force 不因退避被挡）。
+    item = store.get_item(key)
+    next_at = float(getattr(item, "next_attempt_at", 0) or 0) if item else 0
+    force_due = False
+    if force_inject:
+        force_due = True
+    elif item is not None and item.first_blocked_at:
+        force_due = now - float(item.first_blocked_at) >= FORCE_AFTER
+    if next_at > now and not force_due:
+        store.settle(key, lease, "not_delivered",
+                     channel="dispatch-notify", now=now)
+        audit_event(crew_path, {
+            "ts": now, "kind": "wake-decision", "channel": "dispatch-notify",
+            "engine_owned": True, "event_id": event_id,
+            "action": "wait-retry", "reason_code": "backoff-window",
+            "next_at": next_at})
+        return {"action": "wait-retry", "decision": None, "event_id": event_id,
+                "reason_code": "backoff-window", "settled": True}
     if rechecked and verdict is not None:
         verdict = dict(verdict)
         verdict["rechecked"] = True

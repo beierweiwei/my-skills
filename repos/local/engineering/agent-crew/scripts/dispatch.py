@@ -4268,6 +4268,7 @@ def _notify_deliver_engine(target: str, target_entry: dict | None,
                 else message)
         try:
             run_herdr(["herdr", "agent", "prompt", target, text])
+            trace["injected"] = True
         except Exception as exc:  # noqa: BLE001 - 不静默丢通知
             _notify_settle(crew_wake_dispatch, result, "unknown", root, target)
             skip_reason = (f"注入失败（{type(exc).__name__}）："
@@ -4352,6 +4353,9 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
                 focused=focused, focus_reason=focus_reason, present=present,
                 approvals=approvals, trace=trace)
         except Exception as exc:  # noqa: BLE001 - 回退旧路径并留痕
+            if trace.get("injected"):
+                # P2（notify 复审）：已注入则不再回退，避免双投递。
+                return ("herdr", None, focus_reason, False, "")
             now = time.time()
             try:
                 notif_id = notification_id_for(

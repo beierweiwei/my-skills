@@ -191,6 +191,30 @@ class NotifyEngineTest(unittest.TestCase):
         self.assertEqual(result[0], "herdr")
         self.assertEqual(len(self.prompts), 1)
 
+    def test_backoff_window_waits_without_prompt(self):
+        message = "backoff"
+        notif_id = dispatch_mod.notification_id_for(
+            "proj:sender", "t1", message, True)
+        key = cw.state_key("t1", f"notify:{notif_id}")
+        (self.root / ".crew").mkdir(parents=True, exist_ok=True)
+        store = cw.WakeStore(self.root / ".crew" / "wake-state.json")
+        store.upsert_item(key, cw.WakeItem(
+            target="t1", event_id=f"notify:{notif_id}", scope="notify",
+            phase="retry", created_at=time.time() - 100,
+            first_blocked_at=time.time() - 100,
+            next_attempt_at=time.time() + 300, attempts=1))
+        result = self.deliver(message)
+        self.assertEqual(result[0], "inbox_fallback")
+        self.assertEqual(self.prompts, [])
+
+    def test_injected_then_exception_does_not_double_inject(self):
+        with mock.patch.object(
+                dispatch_mod, "_notify_settle",
+                side_effect=RuntimeError("settle broke")):
+            result = self.deliver()
+        self.assertEqual(result[0], "herdr")
+        self.assertEqual(len(self.prompts), 1)
+
     def test_engine_exception_audits_and_falls_back(self):
         with mock.patch.object(
                 sys.modules["crew_wake_dispatch"], "process",
