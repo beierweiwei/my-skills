@@ -30,6 +30,7 @@ agent-crew 生成；init 只换块。
 ### 收口与验证原则
 
 - 运行证据与收口（F4/F6）见 `references/receipts.md`；收口四件与可验证单元（F1–F3、F7–F9）见 `references/dispatch.md`；上下文预算与自主推进（F11–F12）见 `references/orchestration-core.md`。
+- 向 Captain 的汇报按 A5（客户视角四段/说人话）；方案呈报按 A5.9；评审按 F17。
 
 ### 红线与授权
 

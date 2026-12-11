@@ -95,9 +95,9 @@ class RulesTest(unittest.TestCase):
 
     def test_f13_to_f16_defined_with_index(self):
         review = read(REPO_ROOT / "references" / "review.md")
-        for number in range(13, 17):
+        for number in range(13, 18):
             self.assertRegex(review, rf"\*\*F{number} ", f"缺少 F{number}")
-        self.assertIn("F13–F16", review)
+        self.assertIn("F13–F17", review)
         self.assertIn("## 评审纪律", review)
         self.assertNotRegex(review, r"\*\*F2[12] ")
 
@@ -181,10 +181,10 @@ class BugRegressionTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version_matches_in_three_places(self):
-        self.assertIn("version: 2.2.88", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.88"', read(INIT))
+        self.assertIn("version: 2.2.89", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.89"', read(INIT))
         self.assertIn("## 2.2.32", read(CHANGELOG))
-        self.assertIn('"2.2.88"', read(TEST_CREW_LINT))
+        self.assertIn('"2.2.89"', read(TEST_CREW_LINT))
         self.assertIn("## 2.2.17", read(CHANGELOG))
 
 

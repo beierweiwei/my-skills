@@ -66,7 +66,7 @@ PLANNED_IDS = (
     | {f"W{i}" for i in range(1, 6)}
     | {f"WT{i}" for i in range(1, 6)}
     | {f"O{i}" for i in range(1, 4)}
-    | {f"F{i}" for i in range(1, 17)}
+    | {f"F{i}" for i in range(1, 18)}
     | {f"P{i}" for i in range(1, 4)}
     | {f"G{i}" for i in range(1, 8)}
     | {"S1", "S2", "S3", "S4"}
