@@ -6,12 +6,11 @@
 - episode 键 `sha16(sorted(receipt_ids + due_edge_keys + blocked + approval))`，
   与 content-fallback 共用同一公式与 receipt 存根；
 - 同一 episode 先到先得；新 episode supersede 旧 pending/retry（§4.5）；
-- 旧 `_wake`/`_wake_input_box` 不执行，引擎单次注入或落 inbox。
+- 引擎单次注入或落 inbox；transport 仅在 guard 侧。
 """
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -26,15 +25,7 @@ TERMINAL = ("resolved", "superseded")
 FORCE_AFTER = 3600.0
 
 
-def audit_event(crew_path: str | Path, record: dict) -> None:
-    path = Path(crew_path) / "wake-decisions.jsonl"
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            handle.flush()
-    except OSError:
-        pass
+from crew_wake_store import audit_event  # noqa: E402,F401
 
 
 def _audit(crew_path: Path, decision, event_id: str) -> None:
@@ -268,12 +259,14 @@ def process_active(guard, *, event_id: str, reason: str, message: str,
 
 def process(guard, *, ctx: dict, agents: list[dict], message: str,
             reason: str, now: float, state: dict) -> str:
-    """主 wake 单次决策；返回旧 `_wake` 兼容的 outcome 字符串。"""
+    """主 wake 单次决策；返回 transport outcome（prompt/wake-file）。"""
     if getattr(guard, "round_wake_owner", None):
         audit_event(Path(guard.crew_dir), {
             "ts": now, "kind": "wake-decision", "channel": "guard-main",
             "engine_owned": True, "event_id": "episode:owner-held",
             "action": "wait-retry", "reason_code": "owner-held"})
+        # P2-1：owner 已占本轮注入，主 wake 事件落 wake-file 载体。
+        guard._write_wake_file(message)
         return "wake-file"
     store = WakeStore(Path(guard.crew_dir) / "wake-state.json")
     helm_agent = guard._find_agent(agents, guard.helm)

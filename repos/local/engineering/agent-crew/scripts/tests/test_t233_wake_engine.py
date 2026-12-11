@@ -251,11 +251,6 @@ class Assertion11To13AndMatrixTest(unittest.TestCase):
             self.assertEqual(store.get_item(key).phase, "acknowledged")
 
     def test_assert12_ownership_and_transport_policies(self):
-        cfg = cw.WakeConfig(channels=("edge", "guard-main"))
-        self.assertTrue(cw.owns_channel("edge", cfg))
-        self.assertTrue(cw.owns_channel("guard-main", cfg))
-        self.assertFalse(cw.owns_channel("unconsumed", cfg))
-
         self.assertEqual(cw.policy_for("stall-reinject").busy_inject, "allow")
         self.assertEqual(cw.policy_for("night-guard").done_inject, "allow")
         for channel in ("opencode-queue", "notification", "sendmessage"):

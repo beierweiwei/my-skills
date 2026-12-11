@@ -151,7 +151,7 @@ def _save_wait(guard, state: dict, verdict: dict, decision,
         "escalated_at": (patch.get("escalated_at")
                          or state.get("escalated_at")),
         "retry_pending": False})
-    guard._save_content_streak(state)
+    guard._save_content_state(state)
     return state
 
 
@@ -169,7 +169,7 @@ def _escalate(guard, message: str, decision, state: dict, verdict: dict,
     """达阈值升级：写 wake-file + ack 通知；同一 episode 不再重复升级。"""
     state = _save_wait(guard, state, verdict, decision, now, pane)
     state["escalated_event_id"] = event_id
-    guard._save_content_streak(state)
+    guard._save_content_state(state)
     try:
         guard._write_wake_file(message)
         guard._write_notification(message, receipt_required=True)
@@ -204,7 +204,7 @@ def process(guard, *, ctx: dict, agents: list, reason: str,
     if not pending:
         return {"handled": False}
     approval = bool(guard._helm_has_pending_ask(helm_agent, now))
-    state = guard._load_content_streak() or {}
+    state = guard._load_content_state() or {}
     event_id = _episode_id(receipt_keys, reason,
                            *_episode_facts(ctx, approval))
     # 已升级的同一 episode 不再重复告警；新事实集合（新键）重新判定。

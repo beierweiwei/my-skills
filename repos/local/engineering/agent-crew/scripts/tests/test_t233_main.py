@@ -165,9 +165,6 @@ class FakeGuard:
     def _wake_delivered(self, outcome):
         return outcome == "prompt"
 
-    def _finish_pending_edges(self, *_args):
-        pass
-
     def _drop_pending_keys(self, *_args):
         pass
 

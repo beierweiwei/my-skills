@@ -1160,11 +1160,17 @@ def _deliver_qoder_engine(
         approval_blocked, approval_reason = pending_approval_block(
             target, timeout=timeout)
     verdict = None
+    injectable = _prompt_box_applies(crew_dir)
     if focused is None:
         # 聚焦状态不可判定：fail-safe 不注入（仅 inbox）。
-        verdict = {"verdict": "unknown", "reason": "focus_unknown"}
+        verdict = {"verdict": "unknown",
+                   "reason": "focus_unknown（fail-safe：聚焦不可判定）"}
+    elif focused is True and not injectable:
+        # P1-1：focusedEmptyInject=false 时聚焦目标保守落 inbox。
+        verdict = {"verdict": "unknown",
+                   "reason": "focused_not_injectable（聚焦未开启空输入注入）"}
     elif (not approval_blocked and status not in INJECT_HARD_STATUSES
-            and focused is True and _prompt_box_applies(crew_dir)):
+            and focused is True and injectable):
         try:
             verdict = crew_prompt_box.focused_empty_inject(
                 target, timeout=timeout)
@@ -1184,7 +1190,7 @@ def _deliver_qoder_engine(
     if result["action"] == "recheck-clear":
         # 本适配器无清屏原语：聚焦已确认时立即复核一次；聚焦不可判定时
         # 直接按复核失败落 inbox（fail-safe，不得借复核放行注入）。
-        if focused is True:
+        if focused is True and injectable:
             verdict = crew_prompt_box.focused_empty_inject(
                 target, timeout=timeout)
         result = run(verdict, rechecked=True)

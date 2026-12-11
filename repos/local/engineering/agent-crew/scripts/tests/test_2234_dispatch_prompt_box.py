@@ -353,5 +353,25 @@ class PromptBoxDispatchTest(unittest.TestCase):
         run.assert_not_called()
 
 
+    def test_notify_focused_empty_disabled_falls_back_to_inbox(self):
+        # P1-1：focusedEmptyInject=false 时聚焦目标保守落 inbox。
+        with mock.patch.object(d, "pane_focus_state",
+                               return_value=(True, "", True)), \
+                mock.patch.object(d, "pending_approval_for", return_value=[]), \
+                mock.patch.object(d.crew_prompt_box, "focused_empty_enabled",
+                                  return_value=False), \
+                mock.patch.object(d.crew_prompt_box, "audit"), \
+                mock.patch.object(d, "run_herdr") as run, \
+                mock.patch.object(d, "herdr_notify",
+                                  return_value=True) as notify:
+            channel, _skipped, _reason, _notified, _skip = d._notify_deliver(
+                "helm-x", {"name": "helm-x", "agent_status": "idle"},
+                [{"name": "helm-x", "agent_status": "idle"}],
+                "通知正文", "", root=self.root)
+        self.assertIn("inbox", channel)
+        run.assert_not_called()
+        notify.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

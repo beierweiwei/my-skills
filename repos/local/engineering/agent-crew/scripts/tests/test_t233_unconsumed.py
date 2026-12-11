@@ -145,10 +145,6 @@ class FakeGuard:
     def _defer_log_allowed(self, _key, _now):
         return self.defer_allowed
 
-    def _deliver_helm_wake(self, due, _agents, _now):
-        self.delivered_legacy += 1
-        return True
-
 
 class UnconsumedEngineTest(unittest.TestCase):
     def _guard(self, tmp, receipts, **kwargs) -> FakeGuard:
@@ -173,6 +169,8 @@ class UnconsumedEngineTest(unittest.TestCase):
             result = self.run_engine(fake)
             self.assertEqual(result["injected"], 1)
             self.assertEqual(len(fake.wakes), 1)
+            self.assertEqual(fake.round_wake_owner["channel"], "unconsumed")
+            self.assertIsNotNone(fake.last_wake_at)
             self.assertTrue(all(
                 fake.unconsumed_woken[f"receipt|r-{i}"]["done"]
                 for i in (1, 2, 3)))
@@ -183,6 +181,17 @@ class UnconsumedEngineTest(unittest.TestCase):
                 self.assertEqual(item.phase, "resolved")
             self.assertEqual(len([row for row in self.audit(fake)
                                   if row.get("engine_owned")]), 3)
+
+    def test_owner_blocks_main_wake_same_round(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._guard(tmp, [receipt("r-1")])
+            self.run_engine(fake)
+            import crew_wake_main
+            outcome = crew_wake_main.process(
+                fake, ctx={}, agents=[], message="m", reason="r",
+                now=time.time(), state={})
+            self.assertEqual(outcome, "wake-file")
+            self.assertEqual(len(fake.wakes), 1)  # 主 wake 未再注入
 
     def test_second_round_does_not_reinject(self):
         with tempfile.TemporaryDirectory() as tmp:

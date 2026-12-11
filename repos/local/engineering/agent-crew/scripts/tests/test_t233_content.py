@@ -85,10 +85,10 @@ class FakeGuard:
         self.clear_calls += 1
         return self.cleared, {}
 
-    def _load_content_streak(self):
+    def _load_content_state(self):
         return dict(self.streak)
 
-    def _save_content_streak(self, state):
+    def _save_content_state(self, state):
         self.streak = dict(state or {})
 
     def _content_reset(self, _reason):

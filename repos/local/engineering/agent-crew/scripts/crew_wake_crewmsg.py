@@ -23,15 +23,7 @@ from crew_wake import PendingView, WakeConfig, WakeItem, WakeStore, \
 FORCE_AFTER = 3600.0
 
 
-def audit_event(crew_path: str | Path, record: dict) -> None:
-    path = Path(crew_path) / "wake-decisions.jsonl"
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            handle.flush()
-    except OSError:
-        pass
+from crew_wake_store import audit_event  # noqa: E402,F401
 
 
 def _audit(crew_path: Path, decision, event_id: str) -> None:

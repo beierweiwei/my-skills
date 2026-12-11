@@ -24,6 +24,18 @@ from crew_wake_core import (  # noqa: E402
     _backoff,
 )
 
+def audit_event(crew_path: str | Path, record: dict) -> None:
+    """追加引擎审计（无正文）；唯一实现，失败静默。"""
+    path = Path(crew_path) / "wake-decisions.jsonl"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            handle.flush()
+    except OSError:
+        pass
+
+
 @dataclass
 class WakeItem:
     """`wake-state.json` v2 单项；时间戳 0 表示缺省。"""

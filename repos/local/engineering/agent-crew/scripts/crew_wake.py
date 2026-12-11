@@ -19,8 +19,8 @@ from crew_wake_core import (  # noqa: E402,F401
     ACTION_WAIT, ACTIVE_PHASES, BUSY_STATUSES, CHANNEL_ALIASES,
     CHANNEL_POLICIES, DEFAULT_POLICY, STATE_VERSION, TERMINAL_PHASES,
     TRANSPORT_POLICY, VERDICT_STATES, ChannelPolicy, EdgeRef, PendingView,
-    WakeConfig, WakeDecision, decide_wake, normalize_channel, owns_channel,
-    policy_for, state_key, verdict_state,
+    WakeConfig, WakeDecision, decide_wake, normalize_channel, policy_for,
+    state_key, verdict_state,
 )
 from crew_wake_store import Lease, WakeItem, WakeStore  # noqa: E402,F401
 
@@ -30,6 +30,6 @@ __all__ = [
     "CHANNEL_ALIASES", "CHANNEL_POLICIES", "DEFAULT_POLICY", "STATE_VERSION",
     "TERMINAL_PHASES", "TRANSPORT_POLICY", "VERDICT_STATES", "ChannelPolicy",
     "EdgeRef", "PendingView", "WakeConfig", "WakeDecision", "decide_wake",
-    "normalize_channel", "owns_channel", "policy_for", "state_key",
+    "normalize_channel", "policy_for", "state_key",
     "verdict_state", "Lease", "WakeItem", "WakeStore",
 ]

@@ -4214,11 +4214,19 @@ def _notify_deliver_engine(target: str, target_entry: dict | None,
         f"{project_identity(root)}:{sender_agent_name()}", target, message,
         receipt_required)
     verdict = None
+    injectable = crew_prompt_box.focused_empty_enabled(root)
     sample = ((focused is True or (focused is None and present))
               and not force_inject)
     if (sample and not approval_open and status not in _NOTIFY_HARD_STATUSES
-            and crew_prompt_box.focused_empty_enabled(root)):
+            and injectable):
         verdict = crew_prompt_box.focused_empty_inject(target)
+        trace["verdict"] = verdict
+    elif (focused in (True, None) and not injectable
+          and not force_inject and not approval_open
+          and status not in _NOTIFY_HARD_STATUSES):
+        # P1-1：focusedEmptyInject=false 时聚焦/不可判定保守落 inbox。
+        verdict = {"verdict": "unknown",
+                   "reason": "focused_not_injectable（聚焦未开启空输入注入）"}
         trace["verdict"] = verdict
 
     def run(value, *, rechecked: bool = False):
@@ -4230,9 +4238,10 @@ def _notify_deliver_engine(target: str, target_entry: dict | None,
 
     result = run(verdict)
     if result["action"] == "recheck-clear":
-        # 本适配器无清屏原语：立即复核一次，仍不可注入则短退避等待。
-        verdict = crew_prompt_box.focused_empty_inject(target)
-        trace["verdict"] = verdict
+        # 本适配器无清屏原语：仅聚焦可注入时复核；否则按复核失败落 inbox。
+        if injectable and focused is True:
+            verdict = crew_prompt_box.focused_empty_inject(target)
+            trace["verdict"] = verdict
         result = run(verdict, rechecked=True)
     action = result["action"]
     decision = result.get("decision")

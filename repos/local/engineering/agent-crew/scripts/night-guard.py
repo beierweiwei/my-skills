@@ -12,7 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-ROOT = Path("/home/wjj/projects/crew-orchestrator")
+ROOT = Path(os.environ.get("CREW_PROJECT_ROOT",
+                           Path.home() / "projects" / "crew-orchestrator"))
 WS_LABEL = "crew-orchestrator"
 HELM = "helm-crew-orchestrator"
 PLAN_DIR = ROOT / ".planning/2026-11-09-crew-v2"

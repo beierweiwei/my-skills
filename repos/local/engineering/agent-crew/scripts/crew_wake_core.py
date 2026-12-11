@@ -111,7 +111,6 @@ class WakeConfig:
     recheck_backoff_cap: float = 600
     ttl: float = 86400
     helm_targets: tuple[str, ...] = ()
-    channels: tuple[str, ...] = ()
     force_policy_source: str = "default"
     ack_remind_interval: float = 1800
     ack_remind_max: int = 2
@@ -472,10 +471,5 @@ def state_key(target: str, event_id: str) -> str:
 
     return hashlib.sha256(
         f"{target}|{event_id}".encode("utf-8")).hexdigest()[:16]
-
-
-def owns_channel(channel: str, cfg: WakeConfig) -> bool:
-    """M2 所有权门控的声明式入口；运行时门控点在 M2 各入口补齐（§6.2）。"""
-    return normalize_channel(channel) in tuple(cfg.channels or ())
 
 

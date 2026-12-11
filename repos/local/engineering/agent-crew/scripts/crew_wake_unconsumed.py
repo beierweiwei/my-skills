@@ -5,7 +5,7 @@
 `crew_guard._wake_helm_unconsumed` 的注入判定：
 - 事件键 `receipt:<receipt_id>`，与 crew-msg 同键；采集阶段剔除已 delivered 存根；
 - 多回执合并为一次注入；不可注入落 inbox/wake-file；
-- 旧 `_deliver_helm_wake` 不执行；双写旧 `unconsumed_woken` 便于回滚。
+- `unconsumed_woken` 为引擎交付记账；`wake-state.json` 为决策状态。
 """
 
 from __future__ import annotations
@@ -25,15 +25,7 @@ _SEVERITY = {"inject": 0, "force-inject": 0, "wait-retry": 1,
              "inbox": 2, "escalate": 3}
 
 
-def audit_event(crew_path: str | Path, record: dict) -> None:
-    path = Path(crew_path) / "wake-decisions.jsonl"
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            handle.flush()
-    except OSError:
-        pass
+from crew_wake_store import audit_event  # noqa: E402,F401
 
 
 def _audit(crew_path: Path, decision, event_id: str) -> None:
@@ -242,6 +234,10 @@ def process(guard, *, helm_receipts: list[dict], agents: list[dict],
         outcome = guard._wake(message, agents, now)
         if outcome == "prompt":
             state["injected"] = True
+            # P1-2：真实注入写 owner，主 wake 同轮不再二次注入。
+            guard.round_wake_owner = {
+                "event_id": "unconsumed-batch", "channel": "unconsumed"}
+            guard.last_wake_at = now
             _settle(store, kept, "delivered", now)
             _mark(guard, kept, done=True, reason="", now=now)
             return {"handled": True, "injected": 1,

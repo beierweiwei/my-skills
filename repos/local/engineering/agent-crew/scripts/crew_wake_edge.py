@@ -2,15 +2,13 @@
 """crew_wake_edge.py — T233 M2 首片：完成边沿（edge）通道引擎接线。
 
 统一唤醒引擎恒接管：
-- 旧 `_queue_edges_pre_wake/_finish_pending_edges/_drop_pending_keys` 由 guard 门控短路；
+- `wake-state.json` 为唯一事件/退避状态源；
 - 本模块 ingest 新边沿、跑 `decide_wake`、恰好一次批量注入；
-- `wake_queue` 由双写维护：delivered/superseded 删除，未完成项 attempts/nextAt 单向投影；
-- 每次状态变更记 `wake-dualwrite-sync`。
+- 旧队列/内存投影已删除，事件唯一源为 store。
 """
 
 from __future__ import annotations
 
-import json
 import sys
 import time
 from pathlib import Path
@@ -25,16 +23,7 @@ NOTIFY_INTERVAL = 1800
 NOTIFY_MAX = 2
 
 
-def audit_event(crew_dir: Path, record: dict) -> None:
-    """追加引擎审计（无正文）；失败静默。"""
-    path = Path(crew_dir) / "wake-decisions.jsonl"
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            handle.flush()
-    except OSError:
-        pass
+from crew_wake_store import audit_event  # noqa: E402,F401
 
 
 def _audit(crew_dir: Path, decision, event_id: str) -> None:
@@ -58,42 +47,26 @@ def _message(edges: list[dict], forced: bool) -> str:
 
 
 def _rebuild_state(guard) -> dict:
-    """状态仓损坏时从 `wake_queue` 重建，保留 attempts/升级计时。"""
-    items = {}
-    for edge in guard.pending_edges.values():
-        worker = str(edge.get("worker") or "")
-        seq = edge.get("seq")
-        queued = float(edge.get("queuedAt") or 0)
-        items[_item_key(guard, worker, seq)] = WakeItem(
-            target=guard.helm, event_id=f"edge:{worker}|{seq}", scope="edge",
-            phase="retry", created_at=queued, first_blocked_at=queued,
-            first_failure_at=queued, attempts=int(edge.get("attempts") or 0),
-            notify_count=int(edge.get("notifyCount") or 0),
-            notified_at=float(edge.get("notifiedAt") or 0),
-            next_attempt_at=float(edge.get("nextAt") or 0)).to_dict()
-    return {"version": 2, "items": items, "meta": {}}
+    """状态仓损坏时重建为空；edge 事件唯一源为 wake-state.json。"""
+    return {"version": 2, "items": {}, "meta": {}}
 
 
 def _safe_projection(guard, fn, *args, **kwargs):
-    """双写/状态写入失败不阻断旧队列持久化，记审计与连续失败计数。"""
+    """store 写入失败不阻断本轮，记审计与连续失败计数。"""
     try:
         result = fn(*args, **kwargs)
-        guard._edge_dualwrite_streak = 0
+        guard._edge_store_streak = 0
         return result
     except Exception as exc:  # noqa: BLE001
-        streak = int(getattr(guard, "_edge_dualwrite_streak", 0)) + 1
-        guard._edge_dualwrite_streak = streak
-        name = getattr(fn, "__name__", "projection")
-        guard.log(f"wake-dualwrite-error {name}: {type(exc).__name__} "
+        streak = int(getattr(guard, "_edge_store_streak", 0)) + 1
+        guard._edge_store_streak = streak
+        name = getattr(fn, "__name__", "store")
+        guard.log(f"wake-store-error {name}: {type(exc).__name__} "
                   f"(streak={streak})")
         audit_event(guard.crew_dir, {
-            "ts": time.time(),
-            "kind": "wake-dualwrite-error", "channel": "edge",
+            "ts": time.time(), "kind": "wake-store-error", "channel": "edge",
             "error": type(exc).__name__, "operation": name,
             "streak": streak})
-        if streak >= 3:
-            guard.log(f"wake-dualwrite-error 连续 {streak} 次，"
-                      "以旧队列/内存为准继续")
         return None
 
 
@@ -104,42 +77,62 @@ def _notify_due(edge: dict, now: float) -> bool:
     return count < NOTIFY_MAX and (not last or now - last >= NOTIFY_INTERVAL)
 
 
+def _edge_from_item(raw: dict) -> dict:
+    event_id = str(raw.get("event_id") or "")
+    body = event_id[len("edge:"):] if event_id.startswith("edge:") else event_id
+    worker, _, seq_text = body.rpartition("|")
+    seq = int(seq_text) if seq_text.lstrip("-").isdigit() else None
+    queued = float(raw.get("created_at") or 0)
+    return {"worker": worker, "seq": seq, "queuedAt": queued,
+            "nextAt": float(raw.get("next_attempt_at") or 0),
+            "attempts": int(raw.get("attempts") or 0),
+            "notifyCount": int(raw.get("notify_count") or 0),
+            "notifiedAt": float(raw.get("notified_at") or 0),
+            "event_id": event_id}
+
+
 def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> dict:
-    """接管 edge：ingest → decide → 注入一次 → 双写投影。异常由调用方隔离。"""
+    """接管 edge：ingest → decide → 注入一次；状态唯一源 wake-state.json。"""
     if getattr(guard, "round_wake_owner", None):
         # T233 M3：本轮已真实注入，单决策源留待下一轮再处理边沿。
         return {"handled": True, "injected": 0}
     store = WakeStore(Path(guard.crew_dir) / "wake-state.json",
                       rebuild=lambda: _rebuild_state(guard))
-    _safe_projection(guard, store.load)  # 触发损坏恢复/从 wake_queue 重建
-    changed = False
+    state = store.load()
+    known = state.get("items") or {}
     new_items = {}
     for worker, seq in ((facts or {}).get("finished_seqs") or {}).items():
-        key = guard._edge_key(str(worker), seq)
-        if key in guard.pending_edges:
+        key = _item_key(guard, str(worker), seq)
+        if key in known:
             continue
-        guard.pending_edges[key] = {
-            "worker": str(worker), "seq": seq, "queuedAt": now,
-            "nextAt": now, "attempts": 0}
-        new_items[_item_key(guard, str(worker), seq)] = WakeItem(
+        queued = now
+        new_items[key] = WakeItem(
             target=guard.helm, event_id=f"edge:{worker}|{seq}", scope="edge",
-            phase="pending", created_at=now, first_blocked_at=now,
-            first_failure_at=now)
-        changed = True
-    _safe_projection(guard, store.upsert_items, new_items)
+            phase="pending", created_at=queued, first_blocked_at=queued,
+            first_failure_at=queued)
+    if new_items:
+        _safe_projection(guard, store.upsert_items, new_items)
+        state = store.load()
 
     due: list[tuple[str, dict]] = []
-    drop_keys: list[str] = []
-    for key, edge in list(guard.pending_edges.items()):
+    resolved: dict[str, dict] = {}
+    for key, raw in (state.get("items") or {}).items():
+        if str(raw.get("scope") or "") != "edge":
+            continue
+        if str(raw.get("phase") or "") in ("resolved", "superseded",
+                                           "dismissed"):
+            continue
+        edge = _edge_from_item(raw)
         if float(edge.get("nextAt") or 0) > now:
             continue
         if guard._edge_consumed_state(edge) is True:
-            guard.pending_edges.pop(key, None)
-            drop_keys.append(key)
-            changed = True
-            guard.log(f"wake-dualwrite-sync drop {key} delivered(consumed)")
+            resolved[key] = {"phase": "resolved", "delivered_at": now,
+                             "delivered_outcome": "consumed",
+                             "next_attempt_at": 0}
             continue
         due.append((key, edge))
+    if resolved:
+        _safe_projection(guard, store.apply_patches, resolved, now=now)
 
     decisions: list[tuple[str, dict, object]] = []
     for key, edge in due:
@@ -165,38 +158,32 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
                               agents, now)
         patches = {}
         if outcome == "prompt":
-            # M3b-1：边沿真实注入写 owner，主 wake 同轮不再二次注入。
+            # 真实注入写 owner，主 wake 同轮不再二次注入。
             first_edge = inject[0][1]
             guard.round_wake_owner = {
                 "event_id": f"edge:{first_edge['worker']}|{first_edge['seq']}",
                 "channel": "edge"}
             guard.last_wake_at = now
-            for key, edge, decision in inject:
+            for key, edge, _decision in inject:
                 if isinstance(edge.get("seq"), int):
                     guard.woken_completion[str(edge.get("worker"))] = {
                         "seq": edge["seq"], "at": now}
-                guard.pending_edges.pop(key, None)
-                patches[_item_key(guard, edge["worker"], edge["seq"])] = {
+                patches[key] = {
                     "phase": "resolved", "delivered_at": now,
                     "delivered_outcome": "delivered", "next_attempt_at": 0}
-                guard.log(f"wake-dualwrite-sync drop {key} delivered")
-            changed = True
+            guard.log(f"wake-state resolved {len(inject)} edge(s) delivered")
         else:
             heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
-            for key, edge, decision in inject:
+            for key, edge, _decision in inject:
                 edge["nextAt"] = now + heartbeat
-                patches[_item_key(guard, edge["worker"], edge["seq"])] = {
+                patches[key] = {
                     "phase": "deferred",
                     "first_blocked_at": float(edge.get("queuedAt") or now),
                     "next_attempt_at": edge["nextAt"]}
-                guard.log(f"wake-dualwrite-sync upsert {key} "
-                          f"attempts={edge.get('attempts')} "
-                          f"nextAt={edge['nextAt']}")
             if float(now) - float(inject[0][1].get("queuedAt") or now) >= 3600:
                 guard._write_notification(
                     _message([e for _k, e, _d in inject], forced=True),
                     receipt_required=True)
-            changed = True
         _safe_projection(guard, store.apply_patches, patches, now=now)
 
     retry_patches = {}
@@ -204,17 +191,13 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
         if decision.action != "wait-retry":
             continue
         patch = decision.item_patch or {}
-        edge["attempts"] = int(patch.get("attempts", edge.get("attempts") or 0))
+        attempts = int(patch.get("attempts", edge.get("attempts") or 0))
         next_at = patch.get("next_attempt_at")
-        if isinstance(next_at, (int, float)) and next_at:
-            edge["nextAt"] = float(next_at)
-        retry_patches[_item_key(guard, edge["worker"], edge["seq"])] = {
-            "attempts": edge["attempts"],
-            "next_attempt_at": edge.get("nextAt") or 0,
+        retry_patches[key] = {
+            "attempts": attempts,
+            "next_attempt_at": float(next_at)
+            if isinstance(next_at, (int, float)) and next_at else 0,
             "first_failure_at": float(edge.get("queuedAt") or now)}
-        guard.log(f"wake-dualwrite-sync upsert {key} "
-                  f"attempts={edge['attempts']} nextAt={edge.get('nextAt')}")
-        changed = True
     _safe_projection(guard, store.apply_patches, retry_patches, now=now)
 
     escalated = [(k, e, d) for k, e, d in decisions if d.action == "escalate"]
@@ -223,27 +206,26 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
         patches = {}
         for key, edge, decision in escalated:
             patch = decision.item_patch or {}
-            edge["attempts"] = int(patch.get("attempts", 3))
-            if isinstance(patch.get("next_attempt_at"), (int, float)):
-                edge["nextAt"] = float(patch["next_attempt_at"])
+            attempts = int(patch.get("attempts", 3))
+            next_at = patch.get("next_attempt_at")
+            if isinstance(next_at, (int, float)) and next_at:
+                edge["nextAt"] = float(next_at)
             if _notify_due(edge, now):
                 edge["notifyCount"] = int(edge.get("notifyCount") or 0) + 1
                 edge["notifiedAt"] = now
                 notify_edges.append(edge)
-            patches[_item_key(guard, edge["worker"], edge["seq"])] = {
-                "phase": "escalated", "attempts": edge["attempts"],
+            patches[key] = {
+                "phase": "escalated", "attempts": attempts,
                 "notify_count": int(edge.get("notifyCount") or 0),
                 "notified_at": float(edge.get("notifiedAt") or 0),
-                "next_attempt_at": edge.get("nextAt") or 0}
-            guard.log(f"wake-dualwrite-sync upsert {key} escalated "
-                      f"attempts={edge['attempts']}")
+                "next_attempt_at": float(edge.get("nextAt") or 0)}
         _safe_projection(guard, store.apply_patches, patches, now=now)
+        guard.log(f"wake-state escalated {len(escalated)} edge(s)")
         if notify_edges:
             message = _message(notify_edges, forced=False)
             guard._write_wake_file(message)  # 断言 8：escalate = wake-file + ack
             guard._write_notification(message, receipt_required=True)
             guard._notify_logged("guard 叫醒兜底", message, "边沿升级")
-        changed = True
 
     inboxed = [(k, e, d) for k, e, d in decisions if d.action == "inbox"]
     if inboxed:
@@ -251,9 +233,5 @@ def process(guard, facts: dict, now: float, agents: list, guard_cfg: dict) -> di
         guard._write_notification(message)  # 收件方 inbox JSON
         guard._write_wake_file(message)
         guard._notify_logged("guard 叫醒", message, "边沿待核收")
-    if drop_keys:
-        changed = True
-    if changed:
-        guard._persist_pending_edges()
     return {"due": len(due), "injected": len(inject),
             "escalated": len(escalated), "inboxed": len(inboxed)}

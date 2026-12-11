@@ -386,8 +386,8 @@ class DeliveryBoundaryTest(CrewDirTestBase):
         self.assertIn(receipt["receipt_id"], argv[4])
         self.assertIn(receipt["summary"], argv[4])
 
-    def test_qoder_focused_empty_pane_injects(self):
-        # T233 引擎口径：聚焦且输入区为空 → 注入（T132 focusedEmptyInject）。
+    def test_qoder_focused_pane_inbox_when_focused_empty_disabled(self):
+        # P1-1：focusedEmptyInject=false 时聚焦目标保守落 inbox，不注入。
         receipt = make_receipt(runtime="qoder")
         fake, prompt_calls = self.fake_herdr_run(focused=True)
         with mock.patch.object(cm.subprocess, "run", side_effect=fake), \
@@ -396,10 +396,10 @@ class DeliveryBoundaryTest(CrewDirTestBase):
                 receipt, self.crew, to="helm-qoder", target_runtime="qoder", via="auto"
             )
 
-        self.assertEqual(result["delivery"], "herdr")
+        self.assertEqual(result["delivery"], "inbox_fallback")
         self.assertTrue(result["ok"])
-        self.assertEqual(len(prompt_calls), 1)
-        self.assertIn(receipt["receipt_id"], prompt_calls[0][4])
+        self.assertEqual(prompt_calls, [])
+        self.assertIn("跳过", result["note"])
 
     def test_qoder_pane_state_unknown_is_fail_safe(self):
         receipt = make_receipt(runtime="qoder")
