@@ -1133,6 +1133,62 @@ def _engine_inbox_reason(decision, action: str, status: str,
     return f"本轮暂不注入（{decision.reason_code}）", None
 
 
+def _qoder_verdict(target: str, crew_dir: Path, focused: bool | None,
+                   status: str, approval_blocked: bool,
+                   timeout: float) -> dict | None:
+    """按 focus/approval/状态计算输入区 verdict（自 _deliver_qoder_engine 拆出）。"""
+    injectable = _prompt_box_applies(crew_dir)
+    if focused is None:
+        # 聚焦状态不可判定：fail-safe 不注入（仅 inbox）。
+        return {"verdict": "unknown",
+                "reason": "focus_unknown（fail-safe：聚焦不可判定）"}
+    if focused is True and not injectable:
+        # P1-1：focusedEmptyInject=false 时聚焦目标保守落 inbox。
+        return {"verdict": "unknown",
+                "reason": "focused_not_injectable（聚焦未开启空输入注入）"}
+    if (not approval_blocked and status not in INJECT_HARD_STATUSES
+            and focused is True and injectable):
+        try:
+            return crew_prompt_box.focused_empty_inject(
+                target, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - 判定异常按 unknown
+            return {"verdict": "unknown",
+                    "reason": f"verdict_error:{type(exc).__name__}"}
+    return None
+
+
+def _qoder_inject(receipt: dict, *, target: str, crew_dir: Path,
+                  verdict: dict | None, state: dict, timeout: float,
+                  result: dict) -> dict:
+    """执行 herdr 注入或回退 DELEGATE（自 _deliver_qoder_engine 拆出）。"""
+    import crew_wake_crewmsg
+    message = format_message(receipt)
+    if verdict is not None:
+        message = crew_prompt_box.prefixed(message)
+    ok, error = herdr_prompt(target, message, timeout=timeout)
+    if ok:
+        state["injected"] = True
+    _engine_settle(crew_wake_crewmsg, result,
+                   "delivered" if ok else "unknown", crew_dir)
+    if ok:
+        return {
+            "target": target,
+            "runtime": "qoder",
+            "delivery": "herdr",
+            "ok": True,
+            "note": "herdr agent prompt 直推（非交互、无跨会话审批）",
+        }
+    return _delegate_qoder(
+        receipt,
+        target,
+        ok=False,
+        note="herdr prompt 失败，已回退 DELEGATE；inbox 为真源，"
+             "请调用方转发 message",
+        warning=QODER_APPROVAL_WARNING,
+        error=error,
+    )
+
+
 def _deliver_qoder_engine(
     receipt: dict,
     *,
@@ -1159,24 +1215,8 @@ def _deliver_qoder_engine(
     else:
         approval_blocked, approval_reason = pending_approval_block(
             target, timeout=timeout)
-    verdict = None
-    injectable = _prompt_box_applies(crew_dir)
-    if focused is None:
-        # 聚焦状态不可判定：fail-safe 不注入（仅 inbox）。
-        verdict = {"verdict": "unknown",
-                   "reason": "focus_unknown（fail-safe：聚焦不可判定）"}
-    elif focused is True and not injectable:
-        # P1-1：focusedEmptyInject=false 时聚焦目标保守落 inbox。
-        verdict = {"verdict": "unknown",
-                   "reason": "focused_not_injectable（聚焦未开启空输入注入）"}
-    elif (not approval_blocked and status not in INJECT_HARD_STATUSES
-            and focused is True and injectable):
-        try:
-            verdict = crew_prompt_box.focused_empty_inject(
-                target, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 - 判定异常按 unknown
-            verdict = {"verdict": "unknown",
-                       "reason": f"verdict_error:{type(exc).__name__}"}
+    verdict = _qoder_verdict(target, crew_dir, focused, status,
+                             approval_blocked, timeout)
     audit_extra = {"entry": "crew-msg", "role": _target_role(crew_dir, target)}
 
     def run(value, *, rechecked: bool = False):
@@ -1190,7 +1230,7 @@ def _deliver_qoder_engine(
     if result["action"] == "recheck-clear":
         # 本适配器无清屏原语：聚焦已确认时立即复核一次；聚焦不可判定时
         # 直接按复核失败落 inbox（fail-safe，不得借复核放行注入）。
-        if focused is True and injectable:
+        if focused is True and _prompt_box_applies(crew_dir):
             verdict = crew_prompt_box.focused_empty_inject(
                 target, timeout=timeout)
         result = run(verdict, rechecked=True)
@@ -1202,31 +1242,9 @@ def _deliver_qoder_engine(
             "inject" if action in ("inject", "force-inject") else "skip",
             audit_extra)
     if action in ("inject", "force-inject"):
-        message = format_message(receipt)
-        if verdict is not None:
-            message = crew_prompt_box.prefixed(message)
-        ok, error = herdr_prompt(target, message, timeout=timeout)
-        if ok:
-            state["injected"] = True
-        _engine_settle(crew_wake_crewmsg, result,
-                       "delivered" if ok else "unknown", crew_dir)
-        if ok:
-            return {
-                "target": target,
-                "runtime": "qoder",
-                "delivery": "herdr",
-                "ok": True,
-                "note": "herdr agent prompt 直推（非交互、无跨会话审批）",
-            }
-        return _delegate_qoder(
-            receipt,
-            target,
-            ok=False,
-            note="herdr prompt 失败，已回退 DELEGATE；inbox 为真源，"
-                 "请调用方转发 message",
-            warning=QODER_APPROVAL_WARNING,
-            error=error,
-        )
+        return _qoder_inject(receipt, target=target, crew_dir=crew_dir,
+                             verdict=verdict, state=state, timeout=timeout,
+                             result=result)
     if decision is None and result.get("reason_code") == "already-delivered":
         return {
             "target": target,

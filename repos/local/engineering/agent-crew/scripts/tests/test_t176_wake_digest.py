@@ -130,6 +130,9 @@ class GuardWiringTest(unittest.TestCase):
 
     def test_window_holds_then_injects_once(self):
         guard = self.make_guard()
+        # T233：主唤醒判定归引擎；显式注入空输入 verdict 走真实注入路径。
+        guard.wake_input_verdict = {"verdict": "empty", "reason": "test",
+                                    "evidence": {}}
         result = {"woke": False}
         guard._wake_or_skip(result, self.ctx(), "worker 完成待核收（1 条）", [],
                             self.guard_cfg(), [], self.now[0])
@@ -146,6 +149,8 @@ class GuardWiringTest(unittest.TestCase):
     def test_urgent_clears_buffer(self):
         guard = self.make_guard()
         guard.wake_mode = "notify"
+        guard.wake_input_verdict = {"verdict": "empty", "reason": "test",
+                                    "evidence": {}}
         # 先普通事件入缓冲
         guard._wake_or_skip({"woke": False}, self.ctx(), "worker 完成待核收", [],
                             self.guard_cfg(), [], self.now[0])

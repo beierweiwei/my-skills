@@ -252,6 +252,9 @@ class GuardTestBase(unittest.TestCase):
             # T226：默认输入区可信为空；需要 content/degraded 的用例显式覆盖。
             focused_verdict_fn=lambda _target: {
                 "verdict": "empty", "reason": "empty_input", "evidence": {}},
+            # T233：主 wake/edge 引擎读取统一 verdict seam（默认空输入可注入）。
+            prompt_box_state=lambda _target: {
+                "verdict": "empty", "reason": "empty_input", "evidence": {}},
             # 2.2.21：审批等待检测默认关闭真实日志扫描，单测各自注入。
             stuck_detect=lambda agents, now: [],
         )
@@ -259,10 +262,13 @@ class GuardTestBase(unittest.TestCase):
         guard = cg.Guard(**kwargs)
         # T233 M3b-1：唤醒条件回归沿用保留的 `_wake`/`_wake_file` 传输原语；
         # 引擎决策矩阵由 scripts/tests/test_t233_*.py 单独覆盖。
-        def _legacy_step(_ctx, agents, message, _reason, now, _state):
+        def _legacy_step(_ctx, agents, message, _reason, now, state):
             if guard.round_wake_owner:  # 与引擎 owner 短路口径一致
                 return "wake-file"
-            return guard._wake(message, agents, now)
+            outcome = guard._wake(message, agents, now)
+            if outcome == "prompt":
+                state["injected"] = True
+            return outcome
 
         def _legacy_active(**kw):
             try:
@@ -374,7 +380,7 @@ class WakeConditionTest(GuardTestBase):
         self.assertFalse(guard.run_once()["woke"])
 
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
-        result = guard.run_once()
+        guard.run_once()
         self.assertTrue(self.prompt_calls)
         self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
 

@@ -401,10 +401,13 @@ class GuardHarness(unittest.TestCase):
         guard = cg.Guard(**kwargs)
         # T233 M3b-1：条件回归沿用保留的 `_wake` 原语；引擎矩阵由
         # test_t233_* 覆盖。edge 引擎补空输入 verdict（生产由输入区采样提供）。
-        def _step(_ctx, agents, message, _reason, now, _state):
+        def _step(_ctx, agents, message, _reason, now, state):
             if guard.round_wake_owner:
                 return "wake-file"
-            return guard._wake(message, agents, now)
+            outcome = guard._wake(message, agents, now)
+            if outcome == "prompt":
+                state["injected"] = True
+            return outcome
 
         def _active(**kw):
             try:

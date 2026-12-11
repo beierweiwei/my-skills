@@ -3860,6 +3860,29 @@ def _add_view_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_archive_done_args(parser: argparse.ArgumentParser) -> None:
+    """T231 按年龄归档参数（自 _add_maint_extra_args 拆出，保持 ≤80 行）。"""
+    parser.add_argument(
+        "--archive-done",
+        action="store_true",
+        help="T231：按年龄归档已完成条目（Backlog/feedback/单流；默认 dry-run，"
+             "--apply 才落盘；只移动/归档，不删除原文）",
+    )
+    parser.add_argument(
+        "--older-than",
+        type=int,
+        default=ARCHIVE_DONE_DEFAULT_DAYS,
+        help=f"配合 --archive-done：完成后超过 N 天才归档（默认 "
+             f"{ARCHIVE_DONE_DEFAULT_DAYS}）",
+    )
+    parser.add_argument(
+        "--archive-scope",
+        choices=ARCHIVE_DONE_SCOPES + (ARCHIVE_DONE_SCOPE_ALL,),
+        default=None,
+        help="配合 --archive-done：backlog / feedback / streams / all（默认 all）",
+    )
+
+
 def _add_maint_extra_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--playbooks",
@@ -3918,25 +3941,7 @@ def _add_maint_extra_args(parser: argparse.ArgumentParser) -> None:
              f"{ROTATE_ENTRY_MAX_BYTES}；超出截断为摘要，全文入归档；"
              f"下限 {ROTATE_ENTRY_MIN_BYTES}）",
     )
-    parser.add_argument(
-        "--archive-done",
-        action="store_true",
-        help="T231：按年龄归档已完成条目（Backlog/feedback/单流；默认 dry-run，"
-             "--apply 才落盘；只移动/归档，不删除原文）",
-    )
-    parser.add_argument(
-        "--older-than",
-        type=int,
-        default=ARCHIVE_DONE_DEFAULT_DAYS,
-        help=f"配合 --archive-done：完成后超过 N 天才归档（默认 "
-             f"{ARCHIVE_DONE_DEFAULT_DAYS}）",
-    )
-    parser.add_argument(
-        "--archive-scope",
-        choices=ARCHIVE_DONE_SCOPES + (ARCHIVE_DONE_SCOPE_ALL,),
-        default=None,
-        help="配合 --archive-done：backlog / feedback / streams / all（默认 all）",
-    )
+    _add_archive_done_args(parser)
     parser.add_argument(
         "--apply",
         action="store_true",

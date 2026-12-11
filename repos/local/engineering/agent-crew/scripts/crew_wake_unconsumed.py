@@ -160,14 +160,8 @@ def _defer_reason(action: str, decision, status: str,
     return f"输入区不可信（{code}）"
 
 
-def process(guard, *, helm_receipts: list[dict], agents: list[dict],
-            now: float, state: dict) -> dict:
-    """采集剔除 → 逐回执 acquire/decide → 批量注入一次或 inbox。"""
-    if getattr(guard, "round_wake_owner", None):
-        return {"handled": True, "injected": 0, "action": "wait-retry"}
-    crew_path = Path(guard.crew_dir)
-    store = WakeStore(crew_path / "wake-state.json",
-                      rebuild=lambda: _rebuild(crew_path))
+def _collect_due(guard, *, helm_receipts: list[dict], now: float, store):
+    """采集到期未消费回执并逐个 acquire（自 process 拆出）。"""
     due = guard._helm_wake_due(
         helm_receipts, now, guard._helm_wake_settings())
     kept: list[dict] = []
@@ -200,31 +194,13 @@ def process(guard, *, helm_receipts: list[dict], agents: list[dict],
         kept.append({"key": key, "receipt": receipt, "age": age,
                      "event_id": event_id, "store_key": store_key,
                      "lease": lease})
-    if not kept:
-        return {"handled": True, "injected": 0, "skipped": len(due)}
+    return due, kept
 
-    helm_agent = guard._find_agent(agents, guard.helm)
-    status = str((helm_agent or {}).get("agent_status") or "")
-    approval = bool(guard._helm_has_pending_ask(helm_agent, now))
-    verdict = (guard.wake_input_verdict
-               if guard.wake_input_verdict is not None
-               else guard._input_verdict(guard.helm))
-    decisions = _decide_all(guard, kept, status=status, approval=approval,
-                            verdict=verdict, now=now, store=store)
-    if any(decision.action == "recheck-clear" for decision in decisions):
-        cleared, _meta = guard._clear_input_attempts(
-            guard._agent_pane(helm_agent))
-        verdict = (guard._input_verdict(guard.helm) if cleared
-                   else {**verdict, "rechecked": True})
-        decisions = _decide_all(
-            guard, kept, status=status, approval=approval, verdict=verdict,
-            now=now, store=store)
-        if any(decision.action == "recheck-clear" for decision in decisions):
-            verdict = {**verdict, "rechecked": True}
-            decisions = _decide_all(
-                guard, kept, status=status, approval=approval,
-                verdict=verdict, now=now, store=store)
 
+def _deliver(guard, *, state: dict, kept: list[dict], decisions: list,
+             store, now: float, agents: list[dict], status: str,
+             approval: bool) -> dict:
+    """按最严格动作批量投递/inbox（自 process 拆出）。"""
     # P2-1：批量取最严格动作（escalate > inbox > wait > inject），避免首条覆盖。
     rep = max(decisions, key=lambda d: _SEVERITY.get(d.action, 1))
     action = rep.action
@@ -238,6 +214,9 @@ def process(guard, *, helm_receipts: list[dict], agents: list[dict],
             guard.round_wake_owner = {
                 "event_id": "unconsumed-batch", "channel": "unconsumed"}
             guard.last_wake_at = now
+            # T205：注入后仍保留 guard.wake 未读摘要（真源仍是 inbox），
+            # 标读后由 _sync_helm_wake_file 删除。
+            guard._write_wake_file(message)
             _settle(store, kept, "delivered", now)
             _mark(guard, kept, done=True, reason="", now=now)
             return {"handled": True, "injected": 1,
@@ -273,3 +252,43 @@ def process(guard, *, helm_receipts: list[dict], agents: list[dict],
             except Exception:  # noqa: BLE001
                 pass
     return {"handled": True, "injected": 0, "action": action}
+
+
+def process(guard, *, helm_receipts: list[dict], agents: list[dict],
+            now: float, state: dict) -> dict:
+    """采集剔除 → 逐回执 acquire/decide → 批量注入一次或 inbox。"""
+    if getattr(guard, "round_wake_owner", None):
+        return {"handled": True, "injected": 0, "action": "wait-retry"}
+    crew_path = Path(guard.crew_dir)
+    store = WakeStore(crew_path / "wake-state.json",
+                      rebuild=lambda: _rebuild(crew_path))
+    due, kept = _collect_due(guard, helm_receipts=helm_receipts, now=now,
+                             store=store)
+    if not kept:
+        return {"handled": True, "injected": 0, "skipped": len(due)}
+
+    helm_agent = guard._find_agent(agents, guard.helm)
+    status = str((helm_agent or {}).get("agent_status") or "")
+    approval = bool(guard._helm_has_pending_ask(helm_agent, now))
+    verdict = (guard.wake_input_verdict
+               if guard.wake_input_verdict is not None
+               else guard._input_verdict(guard.helm))
+    decisions = _decide_all(guard, kept, status=status, approval=approval,
+                            verdict=verdict, now=now, store=store)
+    if any(decision.action == "recheck-clear" for decision in decisions):
+        cleared, _meta = guard._clear_input_attempts(
+            guard._agent_pane(helm_agent))
+        verdict = (guard._input_verdict(guard.helm) if cleared
+                   else {**verdict, "rechecked": True})
+        decisions = _decide_all(
+            guard, kept, status=status, approval=approval, verdict=verdict,
+            now=now, store=store)
+        if any(decision.action == "recheck-clear" for decision in decisions):
+            verdict = {**verdict, "rechecked": True}
+            decisions = _decide_all(
+                guard, kept, status=status, approval=approval,
+                verdict=verdict, now=now, store=store)
+
+    return _deliver(guard, state=state, kept=kept, decisions=decisions,
+                    store=store, now=now, agents=agents, status=status,
+                    approval=approval)

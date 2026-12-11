@@ -53,12 +53,28 @@ def _audit(crew_dir: Path, decision, event_id: str) -> None:
         pass
 
 
+def _escalate(guard, name: str, entry: dict, fingerprint: str) -> dict:
+    """限次用尽升级（同 decision retry/escalate 口径）。"""
+    entry["escalated"] = True
+    message = (f"{name} 接单后已重投 2 次仍无新输出/回执，"
+               "请人工查看 pane 或重派。")
+    guard._write_notification(message, receipt_required=True)
+    guard._notify_logged("guard 停滞升级", message, "stall-escalate")
+    guard._audit_agent_log("stall-escalate", name, retries=2,
+                           fingerprint=fingerprint)
+    guard.log(f"停滞重投 2 次仍未响应（{name}），升级通知后停止")
+    return {"action": "escalate", "injected": 0}
+
+
 def process(guard, *, name: str, agent: dict, entry: dict,
             fingerprint: str, defer_reason: str | None,
             now: float) -> dict:
     """单工位停滞处置；返回 action/injected。异常由调用方隔离。"""
     since = float(entry.get("since") or now)
     attempts = int(entry.get("retries") or 0)
+    if attempts >= 2:
+        # 限次：empty 分支优先注入，这里显式收敛为升级（T233 M3b-5）。
+        return _escalate(guard, name, entry, fingerprint)
     approval_open, verdict = _facts(defer_reason)
     event_id = _event_id(name, fingerprint, since)
     decision = decide_wake(
@@ -84,26 +100,24 @@ def process(guard, *, name: str, agent: dict, entry: dict,
             prompted=prompted, fingerprint=fingerprint)
         return {"action": decision.action, "injected": 1 if prompted else 0}
     if decision.action == "escalate":
-        entry["escalated"] = True
-        message = (f"{name} 接单后已重投 2 次仍无新输出/回执，"
-                   "请人工查看 pane 或重派。")
-        guard._write_notification(message, receipt_required=True)
-        guard._notify_logged("guard 停滞升级", message, "stall-escalate")
-        guard._audit_agent_log("stall-escalate", name, retries=2,
-                               fingerprint=fingerprint)
-        guard.log(f"停滞重投 2 次仍未响应（{name}），升级通知后停止")
-        return {"action": decision.action, "injected": 0}
+        return _escalate(guard, name, entry, fingerprint)
     if decision.action == "inbox":
+        reason = ("目标有未闭合审批" if approval_open
+                  else "目标忙，停滞重投落 inbox")
         message = (f"{name} 停滞但当前不可注入（审批/忙），"
                    "已落 inbox 待处理。")
         guard._write_notification(
             message, receipt_required=bool(decision.ack_required))
         guard._notify_logged("guard 停滞延后", message, "stall-inbox")
-        entry["skipReason"] = "stall-inbox"
-        guard._audit_agent_log("stall-skip", name, reason="stall-inbox",
-                               retries=attempts, fingerprint=fingerprint)
+        if entry.get("skipReason") != reason:
+            entry["skipReason"] = reason
+            guard._audit_agent_log("stall-skip", name, reason=reason,
+                                   retries=attempts, fingerprint=fingerprint)
         return {"action": decision.action, "injected": 0}
-    entry["skipReason"] = decision.reason_code
-    guard._audit_agent_log("stall-skip", name, reason=decision.reason_code,
-                           retries=attempts, fingerprint=fingerprint)
+    # 同一 defer 原因只审计一次（避免每轮刷屏）；原因优先用安全门中文描述。
+    reason = defer_reason or decision.reason_code
+    if entry.get("skipReason") != reason:
+        entry["skipReason"] = reason
+        guard._audit_agent_log("stall-skip", name, reason=reason,
+                               retries=attempts, fingerprint=fingerprint)
     return {"action": decision.action, "injected": 0}

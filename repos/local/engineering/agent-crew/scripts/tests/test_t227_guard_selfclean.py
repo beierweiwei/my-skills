@@ -110,7 +110,6 @@ class RuntimeStateTest(unittest.TestCase):
     def test_ttl_keeps_active_and_removes_stale(self):
         old = self.touch("guard.ctxfail-p1.txt", 7200)
         fresh = self.touch("guard.ctxfail-p2.txt", 60)
-        self.touch(cg.CONTENT_STREAK_FILE, 7200)
         self.touch(cg.guard_wake_digest.DIGEST_FILE, 60)
         (self.dir / cg.DEGRADED_NOTIFY_FILE).write_text(json.dumps({
             "old": self.now - 7200, "new": self.now - 60,
@@ -122,7 +121,6 @@ class RuntimeStateTest(unittest.TestCase):
             self.dir, self.now, ttl_seconds=3600, archive_max_lines=5)
         self.assertFalse(old.exists())
         self.assertTrue(fresh.exists())
-        self.assertFalse((self.dir / cg.CONTENT_STREAK_FILE).exists())
         self.assertTrue((self.dir / cg.guard_wake_digest.DIGEST_FILE).exists())
         kept = json.loads((self.dir / cg.DEGRADED_NOTIFY_FILE).read_text(
             encoding="utf-8"))

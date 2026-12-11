@@ -276,6 +276,174 @@ def _build_audit(*, now: float, channel: str, target: str, event_id: str,
     }
 
 
+class _DecisionCtx:
+    """decide_wake 的只读上下文与决策工厂（拆分超长函数，行为不变）。"""
+
+    __slots__ = ("now", "channel", "target", "event_id", "reason", "vstate",
+                 "verdict", "pending", "age_s", "focused", "ctx",
+                 "web_client", "edges", "policy", "cfg", "first_blocked",
+                 "first_failure", "inbox_ack", "status", "max_attempts",
+                 "base", "cap")
+
+    def __init__(self, *, now, channel, target, event_id, reason, vstate,
+                 verdict, pending, age_s, focused, ctx, web_client, edges,
+                 policy, cfg, first_blocked, first_failure, inbox_ack,
+                 status) -> None:
+        self.now = now
+        self.channel = channel
+        self.target = target
+        self.event_id = event_id
+        self.reason = reason
+        self.vstate = vstate
+        self.verdict = verdict
+        self.pending = pending
+        self.age_s = age_s
+        self.focused = focused
+        self.ctx = ctx
+        self.web_client = web_client
+        self.edges = edges
+        self.policy = policy
+        self.cfg = cfg
+        self.first_blocked = first_blocked
+        self.first_failure = first_failure
+        self.inbox_ack = inbox_ack
+        self.status = status
+        self.max_attempts = policy.max_attempts or cfg.max_attempts
+        self.base = policy.backoff_base or cfg.backoff_base
+        self.cap = policy.backoff_cap or cfg.backoff_cap
+
+    def make(self, action: str, code: str, source: str, **kwargs) -> WakeDecision:
+        ack = bool(kwargs.pop("ack_required", False))
+        notify = bool(kwargs.pop("notify_captain", False))
+        force = bool(kwargs.pop("force", False))
+        patch = kwargs.pop("item_patch", {}) or {}
+        audit = _build_audit(
+            now=self.now, channel=normalize_channel(self.channel),
+            target=self.target, event_id=self.event_id, reason=self.reason,
+            action=action, source=source, reason_code=code, verdict=self.vstate,
+            attempts=int(patch.get("attempts", self.pending.attempts)),
+            age_s=self.age_s, focused=self.focused, ctx=self.ctx,
+            web_client=self.web_client, force=force, ack_required=ack,
+            notify_captain=notify)
+        return WakeDecision(
+            action=action, reason_code=code, decision_source=source,
+            next_at=kwargs.pop("next_at", None), force=force,
+            notify_captain=notify, ack_required=ack,
+            include_edges=bool(kwargs.pop("include_edges", False)),
+            item_patch=patch, audit=audit,
+            edge_refs=tuple(kwargs.pop("edge_refs", self.edges)),
+        )
+
+    def retry(self, code: str, *, clear_failure: bool = False,
+              short: bool = False) -> WakeDecision:
+        attempts_next = int(self.pending.attempts or 0) + 1
+        clear_next = (int(self.pending.clear_failures or 0)
+                      + (1 if clear_failure else 0))
+        failure_since = self.first_failure or self.now
+        blocked_since = self.first_blocked or self.now
+        age_failure = self.now - failure_since
+        should_escalate = (
+            attempts_next >= int(self.max_attempts)
+            or clear_next >= 2
+            or age_failure >= self.cfg.escalate_after
+        )
+        if short:
+            backoff = min(self.cfg.recheck_backoff_cap,
+                          self.cfg.recheck_backoff_base * max(1, clear_next))
+        else:
+            backoff = _backoff(attempts_next, self.base, self.cap)
+        next_at = _clamp_to_force(self.now + backoff, blocked_since,
+                                  self.cfg.force_after,
+                                  self.policy.force_allowed)
+        patch = {
+            "phase": "escalated" if should_escalate else "retry",
+            "last_reason": self.reason,
+            "last_verdict": self.vstate,
+            "attempts": attempts_next,
+            "clear_failures": clear_next,
+            "first_failure_at": failure_since,
+            "first_blocked_at": blocked_since,
+            "next_attempt_at": next_at,
+            "last_attempt_at": self.now,
+        }
+        if self.pending.ack_at:
+            # 已 ack 未 delivered：继续重试，但不重复告警（§5 ack_wait_delivery）。
+            patch.update({"phase": "acknowledged", "ack_required": True})
+            return self.make(ACTION_WAIT, "ack-wait-delivery", "verdict",
+                             next_at=next_at, ack_required=True,
+                             item_patch=patch)
+        if should_escalate:
+            patch.update({"ack_required": True, "escalated_at": self.now})
+            return self.make(
+                ACTION_ESCALATE, code, "verdict", next_at=next_at,
+                notify_captain=True, ack_required=True,
+                include_edges=bool(self.edges), edge_refs=self.edges,
+                item_patch=patch)
+        return self.make(ACTION_WAIT, code, "verdict", next_at=next_at,
+                         item_patch=patch)
+
+
+def _busy_outcome(d: _DecisionCtx) -> WakeDecision | None:
+    """忙状态硬门（自 decide_wake 拆出）；不命中返回 None。"""
+    if d.status not in BUSY_STATUSES:
+        return None
+    if d.policy.busy_inject == "allow" and d.status == "working":
+        return None
+    # 忙但不放开时，需要 24h 内可追溯；用当前时间布满空缺。
+    blocked_since = d.first_blocked or d.now
+    busy_age = d.now - blocked_since
+    if busy_age >= d.cfg.escalate_after:
+        next_at = _clamp_to_force(
+            d.now + _backoff(d.pending.attempts + 1, d.cfg.backoff_base,
+                             d.cfg.backoff_cap),
+            blocked_since, d.cfg.force_after, d.policy.force_allowed)
+        return d.make(
+            ACTION_ESCALATE, "busy-escalate", "busy",
+            next_at=next_at, notify_captain=True, ack_required=True,
+            include_edges=bool(d.edges), edge_refs=d.edges,
+            item_patch={"phase": "escalated", "last_reason": d.reason,
+                        "ack_required": True, "escalated_at": d.now,
+                        "first_blocked_at": blocked_since,
+                        "next_attempt_at": next_at,
+                        "last_verdict": d.vstate})
+    return d.make(
+        ACTION_INBOX, f"{d.status}-inbox", "busy",
+        ack_required=d.inbox_ack,
+        item_patch={"phase": "deferred", "last_reason": d.reason,
+                    "first_blocked_at": blocked_since,
+                    "ack_required": d.inbox_ack,
+                    "last_verdict": d.vstate})
+
+
+def _verdict_outcome(d: _DecisionCtx) -> WakeDecision:
+    """输入区判定：empty 注入；可信 content 延后；unknown/degraded/web 复核。"""
+    if d.vstate == "empty":
+        return d.make(ACTION_INJECT, "verdict-empty", "verdict",
+                      include_edges=bool(d.edges), edge_refs=d.edges,
+                      item_patch={"phase": "pending",
+                                  "last_reason": d.reason,
+                                  "last_verdict": d.vstate,
+                                  "first_blocked_at": d.first_blocked})
+    if d.vstate == "content" and d.web_client is not True:
+        return d.retry("verdict-content")
+    if d.vstate in ("unknown", "degraded") or d.web_client is True:
+        if not _verdict_rechecked(d.verdict):
+            return d.make(
+                ACTION_RECHECK,
+                "web-client-recheck" if d.web_client is True
+                else f"verdict-{d.vstate}-recheck",
+                "verdict",
+                item_patch={"last_reason": d.reason,
+                            "last_verdict": d.vstate,
+                            "last_attempt_at": d.now})
+        return d.retry("recheck-failed", clear_failure=True, short=True)
+    return d.make(ACTION_INJECT, "verdict-empty", "verdict",
+                  include_edges=bool(d.edges), edge_refs=d.edges,
+                  item_patch={"phase": "pending", "last_reason": d.reason,
+                              "last_verdict": d.vstate,
+                              "first_blocked_at": d.first_blocked})
+
+
 def decide_wake(target: str, reason: str, *, channel: str, event_id: str,
                 agent_status: str = "unknown",
                 receipt_status: str | None = None,
@@ -301,40 +469,26 @@ def decide_wake(target: str, reason: str, *, channel: str, event_id: str,
     force_at = (first_blocked + cfg.force_after) if first_blocked else None
     # §3.2：receipt blocked/captain 若落 inbox 必须 ack；done 为通知型不强制。
     inbox_ack = receipt_status in ("blocked", "captain")
-
-    def make(action: str, code: str, source: str, **kwargs) -> WakeDecision:
-        ack = bool(kwargs.pop("ack_required", False))
-        notify = bool(kwargs.pop("notify_captain", False))
-        force = bool(kwargs.pop("force", False))
-        patch = kwargs.pop("item_patch", {}) or {}
-        audit = _build_audit(
-            now=now, channel=normalize_channel(channel), target=target,
-            event_id=event_id, reason=reason, action=action, source=source,
-            reason_code=code, verdict=vstate,
-            attempts=int(patch.get("attempts", pending.attempts)),
-            age_s=age_s, focused=focused, ctx=ctx, web_client=web_client,
-            force=force, ack_required=ack, notify_captain=notify)
-        return WakeDecision(
-            action=action, reason_code=code, decision_source=source,
-            next_at=kwargs.pop("next_at", None), force=force,
-            notify_captain=notify, ack_required=ack,
-            include_edges=bool(kwargs.pop("include_edges", False)),
-            item_patch=patch, audit=audit,
-            edge_refs=tuple(kwargs.pop("edge_refs", edges)),
-        )
+    d = _DecisionCtx(
+        now=now, channel=channel, target=target, event_id=event_id,
+        reason=reason, vstate=vstate, verdict=verdict, pending=pending,
+        age_s=age_s, focused=focused, ctx=ctx, web_client=web_client,
+        edges=edges, policy=policy, cfg=cfg, first_blocked=first_blocked,
+        first_failure=first_failure, inbox_ack=inbox_ack,
+        status=agent_status)
 
     # 1. 去重：同键已 delivered/resolved，或 covered_seq 命中。
     if pending.phase in TERMINAL_PHASES or pending.delivered_at:
-        return make(ACTION_WAIT, f"already-{pending.phase or 'delivered'}",
-                    "dedupe")
+        return d.make(ACTION_WAIT, f"already-{pending.phase or 'delivered'}",
+                      "dedupe")
     if pending.covered_seq is not None:
-        return make(ACTION_WAIT, "covered-seq", "dedupe")
+        return d.make(ACTION_WAIT, "covered-seq", "dedupe")
 
     # transport 排除通道：只允许 inbox/队列，不参与注入判定（§2.3）。
     if not policy.inject_allowed:
-        return make(ACTION_INBOX, "transport-notify-only", "policy",
-                    ack_required=False,
-                    item_patch={"phase": "deferred", "last_reason": reason})
+        return d.make(ACTION_INBOX, "transport-notify-only", "policy",
+                      ack_required=False,
+                      item_patch={"phase": "deferred", "last_reason": reason})
 
     # 2. 审批硬门：恒 inbox + ack，force 不得越过。
     if approval_open:
@@ -342,127 +496,33 @@ def decide_wake(target: str, reason: str, *, channel: str, event_id: str,
                  "ack_required": True}
         if not first_blocked:
             patch["first_blocked_at"] = now
-        return make(ACTION_INBOX, "approval-open", "approval",
-                    ack_required=True, item_patch=patch)
+        return d.make(ACTION_INBOX, "approval-open", "approval",
+                      ack_required=True, item_patch=patch)
 
     # 3. 忙状态硬门；busy_inject=allow 仅放开 working（stall 重投）。
-    if agent_status in BUSY_STATUSES:
-        if not (policy.busy_inject == "allow" and agent_status == "working"):
-            # 忙但不放开时，需要 24h 内可追溯；用当前时间布满空缺。
-            blocked_since = first_blocked or now
-            busy_age = now - blocked_since
-            if busy_age >= cfg.escalate_after:
-                next_at = _clamp_to_force(
-                    now + _backoff(pending.attempts + 1, cfg.backoff_base,
-                                   cfg.backoff_cap),
-                    blocked_since, cfg.force_after, policy.force_allowed)
-                return make(
-                    ACTION_ESCALATE, "busy-escalate", "busy",
-                    next_at=next_at, notify_captain=True, ack_required=True,
-                    include_edges=bool(edges), edge_refs=edges,
-                    item_patch={"phase": "escalated", "last_reason": reason,
-                                "ack_required": True, "escalated_at": now,
-                                "first_blocked_at": blocked_since,
-                                "next_attempt_at": next_at,
-                                "last_verdict": vstate})
-            return make(
-                ACTION_INBOX, f"{agent_status}-inbox", "busy",
-                ack_required=inbox_ack,
-                item_patch={"phase": "deferred", "last_reason": reason,
-                            "first_blocked_at": blocked_since,
-                            "ack_required": inbox_ack,
-                            "last_verdict": vstate})
+    busy = _busy_outcome(d)
+    if busy is not None:
+        return busy
 
     # 4. 强制兜底（前置）：force 仍受审批门约束（已在第 2 步返回）。
     if force_at is not None and now >= force_at and policy.force_allowed:
-        return make(ACTION_FORCE, "force-after", "force", force=True,
-                    include_edges=bool(edges), edge_refs=edges,
-                    item_patch={"phase": "pending", "last_reason": reason,
-                                "last_verdict": vstate,
-                                "first_blocked_at": first_blocked})
+        return d.make(ACTION_FORCE, "force-after", "force", force=True,
+                      include_edges=bool(edges), edge_refs=edges,
+                      item_patch={"phase": "pending", "last_reason": reason,
+                                  "last_verdict": vstate,
+                                  "first_blocked_at": first_blocked})
 
     # 5. receipt-done：非 helm 通知型 inbox；helm 豁免（T76）。
     if (receipt_status == "done" and not _is_helm(target, cfg)
             and policy.done_inject == "inbox"):
-        return make(ACTION_INBOX, "receipt-done-inbox", "receipt-done",
-                    ack_required=inbox_ack,
-                    item_patch={"phase": "deferred", "last_reason": reason,
-                                "ack_required": inbox_ack,
-                                "last_verdict": vstate})
-
-    max_attempts = policy.max_attempts or cfg.max_attempts
-    base = policy.backoff_base or cfg.backoff_base
-    cap = policy.backoff_cap or cfg.backoff_cap
-
-    def retry(code: str, *, clear_failure: bool = False,
-              short: bool = False) -> WakeDecision:
-        attempts_next = int(pending.attempts or 0) + 1
-        clear_next = int(pending.clear_failures or 0) + (1 if clear_failure else 0)
-        failure_since = first_failure or now
-        blocked_since = first_blocked or now
-        age_failure = now - failure_since
-        should_escalate = (
-            attempts_next >= int(max_attempts)
-            or clear_next >= 2
-            or age_failure >= cfg.escalate_after
-        )
-        if short:
-            backoff = min(cfg.recheck_backoff_cap,
-                          cfg.recheck_backoff_base * max(1, clear_next))
-        else:
-            backoff = _backoff(attempts_next, base, cap)
-        next_at = _clamp_to_force(now + backoff, blocked_since,
-                                  cfg.force_after, policy.force_allowed)
-        patch = {
-            "phase": "escalated" if should_escalate else "retry",
-            "last_reason": reason,
-            "last_verdict": vstate,
-            "attempts": attempts_next,
-            "clear_failures": clear_next,
-            "first_failure_at": failure_since,
-            "first_blocked_at": blocked_since,
-            "next_attempt_at": next_at,
-            "last_attempt_at": now,
-        }
-        if pending.ack_at:
-            # 已 ack 未 delivered：继续重试，但不重复告警（§5 ack_wait_delivery）。
-            patch.update({"phase": "acknowledged", "ack_required": True})
-            return make(ACTION_WAIT, "ack-wait-delivery", "verdict",
-                        next_at=next_at, ack_required=True,
-                        item_patch=patch)
-        if should_escalate:
-            patch.update({"ack_required": True, "escalated_at": now})
-            return make(
-                ACTION_ESCALATE, code, "verdict", next_at=next_at,
-                notify_captain=True, ack_required=True,
-                include_edges=bool(edges), edge_refs=edges,
-                item_patch=patch)
-        return make(ACTION_WAIT, code, "verdict", next_at=next_at,
-                    item_patch=patch)
+        return d.make(ACTION_INBOX, "receipt-done-inbox", "receipt-done",
+                      ack_required=inbox_ack,
+                      item_patch={"phase": "deferred", "last_reason": reason,
+                                  "ack_required": inbox_ack,
+                                  "last_verdict": vstate})
 
     # 6. 输入区判定：empty 注入；可信 content 延后；unknown/degraded/web 复核。
-    if vstate == "empty":
-        return make(ACTION_INJECT, "verdict-empty", "verdict",
-                    include_edges=bool(edges), edge_refs=edges,
-                    item_patch={"phase": "pending", "last_reason": reason,
-                                "last_verdict": vstate,
-                                "first_blocked_at": first_blocked})
-    if vstate == "content" and web_client is not True:
-        return retry("verdict-content")
-    if vstate in ("unknown", "degraded") or web_client is True:
-        if not _verdict_rechecked(verdict):
-            return make(
-                ACTION_RECHECK,
-                "web-client-recheck" if web_client is True else f"verdict-{vstate}-recheck",
-                "verdict",
-                item_patch={"last_reason": reason, "last_verdict": vstate,
-                            "last_attempt_at": now})
-        return retry("recheck-failed", clear_failure=True, short=True)
-    return make(ACTION_INJECT, "verdict-empty", "verdict",
-                include_edges=bool(edges), edge_refs=edges,
-                item_patch={"phase": "pending", "last_reason": reason,
-                            "last_verdict": vstate,
-                            "first_blocked_at": first_blocked})
+    return _verdict_outcome(d)
 
 
 def state_key(target: str, event_id: str) -> str:

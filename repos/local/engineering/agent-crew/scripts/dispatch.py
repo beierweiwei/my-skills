@@ -4199,6 +4199,18 @@ def _notify_settle(crew_wake_dispatch, result: dict, outcome: str,
             exc, time.time())
 
 
+def _notify_engine_audit(root: Path, target: str, verdict, action: str,
+                         focused, trace: dict, force_inject: bool) -> None:
+    """notify 引擎注入审计（自 _notify_deliver_engine 拆出）。"""
+    _audit_prompt_box(
+        root, target,
+        verdict or {"verdict": "unknown", "reason": "force-inject"},
+        "inject" if action in ("inject", "force-inject") else "skip",
+        extra={"focus": focused, "pane": trace.get("pane"),
+               "force_inject": 1 if force_inject else 0,
+               "decision": trace["decision"]})
+
+
 def _notify_deliver_engine(target: str, target_entry: dict | None,
                            agents: list, message: str, *, root: Path,
                            receipt_required: bool, force_inject: bool,
@@ -4245,19 +4257,15 @@ def _notify_deliver_engine(target: str, target_entry: dict | None,
         result = run(verdict, rechecked=True)
     action = result["action"]
     decision = result.get("decision")
-    if decision is not None and verdict is not None:
-        _audit_prompt_box(
-            root, target, verdict,
-            "inject" if action in ("inject", "force-inject") else "skip",
-            extra={"focus": focused, "pane": trace.get("pane"),
-                   "force_inject": 1 if force_inject else 0,
-                   "decision": action})
-    trace["decision"] = ("inject" if action in ("inject", "force-inject")
-                         else "inbox")
+    trace["decision"] = ("force" if action == "force-inject"
+                         else "inject" if action == "inject" else "inbox")
     trace["forced"] = action == "force-inject"
+    if decision is not None and (verdict is not None or trace["forced"]):
+        _notify_engine_audit(root, target, verdict, action, focused, trace,
+                             force_inject)
     if action in ("inject", "force-inject"):
-        text = (crew_prompt_box.prefixed(message) if verdict is not None
-                else message)
+        text = (crew_prompt_box.prefixed(message)
+                if (verdict is not None or trace["forced"]) else message)
         try:
             run_herdr(["herdr", "agent", "prompt", target, text])
             trace["injected"] = True
@@ -4354,6 +4362,8 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
                 "target": target, "error": type(exc).__name__,
                 "result": "degraded"})
             return ("inbox", None, "引擎异常，本轮未注入", False, "")
+    trace["decision"] = "inbox"
+    trace["forced"] = False
     return ("inbox", "done", "目标已完成回合（agent_status=done）",
             False, "目标已完成回合：只落收件方 inbox，不注入")
 

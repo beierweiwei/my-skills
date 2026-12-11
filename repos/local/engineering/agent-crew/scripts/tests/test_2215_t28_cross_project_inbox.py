@@ -157,7 +157,8 @@ class DispatchNotifyInboxTest(unittest.TestCase):
         self.assertEqual("dedup", json.loads(out2)["inbox"]["status"])
         self.assertEqual(1, len(inbox_files(self.receiver)))
         self.assertEqual("dedup", self.log_rows()[-1]["inbox_status"])
-        self.assertEqual(2, len(self.prompt_calls()))
+        # T233：内容寻址通知幂等（同 notification_id 二次只 wait，不重复注入）。
+        self.assertEqual(1, len(self.prompt_calls()))
 
     def test_workspace_role_mode_writes_receiver_inbox(self):
         self.agents = [

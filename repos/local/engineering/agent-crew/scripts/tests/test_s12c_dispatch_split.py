@@ -154,20 +154,22 @@ class NotifySplitTest(unittest.TestCase):
                 mock.patch.object(dm, "herdr_notify", mock.Mock(return_value=True)):
             channel, skipped, _reason, notified, skip_reason = dm._notify_deliver(
                 "t", done_entry, [], "m", "")
-        self.assertEqual(("inbox_fallback", "done", True), (channel, skipped, notified))
-        self.assertIn("done", skip_reason)
+        self.assertEqual(("inbox", "done", False), (channel, skipped, notified))
+        self.assertIn("已完成回合", skip_reason)
 
-        with mock.patch.object(dm, "pane_focus_state",
-                               mock.Mock(return_value=(True, "focused", True))), \
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(dm, "pane_focus_state",
+                                  mock.Mock(return_value=(True, "focused", True))), \
                 mock.patch.object(dm, "herdr_notify", mock.Mock(return_value=False)):
             channel, skipped, _reason, _notified, _skip = dm._notify_deliver(
-                "t", None, [], "m", "")
-        self.assertEqual(("inbox_fallback", "focused"), (channel, skipped))
+                "t", None, [], "m", "", root=Path(tmp))
+        self.assertEqual(("inbox_fallback", "unknown"), (channel, skipped))
 
-        with mock.patch.object(dm, "pane_focus_state",
-                               mock.Mock(return_value=(False, "", True))), \
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(dm, "pane_focus_state",
+                                  mock.Mock(return_value=(False, "", True))), \
                 mock.patch.object(dm, "run_herdr", mock.Mock()) as run:
-            got = dm._notify_deliver("t", {}, [], "m", "")
+            got = dm._notify_deliver("t", {}, [], "m", "", root=Path(tmp))
         run.assert_called_once_with(["herdr", "agent", "prompt", "t", "m"])
         self.assertEqual("herdr", got[0])
         self.assertIsNone(got[1])

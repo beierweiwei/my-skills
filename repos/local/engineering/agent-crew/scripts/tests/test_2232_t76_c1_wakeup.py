@@ -397,16 +397,18 @@ class UnconsumedWakeTest(unittest.TestCase):
         self.assertEqual(1, len(self.prompt_calls))  # 统一 inject
         self.assertIn("r-b2-helm", self.prompt_calls[0][1])
         self.assertTrue(
-            any("未消费唤醒（helm crew-helm-live）" in line for line in self.logs),
-            self.logs)
+            any("未消费回执" in line for line in self.logs), self.logs)
         self.assertFalse(any("无在册归属" in line for line in self.logs))
 
     def test_helm_to_receipt_waits_while_helm_working(self):
+        """T233：working 硬门 → 落 inbox 通知，不注入。"""
         self.write_receipt("r-b2-helm-w", to="crew-helm-live")
         guard = self.make_guard()
         agents = [self.agent("crew-helm-live", status="working")]
         guard._scan_unconsumed_wake(agents, self.now[0])
-        self.assertEqual([], self.notify_calls)
+        self.assertEqual(1, len(self.notify_calls))
+        self.assertTrue(any("未消费回执" in body
+                            for _title, body in self.notify_calls))
         self.assertEqual([], self.prompt_calls)
         self.assertFalse(any("无在册归属" in line for line in self.logs))
 

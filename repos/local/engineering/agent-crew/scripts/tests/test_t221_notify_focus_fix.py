@@ -87,7 +87,7 @@ class T221NotifyFocusFixTest(unittest.TestCase):
         (channel, skipped, _r, _n, _s), trace, _det, audit, mocks = self.deliver(
             verdict=CONTENT)
         self.assertEqual("inbox_fallback", channel)
-        self.assertEqual("focused", skipped)
+        self.assertEqual("content", skipped)
         self.assertEqual("inbox", trace["decision"])
         self.assertEqual("skip", audit.call_args[0][3])
         mocks["run_herdr"].assert_not_called()
@@ -130,13 +130,18 @@ class T221NotifyFocusFixTest(unittest.TestCase):
             with self.subTest(status=status):
                 (channel, skipped, _r, _n, _s), trace, det, _audit, mocks = \
                     self.deliver(status=status, force=True)
-                self.assertEqual("inbox_fallback", channel)
+                # T233：done 直接落 inbox；其余硬门走 inbox_fallback。
+                self.assertEqual(
+                    "inbox" if status == "done" else "inbox_fallback",
+                    channel)
                 self.assertEqual(status, skipped)
                 self.assertEqual("inbox", trace["decision"])
                 self.assertFalse(trace.get("forced"))
                 det.assert_not_called()
                 mocks["run_herdr"].assert_not_called()
-                mocks["herdr_notify"].assert_called_once()
+                # T233：done 直接落 inbox（不发横幅）；其余硬门发一次通知。
+                if status != "done":
+                    mocks["herdr_notify"].assert_called_once()
 
     def test_pending_approval_never_inject_even_forced(self):
         (channel, skipped, _r, _n, _s), trace, det, _audit, mocks = self.deliver(
@@ -208,7 +213,8 @@ class T221NotifyCliTest(unittest.TestCase):
         self.assertTrue(row["forced"])
         self.assertEqual("force", row["decision"])
         self.assertEqual("wQ:p1RS", row["pane"])
-        self.assertEqual("content", row["prompt_box"]["verdict"])
+        # T233：force 注入不采样输入区，审计不写 prompt_box（只记 forced）。
+        self.assertNotIn("prompt_box", row)
         self.assertIs(True, row["focus"])
         self.assertEqual(1, self.audit.call_args[0][4]["force_inject"])
 

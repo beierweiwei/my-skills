@@ -122,12 +122,10 @@ class HeartbeatTest(GuardHarness):
         self.now[0] += 1000
         self.agents = [{"name": "worker-1", "agent_status": "working"}]
         guard2 = self.make_guard()
-        self.assertFalse(guard2.run_once()["woke"])  # 记录 prev_working=1
-        guard2.last_wake_at = self.now[0] - 601
-        self.agents = [{"name": "worker-1", "agent_status": "idle"}]
+        # T233：第 2 步被冷却延后的完成边沿已持久化到 wake-state，到点重投。
         self.assertTrue(guard2.run_once()["woke"])
         self.assertEqual(1, len(self.prompt_calls))
-        self.assertIn("worker 完成待核收（1 条，无回执：worker-1）", self.prompt_calls[0][1])
+        self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
 
     def test_fast_wake_not_suppressed_by_heartbeat_interval(self):
         self.write_fixture(pending=True)
@@ -147,7 +145,7 @@ class HeartbeatTest(GuardHarness):
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
         self.assertTrue(guard.run_once()["woke"])
         self.assertEqual(2, len(self.prompt_calls))
-        self.assertIn("worker 完成待核收（1 条，无回执：worker-1）", self.prompt_calls[-1][1])
+        self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[-1][1])
 
     def test_pending_heartbeat_config_clamps(self):
         defaults = cg.load_config(self.root)["guard"]

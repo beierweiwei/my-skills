@@ -206,7 +206,7 @@ class DispatchCapacityGateTest(unittest.TestCase):
 
     def test_force_allows_and_logs(self):
         self.set_agents([f"w-{i}" for i in range(10)])
-        proc = self.run_start(args_force := "--force")
+        proc = self.run_start("--force")
         self.assertEqual(0, proc.returncode, proc.stderr or "--force 放行")
         log = (crew_dir_of(self.root) / "agent-log.jsonl").read_text(
             encoding="utf-8")
@@ -247,11 +247,12 @@ class DispatchCapacityGateTest(unittest.TestCase):
         cmd = [sys.executable, str(DISPATCH), "--root", str(self.root),
                "start", "--role", "builder", "--pane", "w1:pNEW",
                "--runtime", "qoder"]
-        procs = [subprocess.Popen(cmd + [f"--name", f"w-new-{i}"],
+        procs = [subprocess.Popen(cmd + ["--name", f"w-new-{i}"],
                                   env=env, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True)
                  for i in range(2)]
-        results = [p.communicate() for p in procs]
+        for p in procs:
+            p.communicate()
         codes = [p.returncode for p in procs]
         self.assertLessEqual(sum(1 for c in codes if c == 0), 1,
                              f"并发 start 在 10 工位只能成功 0/1 个：{codes}")
@@ -480,6 +481,12 @@ class GuardCapacityCheckTest(unittest.TestCase):
             def _wake(self, message, agents, now=None):
                 calls["wake"].append(message)
                 return "test"
+
+            def _active_engine_wake(self, *, message, **_kwargs):
+                # T233 M3b：4 处主动唤醒统一走引擎入口（不再经 _wake）。
+                calls["wake"].append(message)
+                return {"action": "inject", "outcome": "prompt",
+                        "injected": 1}
 
         guard = TestGuard(
             root=self.root, crew_dir=self.crew, helm="helm-main",

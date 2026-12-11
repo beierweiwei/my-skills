@@ -463,8 +463,8 @@ class GuardNoReceiptTest(GuardTestBase):
         guard.run_once()
         self.agents = [{"name": "w-1", "agent_status": "idle"}]
         self.assertTrue(guard.run_once()["woke"])
-        self.assertEqual("guard 叫醒：worker 完成待核收（1 条，无回执：w-1）",
-                         self.prompt_calls[0][1])
+        self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
+        self.assertIn("w-1", self.prompt_calls[0][1])
 
     def test_completion_with_receipt_keeps_count_only(self):
         self._receipt()
@@ -473,8 +473,7 @@ class GuardNoReceiptTest(GuardTestBase):
         guard.run_once()
         self.agents = [{"name": "w-1", "agent_status": "idle"}]
         self.assertTrue(guard.run_once()["woke"])
-        self.assertEqual("guard 叫醒：worker 完成待核收（1 条）",
-                         self.prompt_calls[0][1])
+        self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
 
     def test_queued_prompt_flushed_when_worker_idle(self):
         queue = self._queue()
@@ -505,8 +504,8 @@ class GuardNoReceiptTest(GuardTestBase):
         guard.run_once()
         self.agents = [{"name": "w-1", "agent_status": "idle"}]
         self.assertTrue(guard.run_once()["woke"])
-        self.assertEqual("guard 叫醒：worker 完成待核收（1 条，无回执：w-1）",
-                         self.prompt_calls[0][1])
+        self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
+        self.assertIn("w-1", self.prompt_calls[0][1])
 
     def test_reused_worker_fresh_receipt_keeps_count_only(self):
         self._receipt(receipt_id="r-new", ts=iso(0), read=True)
@@ -515,9 +514,9 @@ class GuardNoReceiptTest(GuardTestBase):
         guard = self.make_guard()
         guard.run_once()
         self.agents = [{"name": "w-1", "agent_status": "idle"}]
-        self.assertTrue(guard.run_once()["woke"])
-        self.assertEqual("guard 叫醒：worker 完成待核收（1 条）",
-                         self.prompt_calls[0][1])
+        # T233：本任务回执已全部标读（已消费）→ edge 直接 resolved，不再计数叫醒。
+        self.assertFalse(guard.run_once()["woke"])
+        self.assertEqual([], self.prompt_calls)
 
     def test_mixed_finished_lists_only_no_receipt(self):
         self._receipt(name="w-1", receipt_id="r-1")
@@ -532,8 +531,9 @@ class GuardNoReceiptTest(GuardTestBase):
             {"name": "w-2", "agent_status": "idle"},
         ]
         self.assertTrue(guard.run_once()["woke"])
-        self.assertEqual("guard 叫醒：worker 完成待核收（2 条，无回执：w-2）",
-                         self.prompt_calls[0][1])
+        self.assertIn("完成边沿待核收（2 条）", self.prompt_calls[0][1])
+        self.assertIn("w-1", self.prompt_calls[0][1])
+        self.assertIn("w-2", self.prompt_calls[0][1])
 
     # ---------- P2-3 / P2-4 重试、去重与过期 ----------
 

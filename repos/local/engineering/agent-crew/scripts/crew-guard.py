@@ -3112,16 +3112,6 @@ class Guard:
         wake 原样保留；集合一致不触碰，避免每轮重写。
         """
         path = self.crew_dir / WAKE_FILE_NAME
-        try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            self.log(f"guard.wake 读取失败，跳过回执文案同步：{exc}")
-            return
-        body = "\n".join(text.splitlines()[1:])
-        if not body.startswith("guard 叫醒：你名下有"):
-            return
         actionable = [
             receipt for receipt in receipts
             if str(receipt.get("status") or "").strip().lower()
@@ -3130,6 +3120,22 @@ class Guard:
         ]
         current = {str(receipt.get("receipt_id"))
                    for receipt in actionable if receipt.get("receipt_id")}
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            # T233：引擎注入分支不再写 wake 文件，首次按未读集合创建摘要。
+            if current:
+                self._write_wake_file(self._helm_wake_message(
+                    actionable, include_ids=True))
+                self._audit_agent_log("wake-receipt-rewrite", self.helm,
+                                      count=len(current))
+            return
+        except OSError as exc:
+            self.log(f"guard.wake 读取失败，跳过回执文案同步：{exc}")
+            return
+        body = "\n".join(text.splitlines()[1:])
+        if not body.startswith("guard 叫醒：你名下有"):
+            return
         if current == self._wake_receipt_ids(body):
             return
         if not current:
@@ -7712,14 +7718,15 @@ class Guard:
             return True
 
     def _edge_engine_step(self, ctx: dict, guard_cfg: dict,
-                          agents: list, now: float) -> None:
+                          agents: list, now: float) -> dict:
         """T233 M3b：edge 引擎每轮一次，恒为唯一决策路径。"""
         try:
             import crew_wake_edge
-            crew_wake_edge.process(self, ctx.get("edge_facts") or {},
-                                   now, agents, guard_cfg)
+            return crew_wake_edge.process(self, ctx.get("edge_facts") or {},
+                                          now, agents, guard_cfg) or {}
         except Exception as exc:  # noqa: BLE001 - 引擎异常不得静默丢边沿
             self._edge_engine_error(exc, ctx)
+            return {}
 
     def _edge_engine_error(self, exc: Exception, ctx: dict) -> None:
         """异常：写 wake-engine-error 审计 + receipt_required 告警；不回退旧路径。"""
@@ -7788,7 +7795,6 @@ class Guard:
             ctx, reason, ctx_alerts, guard_cfg, bool(blocked), now)
         if message is None:
             return result
-        woke_ok = True
         state = {"injected": False}
         try:
             self._main_engine_step(
@@ -7796,7 +7802,10 @@ class Guard:
         except Exception as exc:  # noqa: BLE001
             if not state.get("injected"):
                 self._main_engine_error(exc, now)
-                woke_ok = False
+            woke_ok = False
+        else:
+            # T233 M3b-5：只有真实注入才报 woke；inbox/wait 不推进冷却。
+            woke_ok = bool(state.get("injected"))
         if woke_ok:
             # P2：异常路径不推进冷却、不报 woke。
             self.last_wake_at = now
@@ -7887,7 +7896,9 @@ class Guard:
             return result
         # T233 M3b-1：edge 引擎依赖 `_update_signals` 的 edge_facts，且须在
         # 早退门（handoff/retro/idle）之后注入，避免交接轮越权叫醒。
-        self._edge_engine_step(ctx, guard_cfg, agents, now)
+        edge_result = self._edge_engine_step(ctx, guard_cfg, agents, now)
+        if edge_result.get("injected"):
+            result["woke"] = True
         # T219：早退门之后、普通叫醒之前，每轮一次 content 采样/兜底。
         # 命中触发轮直接返回，避免同轮再走 _wake_or_skip 造成双注入。
         handled = self._content_engine_step(

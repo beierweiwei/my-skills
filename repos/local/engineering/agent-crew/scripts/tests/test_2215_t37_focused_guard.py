@@ -181,7 +181,7 @@ class CrewMsgFocusTest(unittest.TestCase):
         _receipt, result, _data = self.run_write(fake)
 
         self.assertEqual(result["push"]["delivery"], "inbox_fallback")
-        self.assertIn("缺 focused 字段", result["push"]["note"])
+        self.assertIn("focus_unknown", result["push"]["note"])
         self.assertEqual(fake.prompt_calls(), [])
 
     def test_sendmessage_records_sendmessage_delegate_without_probe(self):
@@ -248,7 +248,7 @@ class CrewMsgFocusTest(unittest.TestCase):
 
         self.assertEqual("inbox_fallback", result["push"]["delivery"])
         self.assertTrue(result["push"]["ok"])
-        self.assertIn("--via herdr", result["push"]["note"])
+        self.assertIn("focused_not_injectable", result["push"]["note"])
         self.assertEqual([], fake.prompt_calls())
 
     def test_notification_failure_records_notified_false(self):
@@ -372,14 +372,14 @@ class DispatchFocusTest(unittest.TestCase):
         self.assertEqual(0, code)
         payload = json.loads(out)
         self.assertEqual("inbox_fallback", payload["delivery"])
-        self.assertEqual("focused", payload["prompt_skipped"])
+        self.assertEqual("unknown", payload["prompt_skipped"])
         self.assertTrue(payload["notified"])
         self.assertEqual("written", payload["inbox"]["status"])
         self.assertEqual(fake.prompt_calls(), [])
         self.assertEqual(len(self.notify_calls), 1)
         row = self.agent_log()[-1]
         self.assertEqual("inbox_fallback", row["delivery"])
-        self.assertEqual("focused", row["prompt_skipped"])
+        self.assertEqual("unknown", row["prompt_skipped"])
         self.assertEqual("ok", row["result"])
 
     def test_notify_unknown_pane_state_is_fail_safe(self):
@@ -432,18 +432,19 @@ class DispatchFocusTest(unittest.TestCase):
         self.assertIn("通知未送达", err)
         self.assertEqual(fake.prompt_calls(), [])
 
-    def test_notify_external_agent_without_pane_still_prompts(self):
+    def test_notify_external_agent_without_pane_goes_inbox_fail_safe(self):
+        """T233 P1-1：外部 agent 无本机 pane（focused 不可判定）→ 保守 inbox。"""
         fake = FakeHerdr([])
         code, out, _err = self.run_main(
             fake, "notify", "--agent", "case-agent",
             "--message-file", str(self.msg),
             "--no-require-receipt", "--json")
 
-        self.assertEqual(0, code)
+        self.assertEqual(2, code)
         payload = json.loads(out)
-        self.assertEqual("herdr", payload["delivery"])
-        self.assertIsNone(payload["prompt_skipped"])
-        self.assertEqual(len(fake.prompt_calls()), 1)
+        self.assertEqual("inbox_fallback", payload["delivery"])
+        self.assertEqual("unknown", payload["prompt_skipped"])
+        self.assertEqual(len(fake.prompt_calls()), 0)
 
 
 class NotifyAuditTest(unittest.TestCase):

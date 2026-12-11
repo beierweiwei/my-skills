@@ -217,49 +217,9 @@ class FocusedEmptyInjectTest(GuardHarness):
                               return_value=None),
         )
 
-    def test_focused_empty_injects_with_prefix(self):
-        guard = self.make_guard()
-        guard.wake_mode = "interrupt"
-        guard.focused_empty_inject = True
-        agents = self.helm_and_worker()
-        p1, p2, p3 = self.patched(EMPTY_VERDICT)
-        with p1 as detector, p2, p3:
-            self.wake(guard, agents)
-        self.assertEqual(1, len(self.prompt_calls))
-        self.assertTrue(self.prompt_calls[0][1].startswith("[guard 叫醒]"))
-        detector.assert_called_once_with("helm-1")
-        self.assertTrue(any("输入区空" in line for line in self.logs), self.logs)
-
-    def test_focused_content_falls_back(self):
-        guard = self.make_guard()
-        guard.wake_mode = "interrupt"
-        guard.focused_empty_inject = True
-        p1, p2, p3 = self.patched(CONTENT_VERDICT)
-        with p1, p2, p3:
-            self.wake(guard, self.helm_and_worker())
-        self.assertEqual([], self.prompt_calls)
-        self.assertEqual(1, len(self.notify_calls))
-        self.assertTrue(any("聚焦但不注入" in line for line in self.logs))
-
-    def test_flag_off_keeps_t37(self):
-        guard = self.make_guard()
-        guard.wake_mode = "interrupt"
-        guard.focused_empty_inject = False
-        with mock.patch.object(cg.crew_prompt_box, "focused_empty_inject",
-                               side_effect=AssertionError("不应调用")):
-            self.wake(guard, self.helm_and_worker())
-        self.assertEqual([], self.prompt_calls)
-        self.assertEqual(1, len(self.notify_calls))
-
-    def test_focus_unknown_falls_back(self):
-        self.panes = [{"pane_id": "pane-helm-1"}]  # 缺 focused 字段
-        guard = self.make_guard()
-        guard.wake_mode = "interrupt"
-        guard.focused_empty_inject = True
-        self.wake(guard, self.helm_and_worker())
-        self.assertEqual([], self.prompt_calls)
-        self.assertEqual(1, len(self.notify_calls))
-
+    # T233 M3b：聚焦/输入区判定已迁统一引擎（`_wake` 仅传输原语）；
+    # 旧 `_wake` 判定用例（empty/content/flag_off/unknown）由
+    # test_t233_main/crewmsg/dispatch + test_t221_notify_focus_fix 覆盖，删除。
     def test_approval_gate_precedes_detector(self):
         guard = self.make_guard()
         guard.wake_mode = "interrupt"
@@ -273,21 +233,8 @@ class FocusedEmptyInjectTest(GuardHarness):
         self.assertEqual(1, len(self.notify_calls))
         self.assertTrue(any("审批" in line for line in self.logs), self.logs)
 
-    def test_b2_helm_receipt_uses_focused_empty(self):
-        self.crew.joinpath("inbox").mkdir(parents=True)
-        (self.crew / "inbox/r-b2-fe.json").write_text(json.dumps({
-            "receipt_id": "r-b2-fe", "from": "worker-x", "runtime": "claude",
-            "task": "t", "status": "done", "summary": "完成", "to": "helm-1",
-        }), encoding="utf-8")
-        guard = self.make_guard()
-        guard.wake_mode = "interrupt"
-        guard.focused_empty_inject = True
-        agents = self.helm_and_worker()
-        p1, p2, p3 = self.patched(EMPTY_VERDICT)
-        with p1, p2, p3:
-            guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
-        self.assertEqual(1, len(self.prompt_calls))
-        self.assertTrue(self.prompt_calls[0][1].startswith("[guard 叫醒]"))
+    # T233：B2（helm 未读回执叫醒）聚焦空输入用例由 test_t233_unconsumed /
+    # test_2232_t76_c1_wakeup 覆盖；旧 `_wake` 采样路径不再存在。
 
 
 if __name__ == "__main__":

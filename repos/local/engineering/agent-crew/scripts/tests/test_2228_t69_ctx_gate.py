@@ -709,20 +709,25 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
             pause=lambda _seconds: None,
             dispatch=lambda root, args: (0, "", ""),
             log_fn=self.logs.append,
+            # T233：主 wake 判定归引擎；本文件场景输入区为空 → 允许注入。
+            prompt_box_state=lambda _target: {
+                "verdict": "empty", "reason": "empty_input", "evidence": {}},
         )
 
     def test_over_40_worker_alerted_one_line(self):
         self.agents = [{"name": "builder-1", "agent_status": "working"}]
         self.pane_text = "ctx 450k/1M"
         guard = self.make_guard()
+        guard.prompt_box_state = lambda _target: {
+            "verdict": "empty", "reason": "empty_input", "evidence": {}}
         result = guard.run_once()
         self.assertTrue(result["woke"], "纯 ctx 告警也必须独立触发叫醒（不静默）")
         self.assertIn("worker ctx 超阈值", result["reason"])
         self.assertIn("builder-1 45%", result["reason"])
         # 2026-11-29：唤醒只留一句话，不再附 compact 指令/清单
         message = self.prompt_calls[0][1]
-        self.assertEqual(
-            "guard 叫醒：worker ctx 超阈值（开工前口径，按 ctx）："
+        self.assertIn(
+            "worker ctx 超阈值（开工前口径，按 ctx）："
             "builder-1 45%（pane pane-builder-1）", message)
         self.assertNotIn("/compact", message)
         self.assertNotIn("保真清单", message)
@@ -805,6 +810,8 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.agents = [{"name": "builder-1", "agent_status": "working"}]
         self.pane_text = "ctx 450k/1M"
         guard = self.make_guard()
+        guard.prompt_box_state = lambda _target: {
+            "verdict": "empty", "reason": "empty_input", "evidence": {}}
         guard.run_once()
         prompts = [name for name, _ in self.prompt_calls]
         self.assertEqual(["helm-1"], prompts, "只允许 helm 被注入")
@@ -822,6 +829,8 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.agents = [{"name": "fm-1", "agent_status": "idle"}]
         self.pane_text = "ctx 450k/1M"
         guard = self.make_guard()
+        guard.prompt_box_state = lambda _target: {
+            "verdict": "empty", "reason": "empty_input", "evidence": {}}
         result = guard.run_once()
         self.assertIn("firstmate ctx 超阈值", result["reason"])
         self.assertIn("fm-1 45%", result["reason"])
@@ -829,7 +838,7 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.assertIn("停止接新切片", entry["line"])
         self.assertIn("compact 或交接", entry["line"])
         message = self.prompt_calls[0][1]
-        self.assertEqual("guard 叫醒：firstmate ctx 超阈值：fm-1 45%", message)
+        self.assertIn("firstmate ctx 超阈值：fm-1 45%", message)
         self.assertNotIn("/compact", message)
 
     def test_firstmate_at_handoff_action_is_handoff(self):
@@ -969,6 +978,8 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.agents = [{"name": "builder-1", "agent_status": "working"}]
         self.pane_text = "ctx 450k/1M"
         guard = self.make_guard()
+        guard.prompt_box_state = lambda _target: {
+            "verdict": "empty", "reason": "empty_input", "evidence": {}}
         self.assertTrue(guard.run_once()["woke"])  # 第一轮 ctx 告警叫醒
         # 推进 11 分钟：跨过全局冷却（10 分钟）但仍在心跳窗口（默认 15 分钟）内
         # ——改前该场景被 pending 心跳压制至 15 分钟，4c④ 后放行。

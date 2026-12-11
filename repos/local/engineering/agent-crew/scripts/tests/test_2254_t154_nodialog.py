@@ -132,10 +132,11 @@ class PromptLayerTest(unittest.TestCase):
         self.assertNotIn("交互式选择框", dispatch_mod.CLAUDE_DIALOG_RULE_HELM)
 
     def test_guard_stall_reinject_template_has_hard_rule(self):
+        # T233：stall 重投模板随引擎拆到 crew_wake_stall.py（guard 不再内联）。
         spec = importlib.util.spec_from_file_location(
-            "crew_guard_t154", SKILL_DIR / "scripts" / "crew-guard.py")
+            "crew_wake_stall_t154", SKILL_DIR / "scripts" / "crew_wake_stall.py")
         module = importlib.util.module_from_spec(spec)
-        sys.modules["crew_guard_t154"] = module
+        sys.modules["crew_wake_stall_t154"] = module
         spec.loader.exec_module(module)
         text = module.STALL_REINJECT_TEMPLATE
         self.assertIn(HARD_RULE, text)

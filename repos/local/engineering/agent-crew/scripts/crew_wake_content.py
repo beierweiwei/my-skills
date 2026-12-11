@@ -164,6 +164,47 @@ def _decide(guard, status: str, approval: bool, view: PendingView,
         cfg=WakeConfig(helm_targets=(guard.helm,)))
 
 
+def _run_recheck(guard, *, state: dict, message: str, decision, verdict: dict,
+                 view: PendingView, pane: str | None, event_id: str,
+                 now: float, status: str, approval: bool):
+    """清空复核（自 process 拆出）：返回 (decision, verdict, early_result)。
+
+    early_result 非 None 表示本轮已处置完；None 表示继续后续投递分支。
+    """
+    if decision.action != "recheck-clear":
+        return decision, verdict, None
+
+    def failed_round(current: dict) -> dict:
+        failed = dict(current)
+        failed["rechecked"] = True
+        next_decision = _decide(guard, status, approval, view, failed, now,
+                                event_id)
+        _audit(guard.crew_dir, next_decision, event_id)
+        return next_decision, failed
+
+    def early_for(next_decision, failed: dict) -> dict:
+        if next_decision.action == "escalate":
+            return _escalate(guard, message, next_decision, state, failed,
+                             pane, event_id, now)
+        _save_wait(guard, state, failed, next_decision, now, pane)
+        return {"handled": True, "action": next_decision.action,
+                "injected": 0}
+
+    cleared, _meta = guard._clear_input_attempts(pane)
+    if not cleared:
+        # P1-2：清空失败按复核失败累计（attempts/clear_failures/短退避）。
+        failed_decision, failed = failed_round(verdict)
+        return failed_decision, verdict, early_for(failed_decision, failed)
+    verdict = guard._content_sample()
+    decision = _decide(guard, status, approval, view, verdict, now, event_id)
+    _audit(guard.crew_dir, decision, event_id)
+    if decision.action == "recheck-clear":
+        # P1-2：清空后复核仍未给出可注入判定 → 按复核失败累计。
+        failed_decision, failed = failed_round(verdict)
+        return failed_decision, verdict, early_for(failed_decision, failed)
+    return decision, verdict, None
+
+
 def _escalate(guard, message: str, decision, state: dict, verdict: dict,
               pane: str, event_id: str, now: float) -> dict:
     """达阈值升级：写 wake-file + ack 通知；同一 episode 不再重复升级。"""
@@ -217,38 +258,12 @@ def process(guard, *, ctx: dict, agents: list, reason: str,
     verdict = guard._content_sample()
     decision = _decide(guard, status, approval, view, verdict, now, event_id)
     _audit(guard.crew_dir, decision, event_id)
-    if decision.action == "recheck-clear":
-        cleared, _meta = guard._clear_input_attempts(pane)
-        if not cleared:
-            # P1-2：清空失败按复核失败累计（attempts/clear_failures/短退避）。
-            failed = dict(verdict)
-            failed["rechecked"] = True
-            decision = _decide(guard, status, approval, view, failed, now,
-                               event_id)
-            _audit(guard.crew_dir, decision, event_id)
-            if decision.action == "escalate":
-                return _escalate(guard, message, decision, state, failed,
-                                 pane, event_id, now)
-            _save_wait(guard, state, failed, decision, now, pane)
-            return {"handled": True, "action": decision.action,
-                    "injected": 0}
-        verdict = guard._content_sample()
-        decision = _decide(guard, status, approval, view, verdict, now,
-                           event_id)
-        _audit(guard.crew_dir, decision, event_id)
-        if decision.action == "recheck-clear":
-            # P1-2：清空后复核仍未给出可注入判定 → 按复核失败累计。
-            failed = dict(verdict)
-            failed["rechecked"] = True
-            decision = _decide(guard, status, approval, view, failed, now,
-                               event_id)
-            _audit(guard.crew_dir, decision, event_id)
-            if decision.action == "escalate":
-                return _escalate(guard, message, decision, state, failed,
-                                 pane, event_id, now)
-            _save_wait(guard, state, failed, decision, now, pane)
-            return {"handled": True, "action": decision.action,
-                    "injected": 0}
+    decision, verdict, early = _run_recheck(
+        guard, state=state, message=message, decision=decision,
+        verdict=verdict, view=view, pane=pane, event_id=event_id,
+        now=now, status=status, approval=approval)
+    if early is not None:
+        return early
     if decision.action == "escalate":
         return _escalate(guard, message, decision, state, verdict, pane,
                          event_id, now)
