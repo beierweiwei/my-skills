@@ -2,12 +2,13 @@
 
 ## 2.2.90 — 2026-12-11
 
-客户视角汇报契约接入（REPORTING-CONTRACT）：A5.4 四段映射、A5.6 四段模板、新增 A5.9 方案呈报与 F17 方案成本检查；引用同步。
+客户视角汇报契约接入（REPORTING-CONTRACT）与 P0 唤醒注入适配器/fail-loud：A5.4 四段映射、A5.6 四段模板、新增 A5.9 方案呈报与 F17 方案成本检查；引用同步。
 
 - **A5 说人话四段（A5.4/A5.6）**：汇报映射为结论/对你/要你做/细节，A5.6 模板同步调整；A5.1–A5.3、A5.5、A5.7、A5.8 编号与语义不变。
 - **A5.9 方案/思路呈报**：先结论与代价；必须并列最简替代+为什么不够、新增持有成本+忘了会怎样，并点名复杂度触发项；无触发项按 D4 最小改动，不把内部探索倒给 Captain。
 - **F17 方案成本检查（review.md）**：feature/design 评审缺「最简替代+为什么不够+新增持有成本+触发项」记 P1；纯 bugfix/refactor/文案/配置/依赖升级/UI 调整不适用。
 - **引用同步**：crew-rules/orchestration-guide/reviewer 模板的评审纪律引用统一到 F13–F17；planner 模板加 A5.9/F17；AGENTS 编排节收口原则与 reporting 边界各加一行。
+- **P0 唤醒注入适配器与 fail-loud（评审返工后纳入）**：单一 `PromptAdapter` 接口（Claude/Qoder 各自实现 get_verdict/read_ctx/clear_input/runtime），guard/wake/dispatch/crew-msg 统一依赖；unknown/degraded 清空后单次注入，approval/working/blocked 硬门不变；真实清空/注入失败强提醒 + 连续 3 次升级 Captain + 未消费回执指数退避重投；ctx 解析收敛适配器内，缺行时回退 herdr/doctor。
 
 ## 2.2.89 — 2026-12-11
 
