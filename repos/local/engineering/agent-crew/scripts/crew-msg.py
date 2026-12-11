@@ -1234,6 +1234,17 @@ def deliver_qoder(
     guard, focused_empty_prefix = _guard_injection(
         receipt, crew_dir, target, via, focused, focus_reason, agent_status,
         peer_inbox, timeout)
+    try:  # T233 M1：回执推送影子决策，只审计；异常不影响旧路径。
+        import crew_wake_shadow_msg as _shadow
+        rid = str(receipt.get("receipt_id") or receipt.get("id") or "")
+        if rid:
+            _shadow.receipt(
+                crew_dir, target=target, receipt_id=rid,
+                receipt_status=str(receipt.get("status") or "") or None,
+                agent_status=agent_status, focused=focused,
+                legacy_action="inbox" if guard is not None else "inject")
+    except Exception:  # noqa: BLE001
+        pass
     if guard is not None:
         return guard
     message = format_message(receipt)

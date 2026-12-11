@@ -4079,6 +4079,20 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
     channel, prompt_skipped, focus_reason, notified, skip_reason = _notify_deliver(
         target, target_entry, agents, message, list_error, root=root,
         force_inject=bool(getattr(args, "force_inject", False)), trace=trace)
+    try:  # T233 M1：notify 影子决策，只审计；异常不影响旧路径。
+        import crew_wake_shadow_dispatch as _shadow
+        _shadow.notify(
+            root, target=target,
+            notification_ref=notification_id_for(
+                f"{project_identity(root)}:notify", target, message, False),
+            agent_status=str((target_entry or {}).get("agent_status")
+                             or "unknown"),
+            approval_open="审批" in (skip_reason or ""),
+            focused=trace.get("focus"),
+            legacy_action="inbox" if prompt_skipped else "inject",
+            pane=trace.get("pane"))
+    except Exception:  # noqa: BLE001
+        pass
     return _notify_finish(
         args, root, target, resolution, channel, prompt_skipped, focus_reason,
         notified, receipt_required, inbox_status, inbox_path, inbox_reason,

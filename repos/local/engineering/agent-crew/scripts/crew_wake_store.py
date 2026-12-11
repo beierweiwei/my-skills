@@ -245,8 +245,10 @@ class WakeStore:
     # --- lease / CAS ---
     def acquire(self, key: str, owner: str, *, target: str = "",
                 event_id: str = "", scope: str = "episode",
-                now: float | None = None) -> Lease | None:
+                now: float | None = None, probe=None) -> Lease | None:
         now = self.clock() if now is None else float(now)
+        probe_result = None
+        granted = None
         with crew_util.file_lock(self.lock_path):
             state = self._load_unlocked()
             raw = state["items"].get(key)
@@ -261,15 +263,38 @@ class WakeStore:
             epoch = int(lease.get("epoch") or 0)
             if held_by and expires_at > now and held_by != owner:
                 return None
-            if held_by and expires_at <= now:
+            takeover = bool(held_by and expires_at <= now)
+            if takeover:
                 epoch += 1
             elif held_by != owner:
                 epoch = epoch or 0
-            lease = {"owner": owner, "expires_at": now + self.lease_seconds,
-                     "epoch": epoch}
-            item.lease = lease
-            item.injecting_at = now
-            item.last_attempt_at = now
+            if takeover and probe is not None:
+                try:
+                    probe_result = str(probe(key) or "unknown").strip().lower()
+                except Exception:  # noqa: BLE001 - probe 失败按 unknown
+                    probe_result = "unknown"
+                if probe_result not in ("delivered", "not_delivered", "unknown"):
+                    probe_result = "unknown"
+            if probe_result == "delivered":
+                item.phase = "resolved"
+                item.delivered_at = now
+                item.delivered_outcome = "probe-delivered"
+                item.lease = {"owner": "", "expires_at": 0, "epoch": epoch}
+                item.injecting_at = 0
+            elif probe_result == "unknown":
+                item.consumed_unknown = True
+                item.phase = "retry"
+                item.lease = {"owner": "", "expires_at": 0, "epoch": epoch}
+                item.injecting_at = 0
+            else:
+                item.lease = {"owner": owner,
+                              "expires_at": now + self.lease_seconds,
+                              "epoch": epoch}
+                item.injecting_at = now
+                item.last_attempt_at = now
+                granted = Lease(key=key, owner=owner, epoch=epoch,
+                                expires_at=now + self.lease_seconds,
+                                injecting_at=now)
             if not item.created_at:
                 item.created_at = now
             if not item.target:
@@ -280,8 +305,10 @@ class WakeStore:
                 item.scope = scope
             state["items"][key] = item.to_dict()
             self._save_unlocked(state)
-        return Lease(key=key, owner=owner, epoch=epoch,
-                     expires_at=now + self.lease_seconds, injecting_at=now)
+        if probe_result:
+            self._audit_event("wake-lease-probe", key=key,
+                              result=probe_result)
+        return granted
 
     def settle(self, key: str, lease: Lease, outcome: str, *,
                channel: str | None = None, now: float | None = None) -> bool:

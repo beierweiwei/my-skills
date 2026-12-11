@@ -3284,6 +3284,7 @@ class Guard:
                 reason=f"helm-{status}", outcome="deferred")
             return keys
         due = self._helm_wake_due(helm_receipts, now, age_limit)
+        self._shadow_unconsumed(due, status)
         if due:
             self._deliver_helm_wake(due, agents, now)
         return keys
@@ -6240,6 +6241,7 @@ class Guard:
         """补发成功则出队；interrupt 档注入失败按心跳重试，耗尽落 inbox 兜底。"""
         if not edges:
             return
+        self._shadow_edges(edges, outcome)
         if self._wake_delivered(outcome):
             held = 0
             for key, edge in edges:
@@ -8079,6 +8081,76 @@ class Guard:
         result["idleChangeWake"] = True
         return True
 
+    def _shadow_guard_main(self, ctx: dict, reason: str, agents: list,
+                           outcome: str) -> None:
+        """T233 M1：主 wake 影子决策，只审计；任何异常不影响旧路径。"""
+        try:
+            import crew_wake_shadow_guard as shadow
+            from crew_wake import PendingView
+            if not shadow.enabled(self.root):
+                return
+            helm_agent = next(
+                (agent for agent in agents
+                 if str(agent.get("name") or "") == self.helm), None)
+            streak = self._load_content_streak() or {}
+            blocked_at = streak.get("first_blocked_at")
+            shadow.main(
+                self.root, self.crew_dir, target=self.helm,
+                reason=reason or "guard-wake",
+                agent_status=str((helm_agent or {}).get("agent_status")
+                                 or "unknown"),
+                verdict=self.wake_input_verdict,
+                approval_open=bool(ctx.get("approval_due")),
+                pending=PendingView(
+                    attempts=int(streak.get("attempts") or 0),
+                    first_blocked_at=(float(blocked_at)
+                                      if isinstance(blocked_at, (int, float))
+                                      else None)),
+                edges=ctx.get("due_edges") or (),
+                legacy_action=("inject" if outcome == "prompt"
+                               else "wait-retry"),
+                pane=self._agent_pane(helm_agent) if helm_agent else None)
+        except Exception:  # noqa: BLE001 - 影子失败不得影响旧路径
+            pass
+
+    def _shadow_unconsumed(self, due: list[dict], helm_status: str) -> None:
+        if not due:
+            return
+        try:
+            import crew_wake_shadow_guard as shadow
+            if not shadow.enabled(self.root):
+                return
+            for receipt in due:
+                rid = str(receipt.get("receipt_id")
+                          or receipt.get("id") or "")
+                if not rid:
+                    continue
+                shadow.unconsumed(
+                    self.root, self.crew_dir, target=self.helm,
+                    receipt_id=rid,
+                    receipt_status=str(receipt.get("status") or "") or None,
+                    agent_status=helm_status,
+                    verdict=self.wake_input_verdict)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _shadow_edges(self, edges: list[tuple[str, dict]],
+                      outcome: str) -> None:
+        try:
+            import crew_wake_shadow_guard as shadow
+            if not shadow.enabled(self.root):
+                return
+            legacy = ("inject" if self._wake_delivered(outcome)
+                      else "wait-retry")
+            for key, edge in edges:
+                shadow.edge(
+                    self.root, self.crew_dir, target=self.helm, key=key,
+                    worker=str(edge.get("worker") or ""), seq=edge.get("seq"),
+                    attempts=int(edge.get("attempts") or 0),
+                    verdict=self.wake_input_verdict, legacy_action=legacy)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _wake_or_skip(self, result: dict, ctx: dict, reason: str,
                       ctx_alerts: list[dict], guard_cfg: dict,
                       agents: list[dict], now: float) -> dict:
@@ -8125,6 +8197,7 @@ class Guard:
         except Exception as exc:  # noqa: BLE001
             self.log(f"叫醒失败：{type(exc).__name__}: {exc}")
             woke_ok = False
+        self._shadow_guard_main(ctx, reason, agents, outcome)
         if woke_ok:
             seq_source = dict(ctx.get("finished_seqs") or {})
             seq_source.update(self._digest_consume_seqs)

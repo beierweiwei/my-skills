@@ -63,6 +63,16 @@ DEFAULT_CONFIG: dict = {
         "helmMissingRounds": HELM_MISSING_ROUNDS,
     },
     "capacity": {"warn": CAPACITY_WARN_DEFAULT, "hard": CAPACITY_HARD_DEFAULT},
+    # T233：统一唤醒引擎。默认 off；M1 仅 shadow 旁路审计，on 归 M2。
+    "wakeEngine": {
+        "mode": "off",
+        "channels": [],
+        "maxAttempts": 3,
+        "escalateAfterSeconds": 3600,
+        "leaseSeconds": 120,
+        "forceAllowed": True,
+        "legacyDualWrite": False,
+    },
     # T170 B1：preflight --ticket 任务范围校验模式（warn 只告警 / enforce 拒派）。
     "preflight": {"taskScope": {"mode": "warn"}},
     # T195：接手/新会话首报前历史感知检查（warn 不阻断，可关）。
