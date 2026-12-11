@@ -30,6 +30,7 @@ agent-crew 生成；init 只换块。
 ### 收口与验证原则
 
 - 运行证据与收口（F4/F6）见 `references/receipts.md`；收口四件与可验证单元（F1–F3、F7–F9）见 `references/dispatch.md`；上下文预算与自主推进（F11–F12）见 `references/orchestration-core.md`。
+- 汇报按 A5（四段/说人话）、方案按 A5.9、评审按 F17。
 
 ### 红线与授权
 
@@ -38,7 +39,7 @@ agent-crew 生成；init 只换块。
 - 必须 Captain 决策：{{captain_decisions}}
 - **收口判定**：各流收口由总舵按独立验证证据判定（A3.5），不设 Captain 签认环节；不可逆/对外动作（推送、删除数据）须 Captain 授权；worktree/分支清理按流程执行。
 - 项目红线：{{red_lines}}
-- **红线与授权**：触项目红线即停并上抛 Captain；不可逆/对外动作（推送、删除数据）须 Captain 授权；worktree/分支清理按流程执行。
+- **红线与授权**：触项目红线即停并上抛 Captain。
 - **交付依据**：交付前须有 `{{doc_accept}}` 并按 A1–A5 抽验；作为验收依据。
 
 ### 数据安全

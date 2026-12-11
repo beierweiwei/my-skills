@@ -78,7 +78,7 @@ def index_text() -> str:
         ("F7–F9", "dispatch.md"),
         ("F10", "reporting.md"),
         ("F11–F12", "orchestration-core.md"),
-        ("F13–F16", "review.md"),
+        ("F13–F17", "review.md"),
         ("P1–P3", "receipts.md"),
         ("G1–G7", "orchestration-core.md"),
         ("S1–S4、S4.1–S4.2、S4.4–S4.8", "dispatch.md"),
@@ -227,7 +227,7 @@ class CrewLintTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(repo.returncode, 0, repo.stderr)
-        self.assertEqual(repo.stdout.strip(), "2.2.89")
+        self.assertEqual(repo.stdout.strip(), "2.2.90")
 
     # ---- 行数预算 --------------------------------------------------------
 

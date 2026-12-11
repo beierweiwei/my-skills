@@ -1,7 +1,7 @@
 # 剧本：adversarial-review（关键决策对抗审查）
 
 > 技能层通用剧本；项目同名剧本放 `.planning/playbooks/adversarial-review.md` 覆盖本文件。解析契约与跳过留痕写法见 `README.md`。
-> 只读评审骨架：Reviewer 不预设方案正确、不改实现、不写需求正文；判据正文见 `references/review.md` D7/F13–F16；本剧本只保留操作步骤与输出契约，不新增规则、不复制判据。
+> 只读评审骨架：Reviewer 不预设方案正确、不改实现、不写需求正文；判据正文见 `references/review.md` D7/F13–F17；本剧本只保留操作步骤与输出契约，不新增规则、不复制判据。
 
 ## 适用与退出条件
 
