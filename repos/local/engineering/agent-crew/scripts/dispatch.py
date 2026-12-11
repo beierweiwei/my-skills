@@ -60,6 +60,7 @@ import crew_identity  # noqa: E402  # T202：复用候选角色推导
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 from template_include import IncludeError, expand_includes  # noqa: E402  # include 唯一实现（R4）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
+import crew_prompt_adapters  # noqa: E402  # P0：runtime 判定/清空/ctx 唯一接口
 import dispatch_dedupe  # noqa: E402  # T176 A2：done 任务判定（排队项即时转换）
 
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
@@ -3900,6 +3901,13 @@ def _audit_prompt_box(root: Path, target: str, verdict: dict, action: str,
         print(warning, file=sys.stderr)
 
 
+def _verdict_untrusted(verdict: dict) -> bool:
+    """unknown/degraded/降级读屏：不可信，清空一次后可直接注入。"""
+    if crew_prompt_box.is_degraded(verdict):
+        return True
+    return str(verdict.get("verdict") or "") in ("unknown", "degraded")
+
+
 def _prompt_check_focus(args: argparse.Namespace, info: dict, ctx_note: str,
                         receipt_required: bool, root: Path) -> bool:
     """聚焦守卫；返回 True 表示「聚焦+输入区空（双采样）」放行并加醒目前缀。
@@ -3910,8 +3918,22 @@ def _prompt_check_focus(args: argparse.Namespace, info: dict, ctx_note: str,
     if focused is True and crew_prompt_box.focused_empty_enabled(root):
         if pending_approval_for(args.agent):
             return False  # 审批硬门交给 _prompt_check_approvals 拒绝
-        verdict = crew_prompt_box.focused_empty_inject(args.agent)
+        adapter = crew_prompt_adapters.adapter_for(
+            args.agent, root=root,
+            runtime=str(info.get("runtime") or ""))
+        verdict = adapter.get_verdict(args.agent)
         empty = verdict.get("verdict") == "empty"
+        if (not empty and _verdict_untrusted(verdict)
+                and crew_prompt_adapters.clearable(verdict)):
+            # P0：结构不确定（schema/交叉校验）清空一次后直接注入；硬门不碰。
+            cleared, _meta = adapter.clear_input(args.agent)
+            verdict = {**verdict, "rechecked": True,
+                       "clear_ok": bool(cleared)}
+            empty = bool(cleared)
+            if not cleared:
+                crew_prompt_adapters.record_inject_failure(
+                    crew_dir(root), args.agent, runtime=adapter.runtime,
+                    reason="clear-failed")
         _audit_prompt_box(root, args.agent, verdict,
                           "inject" if empty else "skip",
                           role=str(info.get("role") or ""))
@@ -4211,6 +4233,46 @@ def _notify_engine_audit(root: Path, target: str, verdict, action: str,
                "decision": trace["decision"]})
 
 
+def _notify_engine_recheck(target: str, crew: Path, adapter, verdict,
+                           *, injectable: bool, focused, trace: dict):
+    """P0：recheck-clear 时清空一次并回填 clear_ok；硬门/检测器故障不碰。"""
+    if not (injectable and focused is True
+            and crew_prompt_adapters.clearable(verdict or {})):
+        return verdict
+    cleared, _meta = adapter.clear_input(target)
+    verdict = {**(verdict or {}), "rechecked": True,
+               "clear_ok": bool(cleared)}
+    trace["verdict"] = verdict
+    trace["clear_ok"] = bool(cleared)
+    if not cleared:
+        crew_prompt_adapters.record_inject_failure(
+            crew, target, runtime=adapter.runtime, reason="clear-failed")
+    return verdict
+
+
+def _notify_engine_deliver(target: str, message: str, *, crew: Path, adapter,
+                           verdict, result: dict, trace: dict, root: Path,
+                           focus_reason):
+    """执行引擎已判定的注入；失败 fail-loud 并落 inbox。"""
+    import crew_wake_dispatch
+    text = (crew_prompt_box.prefixed(message)
+            if (verdict is not None or trace["forced"]) else message)
+    try:
+        run_herdr(["herdr", "agent", "prompt", target, text])
+        trace["injected"] = True
+    except Exception as exc:  # noqa: BLE001 - 不静默丢通知
+        crew_prompt_adapters.record_inject_failure(
+            crew, target, runtime=adapter.runtime, reason="inject-failed")
+        _notify_settle(crew_wake_dispatch, result, "unknown", root, target)
+        skip_reason = f"注入失败（{type(exc).__name__}）：只落收件方 inbox"
+        channel, skipped, notified = _notify_defer(
+            target, "inject-error", skip_reason, message, trace)
+        return channel, skipped, focus_reason, notified, skip_reason
+    crew_prompt_adapters.record_inject_success(crew, target)
+    _notify_settle(crew_wake_dispatch, result, "delivered", root, target)
+    return "herdr", None, focus_reason, False, ""
+
+
 def _notify_deliver_engine(target: str, target_entry: dict | None,
                            agents: list, message: str, *, root: Path,
                            receipt_required: bool, force_inject: bool,
@@ -4226,12 +4288,15 @@ def _notify_deliver_engine(target: str, target_entry: dict | None,
         f"{project_identity(root)}:{sender_agent_name()}", target, message,
         receipt_required)
     verdict = None
+    adapter = crew_prompt_adapters.adapter_for(
+        target, crew_dir=crew,
+        runtime=str((target_entry or {}).get("runtime") or ""))
     injectable = crew_prompt_box.focused_empty_enabled(root)
     sample = ((focused is True or (focused is None and present))
               and not force_inject)
     if (sample and not approval_open and status not in _NOTIFY_HARD_STATUSES
             and injectable):
-        verdict = crew_prompt_box.focused_empty_inject(target)
+        verdict = adapter.get_verdict(target)
         trace["verdict"] = verdict
     elif (focused in (True, None) and not injectable
           and not force_inject and not approval_open
@@ -4250,10 +4315,10 @@ def _notify_deliver_engine(target: str, target_entry: dict | None,
 
     result = run(verdict)
     if result["action"] == "recheck-clear":
-        # 本适配器无清屏原语：仅聚焦可注入时复核；否则按复核失败落 inbox。
-        if injectable and focused is True:
-            verdict = crew_prompt_box.focused_empty_inject(target)
-            trace["verdict"] = verdict
+        # P0：适配器清空一次；成功则直接注入，失败按复核失败落 inbox。
+        verdict = _notify_engine_recheck(
+            target, crew, adapter, verdict, injectable=injectable,
+            focused=focused, trace=trace)
         result = run(verdict, rechecked=True)
     action = result["action"]
     decision = result.get("decision")
@@ -4263,21 +4328,14 @@ def _notify_deliver_engine(target: str, target_entry: dict | None,
     if decision is not None and (verdict is not None or trace["forced"]):
         _notify_engine_audit(root, target, verdict, action, focused, trace,
                              force_inject)
+    if action == "escalate":
+        crew_prompt_adapters.record_inject_failure(
+            crew, target, runtime=adapter.runtime,
+            reason="engine-escalate", force_escalate=True)
     if action in ("inject", "force-inject"):
-        text = (crew_prompt_box.prefixed(message)
-                if (verdict is not None or trace["forced"]) else message)
-        try:
-            run_herdr(["herdr", "agent", "prompt", target, text])
-            trace["injected"] = True
-        except Exception as exc:  # noqa: BLE001 - 不静默丢通知
-            _notify_settle(crew_wake_dispatch, result, "unknown", root, target)
-            skip_reason = (f"注入失败（{type(exc).__name__}）："
-                           "只落收件方 inbox")
-            channel, prompt_skipped, notified = _notify_defer(
-                target, "inject-error", skip_reason, message, trace)
-            return channel, prompt_skipped, focus_reason, notified, skip_reason
-        _notify_settle(crew_wake_dispatch, result, "delivered", root, target)
-        return "herdr", None, focus_reason, False, ""
+        return _notify_engine_deliver(
+            target, message, crew=crew, adapter=adapter, verdict=verdict,
+            result=result, trace=trace, root=root, focus_reason=focus_reason)
     if decision is None and result.get("reason_code") == "already-delivered":
         return ("dedup", "dedup", focus_reason, False,
                 "同一通知已投递（幂等跳过注入）")
@@ -4296,9 +4354,23 @@ def _notify_prompt_box_inject(target: str, message: str, *, focused,
     if root is None or not crew_prompt_box.focused_empty_enabled(root):
         trace["decision"] = "inbox"
         return False, ""
-    verdict = crew_prompt_box.focused_empty_inject(target)
+    crew = crew_dir(root)
+    adapter = crew_prompt_adapters.adapter_for(target, crew_dir=crew)
+    verdict = adapter.get_verdict(target)
     trace["verdict"] = verdict
     empty = verdict.get("verdict") == "empty"
+    if (not empty and _verdict_untrusted(verdict)
+            and crew_prompt_adapters.clearable(verdict)):
+        # P0：结构不确定判定清空一次，成功后直接注入。
+        cleared, _meta = adapter.clear_input(target)
+        verdict = {**verdict, "rechecked": True, "clear_ok": bool(cleared)}
+        trace["verdict"] = verdict
+        trace["clear_ok"] = bool(cleared)
+        empty = bool(cleared)
+        if not cleared:
+            crew_prompt_adapters.record_inject_failure(
+                crew, target, runtime=adapter.runtime,
+                reason="clear-failed")
     use_force = force_inject and not empty
     trace["decision"] = "inject" if empty else ("force" if use_force else "inbox")
     _audit_prompt_box(
@@ -4309,8 +4381,15 @@ def _notify_prompt_box_inject(target: str, message: str, *, focused,
                "decision": trace["decision"]})
     if empty or use_force:
         trace["forced"] = bool(use_force)
-        run_herdr(["herdr", "agent", "prompt", target,
-                   crew_prompt_box.prefixed(message)])
+        try:
+            run_herdr(["herdr", "agent", "prompt", target,
+                       crew_prompt_box.prefixed(message)])
+        except Exception:
+            crew_prompt_adapters.record_inject_failure(
+                crew, target, runtime=adapter.runtime,
+                reason="inject-failed")
+            raise
+        crew_prompt_adapters.record_inject_success(crew, target)
         return True, ""
     return False, f"输入区不可注入（{verdict.get('reason')}）"
 

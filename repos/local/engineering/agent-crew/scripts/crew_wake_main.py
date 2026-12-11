@@ -28,6 +28,35 @@ FORCE_AFTER = 3600.0
 from crew_wake_store import audit_event  # noqa: E402,F401
 
 
+def _runtime(agent: dict | None) -> str:
+    return str((agent or {}).get("agent") or "")
+
+
+def _clearable(verdict: dict) -> bool:
+    import crew_prompt_adapters
+    return crew_prompt_adapters.clearable(verdict)
+
+
+def _record_failure(guard, reason: str, *, runtime: str = "",
+                    force_escalate: bool = False) -> None:
+    """真实清空/注入失败：强提醒 + 连续失败升级（不阻断本轮）。"""
+    try:
+        import crew_prompt_adapters
+        crew_prompt_adapters.record_inject_failure(
+            guard.crew_dir, guard.helm, runtime=runtime, reason=reason,
+            force_escalate=force_escalate)
+    except Exception:  # noqa: BLE001 - 记账失败不阻断叫醒
+        pass
+
+
+def _record_success(guard) -> None:
+    try:
+        import crew_prompt_adapters
+        crew_prompt_adapters.record_inject_success(guard.crew_dir, guard.helm)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _audit(crew_path: Path, decision, event_id: str) -> None:
     record = decision.audit_record()
     record.update({"engine_owned": True, "event_id": event_id})
@@ -178,6 +207,25 @@ def _supersede_active(store: WakeStore, helm: str, reason: str,
     return len(patches)
 
 
+def _recheck_clear(guard, verdict: dict, helm_agent, *, event_id: str,
+                   reason: str, status: str, approval: bool, view,
+                   now: float):
+    """P0：recheck-clear 时清空一次并直接重判（clear_ok 交引擎），不二次采样。"""
+    can_clear = _clearable(verdict)
+    cleared = False
+    if can_clear:
+        cleared, _meta = guard._clear_input_attempts(
+            guard._agent_pane(helm_agent))
+    verdict = {**verdict, "rechecked": True, "clear_ok": bool(cleared)}
+    if can_clear and not cleared:
+        _record_failure(guard, "clear-failed", runtime=_runtime(helm_agent))
+    decision = decide_wake(
+        guard.helm, reason, channel="guard-main", event_id=event_id,
+        agent_status=status, approval_open=approval, pending=view,
+        verdict=verdict, now=now, cfg=WakeConfig(helm_targets=(guard.helm,)))
+    return decision, verdict
+
+
 def process_active(guard, *, event_id: str, reason: str, message: str,
                    agents: list[dict], now: float, state: dict) -> dict:
     """4 处主动唤醒统一入口：owner 去重 → acquire → decide → 单次注入。
@@ -216,20 +264,15 @@ def process_active(guard, *, event_id: str, reason: str, message: str,
         cfg=WakeConfig(helm_targets=(guard.helm,)))
     _audit(guard.crew_dir, decision, event_id)
     if decision.action == "recheck-clear":
-        cleared, _meta = guard._clear_input_attempts(
-            guard._agent_pane(helm_agent))
-        verdict = (guard._input_verdict(guard.helm) if cleared
-                   else {**verdict, "rechecked": True})
-        decision = decide_wake(
-            guard.helm, reason, channel="guard-main", event_id=event_id,
-            agent_status=status, approval_open=approval, pending=view,
-            verdict=verdict, now=now,
-            cfg=WakeConfig(helm_targets=(guard.helm,)))
+        decision, verdict = _recheck_clear(
+            guard, verdict, helm_agent, event_id=event_id, reason=reason,
+            status=status, approval=approval, view=view, now=now)
         _audit(guard.crew_dir, decision, event_id)
     store.apply_patch(key, decision.item_patch, now=now)
     if decision.action in ("inject", "force-inject"):
         ok = bool(guard._prompt_wake(message, verdict))
         if ok:
+            _record_success(guard)
             state["injected"] = True
             outcome = ("force-prompt" if decision.action == "force-inject"
                        else "prompt")
@@ -240,6 +283,7 @@ def process_active(guard, *, event_id: str, reason: str, message: str,
                                       "channel": "guard-main"}
             return {"action": decision.action, "outcome": outcome,
                     "injected": 1, "owner": event_id}
+        _record_failure(guard, "inject-failed", runtime=_runtime(helm_agent))
         store.settle(key, lease, "unknown", channel="guard-main", now=now)
         guard._write_wake_file(message)
         return {"action": decision.action, "outcome": "wake-file",
@@ -247,6 +291,10 @@ def process_active(guard, *, event_id: str, reason: str, message: str,
     store.settle(key, lease, "not_delivered", channel="guard-main", now=now)
     guard._write_wake_file(message)
     if decision.action in ("inbox", "escalate"):
+        if decision.action == "escalate":
+            _record_failure(guard, "engine-escalate",
+                            runtime=_runtime(helm_agent),
+                            force_escalate=True)
         guard._write_notification(
             message, receipt_required=bool(decision.ack_required))
         try:
@@ -295,22 +343,22 @@ def process(guard, *, ctx: dict, agents: list[dict], message: str,
     decision = _decide(guard, ep_id, status, approval, view, verdict, now)
     _audit(guard.crew_dir, decision, ep_id)
     if decision.action == "recheck-clear":
-        cleared, _meta = guard._clear_input_attempts(
-            guard._agent_pane(helm_agent))
-        verdict = (guard._input_verdict(guard.helm) if cleared
-                   else {**verdict, "rechecked": True})
-        decision = _decide(guard, ep_id, status, approval, view, verdict, now)
+        decision, verdict = _recheck_clear(
+            guard, verdict, helm_agent, event_id=ep_id, reason="guard-main",
+            status=status, approval=approval, view=view, now=now)
         _audit(guard.crew_dir, decision, ep_id)
     store.apply_patch(ep_key, decision.item_patch, now=now)
     if decision.action in ("inject", "force-inject"):
         ok = bool(guard._prompt_wake(message, verdict))
         if ok:
+            _record_success(guard)
             state["injected"] = True
             store.settle(ep_key, lease, "delivered",
                          channel="guard-main", now=now)
             _write_stubs(store, kept, ep_id, now)
             _mark_unconsumed_done(guard, kept, now)
             return "prompt"
+        _record_failure(guard, "inject-failed", runtime=_runtime(helm_agent))
         store.settle(ep_key, lease, "unknown",
                      channel="guard-main", now=now)
         _settle_receipts(store, kept, "not_delivered", now)
@@ -321,6 +369,10 @@ def process(guard, *, ctx: dict, agents: list[dict], message: str,
     _settle_receipts(store, kept, "not_delivered", now)
     guard._write_wake_file(message)
     if decision.action in ("inbox", "escalate"):
+        if decision.action == "escalate":
+            _record_failure(guard, "engine-escalate",
+                            runtime=_runtime(helm_agent),
+                            force_escalate=True)
         guard._write_notification(
             message, receipt_required=bool(decision.ack_required))
         try:

@@ -29,6 +29,7 @@ sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
 import crew_util  # noqa: E402  # pid/utc/锁解析唯一实现
+import crew_prompt_adapters  # noqa: E402  # P0：ctx/输入区 runtime 适配器
 import dispatch as dispatch_lib  # noqa: E402
 import crew_capacity  # noqa: E402  # 工单 08 建议 2：运行时容量检查同口径计数
 import crew_config  # noqa: E402  # T118：总舵 tab 标签/识别唯一实现
@@ -2429,30 +2430,28 @@ class Doctor:
             return Result("ctx.helm", "warn", f"总舵 agent 缺 pane_id：{name}",
                           next="herdr agent list 核实后重跑")
         crew = self.crew()
-        file_ctx: float | None = None
-        file_note = ""
-        if crew is not None:
-            session = str((agent.get("agent_session") or {}).get("value") or "")
-            file_ctx, file_note = crew_util.read_ctx_file(
-                crew, pane=pane, cwd=str(agent.get("cwd") or ""),
-                session=session, now=time.time())
-        if file_ctx is not None:
-            ctx_k, ctx_source = file_ctx, "statusline 文件"
-        else:
-            ctx_k, reason, _last_text = crew_util.read_ctx_k(
-                pane, self._ctx_source_read, sleep=time.sleep)
-            ctx_source = "pane 抓屏"
-            if file_note and file_note != "ctx 文件目录不存在":
-                ctx_source += f"（文件源：{file_note}）"
-            if ctx_k is None:
-                note = (f"；文件源：{file_note}"
-                        if file_note and file_note != "ctx 文件目录不存在" else "")
-                return Result("ctx.helm", "warn",
-                              f"总舵 ctx 不可观测（{pane}）："
-                              f"{reason or '状态行不可解析'}{note}",
-                              evidence={"pane": pane},
-                              next="面板重绘瞬间可能缺状态行；重跑 doctor；持续不可读查"
-                                   "总舵 pane 状态行与 herdr 版本")
+        if crew is None:
+            return Result("ctx.helm", "warn", "总舵 ctx 不可观测：crew 目录缺失",
+                          next="确认项目 .git/crew 存在后重跑 doctor")
+        session = str((agent.get("agent_session") or {}).get("value") or "")
+        notes: list[str] = []
+        adapter = crew_prompt_adapters.adapter_for(
+            name, crew_dir=crew, agents=agents,
+            runtime=str(agent.get("agent") or ""))
+        ctx_k, reason, _last_text = adapter.read_ctx(
+            name, crew_dir=crew, pane=pane, cwd=str(agent.get("cwd") or ""),
+            session=session, now=time.time(),
+            source_read=self._ctx_source_read, sleep=time.sleep,
+            on_file_note=notes.append)
+        ctx_source = "适配器（statusline 文件 → pane 抓屏）"
+        if ctx_k is None:
+            note = f"；文件源：{notes[0]}" if notes else ""
+            return Result("ctx.helm", "warn",
+                          f"总舵 ctx 不可观测（{pane}）："
+                          f"{reason or '状态行不可解析'}{note}",
+                          evidence={"pane": pane},
+                          next="面板重绘瞬间可能缺状态行；重跑 doctor；持续不可读查"
+                               "总舵 pane 状态行与 herdr 版本")
         detail = f"总舵 ctx 可观测：{ctx_k / 10:.0f}%（{pane}；{ctx_source}）"
         phase = self._guard_handoff().get("phase", "")
         if phase:

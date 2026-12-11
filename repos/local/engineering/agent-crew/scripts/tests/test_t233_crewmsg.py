@@ -72,7 +72,10 @@ class CrewMsgEngineTest(unittest.TestCase):
                 mock.patch.object(cm.crew_prompt_box, "focused_empty_inject",
                                   side_effect=self._fake_verdict),
                 mock.patch.object(cm.crew_prompt_box, "drift_warning",
-                                  return_value=None)):
+                                  return_value=None),
+                mock.patch.object(
+                    cm.crew_prompt_adapters.PromptAdapter,
+                    "clear_input", return_value=(True, {}))):
             patcher.start()
             self.addCleanup(patcher.stop)
 

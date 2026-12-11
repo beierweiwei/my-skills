@@ -107,6 +107,7 @@ from crew_paths import CrewPathsError, crew_dir, peer_inbox  # noqa: E402
 import crew_identity  # noqa: E402  # T187：ls 默认按本工位身份过滤
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
+import crew_prompt_adapters  # noqa: E402  # P0：runtime 判定/清空/ctx 唯一接口
 import crew_evidence  # noqa: E402  # T186：证据指针校验独立模块
 try:  # W3：回执闸门只观测；模块缺失（旧安装）不阻断回执写入。
     import receipt_gate  # noqa: E402
@@ -1149,8 +1150,9 @@ def _qoder_verdict(target: str, crew_dir: Path, focused: bool | None,
     if (not approval_blocked and status not in INJECT_HARD_STATUSES
             and focused is True and injectable):
         try:
-            return crew_prompt_box.focused_empty_inject(
-                target, timeout=timeout)
+            adapter = crew_prompt_adapters.adapter_for(
+                target, crew_dir=crew_dir)
+            return adapter.get_verdict(target, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - 判定异常按 unknown
             return {"verdict": "unknown",
                     "reason": f"verdict_error:{type(exc).__name__}"}
@@ -1189,6 +1191,35 @@ def _qoder_inject(receipt: dict, *, target: str, crew_dir: Path,
     )
 
 
+def _crewmsg_recheck(target: str, crew_dir: Path, adapter, verdict,
+                     *, focused) -> dict:
+    """P0：recheck-clear 时清空一次并回填 clear_ok；硬门不碰。"""
+    if not (focused is True and _prompt_box_applies(crew_dir)
+            and crew_prompt_adapters.clearable(verdict or {})):
+        return verdict
+    cleared, _meta = adapter.clear_input(target)
+    verdict = {**(verdict or {}), "rechecked": True,
+               "clear_ok": bool(cleared)}
+    if not cleared:
+        crew_prompt_adapters.record_inject_failure(
+            crew_dir, target, runtime=adapter.runtime, reason="clear-failed")
+    return verdict
+
+
+def _crewmsg_inject(receipt: dict, *, target: str, crew_dir: Path, adapter,
+                    verdict, state: dict, timeout: float, result: dict) -> dict:
+    """执行引擎已判定的注入，并按真实结果记 fail-loud/清零。"""
+    injected = _qoder_inject(
+        receipt, target=target, crew_dir=crew_dir, verdict=verdict,
+        state=state, timeout=timeout, result=result)
+    if injected.get("ok"):
+        crew_prompt_adapters.record_inject_success(crew_dir, target)
+    else:
+        crew_prompt_adapters.record_inject_failure(
+            crew_dir, target, runtime=adapter.runtime, reason="inject-failed")
+    return injected
+
+
 def _deliver_qoder_engine(
     receipt: dict,
     *,
@@ -1217,6 +1248,7 @@ def _deliver_qoder_engine(
             target, timeout=timeout)
     verdict = _qoder_verdict(target, crew_dir, focused, status,
                              approval_blocked, timeout)
+    adapter = crew_prompt_adapters.adapter_for(target, crew_dir=crew_dir)
     audit_extra = {"entry": "crew-msg", "role": _target_role(crew_dir, target)}
 
     def run(value, *, rechecked: bool = False):
@@ -1228,11 +1260,8 @@ def _deliver_qoder_engine(
 
     result = run(verdict)
     if result["action"] == "recheck-clear":
-        # 本适配器无清屏原语：聚焦已确认时立即复核一次；聚焦不可判定时
-        # 直接按复核失败落 inbox（fail-safe，不得借复核放行注入）。
-        if focused is True and _prompt_box_applies(crew_dir):
-            verdict = crew_prompt_box.focused_empty_inject(
-                target, timeout=timeout)
+        verdict = _crewmsg_recheck(
+            target, crew_dir, adapter, verdict, focused=focused)
         result = run(verdict, rechecked=True)
     action = result["action"]
     decision = result.get("decision")
@@ -1241,10 +1270,14 @@ def _deliver_qoder_engine(
             crew_dir, target, verdict,
             "inject" if action in ("inject", "force-inject") else "skip",
             audit_extra)
+    if action == "escalate":
+        crew_prompt_adapters.record_inject_failure(
+            crew_dir, target, runtime=adapter.runtime,
+            reason="engine-escalate", force_escalate=True)
     if action in ("inject", "force-inject"):
-        return _qoder_inject(receipt, target=target, crew_dir=crew_dir,
-                             verdict=verdict, state=state, timeout=timeout,
-                             result=result)
+        return _crewmsg_inject(
+            receipt, target=target, crew_dir=crew_dir, adapter=adapter,
+            verdict=verdict, state=state, timeout=timeout, result=result)
     if decision is None and result.get("reason_code") == "already-delivered":
         return {
             "target": target,

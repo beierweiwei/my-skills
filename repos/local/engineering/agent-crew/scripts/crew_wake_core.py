@@ -436,6 +436,23 @@ def _verdict_outcome(d: _DecisionCtx) -> WakeDecision:
                 item_patch={"last_reason": d.reason,
                             "last_verdict": d.vstate,
                             "last_attempt_at": d.now})
+        # P0 wake-fail-loud：适配器已清空一次且成功（clear_ok）→ 直接注入，
+        # 不再二次采样复核；清空失败仍按复核失败累计短退避。
+        if (d.verdict or {}).get("clear_ok") is True:
+            attempts_next = int(d.pending.attempts or 0) + 1
+            blocked_since = d.first_blocked or d.now
+            next_at = _clamp_to_force(
+                d.now + _backoff(attempts_next, d.base, d.cap),
+                blocked_since, d.cfg.force_after, d.policy.force_allowed)
+            return d.make(
+                ACTION_INJECT, "verdict-clear-inject", "verdict",
+                include_edges=bool(d.edges), edge_refs=d.edges,
+                item_patch={"phase": "pending", "last_reason": d.reason,
+                            "last_verdict": d.vstate,
+                            "attempts": attempts_next,
+                            "first_failure_at": d.first_failure or d.now,
+                            "first_blocked_at": blocked_since,
+                            "next_attempt_at": next_at})
         return d.retry("recheck-failed", clear_failure=True, short=True)
     return d.make(ACTION_INJECT, "verdict-empty", "verdict",
                   include_edges=bool(d.edges), edge_refs=d.edges,

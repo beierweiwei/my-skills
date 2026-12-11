@@ -186,6 +186,7 @@ import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 import crew_workers  # noqa: E402  # T130：在跑工位三源判定唯一实现
 import helm_agent_name  # noqa: E402  # T102：换舵写 helm.agentName（唯一实现）
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
+import crew_prompt_adapters  # noqa: E402  # P0：runtime 判定/清空/ctx 唯一接口
 import guard_core  # noqa: E402  # 检测规则唯一实现
 import guard_wake_digest  # noqa: E402  # T176：叫醒聚合缓冲唯一实现
 from plan_digest import BOOT_BUDGET_ITEMS  # noqa: E402  # T107：读取预算唯一措辞
@@ -3442,24 +3443,20 @@ class Guard:
 
     def _read_ctx_retry(self, pane: str, *, cwd: str = "",
                         session: str = "") -> tuple[float | None, str]:
-        """T119/T114：先读 statusline 原子写的 ctx 文件，未命中再走多源抓屏。
+        """T119/T114/P0：ctx 单一解析（适配器内文件 → herdr 多源）。
 
         文件匹配 session → pane → cwd（仅 pane 为空且唯一）；文件过期/损坏/
-        不匹配时记一次日志后回退（recent×3 → visible → detection → recent）。
-        抓屏仍失败时把最近一次原始输出（截断、剥 ANSI）落
-        `guard.ctxfail-<pane>.txt` 供取证。
+        不匹配时回退 recent → visible → detection。失败快照与文件回退日志
+        仍由 guard 注入回调，doctor 共用同一适配器实现。
         """
-        ctx_k, file_note = crew_util.read_ctx_file(
-            self.crew_dir, pane=pane, cwd=cwd, session=session,
-            now=self.clock())
-        if ctx_k is not None and ctx_k > 0:
-            return ctx_k, ""
-        if file_note and file_note != "ctx 文件目录不存在":
-            self._note_ctx_file_fallback(file_note)
-        ctx_k, reason, last_text = crew_util.read_ctx_k(
-            pane, self._ctx_source_read, sleep=self.pause)
-        if ctx_k is None:
-            self._save_ctx_failure_snapshot(pane, reason, last_text)
+        adapter = crew_prompt_adapters.adapter_for(
+            self.helm, crew_dir=self.crew_dir)
+        ctx_k, reason, _last_text = adapter.read_ctx(
+            self.helm, crew_dir=self.crew_dir, pane=pane, cwd=cwd,
+            session=session, now=self.clock(),
+            source_read=self._ctx_source_read, sleep=self.pause,
+            on_file_note=self._note_ctx_file_fallback,
+            on_failure=self._save_ctx_failure_snapshot)
         return ctx_k, reason
 
     def _ctx_source_read(self, source: str, pane: str) -> str:
@@ -6497,9 +6494,16 @@ class Guard:
         self._audit_agent_log("content-streak-reset", self.helm, reason=reason)
 
     def _input_verdict(self, target: str) -> dict:
-        """单次输入区判定；检测器异常/结构非法一律 unknown（不动作）。"""
+        """单次输入区判定；检测器异常/结构非法一律 unknown（不动作）。
+
+        P0：runtime 差异（Qoder 空区 cross_check_content）收敛到适配器；
+        生产采样 seam `self.prompt_box_state` 保留，测试可继续替换。
+        """
         try:
-            verdict = self.prompt_box_state(target)
+            adapter = crew_prompt_adapters.adapter_for(
+                target, crew_dir=self.crew_dir)
+            verdict = adapter.get_verdict(
+                target, verdict_fn=self.prompt_box_state)
         except Exception as exc:  # noqa: BLE001 - 检测器异常按 unknown 不动作
             return {"verdict": "unknown",
                     "reason": f"detector_error:{type(exc).__name__}",
@@ -6563,43 +6567,18 @@ class Guard:
 
     def _clear_input_attempts(self, pane: str, *, verify: bool = True,
                               target: str | None = None) -> tuple[bool, dict]:
-        """T226：逐方法清空输入并（默认）逐次读屏校验。
+        """T226/P0：逐方法清空输入并（默认）逐次读屏校验。
 
         target 指定复核对象（默认 helm）；未消费唤醒对 worker 清空时传入其名。
-        返回 (cleared, meta)；meta 记录每次方法的 keys/sent/耗时/verdict，
-        便于定位 web 客户端下 ctrl+a/ctrl+k 或 ctrl+u 是否生效。
+        实现收敛到 `crew_prompt_adapters.PromptAdapter`（runtime 唯一入口）；
+        `send_keys` / `_input_verdict` / `pause` 仍作为可测 seam 注入。
         """
-        if not pane:
-            return False, {"attempts": [], "reason": "pane 不可解析"}
-        attempts: list[dict] = []
-        for keys in DEGRADED_CLEAR_METHODS:
-            started = time.monotonic()
-            try:
-                sent = bool(self.send_keys(pane, keys))
-                error = None
-            except Exception as exc:  # noqa: BLE001 - 按键失败不阻断值守
-                sent, error = False, f"{type(exc).__name__}: {exc}"
-                self.log(f"清空输入按键异常：{error}")
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            verdict: dict = {}
-            cleared = False
-            if sent and verify:
-                self.pause(0.3)
-                verdict = self._input_verdict(target or self.helm)
-                # T226 返工：清空后 empty（即便 degraded）即确认已清空。
-                cleared = verdict.get("verdict") == "empty"
-            elif sent:
-                cleared = True
-            attempts.append({
-                "keys": "+".join(keys), "sent": sent,
-                "elapsed_ms": elapsed_ms,
-                "verdict": verdict.get("verdict"),
-                "reason": verdict.get("reason"), "error": error,
-            })
-            if cleared:
-                return True, {"attempts": attempts,
-                              "keys": "+".join(keys), "cleared": True}
-        return False, {"attempts": attempts, "cleared": False}
+        name = target or self.helm
+        adapter = crew_prompt_adapters.adapter_for(
+            name, crew_dir=self.crew_dir)
+        return adapter.clear_input(
+            name, pane=pane, verify=verify, send_keys=self.send_keys,
+            verdict_fn=self._input_verdict, pause=self.pause)
 
     def _force_inject_after_threshold(
             self, state: dict, message: str, helm_agent: dict,

@@ -63,7 +63,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.90"
+SKILL_VERSION_FALLBACK = "2.2.89"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -114,6 +114,7 @@ SCRIPT_MANIFEST = [
     "crew_util.py",  # 2.2.34/N：ctx 解析/原子写/flock 共用（多脚本 import 依赖）
     "template_include.py",  # B3/R4：模板 include 展开唯一实现（dispatch/crew-lint 共用）
     "crew_prompt_box.py",  # D7：总舵输入区检测（crew-msg/guard/dispatch 共用）
+    "crew_prompt_adapters.py",  # P0：runtime 判定/清空/ctx/fail-loud 唯一接口
     "herdr_cli.py",  # 2.2.34/S10：herdr 调用/解析唯一实现
     "plan_doc.py",   # 2.2.34/S10：plan 文档解析唯一实现
     "backlog_doc.py",  # 2.2.35/W1：Backlog 状态词表/表解析/元数据块唯一实现

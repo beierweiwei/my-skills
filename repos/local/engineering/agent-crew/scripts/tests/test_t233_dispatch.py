@@ -62,7 +62,10 @@ class NotifyEngineTest(unittest.TestCase):
                                   side_effect=self._fake_notify),
                 mock.patch.object(dispatch_mod, "pending_approval_for",
                                   side_effect=lambda *a, **k: list(
-                                      self.approvals))):
+                                      self.approvals)),
+                mock.patch.object(
+                    dispatch_mod.crew_prompt_adapters.PromptAdapter,
+                    "clear_input", return_value=(True, {}))):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -85,7 +88,7 @@ class NotifyEngineTest(unittest.TestCase):
         inject = mock.patch.object(
             dispatch_mod.crew_prompt_box, "focused_empty_inject",
             side_effect=verdicts if verdicts is not None
-            else (lambda *a: verdict))
+            else (lambda *a, **k: verdict))
         with focused_empty, inject:
             return dispatch_mod._notify_deliver(
                 "t1", {"agent_status": status, "pane_id": "p1"}, [],

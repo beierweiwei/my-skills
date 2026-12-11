@@ -25,6 +25,29 @@ from crew_wake_store import WakeStore  # noqa: E402
 DEFAULT_FORCE_AFTER = 3600
 
 
+def _clearable(verdict: dict) -> bool:
+    import crew_prompt_adapters
+    return crew_prompt_adapters.clearable(verdict)
+
+
+def _record_failure(guard, reason: str, *, force_escalate: bool = False) -> None:
+    try:
+        import crew_prompt_adapters
+        crew_prompt_adapters.record_inject_failure(
+            guard.crew_dir, guard.helm, reason=reason,
+            force_escalate=force_escalate)
+    except Exception:  # noqa: BLE001 - 记账失败不阻断叫醒
+        pass
+
+
+def _record_success(guard) -> None:
+    try:
+        import crew_prompt_adapters
+        crew_prompt_adapters.record_inject_success(guard.crew_dir, guard.helm)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _sha16(text: str) -> str:
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:16]
 
@@ -219,16 +242,23 @@ def _run_recheck(guard, *, state: dict, message: str, decision, verdict: dict,
         return {"handled": True, "action": next_decision.action,
                 "injected": 0}
 
-    cleared, _meta = guard._clear_input_attempts(pane)
+    can_clear = _clearable(verdict)
+    cleared = False
+    if can_clear:
+        cleared, _meta = guard._clear_input_attempts(pane)
     if not cleared:
         # P1-2：清空失败按复核失败累计（attempts/clear_failures/短退避）。
+        if can_clear:
+            _record_failure(guard, "clear-failed")
+        verdict = {**verdict, "rechecked": True, "clear_ok": False}
         failed_decision, failed = failed_round(verdict)
         return failed_decision, verdict, early_for(failed_decision, failed)
-    verdict = guard._content_sample()
+    # P0：清空成功即直接注入，不再二次采样复核。
+    verdict = {**verdict, "rechecked": True, "clear_ok": True}
     decision = _decide(guard, status, approval, view, verdict, now, event_id)
     _audit(guard.crew_dir, decision, event_id)
     if decision.action == "recheck-clear":
-        # P1-2：清空后复核仍未给出可注入判定 → 按复核失败累计。
+        # 防御：clear_ok 已置 true，正常不应再命中；按复核失败累计。
         failed_decision, failed = failed_round(verdict)
         return failed_decision, verdict, early_for(failed_decision, failed)
     return decision, verdict, None
@@ -240,6 +270,7 @@ def _escalate(guard, message: str, decision, state: dict, verdict: dict,
     state = _save_wait(guard, state, verdict, decision, now, pane)
     state["escalated_event_id"] = event_id
     guard._save_content_state(state)
+    _record_failure(guard, "engine-escalate", force_escalate=True)
     try:
         guard._write_wake_file(message)
         guard._write_notification(message, receipt_required=True)
@@ -248,6 +279,20 @@ def _escalate(guard, message: str, decision, state: dict, verdict: dict,
     except Exception as exc:  # noqa: BLE001 - 升级通道失败不阻断值守
         guard.log(f"content 升级通知失败：{type(exc).__name__}: {exc}")
     return {"handled": True, "action": "escalate", "injected": 0}
+
+
+def _deliver_fallback(guard, message: str, state: dict, decision, verdict:
+                      dict, now: float, pane: str) -> dict:
+    """inbox/其他延后动作：落 wake-file + 通知并保存等待状态。"""
+    if decision.action == "inbox":
+        guard._write_wake_file(message)
+        guard._write_notification(
+            message, receipt_required=bool(decision.ack_required))
+        guard._notify_logged("guard 叫醒", message, "content-inbox")
+        _save_wait(guard, state, verdict, decision, now, pane)
+        return {"handled": True, "action": "inbox", "injected": 0}
+    _save_wait(guard, state, verdict, decision, now, pane)
+    return {"handled": True, "action": decision.action, "injected": 0}
 
 
 def process(guard, *, ctx: dict, agents: list, reason: str,
@@ -307,23 +352,22 @@ def process(guard, *, ctx: dict, agents: list, reason: str,
             state, message, helm_agent, guard_cfg, pane, now, receipt_keys,
             verdict)
         injected = 1 if guard.wake_prompt_this_round else 0
+        if injected:
+            _record_success(guard)
+        else:
+            _record_failure(guard, "inject-failed")
         return {"handled": True, "action": decision.action,
                 "injected": injected}
     if decision.action == "inject":
         outcome = guard._wake(message, agents, now)
         if outcome == "prompt":
+            _record_success(guard)
             # P1-1：同步旧采集状态（done + 持久化 + 删 guard.wake）。
             guard._content_success(state, message, now, receipt_keys)
             _deliver_stubs(guard, receipt_keys, event_id, now)
             return {"handled": True, "action": decision.action, "injected": 1}
+        _record_failure(guard, "inject-failed")
         _save_wait(guard, state, verdict, decision, now, pane)
         return {"handled": True, "action": "wait-retry", "injected": 0}
-    if decision.action == "inbox":
-        guard._write_wake_file(message)
-        guard._write_notification(
-            message, receipt_required=bool(decision.ack_required))
-        guard._notify_logged("guard 叫醒", message, "content-inbox")
-        _save_wait(guard, state, verdict, decision, now, pane)
-        return {"handled": True, "action": "inbox", "injected": 0}
-    _save_wait(guard, state, verdict, decision, now, pane)
-    return {"handled": True, "action": decision.action, "injected": 0}
+    return _deliver_fallback(
+        guard, message, state, decision, verdict, now, pane)

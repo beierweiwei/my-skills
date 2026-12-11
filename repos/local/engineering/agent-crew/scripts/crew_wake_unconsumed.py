@@ -28,6 +28,29 @@ _SEVERITY = {"inject": 0, "force-inject": 0, "wait-retry": 1,
 from crew_wake_store import audit_event  # noqa: E402,F401
 
 
+def _clearable(verdict: dict) -> bool:
+    import crew_prompt_adapters
+    return crew_prompt_adapters.clearable(verdict)
+
+
+def _record_failure(guard, reason: str, *, force_escalate: bool = False) -> None:
+    try:
+        import crew_prompt_adapters
+        crew_prompt_adapters.record_inject_failure(
+            guard.crew_dir, guard.helm, reason=reason,
+            force_escalate=force_escalate)
+    except Exception:  # noqa: BLE001 - 记账失败不阻断叫醒
+        pass
+
+
+def _record_success(guard) -> None:
+    try:
+        import crew_prompt_adapters
+        crew_prompt_adapters.record_inject_success(guard.crew_dir, guard.helm)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _audit(crew_path: Path, decision, event_id: str) -> None:
     record = decision.audit_record()
     record.update({"engine_owned": True, "event_id": event_id})
@@ -209,6 +232,7 @@ def _deliver(guard, *, state: dict, kept: list[dict], decisions: list,
     if action in ("inject", "force-inject"):
         outcome = guard._wake(message, agents, now)
         if outcome == "prompt":
+            _record_success(guard)
             state["injected"] = True
             # P1-2：真实注入写 owner，主 wake 同轮不再二次注入。
             guard.round_wake_owner = {
@@ -221,6 +245,7 @@ def _deliver(guard, *, state: dict, kept: list[dict], decisions: list,
             _mark(guard, kept, done=True, reason="", now=now)
             return {"handled": True, "injected": 1,
                     "receipts": len(kept)}
+        _record_failure(guard, "inject-failed")
         _settle(store, kept, "not_delivered", now)
         _mark(guard, kept, done=False, reason="safety-gate", now=now)
         return {"handled": True, "injected": 0}
@@ -243,6 +268,9 @@ def _deliver(guard, *, state: dict, kept: list[dict], decisions: list,
         except Exception:  # noqa: BLE001
             pass
         if action in ("inbox", "escalate"):
+            if action == "escalate":
+                _record_failure(guard, "engine-escalate",
+                                force_escalate=True)
             guard._write_wake_file(message)
             guard._write_notification(
                 message, receipt_required=bool(rep.ack_required))
@@ -276,18 +304,18 @@ def process(guard, *, helm_receipts: list[dict], agents: list[dict],
     decisions = _decide_all(guard, kept, status=status, approval=approval,
                             verdict=verdict, now=now, store=store)
     if any(decision.action == "recheck-clear" for decision in decisions):
-        cleared, _meta = guard._clear_input_attempts(
-            guard._agent_pane(helm_agent))
-        verdict = (guard._input_verdict(guard.helm) if cleared
-                   else {**verdict, "rechecked": True})
+        can_clear = _clearable(verdict)
+        cleared = False
+        if can_clear:
+            cleared, _meta = guard._clear_input_attempts(
+                guard._agent_pane(helm_agent))
+        # P0：清空一次后直接注入；不再二次采样（clear_ok 交引擎判定）。
+        verdict = {**verdict, "rechecked": True, "clear_ok": bool(cleared)}
+        if can_clear and not cleared:
+            _record_failure(guard, "clear-failed")
         decisions = _decide_all(
             guard, kept, status=status, approval=approval, verdict=verdict,
             now=now, store=store)
-        if any(decision.action == "recheck-clear" for decision in decisions):
-            verdict = {**verdict, "rechecked": True}
-            decisions = _decide_all(
-                guard, kept, status=status, approval=approval,
-                verdict=verdict, now=now, store=store)
 
     return _deliver(guard, state=state, kept=kept, decisions=decisions,
                     store=store, now=now, agents=agents, status=status,
