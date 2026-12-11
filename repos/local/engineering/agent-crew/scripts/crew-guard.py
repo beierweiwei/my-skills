@@ -1642,6 +1642,8 @@ class Guard:
     wake_prompt_this_round: bool = field(default=False, init=False)
     # T228：本轮 `_wake` 的输入区判定缓存，供未消费唤醒求原因时复用（不重复采样）。
     wake_input_verdict: dict | None = field(default=None, init=False)
+    # T233 P1-3：本轮 guard 配置缓存，供 content 引擎可接管门复算（不重复读配置）。
+    content_guard_cfg: dict | None = field(default=None, init=False)
     # P1-1：延后日志节流（key=状态指纹，value=上次记录时间）。
     wake_defer_logged: dict[str, float] = field(default_factory=dict, init=False)
     # D7 2026-11-28 / T132：聚焦且输入区空才注入（每轮从配置热读；默认开）。
@@ -2937,7 +2939,7 @@ class Guard:
                 "evidence": {}}
         vstate = str(verdict.get("verdict") or "")
         degraded = self._verdict_degraded(verdict)
-        if self._content_fallback_owned() and (
+        if self._content_engine_eligible(agent) and (
                 vstate in ("content", "unknown", "degraded") or degraded):
             crew_prompt_box.audit(
                 self.crew_dir, self.helm, verdict, "skip",
@@ -8181,6 +8183,32 @@ class Guard:
         except Exception:  # noqa: BLE001
             return False
 
+    def _content_engine_eligible(self, agent: dict) -> bool:
+        """P1-3：复算 content 引擎本轮是否真会接管该目标（同 process 入口门）。
+
+        仅凭配置 ≠ 本轮已处置；config 开关、目标身份、kind、status、pane
+        任一不满足时，unconsumed 必须按原口径注入，不得被全局短路。
+        """
+        if not self._content_fallback_owned():
+            return False
+        if str(agent.get("name") or "").strip() != self.helm:
+            return False
+        guard_cfg = self.content_guard_cfg
+        if guard_cfg is None:
+            try:
+                guard_cfg = load_config(self.root)["guard"]
+            except Exception:  # noqa: BLE001 - 配置不可读按未接管
+                return False
+        if not (guard_cfg.get("focusedContentFallback")
+                and self.focused_empty_inject):
+            return False
+        kind = str(agent.get("agent") or "").strip().lower()
+        if kind not in (guard_cfg.get("focusedContentFallbackAgents") or ()):
+            return False
+        if str(agent.get("agent_status") or "") not in ("idle", "done"):
+            return False
+        return bool(self._agent_pane(agent))
+
     def _content_engine_step(self, ctx: dict, guard_cfg: dict,
                              agents: list, reason: str,
                              ctx_alerts: list, now: float) -> bool:
@@ -8538,6 +8566,7 @@ class Guard:
         guard_cfg, rework, promises, agents, error = self._round_prelude(now)
         if error is not None:
             return error
+        self.content_guard_cfg = guard_cfg
         self._check_feedback_aging()
         ctx = self._collect_round(agents, guard_cfg, now)
         ctx["agents"] = agents

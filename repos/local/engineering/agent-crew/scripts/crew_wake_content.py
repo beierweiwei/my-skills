@@ -3,8 +3,11 @@
 
 仅在 `wakeEngine.mode=on` 且 `channels` 含 `content-fallback` 时接管：
 - content → wait（保护草稿）；empty → inject；unknown/degraded → 清空复核/短退避；
+- 清空/复核失败累计 clear_failures/attempts，达阈值 escalate（wake-file + ack）；
 - approval/busy → inbox；
-- 主 wake 共用 episode 键；episode 交付后为所含 receipt 写 delivered 存根。
+- episode 键按 §2.2 公式聚合 receipt/edge/blocked/approval 事实；
+- 成功交付同步旧采集状态（unconsumed_woken done + 持久化 + 删 guard.wake），
+  episode 交付后为所含 receipt 写 delivered 存根。
 """
 
 from __future__ import annotations
@@ -18,6 +21,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_wake import PendingView, WakeConfig, decide_wake, state_key  # noqa: E402
 from crew_wake_store import WakeStore  # noqa: E402
+
+DEFAULT_FORCE_AFTER = 3600
 
 
 def owns(root: str | Path) -> bool:
@@ -37,14 +42,69 @@ def _sha16(text: str) -> str:
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:16]
 
 
-def _episode_id(receipt_keys: set[str], reason: str) -> str:
-    material = "|".join(sorted(receipt_keys)) or str(reason or "")
+def _episode_id(receipt_keys: set[str], reason: str,
+                *fact_groups: set[str]) -> str:
+    """§2.2：sha16(sorted(unread_receipt_ids + due_edge_keys + blocked + approval))。"""
+    keys = {_receipt_id(key) for key in receipt_keys}
+    for group in fact_groups:
+        keys.update(group or ())
+    material = "|".join(sorted(keys)) or str(reason or "")
     return "episode:" + _sha16(material)
+
+
+def _episode_facts(ctx: dict, approval: bool) -> tuple[set[str], set[str],
+                                                      set[str]]:
+    """当轮事实键：到期边沿 / blocked worker / 审批（排序后进 episode 键）。"""
+    facts = ctx.get("edge_facts") or {}
+    edges = {f"edge:{worker}|{seq}"
+             for worker, seq in (facts.get("finished_seqs") or {}).items()
+             if seq is not None}
+    for item in ctx.get("due_edges") or []:
+        key = None
+        if isinstance(item, (tuple, list)) and item:
+            key = item[0]
+        elif isinstance(item, dict):
+            key = item.get("key")
+        if key:
+            edges.add(str(key))
+    blocked = {f"blocked:{agent.get('name')}"
+               for agent in ctx.get("blocked") or []
+               if agent.get("name")}
+    approval_keys = {"approval:helm"} if approval else set()
+    return edges, blocked, approval_keys
 
 
 def _receipt_id(key: str) -> str:
     text = str(key or "")
     return text.split("|", 1)[1] if text.startswith("receipt|") else text
+
+
+def _num(value) -> float | None:
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def _view(state: dict) -> PendingView:
+    first_blocked = _num(state.get("first_blocked_at"))
+    return PendingView(
+        phase=str(state.get("phase") or "pending"),
+        attempts=int(state.get("attempts") or 0),
+        clear_failures=int(state.get("clear_failures") or 0),
+        first_blocked_at=first_blocked,
+        first_failure_at=_num(state.get("first_failure_at")) or first_blocked,
+        escalated_at=_num(state.get("escalated_at")))
+
+
+def _backoff_active(state: dict, guard_cfg: dict, now: float) -> bool:
+    """短退避窗内不再采样/清空；1h 强制注入优先于退避。"""
+    next_at = _num(state.get("next_at")) or _num(
+        state.get("degraded_backoff_until"))
+    if next_at is None or now >= next_at:
+        return False
+    first_blocked = _num(state.get("first_blocked_at"))
+    force_after = float(guard_cfg.get("forceInjectAfterSeconds")
+                        or DEFAULT_FORCE_AFTER)
+    return not (first_blocked is not None
+                and now - first_blocked >= force_after)
 
 
 def _audit(crew_dir: Path, decision, event_id: str) -> None:
@@ -80,20 +140,56 @@ def _deliver_stubs(guard, receipt_keys: set[str], event_id: str,
         pass
 
 
-def _save_wait(guard, state: dict, verdict: dict, decision, now: float,
-               pane: str) -> None:
+def _save_wait(guard, state: dict, verdict: dict, decision,
+               now: float, pane: str) -> dict:
+    """持久化等待/升级状态：attempts/clear_failures/next_at/首失败（P1-2）。"""
     patch = decision.item_patch or {}
     state = dict(state or {})
+    next_at = patch.get("next_attempt_at")
     state.update({
         "helm": guard.helm, "pane_id": pane,
-        "first_blocked_at": state.get("first_blocked_at") or now,
+        "phase": patch.get("phase") or state.get("phase") or "retry",
+        "first_blocked_at": (patch.get("first_blocked_at")
+                             or state.get("first_blocked_at") or now),
+        "first_failure_at": (patch.get("first_failure_at")
+                             or state.get("first_failure_at")),
         "last_at": now, "last_verdict": verdict.get("verdict"),
         "last_reason": verdict.get("reason"),
         "attempts": int(patch.get("attempts", state.get("attempts") or 0)),
         "clear_failures": int(patch.get(
             "clear_failures", state.get("clear_failures") or 0)),
+        "next_at": next_at,
+        "degraded_backoff_until": next_at,
+        "escalated_at": (patch.get("escalated_at")
+                         or state.get("escalated_at")),
         "retry_pending": False})
     guard._save_content_streak(state)
+    return state
+
+
+def _decide(guard, status: str, approval: bool, view: PendingView,
+            verdict: dict, now: float, event_id: str):
+    return decide_wake(
+        guard.helm, "content-fallback", channel="guard-content-fallback",
+        event_id=event_id, agent_status=status, approval_open=approval,
+        pending=view, verdict=verdict, now=now,
+        cfg=WakeConfig(helm_targets=(guard.helm,)))
+
+
+def _escalate(guard, message: str, decision, state: dict, verdict: dict,
+              pane: str, event_id: str, now: float) -> dict:
+    """达阈值升级：写 wake-file + ack 通知；同一 episode 不再重复升级。"""
+    state = _save_wait(guard, state, verdict, decision, now, pane)
+    state["escalated_event_id"] = event_id
+    guard._save_content_streak(state)
+    try:
+        guard._write_wake_file(message)
+        guard._write_notification(message, receipt_required=True)
+        guard._notify_logged("guard content 兜底升级", message,
+                             "content-escalate")
+    except Exception as exc:  # noqa: BLE001 - 升级通道失败不阻断值守
+        guard.log(f"content 升级通知失败：{type(exc).__name__}: {exc}")
+    return {"handled": True, "action": "escalate", "injected": 0}
 
 
 def process(guard, *, ctx: dict, agents: list, reason: str,
@@ -117,42 +213,67 @@ def process(guard, *, ctx: dict, agents: list, reason: str,
     if not pending:
         return {"handled": False}
     approval = bool(guard._helm_has_pending_ask(helm_agent, now))
-    verdict = guard._content_sample()
     state = guard._load_content_streak() or {}
-    first_blocked = state.get("first_blocked_at")
-    event_id = _episode_id(receipt_keys, reason)
-    view = PendingView(
-        attempts=int(state.get("attempts") or 0),
-        clear_failures=int(state.get("clear_failures") or 0),
-        first_blocked_at=(float(first_blocked)
-                          if isinstance(first_blocked, (int, float)) else None),
-        first_failure_at=(float(first_blocked)
-                          if isinstance(first_blocked, (int, float)) else None))
-    decision = decide_wake(
-        guard.helm, "content-fallback", channel="guard-content-fallback",
-        event_id=event_id, agent_status=status, approval_open=approval,
-        pending=view, verdict=verdict, now=now,
-        cfg=WakeConfig(helm_targets=(guard.helm,)))
+    event_id = _episode_id(receipt_keys, reason,
+                           *_episode_facts(ctx, approval))
+    # 已升级的同一 episode 不再重复告警；新事实集合（新键）重新判定。
+    if state.get("escalated_event_id") == event_id:
+        return {"handled": True, "action": "wait-retry", "injected": 0,
+                "escalated": True}
+    if _backoff_active(state, guard_cfg, now):
+        return {"handled": True, "action": "backoff-wait", "injected": 0}
+    view = _view(state)
+    verdict = guard._content_sample()
+    decision = _decide(guard, status, approval, view, verdict, now, event_id)
     _audit(guard.crew_dir, decision, event_id)
     if decision.action == "recheck-clear":
         cleared, _meta = guard._clear_input_attempts(pane)
         if not cleared:
-            return {"handled": True, "action": "wait-retry", "injected": 0}
-        verdict = guard._content_sample()
-        decision = decide_wake(
-            guard.helm, "content-fallback", channel="guard-content-fallback",
-            event_id=event_id, agent_status=status, approval_open=approval,
-            pending=view, verdict=verdict, now=now,
-            cfg=WakeConfig(helm_targets=(guard.helm,)))
-        _audit(guard.crew_dir, decision, event_id)
-        if decision.action not in ("inject", "force-inject"):
-            _save_wait(guard, state, verdict, decision, now, pane)
+            # P1-2：清空失败按复核失败累计（attempts/clear_failures/短退避）。
+            failed = dict(verdict)
+            failed["rechecked"] = True
+            decision = _decide(guard, status, approval, view, failed, now,
+                               event_id)
+            _audit(guard.crew_dir, decision, event_id)
+            if decision.action == "escalate":
+                return _escalate(guard, message, decision, state, failed,
+                                 pane, event_id, now)
+            _save_wait(guard, state, failed, decision, now, pane)
             return {"handled": True, "action": decision.action,
                     "injected": 0}
-    if decision.action in ("inject", "force-inject"):
+        verdict = guard._content_sample()
+        decision = _decide(guard, status, approval, view, verdict, now,
+                           event_id)
+        _audit(guard.crew_dir, decision, event_id)
+        if decision.action == "recheck-clear":
+            # P1-2：清空后复核仍未给出可注入判定 → 按复核失败累计。
+            failed = dict(verdict)
+            failed["rechecked"] = True
+            decision = _decide(guard, status, approval, view, failed, now,
+                               event_id)
+            _audit(guard.crew_dir, decision, event_id)
+            if decision.action == "escalate":
+                return _escalate(guard, message, decision, state, failed,
+                                 pane, event_id, now)
+            _save_wait(guard, state, failed, decision, now, pane)
+            return {"handled": True, "action": decision.action,
+                    "injected": 0}
+    if decision.action == "escalate":
+        return _escalate(guard, message, decision, state, verdict, pane,
+                         event_id, now)
+    if decision.action == "force-inject":
+        # 复用旧 force 原语：最后一次 best-effort 清空后直接注入。
+        guard._force_inject_after_threshold(
+            state, message, helm_agent, guard_cfg, pane, now, receipt_keys,
+            verdict)
+        injected = 1 if guard.wake_prompt_this_round else 0
+        return {"handled": True, "action": decision.action,
+                "injected": injected}
+    if decision.action == "inject":
         outcome = guard._wake(message, agents, now)
         if outcome == "prompt":
-            guard._content_reset("delivered")
+            # P1-1：同步旧采集状态（done + 持久化 + 删 guard.wake）。
+            guard._content_success(state, message, now, receipt_keys)
             _deliver_stubs(guard, receipt_keys, event_id, now)
             return {"handled": True, "action": decision.action, "injected": 1}
         _save_wait(guard, state, verdict, decision, now, pane)
