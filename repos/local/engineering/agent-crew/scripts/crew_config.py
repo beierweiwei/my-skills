@@ -30,6 +30,14 @@ IDLE_WAKE_ROUNDS = 0
 HELM_MISSING_ROUNDS = 3
 CTX_WARN = 0.4
 CTX_HANDOFF = 0.6
+# CTX-HANDOFF S1：首报门限（S1 只观测；claude S2a 起硬门，qoder S3 后 40k）。
+CTX_GATE = "on"
+CTX_GATE_CLAUDE = 30000
+CTX_GATE_QODER = 40000
+CTX_GATE_QODER_INTERIM = 55000
+CTX_GATE_MAX_COMMANDS = 2
+CTX_GATE_MAX_READ_BYTES = 9728
+CTX_GATE_MAX_READ_BYTES_SINGLE = 8704
 HELM_TAB_LABEL = "总舵"  # 总舵 tab 默认标签；自定义 helm.tabLabel 时两者都算（T118）
 
 DEFAULT_CONFIG: dict = {
@@ -43,7 +51,14 @@ DEFAULT_CONFIG: dict = {
     "redLines": [],
     "dataDir": "data/raw/",
     "occupancy": {"warnUnclaimed": True},
-    "helm": {"ctxWarn": CTX_WARN, "ctxHandoff": CTX_HANDOFF, "tabLabel": "总舵",
+    "helm": {"ctxWarn": CTX_WARN, "ctxHandoff": CTX_HANDOFF,
+             "ctxGate": CTX_GATE, "ctxGateClaude": CTX_GATE_CLAUDE,
+             "ctxGateQoder": CTX_GATE_QODER,
+             "ctxGateQoderInterim": CTX_GATE_QODER_INTERIM,
+             "ctxGateMaxCommands": CTX_GATE_MAX_COMMANDS,
+             "ctxGateMaxReadBytes": CTX_GATE_MAX_READ_BYTES,
+             "ctxGateMaxReadBytesSingle": CTX_GATE_MAX_READ_BYTES_SINGLE,
+             "tabLabel": "总舵",
              "agentName": "", "expectedModel": ""},
     "retro": {"enabled": True, "periodDays": 7},
     "guard": {

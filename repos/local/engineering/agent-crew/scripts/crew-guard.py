@@ -180,6 +180,7 @@ from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E40
 import crew_identity  # noqa: E402  # T199：收件人解析唯一实现
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
+import crew_handoff  # noqa: E402  # CTX-HANDOFF S1：快照生成/degraded 记账唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 import backlog_doc  # noqa: E402  # Backlog 状态词表/表解析唯一实现（v0.7 §7.1）
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
@@ -4167,6 +4168,13 @@ class Guard:
 
     def _start_handoff(self, agents: list[dict], ctx_k: float, old_pane: str,
                        retry: int = 0) -> dict:
+        # CTX-HANDOFF S1：交接前生成快照（失败只告警，不阻断既有交接）。
+        try:
+            snap = crew_handoff.write_all(self.root)
+            if not snap.get("ok"):
+                self.log(f"交接快照生成失败：{snap.get('error') or snap.get('errors')}")
+        except Exception as exc:  # noqa: BLE001 - 快照非交接前置硬门
+            self.log(f"交接快照生成异常：{type(exc).__name__}: {exc}")
         ctx, early = self._handoff_init(agents, ctx_k, old_pane, retry=retry)
         if early is not None:
             return early
@@ -4341,6 +4349,11 @@ class Guard:
             startedAt=started_at, firstReportAt=first_at,
             durationSec=duration, source=reason or "receipt",
         )
+        # CTX-HANDOFF S1：guard 是 handoff-degraded.json 的唯一写入者；快照有效即清零。
+        try:
+            crew_handoff.record_degraded_for_current_state(self.root)
+        except Exception as exc:  # noqa: BLE001 - degraded 记账不影响首报判定
+            self.log(f"handoff degraded 记账失败：{type(exc).__name__}: {exc}")
         self.log(
             f"继任 {successor} 首报完成：{first_at}"
             f"（startedAt={started_at or '缺失'}，耗时={duration or '未知'}s）"

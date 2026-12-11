@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""CTX-HANDOFF S1：handoff-state 快照 + 首报预算 + degraded + ctx 门限。
+
+行为断言（s1-order + S0 评审 P2）：
+① 快照字段/单项上限/总字节：`.planning/<flow>/handoff-state.md` ≤5KB（渲染），
+   必填齐全，timestamps 三项 ISO；多流索引 `.planning/portfolio/handoff-state.md` ≤4KB。
+② 单流不读 portfolio，预算 8.5KB（快照 5 + 回执 3 + ctx 0.5）；多流读 portfolio，
+   预算 9.5KB，blocked/captain 优先占 2 个快照名额，其余 blocked 留 deferred-read。
+③ 首报读取 ≤2 命令（degraded ≤3）；`handoff_read_bytes` 等于实际读入字节；
+   指定回执前 3、每条 ≤1KB。
+④ degraded 固定 `<crew-dir>/handoff-degraded.json`（ISO、flock+原子写）；连续 2 次
+   仍无效 fail-closed；快照恢复清零并删文件。
+⑤ `helm.ctxGate*` 默认键齐全；S1 50k/30k 超线只告警不阻断。
+⑥ guard 交接前生成快照、首报时记 degraded（源码接线断言）。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+SCRIPTS = REPO_ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import crew_handoff as h
+
+SPEC = importlib.util.spec_from_file_location(
+    "crew_config_s1", SCRIPTS / "crew_config.py")
+crew_config = importlib.util.module_from_spec(SPEC)
+sys.modules["crew_config_s1"] = crew_config
+SPEC.loader.exec_module(crew_config)
+
+
+def body(name: str, status: str = "in_progress", *, next_step: str | None = None,
+         extra: str = "") -> str:
+    return (
+        f"# {name}\n\n"
+        f"## Phases\n### Phase 1: 阶段\n- [x] 完成项\n- **Status:** {status}\n\n"
+        f"## Next Step\n- {next_step or f'推进 {name}'}\n\n"
+        f"## Decisions\n- 已定 {name}\n\n"
+        f"## 验收断言\n- 断言 {name}\n" + extra
+    )
+
+
+def make_repo(root: Path, flows: dict[str, str]) -> None:
+    for name, text in flows.items():
+        directory = root / ".planning" / name
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "task_plan.md").write_text(text, encoding="utf-8")
+
+
+def receipt(root: Path, rid: str, *, task: str = "f1", status: str = "done",
+            ts: str = "2026-12-11T00:00:00Z", required: bool = False,
+            summary: str = "回执") -> None:
+    folder = root / ".crew" / "inbox"
+    folder.mkdir(parents=True, exist_ok=True)
+    data = {"receipt_id": rid, "from": "worker", "runtime": "claude",
+            "task": task, "status": status, "summary": summary, "ts": ts}
+    if required:
+        data["required"] = True
+    (folder / f"{rid}.json").write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+class SnapshotWriteTest(unittest.TestCase):
+    def test_single_flow_fields_and_render_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1")})
+            result = h.write_all(root)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["flows"], [".planning/f1/handoff-state.md"])
+            self.assertEqual(result["portfolio"], "")
+            path = root / ".planning/f1/handoff-state.md"
+            text = path.read_text(encoding="utf-8")
+            self.assertLessEqual(h.text_bytes(text), h.SNAPSHOT_RENDER_MAX)
+            fields, body_text = h.parse_snapshot(text)
+            self.assertIsNotNone(fields)
+            for name in h.REQUIRED_FIELDS:
+                self.assertIn(name, fields)
+            self.assertIn("## Next Step", body_text)
+            self.assertEqual(len(fields["timestamps"]), 3)
+            self.assertEqual(h.validate_snapshot(fields), [])
+
+    def test_single_flow_does_not_read_portfolio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1")})
+            h.write_all(root)
+            # 人为放一个 portfolio 索引，单流读取仍不得读它。
+            index = root / ".planning/portfolio/handoff-state.md"
+            index.parent.mkdir(parents=True)
+            index.write_text("| flow | goal |\n|---|---|\n| noise | x |\n",
+                             encoding="utf-8")
+            picked = h.read_pickup(root, runtime="claude", ctx=22000)
+            self.assertFalse(picked["portfolio_read"])
+            self.assertFalse(picked["budget"]["multi"])
+            self.assertLessEqual(picked["handoff_read_bytes"],
+                                 h.READ_SINGLE_TOTAL)
+            self.assertEqual(picked["commands"], 2)
+            self.assertEqual(picked["flows"], ["f1"])
+
+    def test_multi_flow_priority_and_deferred(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {
+                "b1": body("B1", "blocked"),
+                "b2": body("B2", "blocked"),
+                "b3": body("B3", "blocked"),
+                "normal": body("N"),
+            })
+            h.write_all(root)
+            index = root / ".planning/portfolio/handoff-state.md"
+            self.assertTrue(index.is_file())
+            self.assertLessEqual(h.text_bytes(index.read_text(encoding="utf-8")),
+                                 h.PORTFOLIO_MAX_BYTES)
+            picked = h.read_pickup(root, runtime="qoder", ctx=50000)
+            self.assertTrue(picked["portfolio_read"])
+            self.assertTrue(picked["budget"]["multi"])
+            self.assertEqual(len(picked["flows"]), 2)
+            self.assertEqual(set(picked["flows"]), {"b1", "b2"})
+            self.assertEqual(len(picked["deferred_read"]), 1)
+            self.assertIn("b3", picked["deferred_read"][0])
+            self.assertLessEqual(
+                h.text_bytes(picked["deferred_read"][0]), h.DEGRADED_POINTER_MAX)
+            self.assertLessEqual(picked["handoff_read_bytes"], h.READ_MULTI_TOTAL)
+
+    def test_receipts_scoped_per_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1"), "f2": body("F2")})
+            receipt(root, "r1", task="f1")
+            receipt(root, "r2", task="f2")
+            h.write_all(root)
+            f1, _ = h.parse_snapshot(
+                (root / ".planning/f1/handoff-state.md").read_text(encoding="utf-8"))
+            f2, _ = h.parse_snapshot(
+                (root / ".planning/f2/handoff-state.md").read_text(encoding="utf-8"))
+            self.assertEqual([row["id"] for row in f1["pending_receipts"]], ["r1"])
+            self.assertEqual([row["id"] for row in f2["pending_receipts"]], ["r2"])
+
+    def test_snapshot_over_render_cap_rejected(self):
+        fields = {
+            "flow": "f", "goal": "x" * 200, "phase": "p",
+            "next_step": "n" * 300,
+            "decisions": ["d" * 300] * 8,
+            "deviation": ["v" * 300] * 5,
+            "pending_receipts": [{"id": f"r{i}", "status": "done",
+                                  "required": False, "ts": "2026-12-11T00:00:00Z"}
+                                 for i in range(10)],
+            "evidence": ["e" * 300] * 8,
+            "occupancy": ["o" * 300] * 8,
+            "acceptance": ["a" * 300] * 5,
+            "running_agents": ["r" * 300] * 10,
+            "risks": ["k" * 300] * 5,
+            "history": "h" * 200, "process_index": "i" * 200,
+            "timestamps": {"last_business_at": "2026-12-11T00:00:00Z",
+                           "snapshot_at": "2026-12-11T00:00:00Z",
+                           "next_check_at": "2026-12-11T00:15:00Z"},
+        }
+        with self.assertRaises(h.HandoffStateError):
+            h.render_snapshot(fields)
+
+
+class ReadBudgetTest(unittest.TestCase):
+    def test_receipts_top3_and_actual_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1")})
+            for index in range(5):
+                receipt(root, f"r{index}", status="done",
+                        ts=f"2026-12-11T00:0{index}:00Z")
+            h.write_all(root)
+            path = root / ".planning/f1/handoff-state.md"
+            snapshot_bytes = path.stat().st_size
+            picked = h.read_pickup(root, runtime="claude", ctx=22000)
+            self.assertEqual(len(picked["pending_receipts"]), 3)
+            self.assertEqual(picked["budget"]["snapshots"], snapshot_bytes)
+            self.assertEqual(
+                picked["handoff_read_bytes"],
+                snapshot_bytes + picked["budget"]["receipts"])
+            self.assertLessEqual(picked["budget"]["receipts"],
+                                 h.READ_RECEIPTS_TOTAL)
+
+    def test_degraded_whitelist_then_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            first = h.read_pickup(root, runtime="claude", ctx=22000, strict=True)
+            self.assertTrue(first["degraded"]["active"])
+            self.assertIn("snapshot-missing", first["degraded"]["reasons"])
+            self.assertEqual(first["commands"], 3)
+            self.assertLessEqual(first["handoff_read_bytes"], h.DEGRADED_TOTAL)
+            self.assertFalse(first["degraded"]["fail_closed"])
+            second = h.read_pickup(root, runtime="claude", ctx=22000, strict=True)
+            self.assertTrue(second["degraded"]["fail_closed"])
+            self.assertTrue(second["degraded"]["block"])
+            path = root / ".crew" / "handoff-degraded.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            row = data["helm"]
+            self.assertEqual(row["count"], 2)
+            self.assertIsNotNone(h.parse_iso(row["first_at"]))
+            self.assertIsNotNone(h.parse_iso(row["last_at"]))
+
+    def test_multi_flow_missing_snapshot_is_degraded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1"), "f2": body("F2")})
+            h.write_all(root)
+            (root / ".planning/f2/handoff-state.md").unlink()
+            picked = h.read_pickup(root, runtime="claude", ctx=22000)
+            self.assertTrue(picked["degraded"]["active"])
+            self.assertTrue(any("snapshot-missing:f2" in reason
+                                for reason in picked["degraded"]["reasons"]))
+
+    def test_valid_snapshot_clears_degraded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            h.read_pickup(root, runtime="claude")
+            path = root / ".crew" / "handoff-degraded.json"
+            self.assertTrue(path.is_file())
+            make_repo(root, {"f1": body("F1")})
+            h.write_all(root)
+            h.record_degraded_for_current_state(root)
+            self.assertFalse(path.exists())
+
+    def test_stale_snapshot_is_degraded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_repo(root, {"f1": body("F1")})
+            h.write_all(root)
+            path = root / ".planning/f1/handoff-state.md"
+            fields, _body = h.parse_snapshot(path.read_text(encoding="utf-8"))
+            fields["timestamps"]["snapshot_at"] = "2026-12-10T00:00:00Z"
+            fields["timestamps"]["last_business_at"] = "2026-12-11T00:00:00Z"
+            path.write_text(h.render_snapshot(fields), encoding="utf-8")
+            picked = h.read_pickup(root, runtime="claude", now=h.utc_now())
+            self.assertTrue(picked["degraded"]["active"])
+            self.assertTrue(any("snapshot-stale" in reason
+                                for reason in picked["degraded"]["reasons"]))
+
+
+class CtxGateTest(unittest.TestCase):
+    def test_config_keys_and_defaults(self):
+        helm = crew_config.DEFAULT_CONFIG["helm"]
+        for key in ("ctxGate", "ctxGateClaude", "ctxGateQoder",
+                    "ctxGateQoderInterim", "ctxGateMaxCommands",
+                    "ctxGateMaxReadBytes", "ctxGateMaxReadBytesSingle"):
+            self.assertIn(key, helm)
+        self.assertEqual(helm["ctxGateClaude"], 30000)
+        self.assertEqual(helm["ctxGateQoder"], 40000)
+        self.assertEqual(helm["ctxGateQoderInterim"], 55000)
+        self.assertEqual(helm["ctxGateMaxReadBytes"], 9728)
+        self.assertEqual(helm["ctxGateMaxReadBytesSingle"], 8704)
+
+    def test_s1_overshoot_warns_without_block(self):
+        qoder = h.evaluate_ctx_gate({}, "qoder", 60000)
+        self.assertEqual(qoder["state"], "warn")
+        self.assertFalse(qoder["block"])
+        self.assertEqual(qoder["staged"], "S3")
+        claude = h.evaluate_ctx_gate({}, "claude", 31000)
+        self.assertEqual(claude["state"], "warn")
+        self.assertFalse(claude["block"])
+        self.assertEqual(claude["staged"], "S2a")
+        self.assertEqual(h.evaluate_ctx_gate({}, "qoder", 50000)["state"], "ok")
+        off = h.evaluate_ctx_gate({"helm": {"ctxGate": "off"}}, "claude", 99000)
+        self.assertEqual(off["state"], "off")
+        self.assertFalse(off["block"])
+
+
+class GuardWiringTest(unittest.TestCase):
+    def test_guard_generates_snapshot_and_records_degraded(self):
+        source = (SCRIPTS / "crew-guard.py").read_text(encoding="utf-8")
+        self.assertIn("import crew_handoff", source)
+        self.assertIn("crew_handoff.write_all(self.root)", source)
+        self.assertIn("crew_handoff.record_degraded_for_current_state(self.root)",
+                      source)
+
+    def test_runtime_helm_history_condition(self):
+        for rel in ("templates/agents/claude/helm.md",
+                    "templates/agents/qoder/helm.md",
+                    "templates/agents/opencode/helm.md"):
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("仅当快照缺 `history` 且不超预算时同批 1 次", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
