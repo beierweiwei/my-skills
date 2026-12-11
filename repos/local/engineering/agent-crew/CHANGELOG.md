@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.89 — 2026-12-11
+
+T233 统一唤醒决策引擎 M0–M3 + T234 progress/plan-status 通用轮转；合并点全量 `Ran 3862 tests, OK (skipped=43)`。
+
+- **T233 统一唤醒决策引擎 M0–M3（P1）**：唤醒判定统一收口到单一决策引擎（engine-only 基线），删除各通道旧决策分支与唤醒开关/shadow/legacy 兼容层；主 wake、edge、stall、night-guard、content-fallback、dispatch-notify、crew-msg、unconsumed 等通道统一接入；补齐 lease probe、熔断/限频持久化与 dry-run 审批边界，修复短路越权。
+- **T234 progress/plan-status 通用轮转（P2）**：progress 瘦身适配 CASE/通用格式（`a70789d`），新增回归测试 `test_234_progress_rotate_generic.py`。
+- **REPORTING-CONTRACT 未纳入**：分支 `reporting-contract-2289` 保持独立，顺延 2.2.90。
+
 ## 2.2.88 — 2026-12-11
 
 T230 handoff 命名扁平化与失败自愈 + T230fix 旧契约测试迁移 + T231 收件箱/plan/运行目录定期清理归档；合并点全量 `Ran 3774 tests, OK (skipped=43)`。
