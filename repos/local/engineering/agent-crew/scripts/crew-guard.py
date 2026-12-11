@@ -228,6 +228,8 @@ HELM_NAME_MAX = 32
 # 旧代名尾部代际段：`-15-1-4-11-b3-2`、`-r3`；用于迁移期取扁平基准名。
 LEGACY_HELM_SUFFIX_RE = re.compile(r"(?:-(?:\d+|[a-z]\d+))+$")
 HELM_NAME_SEQ_FILE = "helm.name-seq"
+# T230 P1-1：failed 自愈只接受健康继任；blocked/unknown/审批中保持 failed。
+SELF_HEAL_HEALTHY_STATUSES = ("idle", "working")
 # T230：旧 tab/pane 关闭失败队列（JSON，key=kind:target，幂等）。
 CLEANUP_QUEUE_FILE = "guard.cleanup.queue"
 CLEANUP_MAX_ATTEMPTS = 3
@@ -3948,7 +3950,6 @@ class Guard:
             pass
         base = helm_name_base(self.helm, project_name)
         seq = self._read_helm_name_seq()
-        candidate = fit_helm_name(base, seq + 1)
         for _ in range(1000):
             seq += 1
             candidate = fit_helm_name(base, seq)
@@ -4389,7 +4390,7 @@ class Guard:
         end_epoch = crew_util.parse_iso_epoch(first_at)
         duration = ""
         if start_epoch is not None and end_epoch is not None:
-            duration = str(max(0, int(round(end_epoch - start_epoch))))
+            duration = str(max(0, round(end_epoch - start_epoch)))
         self._write_handoff(
             firstReportAt=first_at, firstReportSec=duration,
             successorWasWorking="1",
@@ -4408,9 +4409,30 @@ class Guard:
         )
         return first_at
 
+    def _self_heal_target_healthy(
+            self, agent: dict, agents: list[dict], pane: str) -> bool:
+        """P1-1：自愈目标必须 idle/working、在册且非审批中；blocked/unknown 拒绝。"""
+        if str(agent.get("agent_status") or "").strip() \
+                not in SELF_HEAL_HEALTHY_STATUSES:
+            return False
+        try:
+            pending = self._detect_stuck(agents, self.clock())
+        except Exception:  # noqa: BLE001 - 审批状态无法确认时保守不自愈
+            return False
+        name = str(agent.get("name") or "")
+        for item in pending or []:
+            if (str(item.get("agent") or "") == name
+                    or (pane and str(item.get("pane") or "") == pane)):
+                return False
+        return True
+
     def _registry_live_helm(
             self, agents: list[dict]) -> tuple[str, str, str] | None:
-        """T230：registry 唯一最新 helm 且在 agent list 可唯一定位 → (name,pane,tab)。"""
+        """T230：registry 唯一最新 helm 且在 agent list 可唯一定位 → (name,pane,tab)。
+
+        P1-1：只接受健康继任（idle/working、在册唯一、非审批中）；blocked/unknown
+        或无可用状态一律返回 None，保持 failed，不得关闭旧舵 pane/tab。
+        """
         try:
             registry = self._dispatch_registry()
         except Exception:  # noqa: BLE001 - 注册表不可读时不自愈
@@ -4442,6 +4464,9 @@ class Guard:
         if not pane or not tab:
             return None
         if registry_pane and registry_pane != pane:
+            return None
+        if not self._self_heal_target_healthy(matches[0], agents, pane):
+            # blocked/unknown/审批中：保持 failed，等人工或下次成功交接。
             return None
         return registry_helm.name, pane, tab
 
@@ -4490,16 +4515,21 @@ class Guard:
         """failed 交接自愈（FB-104）：继任已有首报回执 → 改写 done/ok。
 
         失败可能发生在 guard 采样空窗（继任已完成首报又回到 idle）。此时按
-        实际接手处理：清 reclaim 标记让旧舵残留回收照常执行一次。blocked
-        继任不自愈（旧舵保留，P2-3）；自愈成功后复位 attempted 等等待字段
-        （P1-2），同进程内可再次交接。
+        实际接手处理：清 reclaim 标记让旧舵残留回收照常执行一次。blocked/
+        unknown/审批中继任不自愈（旧舵保留，P1-1/P2-3）；自愈成功后复位
+        attempted 等等待字段（P1-2），同进程内可再次交接。
         """
         successor = str(fields.get("new") or "").strip()
-        agent = self._find_agent(agents, successor) if successor else None
-        if not successor or agent is None:
+        matches = [
+            agent for agent in agents
+            if successor and str(agent.get("name") or "") == successor
+        ] if successor else []
+        if len(matches) != 1:
             return False
-        # P2-3：blocked 继任不自愈、不关旧舵（唯一总舵可能 blocked），保留现场。
-        if str(agent.get("agent_status") or "") == "blocked":
+        agent = matches[0]
+        # P1-1：仅健康继任（idle/working、在册唯一、非审批中）可自愈。
+        if not self._self_heal_target_healthy(
+                agent, agents, self._agent_pane(agent)):
             return False
         # P1-1：失败会把 time 重写为失败时刻，自愈基准用交接起始 startedAt。
         since = fields.get("startedAt") or fields.get("time", "")

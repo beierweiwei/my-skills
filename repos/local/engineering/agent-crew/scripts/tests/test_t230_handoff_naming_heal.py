@@ -22,7 +22,7 @@ SCRIPTS = Path(__file__).resolve().parent.parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-import crew_reaper_helm as helm  # noqa: E402
+import crew_reaper_helm as helm
 
 
 def _load(name: str, filename: str):
@@ -34,6 +34,10 @@ def _load(name: str, filename: str):
 
 
 GUARD = _load("t230_guard_mod", "crew-guard.py")
+
+
+def _no_stuck(agents, now):
+    return []
 
 
 def make_guard(tmp: str, name: str = "helm-case_zhiwan-15-1-4-11-b3-2"):
@@ -156,6 +160,7 @@ class FailedSelfHealTest(unittest.TestCase):
             "helm-new": {"role": "helm", "pane": "p2",
                          "startedAt": "2026-12-10T09:00:00Z"},
         }
+        self.guard.stuck_detect = _no_stuck
         self.agents = [_helm_agent("helm-new", "p2", "t2", "idle")]
 
     def test_guard_registry_self_heal_rewrites_handoff(self):
@@ -182,10 +187,63 @@ class FailedSelfHealTest(unittest.TestCase):
         self.assertFalse(self.guard._recover_failed_handoff_via_registry(
             {"new": "helm-new"}, duplicate))
 
+    def test_blocked_successor_does_not_self_heal(self):
+        agents = [_helm_agent("helm-new", "p2", "t2", "blocked")]
+        self.assertFalse(self.guard._recover_failed_handoff_via_registry(
+            {"new": "helm-new"}, agents))
+        self.assertEqual([], self.written)
+
+    def test_unknown_successor_does_not_self_heal(self):
+        agents = [_helm_agent("helm-new", "p2", "t2", "unknown")]
+        self.assertFalse(self.guard._recover_failed_handoff_via_registry(
+            {"new": "helm-new"}, agents))
+        self.assertEqual([], self.written)
+
+    def test_working_successor_self_heals(self):
+        agents = [_helm_agent("helm-new", "p2", "t2", "working")]
+        self.assertTrue(self.guard._recover_failed_handoff_via_registry(
+            {"new": "helm-new"}, agents))
+        self.assertEqual("ok", self.written[-1]["result"])
+
+    def test_approval_pending_successor_does_not_self_heal(self):
+        self.guard.stuck_detect = lambda agents, now: [
+            {"agent": "helm-new", "pane": "p2"}]
+        self.assertFalse(self.guard._recover_failed_handoff_via_registry(
+            {"new": "helm-new"}, self.agents))
+        self.assertEqual([], self.written)
+
+    def test_first_report_heal_rejects_unknown_successor(self):
+        self.guard._inbox_receipts = lambda: [
+            {"from": "helm-new", "status": "done",
+             "ts": "2026-12-10T10:00:00Z"}]
+        fields = {"new": "helm-new", "startedAt": "2026-12-10T09:00:00Z"}
+        self.assertFalse(self.guard._recover_failed_handoff(
+            fields, [_helm_agent("helm-new", "p2", "t2", "unknown")]))
+        self.assertEqual([], self.written)
+
+    def test_blocked_failed_stays_failed_without_cleanup(self):
+        # P1-1 回归：blocked 失败后不继续到残留清理（不关旧舵 pane/tab）。
+        fields = {
+            "phase": "done", "result": "failed", "old": "helm-old",
+            "new": "helm-new", "retry": "0",
+            "error": "首报等待: 继任 helm-new blocked（连续 3 轮）",
+        }
+        cleaned: list[bool] = []
+        self.guard._read_handoff = lambda: dict(fields)
+        self.guard._recover_failed_handoff = lambda f, a: False
+        self.guard._reclaim_residual_old_helm = (
+            lambda f, a: cleaned.append(True))
+        self.guard.handoff_failed_noted = False
+        result = self.guard._check_handoff(
+            [_helm_agent("helm-new", "p2", "t2", "blocked")])
+        self.assertEqual("none", result["action"])
+        self.assertEqual([], self.written)
+        self.assertEqual([], cleaned)
+
     def test_guard_config_fallback_when_registry_has_no_helm(self):
         (self.guard.root / ".planning" / "orchestration.json").write_text(
             json.dumps({"helm": {"agentName": "helm-new"}}), encoding="utf-8")
-        self.guard._dispatch_registry = lambda: {}
+        self.guard._dispatch_registry = dict
         self.assertTrue(self.guard._recover_failed_handoff_via_registry(
             {"new": "helm-old"}, self.agents))
 
@@ -307,7 +365,7 @@ class FirstReportTest(unittest.TestCase):
         self.guard._audit_agent_log = (
             lambda action, name, **kw: self.audit.append((action, name, kw)))
         self.guard._notify_handoff = lambda *args: None
-        self.guard._inbox_receipts = lambda: []
+        self.guard._inbox_receipts = list
 
     def test_record_first_report_and_duration(self):
         fields = {"startedAt": "2026-12-11T00:00:00Z",
