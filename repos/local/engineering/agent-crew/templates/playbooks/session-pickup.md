@@ -9,18 +9,19 @@
 
 ## Phases
 
-### Phase 1: 定位前任足迹
+### Phase 1: 定位前任足迹（S1 起；S1 前按旧 history/digest 口径）
 - owner: firstmate
-- [ ] 先跑 `python3 scripts/crew-read.py history <功能/关键词>`（默认≤2KB，`--all` 全量），把 commit/工单/回执指针写进首报；未查历史不得断言「没有/不知道/未开发」
-- [ ] 读该流 plan 三文件、进度尾部、`<crew-dir>/inbox/` 未消费回执与 guard 状态
-- [ ] 看工位与 tab 清单（只读），确认前任在跑什么、停在哪个 Phase
+- [ ] 读交接快照 `.planning/<flow>/handoff-state.md`（含 `history`/`process_index` 结论与证据指针）；多流先读 `{{portfolio_dir}}/portfolio-state.md`（≤2KB，blocked/captain 指针优先），再读 ≤2 份快照（每份 ≤2KB）
+- [ ] 快照缺 `history` 时允许 1 次 `python3 scripts/crew-read.py history <功能/关键词>`（与回执同批为命令 2，输出计入预算；超预算跳过并记 `history-unknown`）；未查不得断言「没有/不知道/未开发」
+- [ ] 只读快照 `next_step`/`evidence` 指针；`<crew-dir>/inbox/` 只读指定回执（前 3，不 `ls` 全量）与 guard 状态；不整读 plan 三文件/进度尾部，工位/tab 清单放到首报后（Phase 2）
 - **Status:** pending
 
-### Phase 2: 重建运行态
+### Phase 2: 重建运行态（首报后增量）
 - owner: firstmate
-- [ ] 继任开工先跑 `python3 scripts/plan-status.py --digest --boot`（≤8KB 一屏，`## 0. BOOT` 含读取预算行）；缺项按编号/关键词一次 grep
-- [ ] 读取预算（硬，与 BOOT 预算行一致）：交接 ≤32KB；开工后单条命令输出 ≤8KB；状态查询每轮 ≤2 次；累计 >64KB 停手收口；首报前 ≤2 命令且不派新活
-- [ ] 以 plan 与回执为真源重建：当前 Phase/Status、Next Step、在跑工单、占用与分支
+- [ ] 首报前命令 ≤2、只回「已收工单/无」+ `handoff_read_bytes=<n>`，不派新活；首报后按序增量：① 验证快照 `next_step`（一次检查/命令，≤25KB 输出）→ ② `python3 scripts/crew-workers.py --summary` 查在跑 → ③ 按快照 `pending_receipts` 前 3 逐条处理 → ④ 无 blocked/captain 才派新活
+- [ ] 读取预算（硬）：首报读取多流 ≤9.5KB / 单流 ≤8.5KB（portfolio ≤2KB + 快照 ≤2KB×2 或单流 ≤5KB + 回执 ≤3KB + ctx ≤0.5KB）；输出 ≤1KB；字节帽为准，token 按 ~3.77 B/token 近似。停止条件：15 分钟内工具调用 ≤10、派活 ≤3（Next Step 未要求则 0）；单步输出 >25KB 或 ctx 单步增 >5k → 停并 `/compact`/交接
+- [ ] degraded 白名单（快照缺失/过期：`snapshot_at` 超 2h 或早于 `last_business_at`）：`guard.handoff` ≤2KB + Next Step grep ≤1KB + `process-index` grep ≤1KB + 指定回执 ≤3KB + ctx ≤0.5KB = 7.5KB ≤8KB，命令 ≤3；`handoff-degraded.json` 按 `{"<flow>":{"count":n,"first_at":"...","last_at":"..."}}` 记账（flock + 原子写，guard/dispatch 并发不丢计数）；`count ≥2` 或 `now-first_at>10min` 且快照仍无效 → fail-closed：禁止派活/新回执，通知 Captain 重生成快照
+- [ ] 以快照与回执为真源重建：当前 Phase/Status、Next Step、在跑工单、占用与分支；旧 `plan-status --digest --boot`（≤8KB）与 ≤32KB 交接口径仅在 S1 前优先，S1 后旧产物只读
 - [ ] **必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 detail 带 pid 才算值守在线；warn/fail 按输出 next 启动 `python3 scripts/crew-guard.py` 后再继续
 - [ ] 只读必要文件，长材料交子代理归纳，不把前任全文搬进上下文（F11）
 - **Status:** pending
@@ -39,7 +40,7 @@
 
 ### Phase 5: 首报与旧舵处置
 - owner: firstmate
-- [ ] 完成首报：状态、事实（路径/证据）、红线与授权、下一步，一段说清
+- [ ] 首报只回「已收工单/无」+ `handoff_read_bytes=<n>`；状态、事实（路径/证据）、红线与授权、下一步放到首报后增量（Phase 2），不在一段里堆
 - [ ] 旧舵/旧工位按记录处置（关闭或保留至明确时间），不留双写者
 - **Status:** pending
 
