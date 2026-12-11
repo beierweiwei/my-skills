@@ -206,6 +206,8 @@ class EdgeEngineTest(unittest.TestCase):
             self.assertGreaterEqual(fake.persisted, 1)
             self.assertTrue(any("wake-dualwrite-error" in line
                                 for line in fake.logs))
+            audit = (fake.crew_dir / "wake-decisions.jsonl").read_text("utf-8")
+            self.assertIn("wake-dualwrite-error", audit)
 
     def test_engine_records_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -259,8 +261,10 @@ class EdgeGatingTest(unittest.TestCase):
             fake.crew_dir.mkdir(parents=True, exist_ok=True)
             fake._edge_error_streak = 0
             fake._edge_circuit_until = 0
+            fake._edge_owned_round = None
             fake._edge_engine_error = self.Guard._edge_engine_error.__get__(fake)
             fake._edge_owned = self.Guard._edge_owned.__get__(fake)
+            fake._edge_owned_fresh = self.Guard._edge_owned_fresh.__get__(fake)
             fake.pending_edges = {"edge:w1|1": {
                 "worker": "w1", "seq": 1, "queuedAt": T0, "nextAt": 0,
                 "attempts": 0}}
@@ -285,8 +289,10 @@ class EdgeGatingTest(unittest.TestCase):
             fake.crew_dir.mkdir(parents=True, exist_ok=True)
             fake._edge_error_streak = 0
             fake._edge_circuit_until = 0
+            fake._edge_owned_round = None
             fake._edge_engine_error = self.Guard._edge_engine_error.__get__(fake)
             fake._edge_owned = self.Guard._edge_owned.__get__(fake)
+            fake._edge_owned_fresh = self.Guard._edge_owned_fresh.__get__(fake)
             fake.pending_edges = {}
             with mock.patch.object(edge, "process",
                                    side_effect=RuntimeError("boom")):

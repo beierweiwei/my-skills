@@ -2618,6 +2618,39 @@ class Guard:
             if name not in seen:
                 self.stall_watch.pop(name, None)
 
+    def _stall_owned(self) -> bool:
+        """T233 M2：stall 通道是否由引擎接管（mode=on + channels 含 stall）。"""
+        try:
+            import crew_wake_stall
+            return crew_wake_stall.owns(self.root)
+        except Exception:  # noqa: BLE001 - 模块/配置异常按未接管
+            return False
+
+    def _stall_engine_step(self, agent: dict, name: str, entry: dict,
+                           fingerprint: str, defer_reason: str | None,
+                           now: float) -> None:
+        """旧动作完全让位；引擎每工位至多一次注入。异常审计+告警。"""
+        try:
+            import crew_wake_stall
+            crew_wake_stall.process(
+                self, name=name, agent=agent, entry=entry,
+                fingerprint=fingerprint, defer_reason=defer_reason, now=now)
+        except Exception as exc:  # noqa: BLE001 - 不得静默丢停滞重投
+            self.log(f"stall 引擎异常：{type(exc).__name__}: {exc}")
+            message = (f"stall 引擎异常（{type(exc).__name__}），"
+                       f"{name} 停滞重投本轮跳过")
+            try:
+                import crew_wake_edge
+                crew_wake_edge.audit_event(self.crew_dir, {
+                    "ts": now, "kind": "wake-engine-error",
+                    "channel": "stall-reinject", "event_id":
+                    f"stall:{name}|{fingerprint}", "error": type(exc).__name__})
+                self._write_notification(message, receipt_required=True)
+                self._notify_logged("guard 停滞引擎异常", message,
+                                    "stall-engine-error")
+            except Exception:  # noqa: BLE001
+                pass
+
     def _advance_stalled_worker(self, agent: dict, name: str, entry: dict,
                                 fingerprint: str, now: float) -> None:
         """T141：单个停滞工位到点处置（defer 安全门 → 限次重投 → 升级）。"""
@@ -2635,6 +2668,10 @@ class Guard:
                 elapsed=int(now - float(entry.get("since") or now)))
         # P1-1/T228：复用未消费唤醒的审批/输入区安全门；被延后不注入、不耗重试。
         defer_reason = self._unconsumed_defer_reason(agent, now)
+        if self._stall_owned():
+            self._stall_engine_step(
+                agent, name, entry, fingerprint, defer_reason, now)
+            return
         if defer_reason:
             if entry.get("skipReason") != defer_reason:
                 entry["skipReason"] = defer_reason
@@ -8105,6 +8142,11 @@ class Guard:
         return True
 
     def _edge_owned(self) -> bool:
+        """本轮统一门控：run_once 开头算一次，避免冷却边界一旧一引擎。"""
+        cached = getattr(self, "_edge_owned_round", None)
+        return cached if cached is not None else self._edge_owned_fresh()
+
+    def _edge_owned_fresh(self) -> bool:
         """T233 M2：edge 通道是否由引擎接管；熔断期内回退旧路径。"""
         until = float(getattr(self, "_edge_circuit_until", 0) or 0)
         if until:
@@ -8422,6 +8464,7 @@ class Guard:
         now = self.clock()
         self.wake_prompt_this_round = False
         self.wake_input_verdict = None
+        self._edge_owned_round = self._edge_owned_fresh()
         guard_cfg, rework, promises, agents, error = self._round_prelude(now)
         if error is not None:
             return error

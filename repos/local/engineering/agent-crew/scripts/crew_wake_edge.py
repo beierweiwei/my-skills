@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -81,18 +82,32 @@ def _rebuild_state(guard) -> dict:
             target=guard.helm, event_id=f"edge:{worker}|{seq}", scope="edge",
             phase="retry", created_at=queued, first_blocked_at=queued,
             first_failure_at=queued, attempts=int(edge.get("attempts") or 0),
+            notify_count=int(edge.get("notifyCount") or 0),
+            notified_at=float(edge.get("notifiedAt") or 0),
             next_attempt_at=float(edge.get("nextAt") or 0)).to_dict()
     return {"version": 2, "items": items, "meta": {}}
 
 
 def _safe_projection(guard, fn, *args, **kwargs):
-    """双写/状态写入失败不阻断旧队列持久化，记 wake-dualwrite-error。"""
+    """双写/状态写入失败不阻断旧队列持久化，记审计与连续失败计数。"""
     try:
-        return fn(*args, **kwargs)
+        result = fn(*args, **kwargs)
+        guard._edge_dualwrite_streak = 0
+        return result
     except Exception as exc:  # noqa: BLE001
-        guard.log(f"wake-dualwrite-error "
-                  f"{getattr(fn, '__name__', 'projection')}: "
-                  f"{type(exc).__name__}")
+        streak = int(getattr(guard, "_edge_dualwrite_streak", 0)) + 1
+        guard._edge_dualwrite_streak = streak
+        name = getattr(fn, "__name__", "projection")
+        guard.log(f"wake-dualwrite-error {name}: {type(exc).__name__} "
+                  f"(streak={streak})")
+        audit_event(guard.crew_dir, {
+            "ts": time.time(),
+            "kind": "wake-dualwrite-error", "channel": "edge",
+            "error": type(exc).__name__, "operation": name,
+            "streak": streak})
+        if streak >= 3:
+            guard.log(f"wake-dualwrite-error 连续 {streak} 次，"
+                      "以旧队列/内存为准继续")
         return None
 
 
