@@ -3461,8 +3461,11 @@ def _start_handle_first_message(args: argparse.Namespace, root: Path,
                        getattr(args, "task", None), source="start-message",
                        deadline=deadline)
     except DispatchError as exc:
-        # P2-3：队列损坏等显式报错不能只让 start 失败退出；落日志 + 恢复命令。
-        recovery = (f"python3 scripts/dispatch.py prompt --agent {name} "
+        # P2-3：队列损坏先隔离再重投，避免 prompt 再次命中同一损坏队列。
+        queue_path = prompt_queue_path(root, name)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        recovery = (f"mv {queue_path} {queue_path}.corrupt-{stamp} && "
+                    f"python3 scripts/dispatch.py prompt --agent {name} "
                     f"--message-file {getattr(args, 'message_file', '<file>')}")
         append_log(root, {
             "ts": utc_now(), "action": "prompt", "agent": name,
@@ -5063,11 +5066,12 @@ def _render_prompt_queue_lines(rows: list[dict]) -> list[str]:
     for row in rows:
         age = ("—" if row.get("ageSeconds") is None
                else f"{row['ageSeconds']}s")
+        inflight = "  inflight=1" if row.get("inflight") else ""
         lines.append(
             f"排队 {row['agent']}  source={row.get('source') or '?'}  "
             f"task={row.get('task') or '—'}  count={row.get('count')}  "
             f"age={age}  deadline={row.get('deadline') or '—'}  "
-            f"reason={row.get('reason')}")
+            f"reason={row.get('reason')}{inflight}")
     return lines
 
 
