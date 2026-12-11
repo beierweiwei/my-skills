@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""T96 C0 / T107：交接包统一为 `--digest --boot`，读取预算与 BOOT 预算行同源同措辞。
+"""T96 C0 / T107：交接包统一为 S1 快照首报，读取预算同源同措辞。
 
 覆盖：
-① 自动交接文案（`crew-guard.py:_handoff_send_brief`）指向 `--digest --boot`，
-   预算行引用 `plan_digest.BOOT_BUDGET_ITEMS`（唯一措辞）；
-② 手交模板（`start-helm.sh` HANDOFF）与接续剧本
-   （`templates/playbooks/session-pickup.md`）逐字同口径；
-③ 预算行不再残留旧第五项「单文件 >20KB 禁 Read」（该条属于读取范围，
-   不属于预算；BOOT 预算行用「累计 >64KB 停手收口」）。
+① 自动交接文案（`crew-guard.py:_handoff_send_brief`）与手交模板
+   （`start-helm.sh` HANDOFF）指向 `crew-handoff.py read` + handoff-state 快照；
+② 预算行统一为单流 ≤8.5KB / 多流 ≤9.5KB / 输出 ≤1KB，含「累计 >64KB 停手收口」；
+③ 预算行不再残留读取范围条目（「单文件 >20KB 禁 Read」属读取范围）；
+④ 接续剧本（`templates/playbooks/session-pickup.md`）同口径。
 运行：python3 -m unittest discover -s scripts/tests -p 'test_t96_c0_handoff_pack.py'
 """
 
 from __future__ import annotations
 
-import importlib.util
 import unittest
 from pathlib import Path
 
@@ -21,18 +19,6 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 GUARD = ROOT / "scripts" / "crew-guard.py"
 START = ROOT / "scripts" / "start-helm.sh"
 PICKUP = ROOT / "templates" / "playbooks" / "session-pickup.md"
-DIGEST = ROOT / "scripts" / "plan_digest.py"
-
-
-def _load_budget_items() -> str:
-    spec = importlib.util.spec_from_file_location("plan_digest_t107", DIGEST)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.BOOT_BUDGET_ITEMS
-
-
-BUDGET_ITEMS = _load_budget_items()
-BUDGET_ITEM_LIST = [item.strip() for item in BUDGET_ITEMS.split("；") if item.strip()]
 
 
 def handoff_brief_block() -> str:

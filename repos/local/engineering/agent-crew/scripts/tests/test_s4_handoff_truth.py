@@ -7,8 +7,8 @@
 - Next Step 终态措辞 / plan mtime 超阈值 → digest 新鲜度告警（不静默）。
 - digest 增加「未落盘决策」段（Decisions 待办措辞 + Deviation 未解决行）。
 - 末尾 `<!-- digest_bytes=N -->` 的 N == 输出总字节；digest 硬 ≤8192B。
-- start-helm 接手指令走 digest+grep，不再整读 portfolio 三文件；helm 模板首报
-  引用机器测量字节、不自报。
+- start-helm 接手指令走 S1 快照 + 指定回执，不再整读 portfolio 三文件；helm 模板
+  首报引用快照实际读取字节（handoff_read_bytes）、不自报。
 
 运行：python3 -m unittest scripts/tests/test_s4_handoff_truth.py -v
 """
