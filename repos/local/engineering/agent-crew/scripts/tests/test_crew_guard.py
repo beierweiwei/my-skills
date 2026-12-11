@@ -343,6 +343,32 @@ class TodoScanTest(GuardTestBase):
 
 
 class WakeConditionTest(GuardTestBase):
+    def test_input_verdict_sampling_feeds_engine_without_seam(self):
+        """P2-5：生产采样 seam（prompt_box_state）→ 真实 main 引擎。"""
+        import crew_wake_main
+        self.write_fixture(stream=EMPTY_STREAM,
+                           portfolio=BACKLOG_MIXED_PORTFOLIO)
+        self.crew.mkdir(parents=True, exist_ok=True)
+        guard = self.make_guard()
+        self.assertIsNone(guard.wake_input_verdict)
+        seen: list[str] = []
+        guard.prompt_box_state = lambda target: (
+            seen.append(target) or {"verdict": "empty",
+                                    "reason": "empty_input",
+                                    "evidence": {}})
+        state: dict = {}
+        crew_wake_main.process(
+            guard,
+            ctx={"edge_facts": {}, "due_edges": [], "pending_idle": True,
+                 "pending": [1], "blocked": [], "stuck": [],
+                 "approval_due": [], "finished_seqs": {}},
+            agents=[{"name": "helm-1", "agent_status": "idle"}],
+            message="guard 叫醒：测试", reason="测试",
+            now=self.now[0], state=state)
+        self.assertIn("helm-1", seen)                # 真实采样被调用
+        self.assertTrue(state.get("injected"))       # 引擎注入
+        self.assertIsNone(guard.wake_input_verdict)  # 未写测试专用 seam
+
     def test_backlog_unfinished_rows_still_wake(self):
         self.write_fixture(stream=EMPTY_STREAM, portfolio=BACKLOG_MIXED_PORTFOLIO)
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
@@ -731,7 +757,6 @@ class BlockedSlaTest(GuardTestBase):
              "focusedContentFallbackRounds": 0,
              "focusedContentFallbackAgents": ["qodercli"],
              "focusedContentClearRetries": 2,
-             "contentStreakMaxGapSeconds": 360,
              "focusedContentFallbackDryRun": False,
              "forceInjectAfterSeconds": 3600,
              "degradedBackoffSeconds": 480,
@@ -764,7 +789,6 @@ class BlockedSlaTest(GuardTestBase):
         self.write_guard_config(
             focusedContentFallbackRounds=1,
             focusedContentClearRetries=9,
-            contentStreakMaxGapSeconds=5,
             focusedContentFallbackAgents=["claude", "QODERCLI", "x"],
             focusedContentFallback="yes",
             focusedContentFallbackDryRun="yes",
@@ -772,7 +796,6 @@ class BlockedSlaTest(GuardTestBase):
         guard = cg.load_config(self.root)["guard"]
         self.assertEqual(3, guard["focusedContentFallbackRounds"])
         self.assertEqual(3, guard["focusedContentClearRetries"])
-        self.assertEqual(120, guard["contentStreakMaxGapSeconds"])
         self.assertEqual(["qodercli"], guard["focusedContentFallbackAgents"])
         self.assertFalse(guard["focusedContentFallback"])
         self.assertTrue(guard["focusedContentFallbackDryRun"])

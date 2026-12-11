@@ -32,7 +32,11 @@ class LegacyDecisionRemovedTest(unittest.TestCase):
                 "_content_accumulate", "_queue_edges_pre_wake",
                 "_due_pending_edges", "_display_due_edges",
                 "_drop_pending_keys", "_finish_pending_edges",
-                "_deliver_helm_wake", "_queue_pending_edges"):
+                "_deliver_helm_wake", "_queue_pending_edges",
+                # M3b-6：旧 content/degraded 决策残留（dry-run 旧逻辑所在）。
+                "_degraded_fallback", "_content_fallback_trigger",
+                "_content_state_ready", "_content_prompt_after_clear",
+                "_content_retry_inject"):
             self.assertFalse(hasattr(cg.Guard, name), name)
 
     def test_crewmsg_guard_injection_removed(self):

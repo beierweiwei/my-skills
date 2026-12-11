@@ -41,7 +41,9 @@ def make_root(tmp: str) -> Path:
 
 class FakeGuard:
     def __init__(self, root: Path, verdicts, *, cleared=True,
-                 pending=True, receipts=("receipt|r-1",), approval=False):
+                 pending=True, receipts=("receipt|r-1",), approval=False,
+                 kind="qoder"):
+        self.kind = kind
         self.root = root
         self.crew_dir = root / ".crew"
         self.crew_dir.mkdir(parents=True, exist_ok=True)
@@ -62,9 +64,15 @@ class FakeGuard:
         self.last_wake_at = None
         self.wake_prompt_this_round = False
         self.clear_calls = 0
+        self.sample_calls = 0
+        self.content_fallback_dry_run = False
+        self.audits: list[tuple] = []
+
+    def _audit_agent_log(self, action, *args, **kwargs):
+        self.audits.append((action, args, kwargs))
 
     def _find_agent(self, _agents, name):
-        return {"name": name, "agent": "qoder", "agent_status": "idle"}
+        return {"name": name, "agent": self.kind, "agent_status": "idle"}
 
     def _agent_pane(self, _agent):
         return "pane-1"
@@ -79,6 +87,7 @@ class FakeGuard:
         return self.approval
 
     def _content_sample(self):
+        self.sample_calls += 1
         return self.verdicts.pop(0) if self.verdicts else {"verdict": "empty"}
 
     def _clear_input_attempts(self, _pane):
@@ -174,6 +183,60 @@ class ContentEngineTest(unittest.TestCase):
                 now=T0, guard_cfg=CFG)
             self.assertEqual(result["action"], "wait-retry")
             self.assertEqual(fake.injections, [])
+
+    # T226/M3b-6：dry-run 只审计，不清屏/不采样/不注入（三条安全断言）。
+    def _assert_dry_run(self, fake, result):
+        self.assertTrue(result["handled"])
+        self.assertEqual(0, result["injected"])
+        self.assertEqual([], fake.injections)
+        self.assertEqual([], fake.wake_files)
+        self.assertEqual(0, fake.clear_calls)
+        self.assertEqual(0, fake.sample_calls)
+        self.assertEqual(["content-fallback-dry-run"],
+                         [audit[0] for audit in fake.audits])
+
+    def test_dry_run_normal_only_audits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuard(make_root(tmp), [{"verdict": "empty"}])
+            fake.content_fallback_dry_run = True
+            result = content.process(
+                fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
+                now=T0, guard_cfg=CFG)
+            self._assert_dry_run(fake, result)
+
+    def test_dry_run_degraded_does_not_clear_or_inject(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuard(make_root(tmp), [{"verdict": "degraded"}],
+                             cleared=False)
+            fake.content_fallback_dry_run = True
+            result = content.process(
+                fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
+                now=T0, guard_cfg=CFG)
+            self._assert_dry_run(fake, result)
+
+    def test_dry_run_force_does_not_clear_or_inject(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuard(make_root(tmp), [{"verdict": "content"}])
+            fake.content_fallback_dry_run = True
+            fake.streak = {"first_blocked_at": T0 - 3700,
+                           "attempts": 2, "phase": "retry"}
+            result = content.process(
+                fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
+                now=T0, guard_cfg=CFG)
+            self._assert_dry_run(fake, result)
+
+    def test_non_qoder_agent_is_inert(self):
+        # 恢复被删 t219 的 integration 断言：非 qoder helm 不采样/不清屏/不注入。
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuard(make_root(tmp), [{"verdict": "empty"}],
+                             kind="claude")
+            result = content.process(
+                fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
+                now=T0, guard_cfg=CFG)
+            self.assertFalse(result["handled"])
+            self.assertEqual(0, fake.sample_calls)
+            self.assertEqual(0, fake.clear_calls)
+            self.assertEqual([], fake.injections)
 
     def test_approval_goes_inbox_without_inject(self):
         with tempfile.TemporaryDirectory() as tmp:

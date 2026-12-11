@@ -164,6 +164,16 @@ def _decide(guard, status: str, approval: bool, view: PendingView,
         cfg=WakeConfig(helm_targets=(guard.helm,)))
 
 
+def _audit_dry_run(guard, reason: str) -> None:
+    """dry-run：只审计，不清屏/不采样/不注入（T226 安全语义）。"""
+    try:
+        guard._audit_agent_log(
+            "content-fallback-dry-run", guard.helm,
+            reason=str(reason or ""), event_id="content-episode")
+    except Exception:  # noqa: BLE001 - 审计失败不改变短路
+        pass
+
+
 def _run_recheck(guard, *, state: dict, message: str, decision, verdict: dict,
                  view: PendingView, pane: str | None, event_id: str,
                  now: float, status: str, approval: bool):
@@ -171,6 +181,9 @@ def _run_recheck(guard, *, state: dict, message: str, decision, verdict: dict,
 
     early_result 非 None 表示本轮已处置完；None 表示继续后续投递分支。
     """
+    if getattr(guard, "content_fallback_dry_run", False):
+        # 防御：dry-run 下绝不进入清空解析（process 入口已短路）。
+        return decision, verdict, {"handled": True, "injected": 0}
     if decision.action != "recheck-clear":
         return decision, verdict, None
 
@@ -224,6 +237,10 @@ def _escalate(guard, message: str, decision, state: dict, verdict: dict,
 def process(guard, *, ctx: dict, agents: list, reason: str,
             ctx_alerts: list, now: float, guard_cfg: dict) -> dict:
     """content-fallback 单轮决策；返回 {handled, action, injected}。"""
+    if getattr(guard, "content_fallback_dry_run", False):
+        # T226 安全语义：dry-run 只审计，不清屏/不采样/不注入。
+        _audit_dry_run(guard, reason)
+        return {"handled": True, "injected": 0}
     if getattr(guard, "round_wake_owner", None):
         # T233 M3：本轮已有主动唤醒真实注入，单决策源不再二次注入。
         return {"handled": True, "action": "wait-retry", "injected": 0}
