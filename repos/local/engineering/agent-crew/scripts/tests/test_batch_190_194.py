@@ -102,6 +102,7 @@ class Batch190194Test(unittest.TestCase):
         ns = SimpleNamespace(
             helm="helm", root=Path(tmp.name),
             prompt_flush_last={}, prompt_flush_manual={},
+            prompt_flush_failures={},
             log=lambda _msg: None,
             _queued_prompt_agents=lambda: set(queued),
             _prompt_queue_files=lambda _name: [queue] if queue.exists() else [],

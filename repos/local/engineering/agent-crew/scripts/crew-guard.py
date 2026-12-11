@@ -428,6 +428,9 @@ PROMPT_QUEUE_FLUSH_RETRY_SECONDS = 600
 # T111/P2-4：排队派单自动重投的最长年龄；超龄降级人工，不重复投旧工单。
 # 比首报窗口宽（1h），避免慢首报被误判过期。
 PROMPT_QUEUE_MAX_AGE_SECONDS = 3600
+# P0/FB-032：排队首单 flush 失败的 fail-loud 升级阈值（连续次数 / 首次失败时长）。
+PROMPT_FLUSH_ESCALATE_FAILURES = 3
+PROMPT_FLUSH_ESCALATE_SECONDS = 600
 WAKE_GENERATED_RE = re.compile(r"^generated_at:\s*(\S+)\s*$")
 # 同一 task 回执达到该数量时写一条非阻断「返工提醒」（不叫醒、不改 plan、不删回执）
 REWORK_RECEIPT_THRESHOLD = 3
@@ -1677,6 +1680,10 @@ class Guard:
     prompt_flush_last: dict[str, float] = field(default_factory=dict, init=False)
     # T111/P2-4：转人工的队列签名（mtime:size）；队列变化前不再自动重投。
     prompt_flush_manual: dict[str, str] = field(default_factory=dict, init=False)
+    # P0/FB-032：flush 失败计数 {name: {signature,count,first,notified,escalated}}；
+    # 首次写 helm inbox + 横幅，连续 3 次或 >600s 升级 Captain。
+    prompt_flush_failures: dict[str, dict] = field(
+        default_factory=dict, init=False)
     # T104：Backlog 告警日志去重（同一告警文本只记一次；状态变化/复发再记）。
     backlog_warnings_logged: set[str] = field(default_factory=set, init=False)
     # T141：停滞观察表 {name: {fingerprint, since, last_at, retries, escalated}}；
@@ -7078,25 +7085,73 @@ class Guard:
                 return "fresh"
         return "stale"
 
+    def _prompt_flush_fail_loud(self, name: str, signature: str, reason: str,
+                                now: float, *, kind: str,
+                                escalate: bool = False) -> None:
+        """P0/FB-032：排队首单 flush 失败必须通知，不得只 log「转人工」后静默。
+
+        首次失败写 helm inbox（receipt_required=true）+ 横幅；连续 3 次或
+        首次失败 >600s 再发「升级 Captain」通知。同签名只通知一次，成功后由
+        `_flush_prompt_queues` 清空状态。
+        """
+        state = self.prompt_flush_failures.get(name)
+        if not state or state.get("signature") != signature:
+            state = {"signature": signature, "count": 0, "first": now,
+                     "notified": False, "escalated": False}
+        state["count"] += 1
+        age = now - float(state["first"])
+        self.prompt_flush_failures[name] = state
+        queue_path = self.crew_dir / "prompt-queue" / f"{name}.json"
+        base = (f"工位 {name} 排队首单未投递（reason={kind}）：{reason}；"
+                f"连续 {state['count']} 次/已等待 {int(age)}s；队列 {queue_path}。"
+                f"请人工确认后执行 `dispatch.py prompt --agent {name} --flush`。")
+        if not state["notified"]:
+            status, ident = self._write_notification(
+                base, receipt_required=True)
+            state["notified"] = True
+            self.log(f"排队首单 fail-loud（{name}，reason={kind}）：{reason}；"
+                     f"通知={status} id={ident}")
+            if status == "written":
+                self._notify_logged("排队首单未投递", base,
+                                    "prompt-flush-fail-loud")
+        should_escalate = (escalate
+                           or state["count"] >= PROMPT_FLUSH_ESCALATE_FAILURES
+                           or age >= PROMPT_FLUSH_ESCALATE_SECONDS)
+        if should_escalate and not state["escalated"]:
+            state["escalated"] = True
+            message = (f"【升级 Captain】{base} 已达升级阈值"
+                       f"（连续≥{PROMPT_FLUSH_ESCALATE_FAILURES} 次或 "
+                       f">{PROMPT_FLUSH_ESCALATE_SECONDS}s），需 Captain/人工决策。")
+            status, ident = self._write_notification(
+                message, receipt_required=True)
+            self.log(f"排队首单升级 Captain（{name}，reason={kind}）"
+                     f"通知={status} id={ident}")
+            self._notify_logged("排队首单升级 Captain", message,
+                                "prompt-flush-escalate")
+
     def _flush_prompt_queues(self, agents: list[dict], finished: set[str],
                              now: float) -> None:
-        """T111/FB-082：首报后重投排队派单。
+        """T111/FB-082 + P0/FB-032：排队派单重投。
 
-        dispatch 对「start 窗口内、尚无成功 prompt」的新工位派单先入队；worker
-        首报完成变 idle 后由 guard 调 `dispatch.py prompt --agent <n> --flush`
-        走既有 ctx/聚焦/审批安全门重投。失败按 10 分钟重试，不每轮刷日志；
-        过期/空/非法队列不自动投递（P2-2/P2-4：空清掉，过期转人工）。
+        — `source=start-message` 不依赖首报：agent idle（或 interactive_ready
+          且非 working/blocked）即 flush；
+        — 普通排队项保持「首报完成 / idle」语义；
+        — rc=2/ctx/聚焦/审批/过期/异常一律 fail-loud（helm inbox + 横幅），
+          连续 3 次或 >10 分钟升级 Captain，不再静默转人工。
         """
         queued = self._queued_prompt_agents()
         if not queued:
             return
-        idle = {
+        ready = {
             str(agent.get("name") or "") for agent in agents
             if str(agent.get("agent_status") or "") in ("idle", "done")
+            or (bool(agent.get("interactive_ready"))
+                and str(agent.get("agent_status") or "").strip().lower()
+                not in ("working", "blocked"))
         }
         finished_names = {str(key) for key in finished
                           if not str(key).startswith("claude:")}
-        for name in sorted((queued & idle) | (queued & finished_names)):
+        for name in sorted((queued & ready) | (queued & finished_names)):
             if not name or name == self.helm:
                 continue
             files = self._prompt_queue_files(name)
@@ -7122,9 +7177,14 @@ class Guard:
                     files[0].unlink(missing_ok=True)
                     self.log(f"排队队列为空/非法，已清理：{name}")
                     continue
-                if state == "stale":
+                if state in ("stale", "corrupt"):
                     self.prompt_flush_manual[name] = signature
-                    self.log(f"排队派单已过期，转人工（{name}）：{files[0]}")
+                    reason = ("队列已过期（>"
+                              f"{PROMPT_QUEUE_MAX_AGE_SECONDS}s）"
+                              if state == "stale" else "队列 JSON 损坏")
+                    self._prompt_flush_fail_loud(
+                        name, signature, reason, now, kind=state,
+                        escalate=True)
                     continue
             last = self.prompt_flush_last.get(name)
             if last is not None and now - last < PROMPT_QUEUE_FLUSH_RETRY_SECONDS:
@@ -7134,19 +7194,20 @@ class Guard:
                 code, output, error = self.dispatch(
                     self.root, ["prompt", "--agent", name, "--flush"])
             except Exception as exc:  # noqa: BLE001 - 单次失败不中断值守
-                self.log(f"排队任务重投异常（{name}）：{type(exc).__name__}: {exc}")
+                self._prompt_flush_fail_loud(
+                    name, signature,
+                    f"{type(exc).__name__}: {exc}", now, kind="exception")
                 continue
             if code == 0:
                 self.prompt_flush_manual.pop(name, None)
+                self.prompt_flush_failures.pop(name, None)
                 self.log(f"排队任务已重投：{name}")
                 continue
             detail = (error or output).strip().splitlines()
             reason = detail[0] if detail else f"退出码 {code}"
-            if code == 2:
-                self.prompt_flush_manual[name] = signature
-                self.log(f"排队任务重投转人工（{name}，退出码 2）：{reason}")
-            else:
-                self.log(f"排队任务重投失败（{name}，退出码 {code}）：{reason}")
+            kind = "gate-refused" if code == 2 else "flush-error"
+            self._prompt_flush_fail_loud(
+                name, signature, reason, now, kind=kind)
 
     def _build_reason(self, ctx: dict, now: float) -> tuple[str, list[dict]]:
         """reason 与 worker ctx 告警（ctx 告警在 reason 定型后追加）。"""
