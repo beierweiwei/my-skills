@@ -174,6 +174,21 @@ def _audit_dry_run(guard, reason: str) -> None:
         pass
 
 
+def _dry_run_gate(guard, helm_agent, reason: str, now: float):
+    """dry-run 短路：只审计接管；未开启审批未闭合返回 None 交还主 wake。
+
+    T226 安全语义：仅在 content fallback 实际适用时短路本轮。T233 M3b-8：
+    审批未闭合时不接管——交还主 wake 处理 approval inbox/ack（与旧
+    `_content_fallback_step` 在 `_helm_has_pending_ask` 时 return False 一致）。
+    """
+    if not getattr(guard, "content_fallback_dry_run", False):
+        return None
+    if guard._helm_has_pending_ask(helm_agent, now):
+        return {"handled": False}
+    _audit_dry_run(guard, reason)
+    return {"handled": True, "injected": 0}
+
+
 def _run_recheck(guard, *, state: dict, message: str, decision, verdict: dict,
                  view: PendingView, pane: str | None, event_id: str,
                  now: float, status: str, approval: bool):
@@ -258,11 +273,9 @@ def process(guard, *, ctx: dict, agents: list, reason: str,
         ctx, agents, reason, ctx_alerts, now)
     if not pending:
         return {"handled": False}
-    if getattr(guard, "content_fallback_dry_run", False):
-        # T226 安全语义：仅在 content fallback 实际适用时短路本轮；
-        # 只审计，不清屏/不采样/不注入（不适用时 handled=False 交还主 wake）。
-        _audit_dry_run(guard, reason)
-        return {"handled": True, "injected": 0}
+    early = _dry_run_gate(guard, helm_agent, reason, now)
+    if early is not None:
+        return early
     approval = bool(guard._helm_has_pending_ask(helm_agent, now))
     state = guard._load_content_state() or {}
     event_id = _episode_id(receipt_keys, reason,

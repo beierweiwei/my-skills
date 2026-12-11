@@ -387,6 +387,65 @@ class WakeConditionTest(GuardTestBase):
         log = (self.crew / "agent-log.jsonl").read_text(encoding="utf-8")
         self.assertIn("content-fallback-dry-run", log)
 
+    def test_content_dry_run_approval_defers_to_main_wake(self):
+        """M3b-8 P1：eligible+dry-run+审批 → content 不接管，主 wake 通知审批。
+
+        修复前 content 在审批判定前短路（handled=True），run_once 吞掉主 wake
+        的 approval inbox/ack；修复后交还主 wake，只写 guard.wake + 通知。
+        """
+        self.write_fixture(
+            stream=EMPTY_STREAM, portfolio=BACKLOG_MIXED_PORTFOLIO,
+            config={"guard": {"focusedContentFallback": True,
+                              "focusedContentFallbackAgents": ["qodercli"],
+                              "focusedContentFallbackDryRun": True}})
+        self.agents = [{"name": "helm-1", "agent": "qodercli",
+                        "agent_status": "idle", "pane_id": "pane-helm-1"}]
+        self.panes = [{"pane_id": "pane-helm-1", "focused": True}]
+        guard = self.make_guard(
+            stuck_detect=lambda _agents, _now: [
+                {"agent": "helm-1", "call_id": "call-1", "tool": "Bash",
+                 "age_seconds": 1200}])
+        # helm 自身审批不在 workers 采集里，reason 由普通 pending_idle 生成；
+        # 预置连续轮数，避免首轮 reason 为空而走 idle-change 分支。
+        guard.consecutive = 2
+        result = guard.run_once()
+        self.assertFalse(result.get("contentFallback"))
+        self.assertFalse(result["woke"])
+        self.assertEqual([], self.prompt_calls)
+        self.assertTrue((self.crew / "guard.wake").exists())
+        self.assertTrue(self.notify_calls)
+
+    def test_content_dry_run_fallback_disabled_main_wake_proceeds(self):
+        """M3b-8 P2：fallback 关闭 + dry-run → 主 wake 继续（run_once 级）。"""
+        self.write_fixture(
+            stream=EMPTY_STREAM, portfolio=BACKLOG_MIXED_PORTFOLIO,
+            config={"guard": {"focusedContentFallback": False,
+                              "focusedContentFallbackAgents": ["qodercli"],
+                              "focusedContentFallbackDryRun": True}})
+        self.agents = [{"name": "helm-1", "agent": "qodercli",
+                        "agent_status": "idle", "pane_id": "pane-helm-1"}]
+        self.panes = [{"pane_id": "pane-helm-1", "focused": True}]
+        guard = self.make_guard()
+        guard.run_once()
+        result = guard.run_once()
+        self.assertFalse(result.get("contentFallback"))
+        self.assertTrue(result["woke"])
+        self.assertTrue(self.prompt_calls)
+
+    def test_content_dry_run_eligible_control_without_dry_run(self):
+        """M3b-8 P2：eligible 无 dry-run 对照，证明同一 fixture 原本会醒。"""
+        self.write_fixture(
+            stream=EMPTY_STREAM, portfolio=BACKLOG_MIXED_PORTFOLIO,
+            config={"guard": {"focusedContentFallback": True,
+                              "focusedContentFallbackAgents": ["qodercli"]}})
+        self.agents = [{"name": "helm-1", "agent": "qodercli",
+                        "agent_status": "idle", "pane_id": "pane-helm-1"}]
+        self.panes = [{"pane_id": "pane-helm-1", "focused": True}]
+        guard = self.make_guard()
+        result = guard.run_once()
+        self.assertTrue(result.get("contentFallback"))
+        self.assertTrue(self.prompt_calls)
+
     def test_backlog_unfinished_rows_still_wake(self):
         self.write_fixture(stream=EMPTY_STREAM, portfolio=BACKLOG_MIXED_PORTFOLIO)
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]

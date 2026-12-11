@@ -274,6 +274,19 @@ class ContentEngineTest(unittest.TestCase):
                 now=T0, guard_cfg=CFG)
             self._assert_dry_run_inapplicable(fake, result)
 
+    def test_dry_run_approval_returns_unhandled(self):
+        # M3b-8 P1：审批未闭合时不接管，交还主 wake 处理 approval inbox/ack。
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuard(make_root(tmp), [{"verdict": "empty"}],
+                             approval=True)
+            fake.content_fallback_dry_run = True
+            result = content.process(
+                fake, ctx={}, agents=[], reason="r", ctx_alerts=[],
+                now=T0, guard_cfg=CFG)
+            self._assert_dry_run_inapplicable(fake, result)
+            self.assertEqual([], fake.wake_files)
+            self.assertEqual([], fake.notifications)
+
     def test_approval_goes_inbox_without_inject(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = FakeGuard(make_root(tmp), [{"verdict": "empty"}],
