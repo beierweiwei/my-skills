@@ -123,6 +123,17 @@ SCRIPT_MANIFEST = [
     "crew_config.py",  # 2.2.34/S10：配置默认值/重复常量
     "guard_core.py",  # 2.2.34/S11a：guard 检测规则唯一实现
     "guard_wake_digest.py",  # T176 A1：叫醒聚合缓冲（crew-guard 依赖）
+    "crew_wake.py",  # T233：唤醒引擎门面
+    "crew_wake_core.py",  # T233：决策核心
+    "crew_wake_store.py",  # T233：wake-state 状态仓
+    "crew_wake_main.py",  # T233：主 wake 引擎
+    "crew_wake_edge.py",  # T233：完成边沿引擎
+    "crew_wake_content.py",  # T233：content 兜底引擎
+    "crew_wake_unconsumed.py",  # T233：未消费回执引擎
+    "crew_wake_stall.py",  # T233：停滞重投引擎
+    "crew_wake_nightguard.py",  # T233：夜巡引擎
+    "crew_wake_dispatch.py",  # T233：notify 引擎
+    "crew_wake_crewmsg.py",  # T233：crew-msg 引擎
     "crew_workers.py",  # T130：在跑工位三源判定唯一实现（guard/CLI 共用）
     "plan_board.py",  # 2.2.34/S11b：看板渲染
     "plan_digest.py",  # 2.2.34/S11b：digest/摘要
