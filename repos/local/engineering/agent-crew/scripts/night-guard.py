@@ -20,6 +20,9 @@ DONE = PLAN_DIR / "DONE"
 LOG = ROOT / ".crew/night-guard.log"
 INTERVAL = 300
 DEBOUNCE = 2
+ENGINE_ERROR_LIMIT = 3
+ENGINE_CIRCUIT_SECONDS = 600
+ENGINE_STATE = {"error_streak": 0, "circuit_until": 0.0}
 
 
 def herdr_json(args: list[str]) -> dict:
@@ -58,6 +61,40 @@ def find_helm(agents: list[dict], ws_id: str) -> dict | None:
         if ws_id and str(a.get("workspace_id")) == ws_id and name.startswith("helm-"):
             return a
     return None
+
+
+def resolve_crew_dir(root: Path) -> Path:
+    """与 guard 同口径解析 crew 目录（git-common-dir/crew）。"""
+    try:
+        import crew_paths
+        return crew_paths.crew_dir(root)
+    except Exception:  # noqa: BLE001 - 非 git/解析失败按历史目录
+        return root / ".crew"
+
+
+def engine_allowed(root: Path, now: float) -> bool:
+    """night 引擎门控；熔断期回退旧 prompt，恢复后重新接管。"""
+    until = float(ENGINE_STATE.get("circuit_until") or 0)
+    if until:
+        if now < until:
+            return False
+        ENGINE_STATE["circuit_until"] = 0.0
+        log("夜巡引擎熔断恢复，重新接管")
+    try:
+        import crew_wake_nightguard as night
+        return night.owns(root)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def record_engine_error(now: float) -> None:
+    ENGINE_STATE["error_streak"] = int(ENGINE_STATE["error_streak"]) + 1
+    if ENGINE_STATE["error_streak"] >= ENGINE_ERROR_LIMIT:
+        ENGINE_STATE["circuit_until"] = now + ENGINE_CIRCUIT_SECONDS
+        streak = ENGINE_STATE["error_streak"]
+        ENGINE_STATE["error_streak"] = 0
+        log(f"夜巡引擎连续 {streak} 次异常，熔断回退旧路径 "
+            f"{ENGINE_CIRCUIT_SECONDS}s")
 
 
 def prompt_helm(helm_name: str, msg: str) -> bool:
@@ -123,25 +160,26 @@ def main() -> int:
             )
             wake_now = time.time()
             since = idle_since if idle_since is not None else wake_now
-            engine = False
-            try:
-                import crew_wake_nightguard as night
-                engine = night.owns(ROOT)
-            except Exception:  # noqa: BLE001 - 引擎不可用按旧路径
-                engine = False
+            crew_dir = resolve_crew_dir(ROOT)
+            engine = engine_allowed(ROOT, wake_now)
             if engine:
                 try:
+                    import crew_wake_nightguard as night
                     night.process(
-                        ROOT, crew_dir=ROOT / ".crew", helm=helm_name,
+                        ROOT, crew_dir=crew_dir, helm=helm_name,
                         idle_since=since, status=helm_status, message=msg,
                         prompt_fn=prompt_helm, now=wake_now)
+                    ENGINE_STATE["error_streak"] = 0
                     log(f"ENGINE WAKE {helm_name} "
                         f"(working={working} status={helm_status})")
                 except Exception as exc:  # noqa: BLE001 - 审计+告警不静默
                     log(f"夜巡引擎异常：{type(exc).__name__}: {exc}")
+                    record_engine_error(wake_now)
                     try:
-                        night.audit_error(ROOT / ".crew", helm_name, since,
+                        night.audit_error(crew_dir, helm_name, since,
                                           type(exc).__name__)
+                        night.notify_error(crew_dir, helm_name, since,
+                                           wake_now)
                     except Exception:  # noqa: BLE001
                         pass
             else:

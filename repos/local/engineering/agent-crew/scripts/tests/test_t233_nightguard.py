@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS))
 
 
 def _load(name: str, filename: str | None = None):
@@ -112,6 +115,8 @@ class NightGuardEngineTest(unittest.TestCase):
                 prompt_fn=lambda h, m: prompts.append(m) or True, now=T0 + 1)
             self.assertEqual(result["action"], "wait-retry")
             self.assertEqual(prompts, [])
+            item = store.get_item(key)
+            self.assertGreater(item.next_attempt_at, T0 + 1)
 
     def test_prompt_failure_marks_not_delivered(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,6 +129,47 @@ class NightGuardEngineTest(unittest.TestCase):
             item = cw.WakeStore(root / ".crew" / "wake-state.json").get_item(
                 cw.state_key("helm", f"night:helm|{int(T0)}"))
             self.assertEqual(item.phase, "retry")
+            self.assertEqual(item.attempts, 1)
+            self.assertGreater(item.next_attempt_at, T0)
+
+    def test_approval_unavailable_is_audited(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            night.process(root, crew_dir=root / ".crew", helm="helm",
+                          idle_since=T0, status="idle", message=MESSAGE,
+                          prompt_fn=lambda h, m: True, now=T0)
+            audit = (root / ".crew" / "wake-decisions.jsonl").read_text("utf-8")
+            self.assertIn("approval_unavailable", audit)
+            self.assertIn('"approval_unavailable": true', audit)
+
+    def test_shared_crew_dir_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            import crew_paths
+            expected = crew_paths.crew_dir(root)
+            self.assertEqual(night_guard.resolve_crew_dir(root), expected)
+            self.assertEqual(expected, root / ".git" / "crew")
+
+    def test_engine_circuit_and_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            night_guard.ENGINE_STATE.update(
+                {"error_streak": 0, "circuit_until": 0.0})
+            for _ in range(3):
+                night_guard.record_engine_error(T0)
+            self.assertFalse(night_guard.engine_allowed(root, T0 + 1))
+            night_guard.ENGINE_STATE["circuit_until"] = 0.0
+            self.assertTrue(night_guard.engine_allowed(root, T0 + 2))
+
+    def test_notify_error_writes_inbox_with_ack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            crew = root / ".crew"
+            night.notify_error(crew, "helm", T0, T0)
+            inbox = list((crew / "inbox").glob("notify-*.json"))
+            self.assertEqual(len(inbox), 1)
+            self.assertTrue(json.loads(inbox[0].read_text())["receipt_required"])
 
     def test_owns_and_rollback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,6 +198,8 @@ class NightGuardMainTest(unittest.TestCase):
     def _run_main(self, tmp: str, channels):
         root = make_root(tmp, channels=channels)
         (root / ".crew").mkdir(parents=True, exist_ok=True)
+        night_guard.ENGINE_STATE.update(
+            {"error_streak": 0, "circuit_until": 0.0})
         done = mock.Mock()
         done.exists.side_effect = [False, False, True]
         agents = [{"name": night_guard.HELM, "agent_status": "idle",
@@ -179,6 +227,33 @@ class NightGuardMainTest(unittest.TestCase):
             prompts, proc = self._run_main(tmp, ("night-guard",))
             self.assertEqual(proc.call_count, 1)
             self.assertEqual(len(prompts), 1)  # prompt_fn 由引擎调用一次
+
+    def test_main_circuit_uses_old_prompt_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_root(tmp)
+            (root / ".crew").mkdir(parents=True, exist_ok=True)
+            done = mock.Mock()
+            done.exists.side_effect = [False, False, True]
+            agents = [{"name": night_guard.HELM, "agent_status": "idle",
+                       "pane_id": "p1"}]
+            prompts = []
+            night_guard.ENGINE_STATE.update(
+                {"error_streak": 0, "circuit_until": time.time() + 600})
+            with mock.patch.object(night_guard, "ROOT", root), \
+                    mock.patch.object(night_guard, "DONE", done), \
+                    mock.patch.object(night_guard, "LOG", root / "ng.log"), \
+                    mock.patch.object(night_guard, "herdr_agents",
+                                      return_value=agents), \
+                    mock.patch.object(night_guard, "workspace_id",
+                                      return_value=""), \
+                    mock.patch.object(night_guard, "prompt_helm",
+                                      side_effect=lambda h, m: (
+                                          prompts.append((h, m)), True)[1]), \
+                    mock.patch.object(night_guard.time, "sleep"), \
+                    mock.patch.object(night, "process") as proc:
+                self.assertEqual(night_guard.main(), 0)
+            proc.assert_not_called()
+            self.assertEqual(len(prompts), 1)
 
     def test_main_rollback_uses_old_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
