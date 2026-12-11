@@ -4309,7 +4309,6 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
         target, None if list_error else agents)
     trace["focus"] = focused
     trace["pane"] = str((target_entry or {}).get("pane_id") or "") or None
-    channel, prompt_skipped, notified, skip_reason = "herdr", None, False, ""
     target_status = str((target_entry or {}).get("agent_status") or "").strip().lower()
     approvals: list[dict] = []
     if (target_entry is not None and target_status not in _NOTIFY_HARD_STATUSES
@@ -4346,40 +4345,8 @@ def _notify_deliver(target: str, target_entry: dict | None, agents: list,
                 "target": target, "error": type(exc).__name__,
                 "result": "degraded"})
             return ("inbox", None, "引擎异常，本轮未注入", False, "")
-    if target_status == "done":
-        skip_reason = "目标已完成回合（agent_status=done）：只落收件方 inbox，不注入"
-        channel, prompt_skipped, notified = _notify_defer(
-            target, "done", skip_reason, message, trace)
-    elif target_status in _NOTIFY_HARD_STATUSES:
-        skip_reason = f"目标状态 {target_status}（硬门）：只落收件方 inbox，不注入"
-        channel, prompt_skipped, notified = _notify_defer(
-            target, target_status, skip_reason, message, trace)
-    elif approvals:
-        first = approvals[0]
-        skip_reason = (f"目标 {target} 未闭合审批（callId "
-                       f"{first.get('call_id') or '?'}，"
-                       f"tool={first.get('tool') or '?'}）（硬门）：不注入；"
-                       "已跳过注入，请查收件方 inbox")
-        channel, prompt_skipped, notified = _notify_defer(
-            target, "approval", skip_reason, message, trace)
-    elif focused is True or (focused is None and present):
-        injected, detail = _notify_prompt_box_inject(
-            target, message, focused=focused, force_inject=force_inject,
-            root=root, trace=trace)
-        if injected:
-            return channel, prompt_skipped, focus_reason, notified, skip_reason
-        skip_reason = ("目标 pane 聚焦（Captain 正在使用）" if focused
-                       else f"无法判定目标 pane 聚焦状态（{focus_reason}）")
-        if detail:
-            skip_reason = f"{skip_reason}；{detail}"
-        skip_reason += "；已跳过注入，请查收件方 inbox"
-        channel, prompt_skipped, notified = _notify_defer(
-            target, "focused" if focused else "unknown", skip_reason,
-            message, trace)
-    else:
-        trace["decision"] = "inject"
-        run_herdr(["herdr", "agent", "prompt", target, message])
-    return channel, prompt_skipped, focus_reason, notified, skip_reason
+    return ("inbox", "done", "目标已完成回合（agent_status=done）",
+            False, "目标已完成回合：只落收件方 inbox，不注入")
 
 
 def _notify_trace_fields(trace: dict) -> dict:

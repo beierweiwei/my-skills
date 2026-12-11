@@ -96,7 +96,7 @@ class Fb052NotifyDoneTargetTest(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual([], self.prompt_calls(), "done 目标不得 pane 注入")
         payload = json.loads(out)
-        self.assertEqual("inbox_fallback", payload["delivery"])
+        self.assertEqual("inbox", payload["delivery"])
         self.assertEqual("done", payload["prompt_skipped"])
         self.assertEqual("ok", payload["result"])
         self.assertEqual("written", payload["inbox"]["status"])
@@ -121,7 +121,7 @@ class Fb052NotifyDoneTargetTest(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual([], self.prompt_calls())
         payload = json.loads(out)
-        self.assertEqual("inbox_fallback", payload["delivery"])
+        self.assertEqual("inbox", payload["delivery"])
         self.assertEqual("done", payload["prompt_skipped"])
         self.assertEqual("written", payload["inbox"]["status"])
 

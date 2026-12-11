@@ -355,16 +355,8 @@ UNCONSUMED_WAKE_TEMPLATE = (
     "被拒派单明细见 <crew>/agent-log.jsonl 的 result=refused 行"
     "（重投：`dispatch.py prompt --message-file <文件>`）。")
 # T141：工位接单后停滞——done 且本任务无回执、completion_seq 连续
-# STALL_MIN_SECONDS 未变（无新输出）→ 重投「继续执行」最多 STALL_RETRY_MAX 次；
-# 仍未响应则 notify 升级一次，不无限重投。有回执/输出变化/working/编排角色不介入。
+# STALL_MIN_SECONDS 未变（无新输出）交由引擎决策（重投/升级）。
 STALL_MIN_SECONDS = 180
-STALL_RETRY_MAX = 2
-STALL_REINJECT_TEMPLATE = (
-    "[guard 停滞重投] 你的工位处于 done、本任务尚无回执且输出未变化，"
-    "请直接继续执行工单：工单要素已明确则直接实施，不等待二次确认；"
-    "禁止使用交互式选择框、提问工具或「请确认后继续」式等待，"
-    "遇阻立即停止并按 blocked 回执（--missing 写清事实/授权/数据/环境）上报总舵。"
-    "完成后按 R2 回执（`python3 scripts/crew-msg.py write ...`）。")
 # ⏸ 排队条目到期语义（要件 5）：文本中 YYYY-MM-DD 取最小值为到期日，今天 ≥ 到期日
 # 视为状态变化触发一次性叫醒。
 DUE_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -2669,47 +2661,6 @@ class Guard:
         self._stall_engine_step(
             agent, name, entry, fingerprint, defer_reason, now)
         return
-        if defer_reason:
-            if entry.get("skipReason") != defer_reason:
-                entry["skipReason"] = defer_reason
-                self.log(f"停滞重投延后（{name}：{defer_reason}，"
-                         "不注入、不耗重试）")
-                self._audit_agent_log(
-                    "stall-skip", name, reason=defer_reason,
-                    retries=retries, fingerprint=fingerprint)
-            return
-        entry["skipReason"] = ""
-        if retries < STALL_RETRY_MAX:
-            entry["retries"] = retries + 1
-            entry["last_at"] = now
-            try:
-                prompted = bool(self.prompt(name, STALL_REINJECT_TEMPLATE))
-            except Exception as exc:  # noqa: BLE001 - 注入失败按限次继续
-                prompted = False
-                self.log(f"停滞重投注入异常（{name}）："
-                         f"{type(exc).__name__}: {exc}")
-            self.log(f"停滞重投 {entry['retries']}/{STALL_RETRY_MAX}"
-                     f"（{name}，{'已注入' if prompted else '注入失败'}）："
-                     f"输出 {fingerprint} 连续 "
-                     f"{int(now - float(entry.get('since') or now))}s 未变")
-            self._audit_agent_log(
-                "stall-inject", name, retry=entry["retries"],
-                max=STALL_RETRY_MAX, prompted=prompted,
-                fingerprint=fingerprint)
-            return
-        entry["escalated"] = True
-        self.log(f"停滞重投 {STALL_RETRY_MAX} 次仍未响应（{name}），"
-                 "升级通知后停止")
-        self._audit_agent_log(
-            "stall-escalate", name, retries=STALL_RETRY_MAX,
-            fingerprint=fingerprint)
-        try:
-            self.notify(
-                "guard 停滞升级",
-                f"{name} 接单后已重投 {STALL_RETRY_MAX} 次仍无新输出/回执，"
-                "请人工查看 pane 或重派。")
-        except Exception as exc:  # noqa: BLE001 - 通知失败不阻断值守
-            self.log(f"guard 通知失败：{type(exc).__name__}: {exc}")
 
     def _log_backlog_warnings(self, warnings: list[str]) -> None:
         """T104：同一告警文本只记一次；消失后复发再记（状态变化重新告警）。"""
@@ -3228,63 +3179,6 @@ class Guard:
             count=count, reason=reason, outcome=outcome)
         self.log(message)
 
-    def _deliver_helm_wake(self, due: list[tuple[str, dict, float | None]],
-                           agents: list[dict], now: float) -> bool:
-        """T148/T209：对 due 批次走 `_wake`；成功才标 done，延后保留 pending。
-
-        成功以 `_wake` 返回 prompt 为准（herdr 返回 + agent-log）。
-        安全门延后/注入失败不丢弃、不记冷却，下一轮继续重试。
-        """
-        message = self._helm_wake_message(
-            [receipt for _key, receipt, _age in due])
-        try:
-            outcome = self._wake(message, agents, now)
-        except Exception as exc:  # noqa: BLE001 - 失败保留待下一轮
-            self.log(f"未消费唤醒（helm {self.helm}）叫醒失败："
-                     f"{type(exc).__name__}: {exc}")
-            outcome = "error"
-        delivered = outcome == "prompt"
-        if delivered:
-            self.last_wake_at = now
-        defer_reason = ""
-        if not delivered:
-            helm_agent = self._find_agent(agents, self.helm)
-            defer_reason = (
-                self._unconsumed_defer_reason(helm_agent, now)
-                if helm_agent is not None else "helm-missing") or "safety-gate"
-            if outcome == "error":
-                defer_reason = "inject-error"
-        for key, receipt, age in due:
-            entry = self.unconsumed_woken.setdefault(key, {})
-            entry.update({"via": "helm-receipt", "pending": not delivered})
-            if delivered:
-                entry.update({"done": True, "at": now, "skipLogged": False,
-                              "deferReason": None})
-                self._audit_agent_log(
-                    "wake-receipt", self.helm,
-                    receipt_id=receipt.get("receipt_id"), count=len(due),
-                    ageMinutes=(int(age // 60) if age is not None else None),
-                    outcome=outcome)
-            else:
-                entry.pop("done", None)
-                entry.pop("at", None)
-                entry.pop("skipLogged", None)
-                entry["deferReason"] = defer_reason
-        if delivered:
-            self.log(f"未消费唤醒（helm {self.helm}）：{len(due)} 条 to=helm "
-                     f"未读回执，outcome={outcome}")
-        else:
-            rids = ", ".join(sorted(
-                str(receipt.get("receipt_id") or "")
-                for _key, receipt, _age in due if receipt.get("receipt_id")))
-            self._log_wake_defer(
-                f"defer|{defer_reason}|{rids}", now,
-                f"未消费唤醒（helm {self.helm}）延后 {len(due)} 条："
-                f"原因={defer_reason}，下一轮重试",
-                receipt_ids=rids, count=len(due), reason=defer_reason,
-                outcome=outcome)
-        return delivered
-
     def _wake_helm_unconsumed(self, agents: list[dict], unread: list[dict],
                               now: float) -> set[str]:
         """T148/FB-096：`to == helm` 的未读回执在总舵空闲时作为叫醒理由走 `_wake`。
@@ -3303,7 +3197,6 @@ class Guard:
             registry_roles = self._dispatch_registry()
         except Exception:  # noqa: BLE001 - 注册表不可读按配置名兜底
             registry_roles = {}
-        age_limit = self._helm_wake_settings()
         helm_receipts, keys = self._helm_target_receipts(unread, registry_roles)
         self._clear_stale_helm_wakes(keys)
         # T205：未读集合变化/清空时同步 guard.wake 旧文案（先于早退）。
@@ -3340,19 +3233,6 @@ class Guard:
             except Exception:  # noqa: BLE001
                 pass
             return keys
-        status = str(helm_agent.get("agent_status") or "")
-        if status not in ("idle", "done"):
-            self._log_wake_defer(
-                f"helm-status|{status}", now,
-                f"未消费唤醒（helm {self.helm}）延后：helm 状态={status}，"
-                "下一轮重试",
-                receipt_ids=", ".join(sorted(keys)), count=len(keys),
-                reason=f"helm-{status}", outcome="deferred")
-            return keys
-        due = self._helm_wake_due(helm_receipts, now, age_limit)
-        if due:
-            self._deliver_helm_wake(due, agents, now)
-        return keys
 
     def _scan_unconsumed_wake(self, agents: list[dict], now: float,
                               all_agents: list[dict] | None = None) -> None:
@@ -6145,42 +6025,6 @@ class Guard:
         self._persist_pending_edges()
         self.log(f"待发完成边沿被新任务覆盖，移除（{'、'.join(names)}）")
 
-    def _queue_pending_edges(self, finished_seqs: dict, now: float,
-                             cooldown_seconds: int) -> None:
-        """完成边沿入队（持久化），冷却期满后补发一次；无冷却历史则立即到期。"""
-        if self.last_wake_at is None:
-            next_at = now
-        else:
-            next_at = max(now, self.last_wake_at + cooldown_seconds)
-        added: list[str] = []
-        for worker, seq in (finished_seqs or {}).items():
-            key = self._edge_key(str(worker), seq)
-            if key in self.pending_edges:
-                continue
-            self.pending_edges[key] = {
-                "worker": str(worker), "seq": seq, "queuedAt": now,
-                "nextAt": next_at, "attempts": 0}
-            added.append(str(worker))
-        if not added:
-            return
-        self._persist_pending_edges()
-        if next_at > now:
-            self.log(f"快速叫醒冷却中，完成边沿入待发队列（{len(added)} 条："
-                     f"{'、'.join(added)}），冷却期满后补发")
-        else:
-            self.log(f"完成边沿入待发队列（{len(added)} 条："
-                     f"{'、'.join(added)}），本轮叫醒送达后出队")
-
-    def _queue_edges_pre_wake(self, ctx: dict, fast_wake: bool,
-                              finished: set[str], finished_seqs: dict,
-                              now: float, guard_cfg: dict) -> None:
-        """T140：fast_wake 一律先入队，任何后续分支（含早退）都不丢边沿。
-
-        冷却/blocked/审批并存时按冷却补发；本轮其它叫醒通道送达后出队。
-        """
-        # T233 M3b：edge 引擎独占决策，旧入队停用（第二刀删除）。
-        return
-
     def _edge_consumed_state(self, edge: dict) -> bool | None:
         """该边沿对应的回执是否已被消费（T140）。
 
@@ -6215,68 +6059,6 @@ class Guard:
         return all(str(receipt.get("receipt_id") or "") in read_ids
                    for receipt in relevant)
 
-    def _filter_consumed_edges(
-            self, edges: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
-        """补发前核对消费：已消费丢弃留痕；无法判定照常补发但保留边沿。"""
-        if not edges:
-            return edges
-        deliverable: list[tuple[str, dict]] = []
-        consumed: list[tuple[str, dict]] = []
-        for key, edge in edges:
-            state = self._edge_consumed_state(edge)
-            if state is True:
-                edge.pop("consumedUnknown", None)
-                self.pending_edges.pop(key, None)
-                consumed.append((key, edge))
-                continue
-            if state is None:
-                # 无法判定：标记后仍补发（可靠性优先），送达时保留队列待再核。
-                edge["consumedUnknown"] = True
-                if key not in self.edge_unknown_logged:
-                    self.edge_unknown_logged.add(key)
-                    self.log(
-                        f"待发边沿无法判定回执是否已消费，按保守策略保留："
-                        f"{edge.get('worker')}#{edge.get('seq')}")
-            else:
-                edge.pop("consumedUnknown", None)
-            deliverable.append((key, edge))
-        if consumed:
-            self._persist_pending_edges()
-            self.log(f"待发完成边沿已消费，丢弃不补发（{len(consumed)} 条："
-                     f"{self._edge_names(consumed)}）")
-        return deliverable
-
-    def _due_pending_edges(self, now: float) -> list[tuple[str, dict]]:
-        """本轮到期的待发边沿（T140：不受全局冷却门限制，补发前核对消费）。"""
-        if not self.pending_edges:
-            return []
-        due = [(key, edge) for key, edge in self.pending_edges.items()
-               if float(edge.get("nextAt") or 0.0) <= now]
-        return self._filter_consumed_edges(due)
-
-    def _display_due_edges(self, due_edges: list[tuple[str, dict]],
-                           fast_wake: bool, finished: set[str],
-                           finished_seqs: dict, blocked: list[dict],
-                           stuck: list[dict],
-                           approval_due: list[dict]) -> list[tuple[str, dict]]:
-        """T140：本轮 fast_wake 由「完成待核收」正文宣布时不再重复播报补发条。"""
-        if not (fast_wake and not blocked and not stuck and not approval_due):
-            return due_edges
-        fresh_keys = {
-            self._edge_key(str(worker), seq)
-            for worker, seq in finished_seqs.items() if worker in finished}
-        return [(key, edge) for key, edge in due_edges
-                if key not in fresh_keys]
-
-    @staticmethod
-    def _edge_names(edges: list[tuple[str, dict]]) -> str:
-        names: list[str] = []
-        for _key, edge in edges:
-            worker = str(edge.get("worker") or "?")
-            if worker not in names:
-                names.append(worker)
-        return "、".join(names)
-
     def _wake_delivered(self, outcome: str) -> bool:
         """叫醒是否真正送达：统一 inject，必须注入成功。"""
         return outcome == "prompt"
@@ -6284,73 +6066,6 @@ class Guard:
     def _fresh_edge_keys(self, ctx: dict) -> set[str]:
         return {self._edge_key(str(worker), seq)
                 for worker, seq in (ctx.get("finished_seqs") or {}).items()}
-
-    def _drop_pending_keys(self, keys: set[str], reason: str) -> None:
-        """本轮叫醒通道已覆盖的完成边沿出队（T140：任一通道送达后出队）。
-
-        消费无法判定的边沿保留在队列（P2-1：保守保留，待再核）。
-        """
-        # T233 M3b：edge 引擎独占决策，旧出队停用（第二刀删除）。
-        return
-        removed: list[dict] = []
-        for key in keys:
-            edge = self.pending_edges.get(key)
-            if edge is None or edge.get("consumedUnknown"):
-                continue
-            self.pending_edges.pop(key, None)
-            removed.append(edge)
-        if not removed:
-            return
-        self._persist_pending_edges()
-        self.log(f"{reason}，清空待发边沿（{len(removed)} 条："
-                 f"{self._edge_names([(None, edge) for edge in removed])}）")
-
-    def _finish_pending_edges(self, edges: list[tuple[str, dict]], outcome: str,
-                              now: float, guard_cfg: dict) -> None:
-        """补发成功则出队；interrupt 档注入失败按心跳重试，耗尽落 inbox 兜底。"""
-        # T233 M3b：edge 引擎独占决策，旧补发停用（第二刀删除）。
-        return
-        if self._wake_delivered(outcome):
-            held = 0
-            for key, edge in edges:
-                if edge.get("consumedUnknown"):
-                    # P2-1：无法判定消费，已补发但保留边沿，按冷却节奏再核。
-                    edge["nextAt"] = now + guard_cfg["wakeCooldownMinutes"] * 60
-                    held += 1
-                    continue
-                self.pending_edges.pop(key, None)
-            self._persist_pending_edges()
-            tail = f"，消费无法判定保留 {held} 条待再核" if held else ""
-            self.log(f"待发完成边沿已补发（{len(edges)} 条："
-                     f"{self._edge_names(edges)}{tail}），outcome={outcome}")
-            return
-        heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
-        retry: list[tuple[str, dict]] = []
-        exhausted: list[tuple[str, dict]] = []
-        for key, edge in edges:
-            edge["attempts"] = int(edge.get("attempts") or 0) + 1
-            if edge["attempts"] >= WAKE_EDGE_RETRY_MAX:
-                exhausted.append((key, edge))
-            else:
-                edge["nextAt"] = now + heartbeat
-                retry.append((key, edge))
-        for key, _edge in exhausted:
-            self.pending_edges.pop(key, None)
-        self._persist_pending_edges()
-        if retry:
-            self.log(f"待发完成边沿注入失败（outcome={outcome}），"
-                     f"{len(retry)} 条按心跳重试（{int(heartbeat // 60)} 分钟后）")
-        if exhausted:
-            names = self._edge_names(exhausted)
-            detail = "、".join(f"{edge.get('worker')}#{edge.get('seq')}"
-                               for _key, edge in exhausted)
-            message = (f"guard 叫醒兜底：完成边沿 {len(exhausted)} 条连续 "
-                       f"{WAKE_EDGE_RETRY_MAX} 次注入失败，已落 inbox：{detail}")
-            status, ident = self._write_notification(message)
-            if status == "written":
-                self._notify_logged("guard 叫醒兜底", message, "叫醒兜底")
-            self.log(f"待发完成边沿重试 {WAKE_EDGE_RETRY_MAX} 次未成功（{names}），"
-                     f"已落 inbox 兜底（{ident}，{status}）并停止重试")
 
     def _project_identity(self) -> str:
         try:
@@ -6747,11 +6462,6 @@ class Guard:
         """
         if not pending_notify or not (pending_notify.get("changes") or {}):
             return None
-        if (self.last_wake_at is not None
-                and now - self.last_wake_at < cooldown_seconds):
-            self.log(f"状态变化叫醒冷却中，增量留待补发"
-                     f"（{len(pending_notify['changes'])} 桶）")
-            return None
         message = self._idle_change_message(pending_notify)
         epoch = pending_notify.get("epoch")
         if not isinstance(epoch, (int, float)):
@@ -6760,7 +6470,7 @@ class Guard:
             event_id=f"idle-change:{int(epoch)}", reason="idle-change",
             message=message, agents=agents, now=now)
         if result.get("outcome") == "error":
-            self.log("状态变化叫醒失败：引擎与旧路径均异常")
+            self.log("状态变化叫醒失败：引擎异常")
             return None
         self.last_wake_at = now
         return message
@@ -6912,51 +6622,6 @@ class Guard:
                 ctx, reason or "guard 兜底叫醒", ctx_alerts, now), set()
         return False, "", set()
 
-    def _content_fallback_step(self, ctx: dict, guard_cfg: dict,
-                               agents: list[dict], reason: str,
-                               ctx_alerts: list[dict], now: float) -> bool:
-        """每轮一次：采样并维护 content streak；命中阈值执行兜底。
-
-        返回 True = 本轮已处置（调用方直接返回，不再走普通 _wake）。
-        早退门（handoff/retro/idle_fallback）已在 run_once 中先行，不绕过。
-        """
-        helm_agent = self._find_agent(agents, self.helm)
-        if not (guard_cfg.get("focusedContentFallback")
-                and self.focused_empty_inject):
-            self._content_reset("fallback-disabled")
-            return False
-        kind = str((helm_agent or {}).get("agent") or "").strip().lower()
-        pane = self._agent_pane(helm_agent)
-        if (helm_agent is None
-                or kind not in (guard_cfg.get("focusedContentFallbackAgents")
-                                or ())
-                or not pane):
-            self._content_reset("target-unsupported")
-            return False
-        status = str(helm_agent.get("agent_status") or "")
-        if status not in ("idle", "done"):
-            self._content_reset("helm-status")
-            return False
-        pending, message, receipt_keys = self._content_wake_pending(
-            ctx, agents, reason, ctx_alerts, now)
-        if not pending:
-            self._content_reset("no-pending")
-            return False
-        if self.wake_prompt_this_round:
-            # 仅普通通道 prompt 成功算送达；wake-file/通知不清零（P0-2）。
-            self._content_reset("delivered")
-            return False
-        if self._helm_has_pending_ask(helm_agent, now):
-            self._content_reset("pending-ask")
-            return False
-        # T226：focused 不参与判定，未聚焦同样累计并由同一兜底处置。
-        state, _force_due, skip = self._content_state_ready(
-            guard_cfg, pane, now)
-        if skip:
-            return False
-        return self._content_accumulate(
-            state, message, helm_agent, guard_cfg, pane, now, receipt_keys)
-
     def _content_state_ready(self, guard_cfg: dict, pane: str,
                              now: float) -> tuple[dict, bool, bool]:
         """T226：校正 streak 并判定本轮是否因短退避跳过。
@@ -7056,79 +6721,6 @@ class Guard:
                 return True, {"attempts": attempts,
                               "keys": "+".join(keys), "cleared": True}
         return False, {"attempts": attempts, "cleared": False}
-
-    def _content_accumulate(self, state: dict, message: str,
-                            helm_agent: dict, guard_cfg: dict, pane: str,
-                            now: float, receipt_keys: set[str]) -> bool:
-        """T226：累计阻塞时长；可信 content 保护草稿，degraded/unknown 立即
-        清空复核；达到 forceInjectAfterSeconds 后 best-effort 清空并强制注入。
-        """
-        if state and state.get("retry_pending"):
-            # T226：1h 强制注入优先于 retry_pending，保证审计带 force_after_60m。
-            first_blocked = state.get("first_blocked_at")
-            force_after = int(guard_cfg.get("forceInjectAfterSeconds")
-                              or DEFAULT_FORCE_INJECT_AFTER_SECONDS)
-            if (isinstance(first_blocked, (int, float))
-                    and now - float(first_blocked) >= force_after):
-                return self._force_inject_after_threshold(
-                    state, message, helm_agent, guard_cfg,
-                    str(state.get("pane_id") or ""), now, receipt_keys,
-                    self._content_sample())
-            # P0-1：清空成功后输入可能仍被误判 content。retry 轮不看 verdict、
-            # 不再清空、不清零 attempts，直接 prompt 一次（绕过冷却）。
-            return self._content_retry_inject(
-                state, message, helm_agent, guard_cfg, now, receipt_keys)
-        verdict = self._content_sample()
-        vstate = str(verdict.get("verdict") or "")
-        reason = str(verdict.get("reason") or "")
-        degraded = self._verdict_degraded(verdict)
-        if vstate == "empty":
-            # T226 返工：empty（即便 degraded）就是“输入为空”，交给 _wake 注入；
-            # degraded 只用于阻止 degraded content 被当成可信内容拒绝。
-            if state:
-                self._save_content_streak(state)
-            return False
-        first_blocked = state.get("first_blocked_at")
-        if not isinstance(first_blocked, (int, float)):
-            first_blocked = now
-        count = int(state.get("count") or 0) + 1
-        state = {
-            **state, "helm": self.helm, "pane_id": pane, "count": count,
-            "first_at": state.get("first_at") or now,
-            "first_blocked_at": first_blocked, "last_at": now,
-            "retry_pending": False, "attempts": 0,
-            "last_verdict": vstate, "last_reason": reason,
-            "last_degraded": bool(degraded),
-        }
-        self._save_content_streak(state)
-        elapsed = max(0, int(now - float(first_blocked)))
-        force_after = int(guard_cfg.get("forceInjectAfterSeconds")
-                          or DEFAULT_FORCE_INJECT_AFTER_SECONDS)
-        if elapsed >= force_after:
-            return self._force_inject_after_threshold(
-                state, message, helm_agent, guard_cfg, pane, now,
-                receipt_keys, verdict)
-        if vstate != "content" or degraded:
-            # T226 复审 P1：所有 unknown（preview_hint/visible_gate/
-            # cross_check_error 等）与 degraded 一样按不可信处理，立即清空复核；
-            # 不得落入可信 content 分支等到 1h。
-            return self._degraded_fallback(
-                state, message, helm_agent, guard_cfg, pane, now,
-                receipt_keys, verdict)
-        # 可信 content：默认不注入（保护真实草稿）；仅显式配置旧轮次阈值
-        # （兼容 T219）时提前清空。
-        rounds = int(guard_cfg.get("focusedContentFallbackRounds") or 0)
-        self._audit_agent_log(
-            "content-streak", self.helm, count=count, threshold=rounds,
-            blocked_seconds=elapsed, pane_id=pane, interval=self.interval,
-            verdict=vstate, reason=reason, degraded=False,
-            **self._content_meta(verdict))
-        self.log(f"输入区连续 content 第 {count} 轮（{reason}），"
-                 f"阻塞 {elapsed}s/{force_after}s")
-        if rounds > 0 and count >= rounds:
-            return self._content_fallback_trigger(
-                state, message, helm_agent, guard_cfg, now, receipt_keys)
-        return True
 
     def _degraded_fallback(self, state: dict, message: str,
                            helm_agent: dict, guard_cfg: dict, pane: str,
@@ -7512,118 +7104,21 @@ class Guard:
             self.log(f"{DEGRADED_NOTIFY_FILE} 写入失败：{exc}")
         return self._notify_logged("guard 输入区判定不可信", body, tag)
 
-    def _wake_input_box(self, message: str, helm_agent: dict,
-                        now: float) -> str | None:
-        """T226：只看输入区的叫醒判定（focused 仅审计）。
-
-        返回 "prompt"（已注入）/ "wake-file"（不注入，调用方落 guard.wake）/
-        None（开关关闭，调用方走旧口径直接 prompt）。
-        """
-        if not self.focused_empty_inject:
-            return None
-        verdict = self._focused_empty_verdict()
-        # T228：缓存本轮判定，未消费回执求 defer 原因时复用（不重复读屏）。
-        self.wake_input_verdict = verdict
-        vstate = str(verdict.get("verdict") or "")
-        degraded = self._verdict_degraded(verdict)
-        if vstate == "empty":
-            # T226 返工：degraded empty 同样视为输入为空，直接注入。
-            return "prompt" if self._prompt_wake(message, verdict) else "wake-file"
-        if vstate == "content" and not degraded:
-            crew_prompt_box.audit(
-                self.crew_dir, self.helm, verdict, "skip",
-                {"entry": "guard", "role": "helm"})
-            warning = crew_prompt_box.drift_warning(self.crew_dir, verdict)
-            if warning:
-                self.log(warning)
-            self._notify_logged("guard 叫醒", message, "叫醒(输入区草稿)")
-            self.log(f"叫醒（聚焦但不注入：输入区有可信草稿，"
-                     f"{verdict.get('reason')}）：{message.splitlines()[0]}")
-            return "wake-file"
-        # degraded/unknown 不可信：审计 skip 后走清空复核兜底。
-        crew_prompt_box.audit(
-            self.crew_dir, self.helm, verdict, "skip",
-            {"entry": "guard", "role": "helm", "degraded": True})
-        pane = self._agent_pane(helm_agent)
-        if self.content_fallback_dry_run:
-            self._audit_agent_log(
-                "content-degraded-dry-run", self.helm, pane_id=pane,
-                verdict=verdict.get("verdict"),
-                reason=verdict.get("reason"), degraded=degraded,
-                **self._content_meta(verdict))
-            return "wake-file"
-        streak = self._load_content_streak()
-        until = (streak or {}).get("degraded_backoff_until")
-        if isinstance(until, (int, float)) and now < float(until):
-            self._audit_agent_log(
-                "content-degraded-backoff", self.helm, pane_id=pane,
-                remaining_seconds=int(float(until) - now),
-                reason=verdict.get("reason"), degraded=True)
-            return "wake-file"
-        cleared, clear_meta = self._clear_input_attempts(pane)
-        if cleared and self._prompt_wake(message, verdict):
-            return "prompt"
-        self._audit_agent_log(
-            "content-degraded-clear-failed", self.helm, pane_id=pane,
-            cleared=cleared, verdict=verdict.get("verdict"),
-            reason=verdict.get("reason"), degraded=True,
-            clear_attempts=clear_meta.get("attempts"),
-            screen_sample=(verdict.get("evidence") or {}).get("screen_sample"))
-        self._degraded_notify_once(
-            pane or self.helm, now,
-            f"输入区读屏 degraded/unknown（"
-            f"{verdict.get('reason') or vstate}），pane={pane}，"
-            "清空兜底未通过，已保留 guard.wake；清空方法与 "
-            "screen_sample 见 content-degraded-clear-failed 审计。",
-            "degraded-wake-clear-failed")
-        self.log(f"叫醒（输入区不可信且清空未通过："
-                 f"{verdict.get('reason') or vstate}，写 guard.wake）："
-                 f"{message.splitlines()[0]}")
-        return "wake-file"
-
     def _wake(self, message: str, agents: list[dict],
               now: float | None = None) -> str:
+        """T233 M3b-2：仅保留传输原语（注入 / 落 guard.wake），判定归引擎。"""
         current = self.clock() if now is None else now
         helm_agent = next(
-            (agent for agent in agents if str(agent.get("name") or "") == self.helm),
-            None,
-        )
-        if helm_agent is not None:
-            if self._helm_has_pending_ask(helm_agent, current):
-                # 安全矩阵：注入会被权限对话框消费为「批准」，只通知不注入。
-                self._write_wake_file(message)
-                self._notify_logged("guard 叫醒", message, "叫醒(审批拦截)")
-                self.log(
-                    f"叫醒（helm 自身有未闭合审批，只写 guard.wake + 通知，不注入）："
-                    f"{message.splitlines()[0]}")
-                return "wake-file"
-            outcome = self._wake_input_box(message, helm_agent, current)
-            if outcome is not None:
-                if outcome == "prompt":
-                    return "prompt"
-                self._write_wake_file(message)
-                return "wake-file"
-            # 开关关闭：保留旧口径（聚焦/未知保守落 wake-file，失焦直接注入）。
-            focused, focus_reason = self._pane_focus_state(helm_agent)
-            if focused is not False:
-                self._write_wake_file(message)
-                self._notify_logged("guard 叫醒", message, "叫醒(聚焦拦截)")
-                state = ("总舵 pane 聚焦" if focused
-                         else f"聚焦状态无法判定（{focus_reason}）")
-                self.log(f"叫醒（{state}，写 guard.wake）："
-                         f"{message.splitlines()[0]}")
-                return "wake-file"
-
-        try:
-            prompted = bool(self.prompt(self.helm, message))
-        except Exception as exc:  # noqa: BLE001
-            prompted = False
-            self.log(f"herdr agent prompt 异常：{exc}")
-        if prompted:
-            self.wake_prompt_this_round = True
-            self.log(f"叫醒（herdr agent prompt {self.helm}）：{message.splitlines()[0]}")
+            (agent for agent in agents
+             if str(agent.get("name") or "") == self.helm), None)
+        if (helm_agent is not None
+                and self._helm_has_pending_ask(helm_agent, current)):
+            # 审批安全矩阵：注入会被权限对话框消费为「批准」。
+            self._write_wake_file(message)
+            self._notify_logged("guard 叫醒", message, "叫醒(审批拦截)")
+            return "wake-file"
+        if self._prompt_wake(message):
             return "prompt"
-
         self._write_wake_file(message)
         self._notify_logged("guard 叫醒", message, "叫醒(prompt 失败回退)")
         self.log(f"prompt 失败，回退 guard.wake：{message.splitlines()[0]}")
@@ -7819,14 +7314,6 @@ class Guard:
             due_edges: list[tuple[str, dict]] = []
             display_due_edges: list[tuple[str, dict]] = []
             fast_wake = False
-        else:
-            edge_facts = None
-            self._queue_edges_pre_wake(ctx, fast_wake, finished, finished_seqs,
-                                       now, guard_cfg)
-            due_edges = self._due_pending_edges(now)
-            display_due_edges = self._display_due_edges(
-                due_edges, fast_wake, finished, finished_seqs,
-                blocked, stuck, ctx["approval_due"])
         ctx.update({"working_keys": working_keys, "finished": finished,
                     "finished_seqs": {key: finished_seqs.get(key)
                                       for key in finished},
@@ -8027,11 +7514,6 @@ class Guard:
                 reason_parts.append(
                     f"有待办 {len(ctx['pending'])} 条且无在跑 worker"
                     f"（连续 {self.consecutive} 轮）")
-        due_edges = ctx.get("display_due_edges") or []
-        if due_edges:
-            reason_parts.append(
-                f"补发完成待核收（{len(due_edges)} 条）："
-                f"{self._edge_names(due_edges)}")
         ctx_alerts = self._scan_worker_ctx(ctx["workers"], now)
         if ctx_alerts:
             for role_key, label in (
@@ -8116,10 +7598,6 @@ class Guard:
             self._mark_retro_wake()
             self.last_wake_at = now
             result["woke"] = True
-            # T140：早退通道送达后，本轮 fast_wake 边沿出队（否则永不再发）。
-            if self._wake_delivered(outcome):
-                self._drop_pending_keys(
-                    self._fresh_edge_keys(ctx), "复盘叫醒通道已送达")
         return True
 
     def _idle_quiet_epoch(self, ctx: dict, now: float) -> int:
@@ -8140,11 +7618,6 @@ class Guard:
         if not (ctx["idle_wake_cfg"] > 0
                 and self.idle_quiet_rounds >= ctx["idle_wake_cfg"]):
             return False
-        cooldown = guard_cfg["wakeCooldownMinutes"] * 60
-        if self.last_wake_at is not None and now - self.last_wake_at < cooldown:
-            self.log(f"空闲兜底叫醒冷却中，跳过（连续安静 "
-                     f"{self.idle_quiet_rounds} 轮）")
-            return True
         backlog_rows = list(ctx["pending"]) + list(ctx["paused"])
         lines = [f"guard 空闲兜底：无待办且无在跑 worker，安静期已连续 "
                  f"{self.idle_quiet_rounds} 轮（约 "
@@ -8171,9 +7644,6 @@ class Guard:
             self._write_idle_state(
                 ctx.get("buckets") or {}, prev.get("pendingNotify"),
                 idle_quiet_epoch=None)
-        if self._wake_delivered(outcome):
-            self._drop_pending_keys(
-                self._fresh_edge_keys(ctx), "空闲兜底叫醒通道已送达")
         self.last_wake_at = now
         self.idle_quiet_rounds = 0
         result["woke"] = True
@@ -8349,81 +7819,23 @@ class Guard:
     def _wake_or_skip(self, result: dict, ctx: dict, reason: str,
                       ctx_alerts: list[dict], guard_cfg: dict,
                       agents: list[dict], now: float) -> dict:
-        blocked, stuck = ctx["blocked"], ctx["stuck"]
-        cooldown = guard_cfg["wakeCooldownMinutes"] * 60
-        blocked_due: list[dict] = []
-        blocked_repeat_due = False
-        if blocked or ctx["approval_due"]:
-            if blocked:
-                blocked_due, blocked_repeat_due = self._blocked_due(
-                    now, blocked, guard_cfg["blockedRepeatMinutes"] * 60)
-            if not blocked_due and not ctx["approval_due"]:
-                self.log(f"卡住未到重复叫醒间隔，跳过叫醒：{reason}")
-                return result
-            if (not blocked_repeat_due and not ctx["approval_repeat_due"]
-                    and self.last_wake_at is not None
-                    and now - self.last_wake_at < cooldown):
-                self.log(f"冷却中，跳过叫醒：{reason}")
-                return result
-        else:
-            due_edges = ctx.get("due_edges") or []
-            if not (ctx["pending_idle"] or ctx["fast_wake"]
-                    or due_edges or ctx_alerts):
-                return result
-            if self.last_wake_at is not None and now - self.last_wake_at < cooldown:
-                if not ctx["fast_wake"]:
-                    self.log(f"冷却中，跳过叫醒：{reason}")
-                return result
-            heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
-            if (not (ctx["fast_wake"] or due_edges or ctx_alerts)
-                    and self.last_pending_wake_at is not None
-                    and now - self.last_pending_wake_at < heartbeat):
-                self.log(f"pending 心跳未到间隔，跳过叫醒：{reason}")
-                return result
-        # T176 A1：普通叫醒入 5 分钟聚合缓冲；urgent 即时并清空缓冲。
+        """T233 M3b-2：仅组装正文并调用主 wake 引擎；冷却/心跳/边沿判定归引擎。"""
+        blocked = ctx["blocked"]
         message = self._select_wake_message(
             ctx, reason, ctx_alerts, guard_cfg, bool(blocked), now)
         if message is None:
             return result
         woke_ok = True
-        outcome = "error"
-        # T233 M3b：主 wake 引擎恒为唯一决策路径；异常只审计+告警，
-        # 不注入、不回退旧 `_wake`。
         state = {"injected": False}
         try:
-            outcome = self._main_engine_step(
+            self._main_engine_step(
                 ctx, agents, message, reason, now, state)
         except Exception as exc:  # noqa: BLE001
-            if state.get("injected"):
-                outcome = "prompt"
-            else:
+            if not state.get("injected"):
                 self._main_engine_error(exc, now)
                 woke_ok = False
         if woke_ok:
-            seq_source = dict(ctx.get("finished_seqs") or {})
-            seq_source.update(self._digest_consume_seqs)
-            self._digest_consume_seqs = {}
-            for key, seq in seq_source.items():
-                if isinstance(seq, int):
-                    self.woken_completion[key] = {"seq": seq, "at": now}
-        # T47：待发边沿补发成功出队；注入失败按心跳重试，耗尽落 inbox 兜底。
-        self._finish_pending_edges(
-            ctx.get("due_edges") or [], outcome, now, guard_cfg)
-        # T140：任一通道送达后出队——仅当正文确实覆盖本轮 fast_wake 边沿
-        # （非 blocked/stuck/审批轮）；blocked/审批轮未到期的边沿留到 nextAt。
-        if (self._wake_delivered(outcome)
-                and not (blocked or stuck or ctx["approval_due"])):
-            self._drop_pending_keys(
-                self._fresh_edge_keys(ctx), "叫醒通道已送达")
-        self.last_wake_at = now
-        for agent in blocked_due:
-            key = self._blocked_key(agent)
-            if key:
-                self.blocked_last_wake[key] = now
-        for entry in ctx["approval_due"]:
-            self.approval_last_wake[self._approval_key(entry)] = now
-        if not blocked and not ctx["approval_due"]:
-            self.last_pending_wake_at = now
+            self.last_wake_at = now
         result["woke"] = True
         return result
 

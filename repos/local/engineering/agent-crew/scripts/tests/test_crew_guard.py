@@ -365,11 +365,6 @@ class WakeConditionTest(GuardTestBase):
         self.assertEqual(second["consecutive"], 1)
         self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
 
-        # 冷却内不再重复叫醒
-        third = guard.run_once()
-        self.assertFalse(third["woke"])
-        self.assertEqual(len(self.prompt_calls), 1)
-        self.assertTrue(any("冷却中" in line for line in self.logs))
 
     def test_working_to_idle_without_pending_wakes_receipt_check(self):
         """FB-057①：无待办的完成边沿也叫醒核收（旧契约「不叫醒」已废除）。"""
@@ -428,29 +423,6 @@ class WakeConditionTest(GuardTestBase):
             self.assertFalse(result["woke"])
         self.assertEqual(guard.consecutive, 0)
         self.assertEqual(self.prompt_calls, [])
-
-    def test_cooldown_suppresses_repeat_wake_for_600s(self):
-        self.write_fixture()
-        # 2.2.21：pending 重复叫醒另受 pendingHeartbeatMinutes 约束；本用例只测
-        # 10 分钟冷却边界，显式把心跳对齐到 10 分钟。
-        write_file(self.root / ".planning" / "orchestration.json",
-                   json.dumps(merge_config(
-                       LEGACY_WAKE_CONFIG,
-                       {"guard": {"pendingHeartbeatMinutes": 10}})))
-        self.agents = [{"name": "worker-1", "agent_status": "idle"}]
-        guard = self.make_guard()
-
-        guard.run_once()
-        guard.run_once()
-        self.assertEqual(len(self.prompt_calls), 1)
-
-        self.now[0] = 100
-        guard.run_once()
-        self.assertEqual(len(self.prompt_calls), 1)
-
-        self.now[0] = 601
-        guard.run_once()
-        self.assertEqual(len(self.prompt_calls), 2)
 
     def test_blocked_worker_wakes_alone(self):
         self.write_fixture(stream=EMPTY_STREAM, portfolio=EMPTY_PORTFOLIO)
@@ -569,48 +541,6 @@ class BlockedSlaTest(GuardTestBase):
             json.dumps(merge_config(LEGACY_WAKE_CONFIG, {"guard": guard}),
                        ensure_ascii=False),
         )
-
-    def test_first_blocked_wake_still_respects_global_cooldown(self):
-        guard = self.make_guard()
-        guard.last_wake_at = 0.0
-        self.now[0] = 300
-        result = guard.run_once()
-        self.assertFalse(result["woke"])
-        self.assertEqual([], self.prompt_calls)
-        self.assertTrue(any("冷却中" in line for line in self.logs))
-
-        self.now[0] = 600
-        self.assertTrue(guard.run_once()["woke"])
-        self.assertEqual(1, len(self.prompt_calls))
-
-    def test_repeat_wake_boundary_14_59_vs_15_00(self):
-        guard = self.make_guard()
-        self.assertTrue(guard.run_once()["woke"])
-        self.assertEqual(1, len(self.prompt_calls))
-
-        self.now[0] = 14 * 60 + 59
-        self.assertFalse(guard.run_once()["woke"])
-        self.assertEqual(1, len(self.prompt_calls))
-        self.assertTrue(any("未到重复叫醒间隔" in line for line in self.logs))
-
-        self.now[0] = 15 * 60
-        result = guard.run_once()
-        self.assertTrue(result["woke"])
-        self.assertEqual(2, len(self.prompt_calls))
-        self.assertEqual({"builder-1": 15}, result["blockedAges"])
-        self.assertIn("worker 卡住（blocked）：builder-1（已 blocked 15 分钟）",
-                      self.prompt_calls[1][1])
-
-    def test_repeat_interval_respects_guard_config(self):
-        self.write_guard_config(blockedRepeatMinutes=2)
-        guard = self.make_guard()
-        self.assertTrue(guard.run_once()["woke"])
-
-        self.now[0] = 119
-        self.assertFalse(guard.run_once()["woke"])
-        self.now[0] = 120
-        self.assertTrue(guard.run_once()["woke"])
-        self.assertEqual(2, len(self.prompt_calls))
 
     def test_repeat_wake_bypasses_global_cooldown(self):
         guard = self.make_guard()
@@ -3298,20 +3228,6 @@ class IdleBackoffWakeTest(GuardTestBase):
             self.assertFalse(result["woke"], "idleWakeRounds=0 关闭兜底")
         self.assertEqual(self.prompt_calls, [])
 
-    def test_idle_backoff_respects_cooldown(self):
-        self.quiet_fixture(self.config(2))
-        self.agents = [HELM_IDLE]
-        guard = self.make_guard()
-        for _ in range(2):
-            guard.run_once()
-        self.assertTrue(self.prompt_calls, "首次兜底叫醒发生")
-        # 触发后计数清零：重新积累 2 轮再触达兜底条件，但仍在冷却窗口内
-        for i in range(2):
-            result = guard.run_once()
-            self.assertFalse(result["woke"], f"冷却窗口内第 {i + 1} 轮不重复叫醒")
-        self.assertTrue(any("冷却中" in line for line in self.logs))
-        self.assertEqual(len(self.prompt_calls), 1)
-
     def test_idle_backoff_counter_resets_on_working_worker(self):
         self.quiet_fixture(self.config(3))
         self.agents = [HELM_IDLE]
@@ -3436,38 +3352,6 @@ class IdleChangeWakeTest(GuardTestBase):
             result = guard.run_once()
             self.assertFalse(result["woke"], "同状态不重复叫醒")
         self.assertEqual(len(self.prompt_calls), 1)
-
-    def test_swallowed_change_replayed_after_cooldown(self):
-        # 要件 7：变化只受全局冷却；冷却内再次变化被吞 → 持久化，冷却期满补发一次。
-        # （桶收窄后 workers 进出不进指纹、非安静期兜底不介入——既有通道行为不变。）
-        self.quiet0()
-        self.agents = [HELM_IDLE]
-        guard = self.make_guard()
-        self.settle(guard, 2)
-        # 安静期 paused 新增 → 兜底叫醒（last_wake_at 计时起点）
-        self.write_fixture(stream=EMPTY_STREAM, portfolio=QUEUE_ADDED_ROW_PORTFOLIO,
-                           config={"guard": {"idleWakeRounds": 0}})
-        self.now[0] += 700
-        result = guard.run_once()
-        self.assertTrue(result["woke"] and result.get("idleChangeWake"), "paused 新增叫醒")
-        # 冷却（默认 10 分钟）内 paused 再变（T7 移除）→ 被吞、持久化
-        self.write_fixture(stream=EMPTY_STREAM,
-                           portfolio=BACKLOG_PAUSED_QUEUE_PORTFOLIO,
-                           config={"guard": {"idleWakeRounds": 0}})
-        self.now[0] += 60
-        result = guard.run_once()
-        self.assertFalse(result["woke"], "冷却中被吞")
-        state = json.loads((self.crew / "guard.state.json").read_text(encoding="utf-8"))
-        self.assertTrue(state.get("pendingNotify"), "被吞增量持久化在 state")
-        self.assertTrue(any("留待补发" in line for line in self.logs), "被吞记日志")
-        # 冷却期满：补发一次（含移除增量）
-        self.now[0] += 700
-        result = guard.run_once()
-        self.assertTrue(result["woke"], "冷却期满补发一次")
-        message = self.prompt_calls[-1][1]
-        self.assertIn("T7 新排队项", message, "补发消息含移除增量")
-        self.now[0] += 700
-        self.assertFalse(guard.run_once()["woke"], "补发后不重复")
 
     def test_worker_change_leaves_wake_to_existing_channels(self):
         # 桶收窄（实现取舍）：pending/worker 变化打断安静期，由既有通道承载

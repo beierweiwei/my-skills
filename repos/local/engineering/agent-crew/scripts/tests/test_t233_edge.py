@@ -223,17 +223,6 @@ class EdgeGatingTest(unittest.TestCase):
         spec.loader.exec_module(cls.guard)
         cls.Guard = cls.guard.Guard
 
-    def test_old_three_entrypoints_short_circuit(self):
-        fake = mock.Mock()
-        self.Guard._queue_edges_pre_wake(
-            fake, {}, True, {"w"}, {"w": 1}, T0, {"wakeCooldownMinutes": 10})
-        fake._queue_pending_edges.assert_not_called()
-        self.Guard._finish_pending_edges(
-            fake, [("edge:w|1", {"worker": "w", "seq": 1})], "prompt",
-            T0, {"pendingHeartbeatMinutes": 15, "wakeCooldownMinutes": 10})
-        fake._persist_pending_edges.assert_not_called()
-        self.Guard._drop_pending_keys(fake, {"edge:w|1"}, "x")
-        fake.pending_edges.get.assert_not_called()
 
     def test_engine_exception_audits_notifies_and_keeps_edges(self):
         with tempfile.TemporaryDirectory() as tmp:

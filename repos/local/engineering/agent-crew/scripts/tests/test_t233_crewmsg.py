@@ -99,10 +99,8 @@ class CrewMsgEngineTest(unittest.TestCase):
         return [json.loads(line) for line in
                 path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
-    def test_empty_injects_once_and_old_guard_skipped(self):
-        with mock.patch.object(cm, "_guard_injection") as old:
-            result = self.deliver(focused=True)
-        old.assert_not_called()
+    def test_empty_injects_once(self):
+        result = self.deliver(focused=True)
         self.assertEqual(result["delivery"], "herdr")
         self.assertEqual(len(self.prompts), 1)
         audit = [row for row in self.audit() if row.get("engine_owned")]
