@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.92 — 2026-12-12
+
+P0 首单（start-message）投递修复：首单就绪即投、未就绪与 flush 失败 fail-loud、损坏队列隔离。
+
+- **首单就绪即投**：启动消息在会话就绪后立即投递，不再等待下一轮；未就绪超过 deadline 直接 fail-loud（记录 `reason=首单待投`），不静默丢弃。
+- **flush 失败显式上报**：启动消息 flush 失败不再吞错，输出可执行恢复提示并进入待重试；损坏队列（queue-error）隔离恢复串为 `mv <queue> <queue>.corrupt-<UTC> && dispatch prompt …`。
+- **文本 inflight 标记**：`_render_prompt_queue_lines` 纯文本行追加 `inflight=1`，便于值守判断首单是否在途。
+- **测试**：新增 `test_p0_start_message.py`，补齐 dispatch claude 投递用例（P0 全绿，评审 PASS，回执 `20261211T222902Z-crew-reviewer-t233b-d47f4d`）。
+
 ## 2.2.91 — 2026-12-12
 
 CTX-HANDOFF S1：交接快照成为唯一交接状态源，首报定向读取与字节预算、degraded 白名单与 fail-closed、start-helm 首报门限。
