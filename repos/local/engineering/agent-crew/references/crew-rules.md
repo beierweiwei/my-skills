@@ -31,7 +31,7 @@
 | F7–F9 | `dispatch.md` | 可验证单元/测行为非实现/沉淀为杠杆 |
 | F10 | `reporting.md` | 报数带口径（回执引用一句指针） |
 | F11–F12 | `orchestration-core.md` | 上下文预算/不空等人工 |
-| F13–F17 | `review.md` | 意图前置/证据门槛分级/防凑数/盲审/方案成本检查 |
+| F13–F17 | `review.md` | 意图前置（规则类含业务意图/不变量/边界反例硬门）/证据门槛分级/防凑数/盲审/方案成本检查 |
 | P1–P3 | `receipts.md` | 单写者/锁/原子写（写入纪律） |
 | G1–G7 | `orchestration-core.md` | 值守/叫醒/在跑/交接口径 |
 | S1–S4、S4.1–S4.2、S4.4–S4.8 | `dispatch.md` | 任务状态机与稳定性验收（owner 面） |

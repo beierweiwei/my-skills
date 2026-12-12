@@ -13,6 +13,7 @@
 - **阶段纪律**：阶段完成改该 Phase 下**唯一**的 `**Status:**` 行（pending → in_progress → complete）并刷新 `## Next Step`（单一动作）；错误**当轮**记录到 `## Errors Encountered`（Error/Resolution），不攒到收口；收口时空表写「无」，**不得留「待记录」**；决策进 `## Decisions Made`（Decision/Rationale，代决标注「代决（可覆盖）」）。
 - **Current Phase 自动推导**：`## Current Phase` 由 `plan-status.py` 自动推导（首个非 complete 的 Phase），勿手工维护；所有 Phase 都 complete 时，可在该节写收口说明文字，作为看板兜底显示。
 - **Deviation 解决标记**：Deviation 条目解决后在行内（建议「待决策」列）追加「已解决（YYYY-MM-DD）」标记，看板按「活跃 N 条 / 已解决 M 条（折叠）」计数呈现，不再僵尸堆积；未带标记的计入活跃条数，明细留在 plan（看板不导出明细）。
+- **待验断言登记与勾销**：worker 发现本次交付把验证推迟到后续批次（措辞含「随下一批/另立单/后续/待 e2e/暂不验」）时，只在回执 `summary` 写 `待验断言：backlog:<ID>[；…]`（声明意图），**不直接改 portfolio plan**；由 helm/firstmate（plan owner）当轮在 portfolio `## Backlog` 登记 T 行：目标以 `[待验]` 开头并注明来源（例：`[待验] S1 watch 三项真机断言（源自 <流> 部署单）`）。开单前先拉清单：`grep -n '\[待验\]' <portfolio>/task_plan.md`；验证完成后由 helm 在该行末列写 `已验收（YYYY-MM-DD）`（终态词，看板自动折叠）。无推迟写「待验断言：无」。不改表列、不新增字段。
 - **待办**：需用户/客户/IT 做的事记入需求文档待澄清节，或在 Backlog 阻塞列标 `待 Cx`；不另建待办文件。
 - **Anti-pattern**：手改派生看板；同一状态多处记录；覆盖已有 plan；多写者改同一 plan；把队列字段塞进 Phases。
 
@@ -36,6 +37,7 @@
 
 - 与流 plan 同骨架，另有两节：
 - `## Backlog`：`| # | 目标 | P | 依赖 | 阻塞 |` 五列表。编号 **T\*＝agent 可执行、C\*＝待 Captain**（看板据此前缀分流「Backlog」与「待 Captain」两节）；T→C 阻塞映射见配置 `backlog.captainBlocks`（映射存在时该行「阻塞」列在流表改写为「待 C 项」）。
+- `[待验]` 前缀＝deferred 验证项登记行（语义与勾销见 §1「待验断言登记与勾销」）；前缀不改编号规则，T\* 仍归 Backlog 派生。
 - `## Deviation`：`| 预期 | 实际 | 原因 | 待决策 |` 四列表（待决策列可引用 C 编号）。
 - Phases 是「活跃流」视图（≤4 条）；未派发项只住 Backlog，不另建队列文件。
 

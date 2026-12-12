@@ -69,6 +69,7 @@ Phase 1
 ## Backlog
 
 > 编号约定：T*＝agent 可执行（plan-status 归入「Backlog」节）；C*＝待 Captain（归入「待 Captain」节）。T→C 阻塞映射见 `.planning/orchestration.json` 的 `backlog.captainBlocks`。
+> `[待验]` 前缀＝deferred 验证项（登记/拉取/勾销见 `references/plan-discipline.md` §1）；勾销时末列写 `已验收（YYYY-MM-DD）`。
 
 | # | 目标 | P | 依赖 | 阻塞 |
 |---|---|---|---|---|
