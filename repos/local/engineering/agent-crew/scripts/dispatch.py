@@ -49,7 +49,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # spec 加载时保 crew_capacity 可导入
@@ -2345,6 +2345,12 @@ FIRST_REPORT_QUEUE_SECONDS = 900
 # 排队派单最长自动重投年龄：超过即按旧工单处理（降级人工，不再自动投递）。
 # 比首报窗口宽（1h），避免慢首报（读角色 + 上下文）被误判过期而重新停滞。
 PROMPT_QUEUE_MAX_AGE_SECONDS = 3600
+# P0/FB-032：start --message-file 就绪即投的等待上限（秒）；环境变量供测试置 0。
+START_MESSAGE_READY_TIMEOUT_SECONDS = float(
+    os.environ.get("CREW_START_MESSAGE_READY_TIMEOUT", "30"))
+START_MESSAGE_POLL_SECONDS = 0.5
+# 队列项 deadline 的默认时长：与首报窗口一致，超时由 guard fail-loud 升级。
+START_MESSAGE_DEADLINE_SECONDS = FIRST_REPORT_QUEUE_SECONDS
 # T135：队列 flush 去重窗口——同 task + 同 message 摘要在窗口内已投过则跳过，
 # 修复「队列重投 + 人工重投」叠发（审计 6/22 重复投递）。
 PROMPT_DEDUPE_WINDOW_SECONDS = 600
@@ -2480,7 +2486,7 @@ def _flush_deliver_one(args: argparse.Namespace, info: dict, ctx_note: str,
     receipt_required = bool(item.get("receipt_required", True))
     _prompt_deliver(args, info, ctx_note, receipt_required, root, message,
                     focused_empty=focused_empty, task=task, queued_flush=True,
-                    compact=compact)
+                    compact=compact, source="flush")
     seen.setdefault(digest, set()).add(str(task or "").strip())
     return True
 
@@ -2500,6 +2506,70 @@ def parse_iso_ts(value: object) -> float | None:
     except (TypeError, ValueError):
         return None
     return ts.replace(tzinfo=timezone.utc).timestamp()
+
+
+def iso_after(seconds: float) -> str:
+    """当前时刻 + seconds 的 UTC ISO（队列 deadline 用）。"""
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+
+
+def prompt_queue_rows(root: Path, now: float | None = None) -> list[dict]:
+    """P0/FB-032：排队消息只读快照（status/list 观测用，不改队列）。
+
+    每条队列文件输出一个 agent 行：source/task/count/age/deadline/reason。
+    损坏队列也显式可见，避免「文件在但没人知道」。
+    """
+    now = time.time() if now is None else now
+    base = crew_dir(root) / "prompt-queue"
+    try:
+        paths = sorted([*base.glob("*.json"), *base.glob("*.json.inflight-*")])
+    except OSError:
+        return []
+    rows: list[dict] = []
+    for path in paths:
+        inflight = ".json.inflight-" in path.name
+        agent = (path.name.split(".json.inflight-", 1)[0]
+                 if inflight else path.stem)
+        try:
+            data = load_json(path)
+        except (OSError, ValueError) as exc:
+            rows.append({
+                "agent": agent, "source": "?", "task": None, "count": 0,
+                "ageSeconds": None, "deadline": None,
+                "file": path.name, "inflight": inflight,
+                "reason": f"队列损坏：{exc}",
+            })
+            continue
+        items = data.get("messages") if isinstance(data, dict) else None
+        items = [item for item in (items or [])
+                 if isinstance(item, dict) and item.get("message")]
+        if not items:
+            continue
+        first = min(items, key=lambda item: (
+            parse_iso_ts(item.get("ts")) or now))
+        ts = parse_iso_ts(first.get("ts"))
+        deadline = first.get("deadline")
+        deadline_ts = parse_iso_ts(deadline) if deadline else None
+        source = str(first.get("source") or "enqueue")
+        if deadline_ts is not None and deadline_ts <= now:
+            reason = "已过截止时间（待调用方升级/人工处置）"
+        elif source == "start-message":
+            reason = "首单待投（不依赖首报，agent 就绪即 flush）"
+        else:
+            reason = "首报窗口排队，待 flush"
+        rows.append({
+            "agent": agent,
+            "source": source,
+            "task": first.get("task"),
+            "count": len(items),
+            "ageSeconds": int(now - ts) if ts is not None else None,
+            "deadline": deadline,
+            "file": path.name,
+            "inflight": inflight,
+            "reason": reason,
+        })
+    return rows
 
 
 def _prompt_is_first_report_pending(root: Path, agent: str, info: dict) -> bool:
@@ -2553,7 +2623,8 @@ def _prompt_is_first_report_pending(root: Path, agent: str, info: dict) -> bool:
 
 def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
                    task: str | None, compact: bool = False,
-                   source: str = "enqueue") -> Path:
+                   source: str = "enqueue",
+                   deadline: str | None = None) -> Path:
     """把首报窗口内的派单原子追加到 `<crew-dir>/prompt-queue/<agent>.json`。
 
     P1-1：与 flush/restore 共用同一 flock，读改写串行；损坏 JSON 显式报错且
@@ -2576,7 +2647,7 @@ def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
             data = {"agent": agent, "messages": []}
         if _queue_contains(data["messages"], {"message": message, "task": task}):
             return path
-        data["messages"].append({
+        item = {
             "message": message,
             "receipt_required": bool(receipt_required),
             "task": task,
@@ -2584,7 +2655,10 @@ def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
             "ts": utc_now(),
             "compact": bool(compact),
             "source": source,
-        })
+        }
+        if deadline:
+            item["deadline"] = deadline
+        data["messages"].append(item)
         write_json_atomic(path, data)
     return path
 
@@ -3285,7 +3359,8 @@ def _start_verify_cwd(root: Path, name: str, row: dict,
 
 def _start_print_result(args: argparse.Namespace, name: str, runtime: str,
                         outcome: ComposeOutcome, delivery: dict, model: str,
-                        model_source: str) -> None:
+                        model_source: str,
+                        first_message: str | None = None) -> None:
     payload = {
         "agent": name,
         "role": args.role,
@@ -3294,6 +3369,7 @@ def _start_print_result(args: argparse.Namespace, name: str, runtime: str,
         "model": model,
         "modelSource": model_source,
         "delivery": delivery["delivery"],
+        "firstMessage": first_message,
         "composedSha256": outcome.report["composedSha256"],
         "composePath": delivery["composePath"],
         "gates": outcome.gates,
@@ -3304,6 +3380,120 @@ def _start_print_result(args: argparse.Namespace, name: str, runtime: str,
         print(f"已启动 {name}（{runtime}，delivery={delivery['delivery']}）")
         print_runtime_resolution_human(outcome.report)
         print(f"组合产物：{delivery['composePath']}")
+
+
+def _wait_agent_ready(name: str,
+                      timeout: float | None = None) -> tuple[bool, str]:
+    """P0/FB-032：等待新工位 `interactive_ready=true` 且 `agent_status=idle`。
+
+    上限 timeout 秒；herdr list 不可用立即返回未就绪（交由队列 + guard 兜底）。
+    """
+    limit = START_MESSAGE_READY_TIMEOUT_SECONDS if timeout is None else timeout
+    deadline = time.time() + max(0.0, limit)
+    last = "目标尚未出现在 herdr agent list"
+    while True:
+        try:
+            agents = herdr_agents()
+        except DispatchError as exc:
+            return False, f"herdr agent list 不可用：{exc}"
+        entry = next((item for item in agents
+                      if item.get("name") == name), None)
+        if entry is not None:
+            status = str(entry.get("agent_status") or "").strip().lower()
+            ready = bool(entry.get("interactive_ready"))
+            if ready and status == "idle":
+                return True, "interactive_ready+idle"
+            last = (f"interactive_ready={ready}，"
+                    f"agent_status={status or '未知'}")
+        if time.time() >= deadline:
+            return False, last
+        time.sleep(START_MESSAGE_POLL_SECONDS)
+
+
+def _start_deliver_first_message(args: argparse.Namespace, root: Path,
+                                 info: dict, name: str, message: str,
+                                 receipt_required: bool,
+                                 task: str | None) -> tuple[bool, str]:
+    """P0：start 就绪后直投首单；走与 prompt 相同的 ctx/聚焦/审批/投递门。"""
+    # 复用 prompt 参数口径（agent/task/compact），但不污染 start --json 输出。
+    deliver_args = argparse.Namespace(**vars(args))
+    deliver_args.agent = name
+    deliver_args.task = task
+    deliver_args.compact = False
+    try:
+        ctx_note = _prompt_check_ctx(
+            deliver_args, info, root, task=task, source="start-message")
+        focused_empty = _prompt_check_focus(
+            deliver_args, info, ctx_note, receipt_required, root)
+        _prompt_check_approvals(
+            deliver_args, info, ctx_note, receipt_required, root)
+        _prompt_deliver(
+            deliver_args, info, ctx_note, receipt_required, root, message,
+            focused_empty=focused_empty, task=task, source="start-message",
+            quiet=True)
+    except DispatchError as exc:
+        return False, str(exc)
+    except Exception as exc:  # noqa: BLE001 - 首单不丢：异常也回退入队
+        return False, f"{type(exc).__name__}: {exc}"
+    return True, ctx_note
+
+
+def _start_handle_first_message(args: argparse.Namespace, root: Path,
+                                name: str, runtime: str, message: str,
+                                receipt_required: bool) -> str:
+    """P0：首单就绪即投，否则入队并记录 deadline；返回 start 行 firstMessage。"""
+    registry_info = load_registry(root).get(name)
+    info = (registry_info if isinstance(registry_info, dict)
+            else {"role": args.role, "runtime": runtime})
+    ready, ready_note = _wait_agent_ready(name)
+    delivered = False
+    why = ready_note
+    if ready:
+        delivered, why = _start_deliver_first_message(
+            args, root, info, name, message, receipt_required,
+            getattr(args, "task", None))
+    if delivered:
+        # 投递行由 _prompt_deliver 记 source=start-message/result=ok。
+        return "herdr"
+    deadline = iso_after(START_MESSAGE_DEADLINE_SECONDS)
+    try:
+        enqueue_prompt(root, name, message, receipt_required,
+                       getattr(args, "task", None), source="start-message",
+                       deadline=deadline)
+    except DispatchError as exc:
+        # P2-3：队列损坏先隔离再重投，避免 prompt 再次命中同一损坏队列。
+        queue_path = prompt_queue_path(root, name)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        recovery = (f"mv {queue_path} {queue_path}.corrupt-{stamp} && "
+                    f"python3 scripts/dispatch.py prompt --agent {name} "
+                    f"--message-file {getattr(args, 'message_file', '<file>')}")
+        append_log(root, {
+            "ts": utc_now(), "action": "prompt", "agent": name,
+            "role": args.role, "runtime": runtime, "delivery": "none",
+            "focus": "start-message-queue-error",
+            "sender": sender_agent_name(),
+            "task": getattr(args, "task", None),
+            "source": "start-message", "result": "queue-error",
+            "reason": str(exc)[:200], "recovery": recovery,
+        })
+        print(f"首单入队失败（工位已启动）：{exc}\n"
+              f"恢复命令：{recovery}", file=sys.stderr)
+        return "queue-error"
+    # ctx 未知按 T223 默认放行；未就绪/门拒绝都给出可执行原因。
+    print(f"首单已入队（start-message）：{why}；deadline={deadline}，"
+          "agent 就绪（idle）即由 guard flush，不依赖首报；"
+          "ctx 未知将放行并审计 ctx_unknown_allowed=1。", file=sys.stderr)
+    append_log(root, {
+        "ts": utc_now(), "action": "prompt", "agent": name,
+        "role": args.role, "runtime": runtime, "delivery": "queued",
+        "focus": "deferred-start-message", "sender": sender_agent_name(),
+        "task": getattr(args, "task", None), "ctx": None,
+        "receipt_required": receipt_required,
+        "message_digest": message_digest(message),
+        "source": "start-message", "result": "queued",
+        "reason": why[:200], "deadline": deadline,
+    })
+    return "queued"
 
 
 def cmd_start(args: argparse.Namespace, root: Path) -> int:
@@ -3348,22 +3538,9 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     _start_save_registry(root, args, outcome, runtime, name, delivery, model,
                          model_source, permission_mode, permission_source)
     if first_message_text is not None:
-        enqueue_prompt(root, name, first_message_text, first_receipt_required,
-                       getattr(args, "task", None), source="start-message")
-        first_message = "queued"
-        # T223：首单入队时明确告知 ctx 门的放行口径（stderr，避免污染 --json）。
-        print(
-            "首单已入队（start-message）：首报后 flush；ctx 未知将放行并审计 "
-            "ctx_unknown_allowed=1，ctx 有数值仍走正常门。", file=sys.stderr)
-        append_log(root, {
-            "ts": utc_now(), "action": "prompt", "agent": name,
-            "role": args.role, "runtime": runtime, "delivery": "queued",
-            "focus": "deferred-first-report", "sender": sender_agent_name(),
-            "task": getattr(args, "task", None), "ctx": None,
-            "receipt_required": first_receipt_required,
-            "message_digest": message_digest(first_message_text),
-            "source": "start-message", "result": "queued",
-        })
+        first_message = _start_handle_first_message(
+            args, root, name, runtime, first_message_text,
+            first_receipt_required)
     _helm_tab_after(args)  # T118：override 启动后记录落点 tab（前后状态留痕）
     row = _start_log_row(args, outcome, runtime, name, delivery, model,
                          model_source, permission_mode, permission_source,
@@ -3377,7 +3554,7 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         resync=lambda cwd: sync_composed_agent(outcome, runtime, Path(cwd)))
     append_log(root, row)
     _start_print_result(args, name, runtime, outcome, delivery, model,
-                        model_source)
+                        model_source, first_message)
     return 0
 
 def read_message_argument(args: argparse.Namespace) -> str:
@@ -4026,7 +4203,9 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
                     receipt_required: bool, root: Path, message: str,
                     *, focused_empty: bool = False, task: str | None = None,
                     queued_flush: bool = False,
-                    compact: bool | None = None) -> None:
+                    compact: bool | None = None,
+                    source: str = "prompt",
+                    quiet: bool = False) -> None:
     digest = message_digest(message)  # 前缀前计算，与队列 flush 去重同口径
     if compact is None:
         compact = bool(getattr(args, "compact", False))
@@ -4049,6 +4228,7 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
         "ctx": ctx_note,
         "receipt_required": receipt_required,
         "message_digest": digest,
+        "source": source,
         "result": "ok",
     }
     if queued_flush:
@@ -4075,6 +4255,8 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
             "task": task_value,
             "result": "ok",
         })
+    if quiet:
+        return
     print(f"已发送提示：{args.agent}" if not args.json else json.dumps(
         {"agent": args.agent, "result": "ok", "delivery": "herdr"}, ensure_ascii=False))
 
@@ -4859,11 +5041,13 @@ def cmd_status(args: argparse.Namespace, root: Path) -> int:
         raise DispatchError(str(exc), 3) from exc
     detail = herdr_agents_detail()
     registry = load_registry(root)
+    queues = prompt_queue_rows(root)
     payload = {
         "crewDir": str(state_dir),
         "agents": [item["name"] for item in detail],
         "managed": registry,
         "agentsDetail": detail,
+        "promptQueues": queues,
     }
     if args.json:
         print_json(payload)
@@ -4871,7 +5055,24 @@ def cmd_status(args: argparse.Namespace, root: Path) -> int:
         print(f"crewDir：{state_dir}")
         for line in _render_status_lines(detail, registry, getattr(args, "all", False)):
             print(line)
+        for line in _render_prompt_queue_lines(queues):
+            print(line)
     return 0
+
+
+def _render_prompt_queue_lines(rows: list[dict]) -> list[str]:
+    """P0/FB-032：status/list 共用的排队首单可读行。"""
+    lines = []
+    for row in rows:
+        age = ("—" if row.get("ageSeconds") is None
+               else f"{row['ageSeconds']}s")
+        inflight = "  inflight=1" if row.get("inflight") else ""
+        lines.append(
+            f"排队 {row['agent']}  source={row.get('source') or '?'}  "
+            f"task={row.get('task') or '—'}  count={row.get('count')}  "
+            f"age={age}  deadline={row.get('deadline') or '—'}  "
+            f"reason={row.get('reason')}{inflight}")
+    return lines
 
 
 def discover_roles(root: Path) -> list[dict]:
@@ -4967,6 +5168,17 @@ def stale_registry_records(root: Path) -> list[dict]:
 
 
 def cmd_list(args: argparse.Namespace, root: Path) -> int:
+    if getattr(args, "queues", False):
+        rows = prompt_queue_rows(root)
+        if args.json:
+            print_json({"count": len(rows), "promptQueues": rows})
+            return 0
+        if not rows:
+            print("prompt-queue 无排队消息。")
+            return 0
+        for line in _render_prompt_queue_lines(rows):
+            print(line)
+        return 0
     if args.stale:
         try:
             stale = stale_registry_records(root)
@@ -5605,6 +5817,8 @@ def _add_list_parser(sub) -> None:
     list_p = sub.add_parser("list", help="列出角色文件与可发现性")
     list_p.add_argument("--stale", action="store_true",
                         help="只读列出 registry 死记录（agent 不在 herdr 且 pane 不存在；不删除）")
+    list_p.add_argument("--queues", action="store_true",
+                        help="只读列出 prompt-queue 排队首单（agent/source/age/原因）")
     list_p.add_argument("--json", action="store_true")
     list_p.set_defaults(func=cmd_list)
 

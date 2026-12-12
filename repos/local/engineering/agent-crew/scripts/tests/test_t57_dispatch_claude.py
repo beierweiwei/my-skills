@@ -50,8 +50,22 @@ import json, os, sys
 with open(os.environ["CREW_TEST_HERDR_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
 args = sys.argv[1:]
+READY = os.environ.get("CREW_TEST_AGENT_READY") == "1"
 if args[:2] == ["agent", "list"]:
-    print(json.dumps({"result": {"agents": []}}))
+    started = False
+    try:
+        with open(os.environ["CREW_TEST_HERDR_LOG"], encoding="utf-8") as fh:
+            started = any(json.loads(line)[:2] == ["agent", "start"]
+                          for line in fh if line.strip())
+    except OSError:
+        pass
+    agents = ([{"name": "proj-builder", "pane_id": "wX:pNEW",
+                "agent_status": "idle", "interactive_ready": True}]
+              if READY and started else [])
+    print(json.dumps({"result": {"agents": agents}}))
+elif args[:2] == ["pane", "list"] and READY:
+    print(json.dumps({"result": {"panes": [
+        {"pane_id": "wX:pNEW", "focused": False}]}}))
 elif args[:2] == ["pane", "split"]:
     print(json.dumps({"result": {"pane_id": "wX:pNEW"}}))
 else:
@@ -175,6 +189,10 @@ class DispatchClaudeHarness(unittest.TestCase):
         env = dict(os.environ)
         env["PATH"] = str(self.bin) + os.pathsep + env.get("PATH", "")
         env["CREW_TEST_HERDR_LOG"] = str(self.herdr_log)
+        # P0/FB-032：默认不等待就绪（旧用例聚焦队列语义）；就绪用例显式置位。
+        env["CREW_START_MESSAGE_READY_TIMEOUT"] = "0"
+        if getattr(self, "agent_ready", False):
+            env["CREW_TEST_AGENT_READY"] = "1"
         return env
 
     def run_dispatch(self, *args: str) -> subprocess.CompletedProcess:
@@ -396,19 +414,70 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertEqual(["排队工单正文"], [item["message"] for item in queued])
 
     def test_start_message_file_enqueues_first_ticket(self):
-        """T194：start --message-file 原子入首报队列，首报后 guard 自动重投。"""
+        """P0：未就绪时首单入队，并记录 deadline/source，不依赖首报。"""
         ticket = self.base / "ticket.md"
         ticket.write_text("首条工单正文\n", encoding="utf-8")
         proc = self._start_claude("--message-file", str(ticket), "--task", "T194")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         queue = dispatch_mod.prompt_queue_path(self.root, "proj-builder")
-        self.assertTrue(queue.is_file(), "start 后首单必须入队")
+        self.assertTrue(queue.is_file(), "未就绪时 start 后首单必须入队")
         queued = json.loads(queue.read_text(encoding="utf-8"))["messages"]
         self.assertEqual(1, len(queued))
         self.assertIn("首条工单正文", queued[0]["message"])
         self.assertEqual("T194", queued[0]["task"])
+        self.assertEqual("start-message", queued[0]["source"])
+        self.assertTrue(queued[0].get("deadline"), "排队首单必须记录截止时间")
         prompts = [c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
-        self.assertEqual(1, len(prompts), "start 只注入角色装配，首单不直投")
+        self.assertEqual(1, len(prompts), "未就绪时首单不直投")
+
+    def test_start_message_file_delivers_immediately_when_ready(self):
+        """P0/FB-032：interactive_ready+idle 时启动即投递，成功不入队。"""
+        self.agent_ready = True
+        ticket = self.base / "ticket.md"
+        ticket.write_text("首条工单正文\n", encoding="utf-8")
+        proc = self._start_claude("--message-file", str(ticket), "--task", "P0")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual("herdr", payload["firstMessage"])
+        queue = dispatch_mod.prompt_queue_path(self.root, "proj-builder")
+        self.assertFalse(queue.exists(), "就绪直投成功后不得再入队")
+        prompts = [c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
+        self.assertEqual(2, len(prompts), prompts)
+        self.assertTrue(any("首条工单正文" in call[3] for call in prompts),
+                        "首单必须注入目标 pane")
+        log = dispatch_mod.crew_dir(self.root) / "agent-log.jsonl"
+        rows = [json.loads(line) for line in
+                log.read_text(encoding="utf-8").splitlines() if line]
+        delivered = [row for row in rows
+                     if row.get("source") == "start-message"
+                     and row.get("result") == "ok"]
+        self.assertEqual(1, len(delivered), rows)
+
+    def test_start_message_queue_visible_in_status_and_list(self):
+        """P0：未投递首单在 status/list 可见（agent/source/age/原因）。"""
+        ticket = self.base / "ticket.md"
+        ticket.write_text("首条工单正文\n", encoding="utf-8")
+        proc = self._start_claude("--message-file", str(ticket), "--task", "P0")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        queue_dir = dispatch_mod.crew_dir(self.root) / "prompt-queue"
+        inflight = queue_dir / "proj-builder.json.inflight-999-123"
+        inflight.write_text((queue_dir / "proj-builder.json").read_text(
+            encoding="utf-8"), encoding="utf-8")
+        listed = self.run_dispatch("list", "--queues", "--json")
+        self.assertEqual(0, listed.returncode, listed.stdout + listed.stderr)
+        rows = json.loads(listed.stdout)["promptQueues"]
+        self.assertEqual(2, len(rows), rows)
+        self.assertTrue(any(row.get("inflight") for row in rows), rows)
+        row = rows[0]
+        self.assertEqual("proj-builder", row["agent"])
+        self.assertEqual("start-message", row["source"])
+        self.assertEqual("P0", row["task"])
+        self.assertIsNotNone(row["ageSeconds"])
+        self.assertTrue(row["deadline"])
+        self.assertIn("首单待投", row["reason"])
+        status = self.run_dispatch("status", "--json")
+        self.assertEqual(0, status.returncode, status.stdout + status.stderr)
+        self.assertEqual(2, len(json.loads(status.stdout)["promptQueues"]))
 
     def test_start_claude_delivers_via_herdr_kind_claude_with_first_inject(self):
         proc = self._start_claude()
