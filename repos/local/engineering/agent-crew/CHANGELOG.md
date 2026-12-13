@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.104 — 2026-12-14
+
+需求9 残留 P2 修复：
+
+- **handoff 流口径**：`crew-ops handoff` 按任务库判定——流内有 `running/ready/blocked` 任务=active、全 `done/cancelled`=history、无任务记录=unknown；列表标题区分 active/history/unknown，不再用 mtime/TTL。
+- **`handoff read --file`**：只对已存在的 `handoff.md` 输出 `path:`；缺 handoff 的 active 流列入「缺 handoff」清单（history/unknown 仅 `--full` 列出），不给不存在路径。
+- **`task show --file`**：返回任务专属 plan/handoff 文件与回执证据路径；无专属文件时明确输出「无」，不再回 `events.jsonl` 全量。
+- **flow 校验**：非法 flow 错误信息补允许字符与示例（如 `release-2240`）。
+- **`dispatch.readBudget`**：该配置已失效，改用 `--with-read-budget`；项目配置为 `true` 时启动 stderr 提示一次，默认行为不变。
+- 测试：新增/更新多流 handoff、active/history/unknown 分类、`task show --file` 回归。
+- 版本 2.2.104；五副本、项目升级、guard 重启。
+
 ## 2.2.103 — 2026-12-14
 
 需求9 D1 修复：派单 prompt 去掉默认读取预算与回执行：

@@ -39,9 +39,12 @@ CAP_L0 = 1024
 CAP_L1 = 2048
 CAP_L2 = 2048
 ACTIVE_TASK_STATES = ("running", "ready", "blocked")
+TERMINAL_TASK_STATES = {"done", "cancelled", "done_claimed", "accepted", "archived"}
 HANDOFF_SECTIONS = ("状态", "决策", "下一步", "阻塞", "指针")
 HANDOFF_MAX_BYTES = 2048
 FLOW_RE = re.compile(r"^[a-z0-9_-]+$")
+FLOW_TASK_REF_RE = re.compile(r"\bT\d+\b|flow:[A-Za-z0-9_.-]+/[^\s，。；、`'\"()（）]+")
+FLOW_PLAN_FILES = ("task_plan.md", "handoff-state.md", "handoff.md", "plan.md")
 PENDING_PREVIEW = 20
 SCRATCH_RETENTION_DAYS = 7
 
@@ -217,6 +220,72 @@ def _cmd_agent(name: str, args, root: Path) -> int:
     return _emit("\n".join(lines), CAP_L2, "agent-show", root, full=args.full)
 
 
+def _evidence_path(root: Path, text: str) -> Path | None:
+    """回执证据串转仓内现有路径；命令/检查/URL 等非路径证据返回 None。"""
+    raw = text.strip()
+    if not raw or raw.split(":", 1)[0] in {
+            "cmd", "gate", "url", "run", "dry-run", "repro", "screenshot"}:
+        return None
+    raw = raw.split("=", 1)[0].strip().strip("`'\"")
+    if not raw:
+        return None
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    try:
+        candidate = candidate.resolve()
+        candidate.relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    return candidate if candidate.exists() else None
+
+
+def _task_files(root: Path, task_id: str, rec: dict) -> list[Path]:
+    """任务专属文件/证据目录：流内 plan/handoff 引用 + 回执 changed_files/evidence。"""
+    paths: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(path: Path) -> None:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return
+        if resolved not in seen:
+            seen.add(resolved)
+            paths.append(resolved)
+
+    planning = root / ".planning"
+    if planning.is_dir():
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9_]){re.escape(task_id)}(?![A-Za-z0-9_])")
+        for name in ("task_plan.md", "handoff-state.md", "handoff.md"):
+            for path in sorted(planning.glob(f"*/{name}")):
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                if pattern.search(text):
+                    add(path)
+    evidence = rec.get("evidence") or []
+    if isinstance(evidence, str):
+        evidence = [evidence]
+    for receipt_id in evidence:
+        receipt_path = _crew_dir(root) / "inbox" / f"{receipt_id}.json"
+        if not receipt_path.is_file():
+            continue
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for key in ("changed_files", "evidence"):
+            for item in receipt.get(key) or []:
+                if isinstance(item, str):
+                    found = _evidence_path(root, item)
+                    if found is not None:
+                        add(found)
+    return paths
+
+
 def _cmd_task(name: str, args, root: Path) -> int:
     tasks = _tasks(root)
     if name == "show":
@@ -224,9 +293,14 @@ def _cmd_task(name: str, args, root: Path) -> int:
         if rec is None:
             raise OpsError(f"task 不存在: {args.target}；下一跳 crew-ops task running")
         if args.file:
-            path = crew_protocol.crew_root(root) / "events.jsonl"
-            sys.stdout.write(f"path: {path}\n")
-            return 0
+            paths = _task_files(root, args.target, rec)
+            if not paths:
+                sys.stdout.write(f"task {args.target}: 无专属文件或证据目录\n")
+                return 0
+            lines = [f"task {args.target} 专属文件/证据目录 {len(paths)}"]
+            lines.extend(f"path: {path}" for path in paths)
+            return _emit("\n".join(lines), CAP_L2, "task-show-file", root,
+                         full=args.full)
         lines = [f"id={args.target}"]
         for key in ("state", "owner", "priority", "title", "type", "depends_on",
                     "evidence", "verdict", "reason", "created", "updated"):
@@ -334,7 +408,7 @@ def _cmd_receipt(name: str, args, root: Path) -> int:
 
 
 def _flow_dirs(root: Path) -> list[Path]:
-    """P1-4：活跃流判定认 task_plan.md / handoff-state.md，兼容 plan.md。"""
+    """候选流目录：认 task_plan.md / handoff-state.md / handoff.md，兼容 plan.md。"""
     planning = root / ".planning"
     if not planning.is_dir():
         return []
@@ -351,85 +425,158 @@ def _flow_dirs(root: Path) -> list[Path]:
     return flows
 
 
+def _flow_task_ids(flow_dir: Path, tasks: dict) -> list[str]:
+    """流 → 任务记录：`flow:<flow>/...` 命名 + 流内 plan/handoff 引用的 T-ID。"""
+    ids = {ident for ident in tasks
+           if ident.startswith(f"flow:{flow_dir.name}/")}
+    for name in FLOW_PLAN_FILES:
+        path = flow_dir / name
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for token in FLOW_TASK_REF_RE.findall(text):
+            if token in tasks:
+                ids.add(token)
+    return sorted(ids)
+
+
+def _classify_flow(tasks: dict, ids: list[str]) -> str:
+    """任务库判定：有未终态任务=active；全终态=history；无记录=unknown。"""
+    if not ids:
+        return "unknown"
+    states = {str((tasks.get(ident) or {}).get("state") or "") for ident in ids}
+    if states - TERMINAL_TASK_STATES:
+        return "active"
+    return "history"
+
+
+def _flow_states(root: Path, tasks: dict) -> dict[str, dict]:
+    """返回 {flow: {kind, path, exists, size, tasks}}；kind∈active/history/unknown。"""
+    result: dict[str, dict] = {}
+    for flow_dir in _flow_dirs(root):
+        ids = _flow_task_ids(flow_dir, tasks)
+        handoff = flow_dir / "handoff.md"
+        size = (len(handoff.read_text(encoding="utf-8").encode("utf-8"))
+                if handoff.is_file() else None)
+        result[flow_dir.name] = {
+            "kind": _classify_flow(tasks, ids),
+            "path": handoff,
+            "exists": size is not None,
+            "size": size,
+            "tasks": ids,
+        }
+    return result
+
+
 def _validate_flow(flow: str) -> str:
     """P2-2：flow 只允许 [a-z0-9_-]+，拒绝绝对路径/穿越。"""
     if not flow or not FLOW_RE.fullmatch(flow):
         raise OpsError(
-            f"非法 flow: {flow!r}；只允许小写字母/数字/下划线/连字符")
+            f"非法 flow: {flow!r}；只允许小写字母/数字/下划线/连字符"
+            "（示例：release-2240）")
     return flow
+
+
+def _handoff_write(args, root: Path) -> int:
+    if not args.flow:
+        raise OpsError("handoff write 需要 --flow <flow>")
+    flow_dir = root / ".planning" / _validate_flow(args.flow)
+    flow_dir.mkdir(parents=True, exist_ok=True)
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise OpsError(f"读取交接稿失败: {args.file}: {exc}") from exc
+    else:
+        text = sys.stdin.read()
+    size = len(text.encode("utf-8"))
+    if size > HANDOFF_MAX_BYTES:
+        raise OpsError(
+            f"handoff {size}B > {HANDOFF_MAX_BYTES}B；请精简后重写")
+    missing = [title for title in HANDOFF_SECTIONS if title not in text]
+    if missing:
+        raise OpsError(
+            "handoff 缺章节: " + "、".join(missing)
+            + "（需状态/对话中的决策/下一步/阻塞/指针）")
+    path = flow_dir / "handoff.md"
+    crew_util.atomic_write_text(path, text.rstrip("\n") + "\n")
+    sys.stdout.write(f"written: {path} ({size}B)\n")
+    return 0
+
+
+def _handoff_overview(states: dict[str, dict], groups: dict[str, dict],
+                      missing_active: list[str], full: bool) -> str:
+    lines = [f"handoff 流 active {len(groups['active'])} / "
+             f"history {len(groups['history'])} / unknown {len(groups['unknown'])}"
+             f"（active 缺 handoff {len(missing_active)}）"]
+    lines.append("## active")
+    if not groups["active"]:
+        lines.append("无")
+    for name in sorted(groups["active"]):
+        rec = groups["active"][name]
+        if rec["exists"]:
+            lines.append(f"{name} {rec['size']}B {rec['path']}")
+        else:
+            lines.append(
+                f"{name} 缺 handoff；写入口 crew-ops handoff write --flow {name}")
+    for kind in ("history", "unknown"):
+        names = sorted(groups[kind])
+        if full and names:
+            lines.append(f"## {kind} {len(names)}")
+            lines.extend(names)
+        else:
+            lines.append(f"## {kind} {len(names)}（--full 列名）")
+    lines.append("下一跳：crew-ops handoff read --flow <flow>")
+    return "\n".join(lines)
 
 
 def _cmd_handoff(name: str, args, root: Path) -> int:
     if name == "write":
-        if not args.flow:
-            raise OpsError("handoff write 需要 --flow <flow>")
-        flow_dir = root / ".planning" / _validate_flow(args.flow)
-        flow_dir.mkdir(parents=True, exist_ok=True)
-        if args.file:
-            try:
-                text = Path(args.file).read_text(encoding="utf-8")
-            except OSError as exc:
-                raise OpsError(f"读取交接稿失败: {args.file}: {exc}") from exc
-        else:
-            text = sys.stdin.read()
-        size = len(text.encode("utf-8"))
-        if size > HANDOFF_MAX_BYTES:
-            raise OpsError(
-                f"handoff {size}B > {HANDOFF_MAX_BYTES}B；请精简后重写")
-        missing = [title for title in HANDOFF_SECTIONS
-                   if title not in text]
-        if missing:
-            raise OpsError(
-                "handoff 缺章节: " + "、".join(missing)
-                + "（需状态/对话中的决策/下一步/阻塞/指针）")
-        path = flow_dir / "handoff.md"
-        crew_util.atomic_write_text(path, text.rstrip("\n") + "\n")
-        sys.stdout.write(f"written: {path} ({size}B)\n")
-        return 0
-    flows = _flow_dirs(root)
+        return _handoff_write(args, root)
     if args.flow:
-        flows = [root / ".planning" / _validate_flow(args.flow)]
-    rows: list[tuple[str, Path, int | None]] = []
-    for flow_dir in flows:
+        flow_dir = root / ".planning" / _validate_flow(args.flow)
         path = flow_dir / "handoff.md"
-        size = (len(path.read_text(encoding="utf-8").encode("utf-8"))
-                if path.is_file() else None)
-        if size is None and args.flow:
+        if not path.is_file():
             raise OpsError(
                 f"handoff 不存在: {path}；先 crew-ops handoff write --flow "
                 f"{flow_dir.name}")
-        rows.append((flow_dir.name, path, size))
-    if args.file:
-        # P1-1：多流逐行 path，避免 str + list 崩溃。
-        for _, path, _ in rows:
+        if args.file:
             sys.stdout.write(f"path: {path}\n")
+            return 0
+        return _emit(path.read_text(encoding="utf-8"), CAP_L2,
+                     "handoff-read", root, full=args.full)
+    states = _flow_states(root, _tasks(root))
+    groups = {kind: {name: rec for name, rec in states.items()
+                     if rec["kind"] == kind}
+              for kind in ("active", "history", "unknown")}
+    missing_active = sorted(name for name, rec in groups["active"].items()
+                            if not rec["exists"])
+    if args.file:
+        if not states:
+            return _emit("handoff: 无；活跃流写入口 crew-ops handoff write --flow <flow>",
+                         CAP_L1, "handoff-read", root, full=args.full)
+        for name in sorted(states):
+            if states[name]["exists"]:
+                sys.stdout.write(f"path: {states[name]['path']}\n")
+        if missing_active:
+            sys.stdout.write("缺 handoff（active）："
+                             + "、".join(missing_active) + "\n")
+        if args.full:
+            for kind in ("history", "unknown"):
+                missing = sorted(name for name, rec in groups[kind].items()
+                                 if not rec["exists"])
+                if missing:
+                    sys.stdout.write(f"缺 handoff（{kind}）："
+                                     + "、".join(missing) + "\n")
         return 0
-    if not rows:
+    if not states:
         return _emit("handoff: 无；活跃流写入口 crew-ops handoff write --flow <flow>",
                      CAP_L1, "handoff-read", root, full=args.full)
-    if args.flow and len(rows) == 1:
-        return _emit(rows[0][1].read_text(encoding="utf-8"), CAP_L2,
-                     "handoff-read", root, full=args.full)
-    missing = [flow for flow, _, size in rows if size is None]
-    lines = [f"handoff 活跃流 {len(rows)}（缺 handoff {len(missing)}）"]
-    for flow, path, size in rows:
-        if size is None:
-            lines.append(f"{flow} 缺 handoff；写入口 crew-ops handoff write --flow {flow}")
-        else:
-            lines.append(f"{flow} {size}B {path}")
-    lines.append("下一跳：crew-ops handoff read --flow <flow>")
-    text = "\n".join(lines)
-    if not args.full and len(text.encode("utf-8")) > CAP_L1 and len(rows) > 10:
-        scratch = _scratch_write(root, "handoff-read", text + "\n")
-        preview = (lines[:1]
-                   + [f"缺 handoff：{flow}" if size is None
-                      else f"{flow} {size}B {handoff_path}"
-                      for flow, handoff_path, size in rows[:10]]
-                   + [f"... 其余 {len(rows) - 10} 流；全文: {scratch}",
-                      "下一跳：crew-ops handoff read --flow <flow>"])
-        sys.stdout.write("\n".join(preview) + "\n")
-        return 0
-    return _emit(text, CAP_L1, "handoff-read", root, full=args.full)
+    lines = _handoff_overview(states, groups, missing_active, args.full)
+    return _emit(lines, CAP_L1, "handoff-read", root, full=args.full)
 
 
 def _add_flags(parser: argparse.ArgumentParser, *, file_ok: bool = False) -> None:

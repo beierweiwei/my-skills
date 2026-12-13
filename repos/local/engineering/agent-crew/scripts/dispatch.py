@@ -5933,12 +5933,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _warn_legacy_read_budget(root: Path) -> None:
+    """需求9 P2：`dispatch.readBudget` 旧配置已失效，仅 `--with-read-budget` 生效。"""
+    try:
+        config = load_config(root)
+    except DispatchError:
+        return
+    dispatch_cfg = config.get("dispatch")
+    if isinstance(dispatch_cfg, dict) and dispatch_cfg.get("readBudget"):
+        print("dispatch: 配置 dispatch.readBudget 已失效（默认关闭）；"
+              "改用 --with-read-budget", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = Path(args.root).expanduser().resolve()
     if not root.is_dir():
         print(f"dispatch: 项目根不存在：{root}", file=sys.stderr)
         return 1
+    _warn_legacy_read_budget(root)
     try:
         return args.func(args, root)
     except DispatchError as exc:

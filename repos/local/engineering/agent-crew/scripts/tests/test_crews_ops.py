@@ -94,8 +94,49 @@ class HandoffFlowTest(unittest.TestCase):
                              flows)
             code, out, _ = run_ops(root, "handoff", "read")
             self.assertEqual(0, code)
-            self.assertIn("缺 handoff 3", out)
-            self.assertIn("release-2240 缺 handoff", out)
+            self.assertIn("active 0", out)
+            self.assertIn("history 0", out)
+            self.assertIn("unknown 3", out)
+            code, out, _ = run_ops(root, "handoff", "read", "--full")
+            self.assertEqual(0, code)
+            self.assertIn("release-2240", out)
+
+    def test_flow_classification_by_task_states(self):
+        """P2：有未终态任务=active；全终态=history；无记录=unknown。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for flow, task in (("active-flow", "T1"), ("history-flow", "T2"),
+                               ("unknown-flow", "T3")):
+                path = self._flow(root, flow, "task_plan.md")
+                (path / "task_plan.md").write_text(
+                    f"# {flow}\n- [{task}]\n", encoding="utf-8")
+            tasks = {"T1": {"state": "running"}, "T2": {"state": "done"}}
+            with mock.patch.object(ops, "_tasks", return_value=tasks):
+                code, out, _ = run_ops(root, "handoff", "read")
+                self.assertEqual(0, code)
+                self.assertIn("active 1", out)
+                self.assertIn("history 1", out)
+                self.assertIn("unknown 1", out)
+                self.assertIn("active-flow 缺 handoff", out)
+                self.assertNotIn("history-flow", out)
+                self.assertNotIn("unknown-flow", out)
+
+    def test_handoff_file_skips_missing_and_lists_active(self):
+        """P2：--file 只给已存在 handoff 的 path；缺 handoff 的 active 流进清单。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ready = self._flow(root, "ready-flow", "task_plan.md")
+            (ready / "task_plan.md").write_text("- [T1]\n", encoding="utf-8")
+            (ready / "handoff.md").write_text("## 状态\n", encoding="utf-8")
+            missing = self._flow(root, "missing-flow", "task_plan.md")
+            (missing / "task_plan.md").write_text("- [T1]\n", encoding="utf-8")
+            with mock.patch.object(ops, "_tasks",
+                                   return_value={"T1": {"state": "running"}}):
+                code, out, _ = run_ops(root, "handoff", "read", "--file")
+            self.assertEqual(0, code)
+            self.assertIn(f"path: {ready / 'handoff.md'}", out)
+            self.assertNotIn(f"path: {missing / 'handoff.md'}", out)
+            self.assertIn("缺 handoff（active）：missing-flow", out)
 
     def test_multi_flow_file_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,7 +155,55 @@ class HandoffFlowTest(unittest.TestCase):
         for bad in ("../x", "/abs", "a/b", "Upper"):
             with self.assertRaises(ops.OpsError):
                 ops._validate_flow(bad)
+        with self.assertRaises(ops.OpsError) as ctx:
+            ops._validate_flow("Upper")
+        self.assertIn("release-2240", str(ctx.exception))
         self.assertEqual("release-2240", ops._validate_flow("release-2240"))
+
+
+class TaskShowFileTest(unittest.TestCase):
+    def test_task_files_plan_and_receipt_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            flow = root / ".planning" / "release-2240"
+            flow.mkdir(parents=True)
+            plan = flow / "task_plan.md"
+            plan.write_text("# T1\n", encoding="utf-8")
+            evidence = flow / "evidence" / "run.txt"
+            evidence.parent.mkdir(parents=True)
+            evidence.write_text("ok\n", encoding="utf-8")
+            changed = root / "scripts" / "a.py"
+            changed.parent.mkdir(parents=True)
+            changed.write_text("x\n", encoding="utf-8")
+            crew = root / ".git" / "crew"
+            (crew / "inbox").mkdir(parents=True)
+            (crew / "inbox" / "r1.json").write_text(json.dumps({
+                "receipt_id": "r1",
+                "changed_files": ["scripts/a.py"],
+                "evidence": [".planning/release-2240/evidence/run.txt",
+                             "cmd:python3 -m unittest"],
+            }), encoding="utf-8")
+            tasks = {"T1": {"state": "running", "evidence": ["r1"]}}
+            with mock.patch.object(ops, "_tasks", return_value=tasks), \
+                    mock.patch.object(ops, "_crew_dir", return_value=crew):
+                code, out, _ = run_ops(root, "task", "show", "T1", "--file")
+            self.assertEqual(0, code)
+            self.assertIn(f"path: {plan.resolve()}", out)
+            self.assertIn(f"path: {changed.resolve()}", out)
+            self.assertIn(f"path: {evidence.resolve()}", out)
+            self.assertNotIn("events.jsonl", out)
+
+    def test_task_files_without_attachment_says_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crew = root / ".git" / "crew"
+            crew.mkdir(parents=True)
+            with mock.patch.object(ops, "_tasks",
+                                   return_value={"T9": {"state": "done"}}), \
+                    mock.patch.object(ops, "_crew_dir", return_value=crew):
+                code, out, _ = run_ops(root, "task", "show", "T9", "--file")
+            self.assertEqual(0, code)
+            self.assertIn("无专属文件或证据目录", out)
 
 
 class ReceiptPreviewTest(unittest.TestCase):
