@@ -95,20 +95,32 @@ class ValidateDescriptorSplitTest(unittest.TestCase):
         self.assertIn("id 非法", errors[0])
 
 
-def message_args(path: Path, no_require_receipt: bool = False) -> argparse.Namespace:
+def message_args(path: Path, no_require_receipt: bool = False,
+                 require_receipt: bool = False) -> argparse.Namespace:
     return argparse.Namespace(message_file=str(path), message=None,
-                              no_require_receipt=no_require_receipt)
+                              no_require_receipt=no_require_receipt,
+                              require_receipt=require_receipt)
 
 
 class MessageWithReceiptTest(unittest.TestCase):
-    def test_appends_receipt_line_once(self):
+    def test_default_keeps_message(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "msg.md"
             path.write_text("hello\n\n", encoding="utf-8")
             message, required = dm._message_with_receipt(message_args(path))
+            self.assertFalse(required)
+            self.assertEqual("hello\n\n", message)
+
+    def test_require_receipt_appends_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "msg.md"
+            path.write_text("hello\n\n", encoding="utf-8")
+            message, required = dm._message_with_receipt(
+                message_args(path, require_receipt=True))
             self.assertTrue(required)
             self.assertTrue(message.endswith(dm.RECEIPT_LINE))
-            message2, _ = dm._message_with_receipt(message_args(path))
+            message2, _ = dm._message_with_receipt(
+                message_args(path, require_receipt=True))
             self.assertNotIn(dm.RECEIPT_LINE + "\n" + dm.RECEIPT_LINE, message2)
 
     def test_no_require_receipt_keeps_message(self):

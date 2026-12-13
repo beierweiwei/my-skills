@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
-"""2.2.28 FB-057②：dispatch prompt 自动追加回执要求行（--no-require-receipt 可关）。
+"""2.2.28 FB-057② / 需求9 D1：派单 prompt 默认不追加回执与读取预算。
 
-背景（FB-057）：派单 prompt 漏写回执要求 → worker 完成后静默、helm 核收不
-可见（FB-057 worker 完成静默不可见）。notify 已有 RECEIPT_LINE 自动追加
-（T22），prompt 是派单主通道却没有同等保险丝。
-
-修复契约：
-1. `dispatch.py prompt` 默认在 message 尾部追加 RECEIPT_LINE（已含则不重复）；
-2. `--no-require-receipt` 显式关闭；
-3. agent-log 记录 receipt_required 字段（与 notify 对齐）。
+2.2.103 起：派单 prompt 默认只带工单正文与 claim 提示；回执行与读取预算
+仅在显式 `--require-receipt` / `--with-read-budget` 时追加（≤60B / ≤300B）。
 """
 
 from __future__ import annotations
@@ -82,17 +76,30 @@ class Fb057bPromptReceiptLineTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return str(path)
 
-    def test_prompt_appends_receipt_line_by_default(self):
+    def test_prompt_default_has_no_budget_or_receipt_line(self):
         code = self.dispatch_main(
             "prompt", "--agent", "t33-builder",
-            "--message-file", self._write_msg("做 T33 切片"), "--no-read-budget", "--json")
+            "--message-file", self._write_msg("做 T33 切片"), "--json")
+        self.assertEqual(0, code)
+        message = self.prompt_message()
+        self.assertEqual("做 T33 切片\n" + dispatch_mod.CLAIM_LINE, message)
+        self.assertNotIn("【读取预算】", message)
+        self.assertNotIn("请完成处置后回执", message)
+        row = self.agent_log()[-1]
+        self.assertEqual("prompt", row["action"])
+        self.assertFalse(row["receipt_required"])
+
+    def test_prompt_opt_in_receipt_line(self):
+        code = self.dispatch_main(
+            "prompt", "--agent", "t33-builder",
+            "--message-file", self._write_msg("做 T33 切片"),
+            "--require-receipt", "--json")
         self.assertEqual(0, code)
         self.assertEqual("做 T33 切片\n" + dispatch_mod.CLAIM_LINE + "\n"
                          + dispatch_mod.RECEIPT_LINE,
                          self.prompt_message())
-        row = self.agent_log()[-1]
-        self.assertEqual("prompt", row["action"])
-        self.assertTrue(row["receipt_required"])
+        self.assertLessEqual(len(dispatch_mod.RECEIPT_LINE.encode("utf-8")), 60)
+        self.assertTrue(self.agent_log()[-1]["receipt_required"])
 
     def test_prompt_opt_out_with_no_require_receipt(self):
         code = self.dispatch_main(
@@ -107,16 +114,20 @@ class Fb057bPromptReceiptLineTest(unittest.TestCase):
     def test_prompt_does_not_duplicate_receipt_line(self):
         code = self.dispatch_main(
             "prompt", "--agent", "t33-builder",
-            "--message-file", self._write_msg("已含要求\n" + dispatch_mod.RECEIPT_LINE), "--no-read-budget", "--json")
+            "--message-file", self._write_msg("已含要求\n" + dispatch_mod.RECEIPT_LINE),
+            "--require-receipt", "--json")
         self.assertEqual(0, code)
         self.assertEqual("已含要求\n" + dispatch_mod.CLAIM_LINE + "\n"
                          + dispatch_mod.RECEIPT_LINE,
                          self.prompt_message())
 
-    def test_cli_help_lists_no_require_receipt(self):
+    def test_cli_help_lists_opt_in_flags(self):
         parser = dispatch_mod.build_parser()
         prompt_parser = parser._subparsers._group_actions[0].choices["prompt"]
-        self.assertIn("--no-require-receipt", prompt_parser.format_help())
+        help_text = prompt_parser.format_help()
+        for flag in ("--require-receipt", "--with-read-budget",
+                     "--no-require-receipt", "--no-read-budget"):
+            self.assertIn(flag, help_text)
 
 
 if __name__ == "__main__":

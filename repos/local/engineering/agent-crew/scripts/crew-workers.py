@@ -57,6 +57,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"crew-workers: 取数失败：{type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_UNKNOWN
     if args.json:
+        # P1-3：JSON 与文本同一 active 默认；--all 才输出全量。
+        if not args.all:
+            result = dict(result)
+            result["workers"] = [worker for worker in result.get("workers") or []
+                                 if worker.get("active")]
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(crew_workers.format_text(result, active_only=not args.all))

@@ -1381,7 +1381,9 @@ def herdr_agent_names() -> list[str]:
     return [item["name"] for item in herdr_agents_detail()]
 
 
-RECEIPT_LINE = "请完成处置后回执到发送方 inbox（R2），并注明 receipt_id。"
+# 需求9 D1/2.2.103：默认不再追加回执行与读取预算；仅在显式
+# `--require-receipt` / `--with-read-budget` 时追加，且不回执行不超过 60B。
+RECEIPT_LINE = "完成后按角色规则回执（R2）。"
 # T98/FB-076：已启动工位重载/派单时随发 O1 占用提示（写前 claim、写完 release）。
 CLAIM_LINE = ("写项目文件前先 `python3 scripts/crew-ticket.py claim --owner <工位> "
               "<仓库相对路径...>` 声明占用、完成后 `release`（O1/O3，见 "
@@ -2307,8 +2309,8 @@ CLAUDE_PERMISSION_MODE_ALIASES = {
 # 或总舵 `prompt --flush` 重投；角色不得把「首报前不接新活」延伸成「首报后等确认」。
 CLAUDE_FIRST_INJECT_TEMPLATE = (
     "你是 {name}（{role}）。工单在本次注入消息中，以工单与已注入内容为入口，"
-    "按角色规则执行。\n"
-    "首报只回「已收工单/无」；首报后必须执行已收工单，"
+    "按角色规则。\n"
+    "{read_entry}首报只回「已收工单/无」；首报后必须执行已收工单，"
     "工单要素已明确则直接实施，不等待二次确认。遇阻 blocked。{dialog_rule}"
 )
 # T187/T192：启动只注入脚本摘要（角色摘要 + 任务表），不注入完整角色/规则；
@@ -3570,12 +3572,14 @@ def read_message_argument(args: argparse.Namespace) -> str:
 
 
 def _message_with_receipt(args: argparse.Namespace) -> tuple[str, bool]:
-    """读消息文件并按需追加回执要求行（prompt/notify 同源，FB-057②/B3）。
+    """读消息文件；默认不追加回执行（需求9 D1）。
 
-    2.2.32/T76/B3：消息体只从文件读（--message-file / --message 路径形态），
-    内联文本拒绝（BUG-010 收口：$(cat) 经 shell 展开仍是内联，模板已同步）。
+    显式 `--require-receipt` 才追加一行 ≤60B；`--no-require-receipt`
+    保留兼容并优先生效。消息体只从文件读（--message-file / --message
+    路径形态），内联文本拒绝（BUG-010 收口）。
     """
-    receipt_required = not args.no_require_receipt
+    receipt_required = bool(getattr(args, "require_receipt", False)) and not bool(
+        getattr(args, "no_require_receipt", False))
     message = read_message_argument(args)
     if receipt_required and not message.rstrip("\n").endswith(RECEIPT_LINE):
         message = message.rstrip("\n") + "\n" + RECEIPT_LINE
@@ -3606,17 +3610,14 @@ def _read_budget_applies(info: dict | None) -> bool:
 
 
 def _read_budget_enabled(root: Path, args: argparse.Namespace) -> bool:
-    """T192：`dispatch.readBudget`（bool 或 {enabled:false}）关闭；默认开启。"""
+    """需求9 D1：读取预算默认关闭，仅显式 `--with-read-budget` 开启。
+
+    `--no-read-budget` 保留兼容并优先生效；读取规则以角色文件与
+    `references/receipts.md` 为准，不再随派单复述。
+    """
     if getattr(args, "no_read_budget", False):
         return False
-    try:
-        dispatch_cfg = load_config(root).get("dispatch")
-    except Exception:  # noqa: BLE001 - 配置不可读按默认开启
-        return True
-    value = dispatch_cfg.get("readBudget") if isinstance(dispatch_cfg, dict) else None
-    if value is False:
-        return False
-    return not (isinstance(value, dict) and value.get("enabled") is False)
+    return bool(getattr(args, "with_read_budget", False))
 
 
 def _with_read_budget(message: str, receipt_required: bool) -> str:
@@ -3638,7 +3639,8 @@ def _prompt_message(args: argparse.Namespace,
     T144/FB-092：`--compact` 固定投递裸 /compact（补救命令不能带回执行，
     否则会被当成命令参数）；与 --message/--message-file 互斥。
     T98/FB-076：切片角色默认追加 CLAIM_LINE（O1 占用提示）。
-    T192/FB-124：worker 默认追加 READ_BUDGET_LINE（≤300B，可配置/参数关闭）。
+    需求9 D1：读取预算与回执行默认不追加；仅 --with-read-budget /
+    --require-receipt 显式开启，规则以角色文件与 receipts.md 为准。
     """
     if getattr(args, "compact", False):
         if args.message or getattr(args, "message_file", None):
@@ -5703,8 +5705,14 @@ def _add_start_parser(sub) -> None:
         help="启动成功后原子排队首条工单（文件路径；首报窗口入队，首报后自动重投）")
     start_p.add_argument("--task", default=None,
                          help="配合 --message-file 的任务标识（查重/日志）")
+    start_p.add_argument("--require-receipt", action="store_true",
+                         help="配合 --message-file：显式追加 ≤60B 回执提醒")
     start_p.add_argument("--no-require-receipt", action="store_true",
-                         help="配合 --message-file：不追加回执要求行")
+                         help="兼容旧参数：不追加回执要求行（现为默认）")
+    start_p.add_argument("--with-read-budget", action="store_true",
+                         help="显式追加读取预算块（默认不追加）")
+    start_p.add_argument("--no-read-budget", action="store_true",
+                         help="兼容旧参数：不追加读取预算块（现为默认）")
     start_p.add_argument("--json", action="store_true")
     start_p.set_defaults(func=cmd_start)
 
@@ -5727,10 +5735,14 @@ def _add_prompt_parser(sub) -> None:
         "--compact", action="store_true",
         help="投递裸 /compact 压缩命令（T144/FB-092）：worker ctx >40%% 时仍放行"
              "并落 agent-log compact=1；≥60%% 不豁免；与 --message/--message-file 互斥")
+    prompt_p.add_argument("--require-receipt", action="store_true",
+                          help="显式追加 ≤60B 回执提醒（默认不追加）")
     prompt_p.add_argument("--no-require-receipt", action="store_true",
-                          help="不自动追加回执要求行（与 notify 同名参数）")
+                          help="兼容旧参数：不追加回执要求行（现为默认）")
+    prompt_p.add_argument("--with-read-budget", action="store_true",
+                          help="显式追加读取预算块（默认不追加）")
     prompt_p.add_argument("--no-read-budget", action="store_true",
-                          help="不追加读取预算块（T192；worker 默认追加 ≤300B）")
+                          help="兼容旧参数：不追加读取预算块（现为默认）")
     prompt_p.add_argument(
         "--flush", action="store_true",
         help="首报后重投：注入 prompt-queue 中该 agent 的排队消息并清队列（"
@@ -5760,8 +5772,10 @@ def _add_notify_parser(sub) -> None:
                           help="通知正文文件路径（推荐形态；与 --message 等价，二选一）")
     notify_p.add_argument("--ack", metavar="ID",
                           help="把收件方 inbox 中的通知标记 processed（终结未处理口径）")
+    notify_p.add_argument("--require-receipt", action="store_true",
+                          help="显式追加 ≤60B 回执提醒（默认不追加）")
     notify_p.add_argument("--no-require-receipt", action="store_true",
-                          help="不自动追加回执要求行")
+                          help="兼容旧参数：不追加回执要求行（现为默认）")
     notify_p.add_argument(
         "--force", action="store_true",
         help="T185：查重命中（同目标+同正文在途）时留痕放行")

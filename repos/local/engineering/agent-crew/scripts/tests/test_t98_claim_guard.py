@@ -259,7 +259,8 @@ class DispatchClaimReminderTest(unittest.TestCase):
     def test_worker_prompt_carries_claim_line_before_receipt(self):
         code = self.dispatch_main(
             "prompt", "--agent", "t98-builder",
-            "--message-file", self.write_msg("做 T98 切片"), "--json")
+            "--message-file", self.write_msg("做 T98 切片"),
+            "--require-receipt", "--json")
         self.assertEqual(0, code)
         message = self.prompt_message()
         self.assertIn(dispatch_mod.CLAIM_LINE, message)

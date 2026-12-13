@@ -116,22 +116,27 @@ class CtxGateTest(CtxGateHarness):
             "prompt", "--agent", "t69-builder", "--message-file", self._write_msg("hi"), "--json")
         self.assertEqual(0, code, err)
 
-    def test_worker_prompt_appends_read_budget(self):
-        """T192：worker prompt 在 message 正文外附 ≤300B 读取预算块。"""
+    def test_worker_prompt_appends_read_budget_only_on_opt_in(self):
+        """需求9 D1：默认不附；--with-read-budget 才附 ≤300B 读取预算块。"""
         self.pane_text = "ctx 100k/1M"
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-builder",
             "--message-file", self._write_msg("工单正文"), "--json")
         self.assertEqual(0, code, err)
+        self.assertNotIn("【读取预算】", self._prompt_messages()[-1])
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--with-read-budget",
+            "--message-file", self._write_msg("工单正文2"), "--json")
+        self.assertEqual(0, code, err)
         message = self._prompt_messages()[-1]
-        self.assertIn("工单正文", message)
+        self.assertIn("工单正文2", message)
         self.assertIn("【读取预算】", message)
         budget = next(line for line in message.splitlines()
                       if line.startswith("【读取预算】"))
         self.assertLessEqual(len(budget.encode("utf-8")), 300)
 
     def test_no_read_budget_flag_and_config(self):
-        """T192：--no-read-budget 与 dispatch.readBudget=false 均可关闭。"""
+        """需求9 D1：--no-read-budget 保持关闭；旧配置 false 不开启。"""
         self.pane_text = "ctx 100k/1M"
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-builder", "--no-read-budget",

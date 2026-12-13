@@ -121,7 +121,8 @@ class DispatchNotifyInboxTest(unittest.TestCase):
     def test_agent_direct_writes_receiver_inbox_with_traceable_fields(self):
         self.agents = [self.target_agent()]
         code, out = self.main(
-            "notify", "--agent", "case-helm-1", "--message-file", self._write_msg("T28 通知正文"), "--json")
+            "notify", "--agent", "case-helm-1", "--message-file",
+            self._write_msg("T28 通知正文"), "--require-receipt", "--json")
         self.assertEqual(0, code)
         payload = json.loads(out)
         self.assertEqual("written", payload["inbox"]["status"])

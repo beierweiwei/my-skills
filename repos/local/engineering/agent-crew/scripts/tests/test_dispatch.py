@@ -1055,8 +1055,8 @@ class NotifyCommandTest(unittest.TestCase):
         # T28：literal 模式先查 herdr agent list 解析收件方 inbox；目标不在本机 →
         # 只 prompt 并显式标记未落盘。
         self.assertEqual(
-            [["herdr", "agent", "prompt", "case-agent",
-              "2.2.11 已发布\n" + dispatch_mod.RECEIPT_LINE]], self.prompt_calls())
+            [["herdr", "agent", "prompt", "case-agent", "2.2.11 已发布"]],
+            self.prompt_calls())
         self.assertFalse(registry.exists())
         row = self.agent_log()[-1]
         self.assertEqual("notify", row["action"])
@@ -1065,7 +1065,7 @@ class NotifyCommandTest(unittest.TestCase):
         self.assertEqual("herdr", row["delivery"])
         self.assertEqual("literal", row["target_resolution"])
         self.assertIsNone(row["prompt_skipped"])
-        self.assertTrue(row["receipt_required"])
+        self.assertFalse(row["receipt_required"])
         self.assertEqual("ok", row["result"])
         self.assertEqual("skipped", row["inbox_status"])
         self.assertIn("本机 herdr agent list", row["inbox_reason"])
@@ -1073,7 +1073,7 @@ class NotifyCommandTest(unittest.TestCase):
         self.assertEqual(
             {"agent": "case-agent", "target": "case-agent", "delivery": "herdr",
              "target_resolution": "literal", "prompt_skipped": None, "notified": False,
-             "receipt_required": True,
+             "receipt_required": False,
              "inbox": {"status": "skipped", "path": None,
                        "reason": "目标不在本机 herdr agent list"},
              "result": "ok"}, json.loads(out))
@@ -1107,12 +1107,18 @@ class NotifyCommandTest(unittest.TestCase):
         self.assertIn("其他角色要求唯一匹配", help_text)
         self.assertIn("多实例用", help_text)
 
-    def test_receipt_line_default_and_opt_out(self):
+    def test_receipt_line_default_and_opt_in(self):
         code, _ = self.dispatch_main(
             "notify", "--agent", "case-agent", "--message-file", self.write_msg("默认"), "--json")
         self.assertEqual(0, code)
-        self.assertEqual("默认\n" + dispatch_mod.RECEIPT_LINE,
-                         self.calls[-1][-1])
+        self.assertEqual("默认", self.calls[-1][-1])
+        self.assertFalse(self.agent_log()[-1]["receipt_required"])
+
+        code, _ = self.dispatch_main(
+            "notify", "--agent", "case-agent", "--message-file", self.write_msg("显式"),
+            "--require-receipt", "--json")
+        self.assertEqual(0, code)
+        self.assertEqual("显式\n" + dispatch_mod.RECEIPT_LINE, self.calls[-1][-1])
 
         code, _ = self.dispatch_main(
             "notify", "--agent", "case-agent", "--message-file", self.write_msg("关闭"),

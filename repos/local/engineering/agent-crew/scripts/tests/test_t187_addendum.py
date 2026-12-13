@@ -203,6 +203,17 @@ class TemplateAndRoleTest(AddendumTestBase):
         dispatch = _load("dispatch_t187a", "dispatch.py")
         self.assertIn("工单在本次注入消息中",
                       dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
+        # P1-2：读入口占位符不得丢；注入/降级路径都要能带出 crew-read 指引。
+        self.assertIn("{read_entry}", dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
+        rendered = dispatch.CLAUDE_FIRST_INJECT_TEMPLATE.format(
+            name="w", role="builder", read_entry="READ_ENTRY_MARKER",
+            dialog_rule="")
+        self.assertIn("READ_ENTRY_MARKER", rendered)
+        self.assertIn("crew-read.py role builder",
+                      dispatch.CLAUDE_READ_ENTRY.format(
+                          role="builder", agent_rel="x"))
+        self.assertLessEqual(
+            len(dispatch.CLAUDE_FIRST_INJECT_TEMPLATE.encode("utf-8")), 300)
 
     def test_role_runtime_variant(self):
         claude = self.root / ".claude/agents/crew-builder.md"

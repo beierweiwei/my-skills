@@ -134,16 +134,23 @@ class StartMessageParityTest(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.msg = self.root / "msg.md"
 
-    def _args(self, text: str):
+    def _args(self, text: str, *, with_read_budget: bool = False):
         self.msg.write_text(text, encoding="utf-8")
         return SimpleNamespace(message_file=str(self.msg), message=None,
-                               no_require_receipt=True, compact=False)
+                               no_require_receipt=True, compact=False,
+                               with_read_budget=with_read_budget)
 
-    def test_builder_gets_claim_and_default_budget(self):
+    def test_builder_gets_claim_without_default_budget(self):
         message, receipt_required = dispatch._start_first_message(
             self._args("## 边界\n任务类型：执行\n"), "builder", self.root)
         self.assertFalse(receipt_required)
         self.assertIn(dispatch.CLAIM_LINE, message)
+        self.assertNotIn("【读取预算】", message)
+
+    def test_builder_opt_in_read_budget(self):
+        message, _ = dispatch._start_first_message(
+            self._args("## 边界\n任务类型：执行\n", with_read_budget=True),
+            "builder", self.root)
         self.assertIn(dispatch.READ_BUDGET_LINE, message)
 
     def test_custom_budget_not_duplicated(self):

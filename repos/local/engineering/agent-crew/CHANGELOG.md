@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.103 — 2026-12-14
+
+需求9 D1 修复：派单 prompt 去掉默认读取预算与回执行：
+
+- **默认不追加** `READ_BUDGET_LINE`（【读取预算】）与 `RECEIPT_LINE`（请完成处置后回执…）；读取/回执规则以角色文件与 `references/receipts.md` 为准。
+- **显式逃生口**：`--with-read-budget`（默认关）、`--require-receipt`（默认关，追加一行 41B「完成后按角色规则回执（R2）。」）；`--no-read-budget` / `--no-require-receipt` 保留兼容。
+- **测试**：派单 prompt 默认不含「【读取预算】」「请完成处置后回执」；显式开关仍可追加；首注入仍 ≤300B；回执落 inbox 回归绿。
+- 版本 2.2.103；五副本、项目升级、guard 重启。
+
 ## 2.2.102 — 2026-12-14
 
 需求9：公共操作工具与交接（O1–O4/H1–H2/D1–D2/A1）：

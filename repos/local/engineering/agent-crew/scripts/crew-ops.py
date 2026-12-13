@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -40,6 +41,9 @@ CAP_L2 = 2048
 ACTIVE_TASK_STATES = ("running", "ready", "blocked")
 HANDOFF_SECTIONS = ("状态", "决策", "下一步", "阻塞", "指针")
 HANDOFF_MAX_BYTES = 2048
+FLOW_RE = re.compile(r"^[a-z0-9_-]+$")
+PENDING_PREVIEW = 20
+SCRATCH_RETENTION_DAYS = 7
 
 
 class OpsError(Exception):
@@ -84,11 +88,44 @@ def _task_rows(tasks: dict, states: tuple[str, ...]) -> list[dict]:
     return rows
 
 
+def _priority_key(value: object) -> tuple[int, float | str]:
+    """P2-9：数值 priority 按数值排序，缺失/非数值排后。"""
+    try:
+        return (0, float(str(value)))
+    except (TypeError, ValueError):
+        return (1, str(value or ""))
+
+
 def _fmt_task(row: dict) -> str:
     return (f"{row['id']} state={row.get('state')} "
             f"pri={row.get('priority') or '-'} "
             f"owner={row.get('owner') or '-'} "
             f"title={row.get('title') or '-'}")
+
+
+def _scratch_write(root: Path, name: str, text: str) -> Path:
+    folder = root / ".scratch" / "crew-ops"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _cleanup_scratch(root: Path, *, days: int = SCRATCH_RETENTION_DAYS) -> int:
+    """P2-4：清理本工具 .scratch/crew-ops 下超过 7 天的文件，不碰其他文件。"""
+    folder = root / ".scratch" / "crew-ops"
+    if not folder.is_dir():
+        return 0
+    cutoff = time.time() - days * 86400
+    removed = 0
+    for path in folder.glob("*"):
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def _emit(text: str, cap: int, name: str, root: Path, *, full: bool = False) -> int:
@@ -97,10 +134,7 @@ def _emit(text: str, cap: int, name: str, root: Path, *, full: bool = False) -> 
     if full or size <= cap:
         sys.stdout.write(text)
         return 0
-    folder = root / ".scratch" / "crew-ops"
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.txt"
-    path.write_text(text, encoding="utf-8")
+    path = _scratch_write(root, name, text)
     sys.stdout.write(
         f"{name}: 超帽 {size}B > {cap}B；全文 --full 或读 {path}\n")
     return 0
@@ -204,7 +238,7 @@ def _cmd_task(name: str, args, root: Path) -> int:
         rows = _task_rows(tasks, ACTIVE_TASK_STATES)
     else:
         rows = _task_rows(tasks, ("ready",))
-        rows.sort(key=lambda row: str(row.get("priority") or "zzz"))
+        rows.sort(key=lambda row: _priority_key(row.get("priority")))
     if args.all:
         rows = [{"id": ident, **rec} for ident, rec in sorted(tasks.items())]
     lines = [f"task {name}（{'全量' if args.all else 'active'}）{len(rows)}"]
@@ -239,10 +273,10 @@ def _receipt_rows(root: Path, *, include_all: bool,
     return rows
 
 
-def _fmt_receipt(receipt: dict) -> str:
+def _fmt_receipt(receipt: dict, *, summary_limit: int = 80) -> str:
     summary = " ".join(str(receipt.get("summary") or "").split())
-    if len(summary) > 80:
-        summary = summary[:77] + "..."
+    if len(summary) > summary_limit:
+        summary = summary[:summary_limit - 3] + "..."
     return (f"{receipt.get('receipt_id')} status={receipt.get('status') or '-'} "
             f"kind={receipt.get('kind') or '-'} "
             f"from={receipt.get('from') or '-'} "
@@ -272,36 +306,64 @@ def _cmd_receipt(name: str, args, root: Path) -> int:
                      full=args.full)
     rows = _receipt_rows(root, include_all=args.all,
                          cross_repo=args.cross_repo)
-    lines = [f"receipt pending（{'全量' if args.all else '未消费'}"
-             f"{'+跨仓' if args.cross_repo else ''}）{len(rows)}"]
-    for receipt in rows:
-        lines.append(_fmt_receipt(receipt))
+    total = len(rows)
+    header = (f"receipt pending（{'全量' if args.all else '未消费'}"
+              f"{'+跨仓' if args.cross_repo else ''}）{total}")
     if not rows:
-        lines.append("无；下一跳 crew-msg.py ls --all")
+        return _emit(header + "\n无；下一跳 crew-msg.py ls --all", CAP_L1,
+                     "receipt-pending", root, full=args.full)
+    # P2-3：默认前 N 条 + 总数 + 全文指针，不把 46KB 直接甩给 agent。
+    if not args.full and total > PENDING_PREVIEW:
+        full_text = "\n".join([header] + [_fmt_receipt(r) for r in rows]) + "\n"
+        path = _scratch_write(root, "receipt-pending", full_text)
+        lines = [f"{header}（显示前 {PENDING_PREVIEW}）"]
+        lines.extend(_fmt_receipt(r, summary_limit=40)
+                     for r in rows[:PENDING_PREVIEW])
+        pointer = f"... 其余 {total - PENDING_PREVIEW} 条；全文: {path}"
+        lines.append(pointer)
+        text = "\n".join(lines)
+        while len((text + "\n").encode("utf-8")) > CAP_L1 and len(lines) > 2:
+            lines.pop(-2)
+            lines[-1] = pointer
+            text = "\n".join(lines)
+        sys.stdout.write(text + "\n")
+        return 0
+    lines = [header] + [_fmt_receipt(r, summary_limit=40) for r in rows]
     return _emit("\n".join(lines), CAP_L1, "receipt-pending", root,
                  full=args.full)
 
 
 def _flow_dirs(root: Path) -> list[Path]:
+    """P1-4：活跃流判定认 task_plan.md / handoff-state.md，兼容 plan.md。"""
     planning = root / ".planning"
     if not planning.is_dir():
         return []
+    markers = ("task_plan.md", "handoff-state.md", "plan.md")
     flows = []
     for child in sorted(planning.iterdir()):
         if not child.is_dir() or child.name.startswith("_"):
             continue
         if child.name in {"portfolio", "playbooks", "evidence"}:
             continue
-        if (child / "plan.md").is_file() or (child / "handoff.md").is_file():
+        if (any((child / name).is_file() for name in markers)
+                or (child / "handoff.md").is_file()):
             flows.append(child)
     return flows
+
+
+def _validate_flow(flow: str) -> str:
+    """P2-2：flow 只允许 [a-z0-9_-]+，拒绝绝对路径/穿越。"""
+    if not flow or not FLOW_RE.fullmatch(flow):
+        raise OpsError(
+            f"非法 flow: {flow!r}；只允许小写字母/数字/下划线/连字符")
+    return flow
 
 
 def _cmd_handoff(name: str, args, root: Path) -> int:
     if name == "write":
         if not args.flow:
             raise OpsError("handoff write 需要 --flow <flow>")
-        flow_dir = root / ".planning" / args.flow
+        flow_dir = root / ".planning" / _validate_flow(args.flow)
         flow_dir.mkdir(parents=True, exist_ok=True)
         if args.file:
             try:
@@ -326,20 +388,21 @@ def _cmd_handoff(name: str, args, root: Path) -> int:
         return 0
     flows = _flow_dirs(root)
     if args.flow:
-        flows = [root / ".planning" / args.flow]
-    rows = []
+        flows = [root / ".planning" / _validate_flow(args.flow)]
+    rows: list[tuple[str, Path, int | None]] = []
     for flow_dir in flows:
         path = flow_dir / "handoff.md"
-        if path.is_file():
-            rows.append((flow_dir.name, path,
-                         len(path.read_text(encoding="utf-8").encode("utf-8"))))
-        elif args.flow:
+        size = (len(path.read_text(encoding="utf-8").encode("utf-8"))
+                if path.is_file() else None)
+        if size is None and args.flow:
             raise OpsError(
                 f"handoff 不存在: {path}；先 crew-ops handoff write --flow "
                 f"{flow_dir.name}")
+        rows.append((flow_dir.name, path, size))
     if args.file:
-        sys.stdout.write("path: " + (str(rows[0][1]) if len(rows) == 1
-                                     else [str(r[1]) for r in rows]) + "\n")
+        # P1-1：多流逐行 path，避免 str + list 崩溃。
+        for _, path, _ in rows:
+            sys.stdout.write(f"path: {path}\n")
         return 0
     if not rows:
         return _emit("handoff: 无；活跃流写入口 crew-ops handoff write --flow <flow>",
@@ -347,11 +410,26 @@ def _cmd_handoff(name: str, args, root: Path) -> int:
     if args.flow and len(rows) == 1:
         return _emit(rows[0][1].read_text(encoding="utf-8"), CAP_L2,
                      "handoff-read", root, full=args.full)
-    lines = [f"handoff 活跃流 {len(rows)}"]
-    lines.extend(f"{flow} {size}B {path}" for flow, path, size in rows)
+    missing = [flow for flow, _, size in rows if size is None]
+    lines = [f"handoff 活跃流 {len(rows)}（缺 handoff {len(missing)}）"]
+    for flow, path, size in rows:
+        if size is None:
+            lines.append(f"{flow} 缺 handoff；写入口 crew-ops handoff write --flow {flow}")
+        else:
+            lines.append(f"{flow} {size}B {path}")
     lines.append("下一跳：crew-ops handoff read --flow <flow>")
-    return _emit("\n".join(lines), CAP_L1, "handoff-read", root,
-                 full=args.full)
+    text = "\n".join(lines)
+    if not args.full and len(text.encode("utf-8")) > CAP_L1 and len(rows) > 10:
+        scratch = _scratch_write(root, "handoff-read", text + "\n")
+        preview = (lines[:1]
+                   + [f"缺 handoff：{flow}" if size is None
+                      else f"{flow} {size}B {handoff_path}"
+                      for flow, handoff_path, size in rows[:10]]
+                   + [f"... 其余 {len(rows) - 10} 流；全文: {scratch}",
+                      "下一跳：crew-ops handoff read --flow <flow>"])
+        sys.stdout.write("\n".join(preview) + "\n")
+        return 0
+    return _emit(text, CAP_L1, "handoff-read", root, full=args.full)
 
 
 def _add_flags(parser: argparse.ArgumentParser, *, file_ok: bool = False) -> None:
@@ -407,9 +485,18 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = _resolve_root(args.root)
+    _cleanup_scratch(root)
     if not args.group:
         return _emit(_l0_map(), CAP_L0, "map", root)
     try:
+        # P2-1：单条详情/整份读取不接受 --all/--cross-repo（无作用，拒绝误用）。
+        if ((args.group, args.action) in {
+                ("agent", "show"), ("task", "show"),
+                ("receipt", "show"), ("handoff", "read")}
+                and (args.all or args.cross_repo)):
+            raise OpsError(
+                f"{args.group} {args.action} 不接受 --all/--cross-repo；"
+                "列表查询才使用这两个参数")
         if args.group == "agent":
             return _cmd_agent(args.action, args, root)
         if args.group == "task":
