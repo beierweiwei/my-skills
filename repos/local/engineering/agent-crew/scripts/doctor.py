@@ -133,6 +133,7 @@ CORE_TOP_KEYS = {
     "redLines", "dataDir", "occupancy", "helm", "retro", "guard", "capacity",
     "receiptGate", "roles",
     "agents", "hooks", "schemaVersion",
+    "taskProtocol", "taskLeaseMinutes", "preflight", "history",
 }
 RUNTIME_DIRECT_PATTERNS = (
     re.compile(r"herdr\s+agent\s+(?:start|prompt|close)\b"),

@@ -98,6 +98,16 @@ class DoctorConfigTest(unittest.TestCase):
             self.assertEqual(0, rc, (item_id, report))
             self.assertEqual("pass", self.fx.item(report, item_id)["status"], item_id)
 
+    def test_config_task_protocol_key_accepted(self):
+        """init 写入的 taskProtocol 等默认键不得被判未知配置键。"""
+        self.fx.config.update({"taskProtocol": "on", "taskLeaseMinutes": 45,
+                               "preflight": {"taskScope": {"mode": "warn"}},
+                               "history": {"pickupWarn": True}})
+        self.fx.write_config()
+        rc, report = self.fx.doctor_json("--only", "config.schema")
+        self.assertEqual(0, rc, report)
+        self.assertEqual("pass", self.fx.item(report, "config.schema")["status"])
+
     def test_config_unknown_key_fails(self):
         self.fx.config["bogusKey"] = 1
         self.fx.write_config()
