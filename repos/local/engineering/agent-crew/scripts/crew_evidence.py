@@ -67,10 +67,16 @@ def _check_pointer(index: int, text: str, root: Path | None,
         if not rid or (crew_dir is not None
                        and not (crew_dir / "inbox" / f"{rid}.json").is_file()):
             raise EvidenceError(f"证据 #{index} receipt 不在 inbox（{rid or '空'}）")
-    elif kind in ("report", "changelog"):
+    elif kind in ("report", "changelog", "file"):
         if not path_ok(payload.strip(), root):
             raise EvidenceError(
                 f"证据 #{index} {kind} 路径不存在（{payload.strip() or '空'}）")
+    elif kind == "cmd":
+        if not payload.strip():
+            raise EvidenceError(f"证据 #{index} cmd 为空")
+    elif kind == "url":
+        if not payload.strip().startswith(("http://", "https://")):
+            raise EvidenceError(f"证据 #{index} url 非法（{payload.strip() or '空'}）")
     elif kind == text and valid_command(text):
         return
     elif not path_ok(text, root):
