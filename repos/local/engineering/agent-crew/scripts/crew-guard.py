@@ -5435,9 +5435,11 @@ class Guard:
                 warnCtx=f"{ctx_k:g}", warnAtEpoch=f"{now_epoch:.0f}",
             )
         body = (f"总舵 {self.helm} ctx 已达 {ctx_k:g}k/1M（{ratio:.0%}）。"
-                f"请立即带文档交接：把进行中结论/进度写入任务文档与交接快照，"
-                f"确保下任只读文档即可接手；到 {cfg['ctxHandoff']:.0%} "
-                f"未完成将强制关闭。")
+                f"请立即带文档交接：用 `python3 scripts/crew-ops.py handoff "
+                f"write --flow <flow>` 整份写 .planning/<flow>/handoff.md"
+                f"（状态/对话决策/下一步/阻塞/指针，≤2KB），确保下任只读文档即可接手；"
+                f"guard 不解析、不覆盖正文。到 {cfg['ctxHandoff']:.0%} "
+                f"未完成将强制换舵。")
         self._notify_logged("guard 交接预警", body, "交接预警")
         # P0-1：与 _wake 同口径——审批未闭合或输入区非空只落 guard.wake，
         # 绝不 herdr agent prompt（对话框会把注入消费成「批准」/覆盖草稿）。

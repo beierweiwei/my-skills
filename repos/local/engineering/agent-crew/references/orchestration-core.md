@@ -1,5 +1,6 @@
 # 编排核心（orchestration-core）
 
+> 用途：编排核心规则唯一正文｜何时读：总舵/大副编排、交接、值守前｜体量：≈26KB｜章节：§0、W1–W3/W5、F11–F12、G1–G7、X1–X2、决策分流｜下一跳：dispatch.md、receipts.md、parallel-worktree.md
 > 唯一正文：入口与角色继承（§0）、分层与真源、角色与边界、Herdr 拓扑、工位 W1–W3/W5、上下文预算 F11、自主推进 F12、值守 G1–G7、红线 X1–X2、决策分流、反馈分诊（R5 补强）。
 > 读者：总舵、大副；全体角色只读本文「红线与授权（X）」一节。编号索引见 [crew-rules.md](crew-rules.md)。
 > 派活/状态机/收口见 [dispatch.md](dispatch.md)；并行/worktree 见 [parallel-worktree.md](parallel-worktree.md)；审查见 `review.md`；回执与写入纪律见 [receipts.md](receipts.md)；进度汇报见 [reporting.md](reporting.md)。
@@ -78,6 +79,7 @@
 ## 上下文与自主推进（F11–F12）
 
 - **F11 guard-the-context-window**：主动管理上下文预算，长材料交子代理或脚本归纳只带回结论，到阈值按交接规则换舵，不在运行中压缩硬撑；交接先读 `plan-status.py --brief` 一屏，看板仅按关键词 grep；交接必读 ≤32KB（交接窗口；首报窗口：单流 ≤8.5KB / 多流 ≤9.5KB；两阶段不叠加），超阈值先摘要再定向补读，`Decisions`/`Deviation`/`Backlog` 不整读；`--digest --boot` 的 BOOT 段独立 ≤4KB（只留活跃流/待 Captain/未读回执/guard，其余折叠为计数 + 指针），整体 digest 仍 ≤8KB；`--handover` 输出上限与预算口径见 [plan-discipline.md](plan-discipline.md) §5.1。
+- **列表命令默认 active（Captain 2026-12-14）**：所有列表/查询命令默认只返回 active（agent=在跑/占用/待回执；task=未关闭 running/ready/blocked；receipt=未消费；handoff=活跃流；其他命令同义），默认输出不含 done/cancelled/已读/已关闭/历史；查全量必须显式 `--all`。参数拆分：`--all`=全状态、`--cross-repo`=跨仓、`--full`=解除字节帽，三者不混用；默认=本仓+active+字节帽。现有对齐：`crew-workers.py`、`crew-task.py list` 默认 active，`crew-msg.py ls`、`dispatch.py status` 保持（防一次查全导致上下文爆炸）。
 - **T192 worker 启动期读取预算（FB-124）**：以工单为入口，AGENTS/项目规则与角色定义由运行时注入，不重复整读；首报只回「已收工单/无」，不查 inbox/工位列表，禁止 `crew-msg.py ls` 全量；shell 输出限行，长输出落 `.scratch/` 只回指针；禁整读 >20KB，先 `grep -n`/`git show`/Read offset+limit 定向取段；开工前工具调用 ≤15，ctx≥40% 先 compact 并报进度、≥60% 停手回 partial/blocked；派单 prompt 默认附 ≤300B 预算块（可配置/参数关闭），preflight 对执行/复核工单校验读取预算。
 - **恢复命令表（唯一正文）**：helm 首报＝读交接快照 `handoff-state.md`（快照缺 `history` 才允许 1 次 `crew-read.py history <关键词>`）；firstmate 接手＝仅当快照缺 `history` 时 1 次 `crew-read.py history <关键词>`（≤2KB），否则跳过并记 `history-unknown`；`--digest --boot`＝仅 degraded 只读，不作首报必读。角色 body 应用本表时只留指针。
 - **F12 never-block-on-the-human**：只有不可逆、超授权或需偏好判断的事项交人工，其余按红线自主推进并留里程。非总舵角色禁用交互式选择框、提问工具与「请确认后继续」式等待；需要人工决策、授权或权限时立即停止当前动作，以 blocked 回执（`--missing` 写清事实/授权/数据/环境）上报总舵——blocked 回执是唯一上报通道，不弹框空挂。

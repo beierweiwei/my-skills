@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.102 — 2026-12-14
+
+需求9：公共操作工具与交接（O1–O4/H1–H2/D1–D2/A1）：
+
+- **`crew-ops.py`**：四组 `agent/task/receipt/handoff`；L0 无参地图 ≤1KB、L1/L2 ≤2KB、L3 只回 `path`；默认本仓+active+字节帽，超帽落 `.scratch/crew-ops/` 回指针；`--all` 全状态、`--cross-repo` 跨仓、`--full` 解帽三者独立；无 `--section`、无任务/回执写子命令。
+- **默认 active 对齐**：`crew-workers.py` 默认只列 active、`--all` 全量；`crew-task.py list` 默认未关闭（running/ready/blocked）、`--all` 含 done/cancelled；`crew-msg.py ls`、`dispatch.py status` 保持。
+- **交接 `handoff.md`**：`crew-ops handoff write/read` 整份读写 `.planning/<flow>/handoff.md`（五章，≤2KB）；55% 预警文案补 `crew-ops handoff write` 指引；guard 不解析、不覆盖正文，60% 只强制换舵。
+- **派单瘦身**：首注入模板 ≤300B（五要素），派单 prompt 不再复述交接/读取/回执流程；工单模板压缩到 ≤2KB（目标/边界/验收/证据/成本/指针）。
+- **文档首屏地图**：规则/剧本/模板首屏补「用途/何时读/下一跳/体量/章节」。
+- **ADR**：ADR-002 补默认 enforce 与三条硬字段；ADR-003 修订为 55% 预警 / 60% 强制；任务协议落正式 `docs/adr/ADR-013-任务协议.md`。
+- **测试**：首注入/工单模板/工位/任务命令相关回归绿；crew-lint ok。
+
 ## 2.2.101 — 2026-12-13
 
 2.2.100 评审 R1 BLOCK 修复：

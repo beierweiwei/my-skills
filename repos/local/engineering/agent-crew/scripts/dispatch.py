@@ -2306,15 +2306,10 @@ CLAUDE_PERMISSION_MODE_ALIASES = {
 # T111/FB-082：首报后必须执行已收工单——新工位派单会先入队，首报后由 guard
 # 或总舵 `prompt --flush` 重投；角色不得把「首报前不接新活」延伸成「首报后等确认」。
 CLAUDE_FIRST_INJECT_TEMPLATE = (
-    "你是新任 {name}（{role} 角色，claude 交互工位）。启动以工单与已注入内容为入口，"
-    "缺什么补什么：\n"
-    "{read_entry}\n"
-    "AGENTS/CLAUDE 与角色定义已注入，不重复整读；禁止直接 Read 未指定文件或目录，"
-    "单文件 >20KB 禁 Read，首报前直读文件 ≤3 个。\n"
-    "工单在本次注入消息中；首报只回「已收工单/无」，无需读收件箱/工位列表；"
-    "禁止跑 `crew-msg.py ls` 全量。shell 输出限行，长输出落文件只回指针。\n"
-    "读完完成首报（角色/职责/当前待办），首报前不接新活；首报后必须执行已收工单，"
-    "工单要素已明确则直接实施，不等待二次确认；{dialog_rule}"
+    "你是 {name}（{role}）。工单在本次注入消息中，以工单与已注入内容为入口，"
+    "按角色规则执行。\n"
+    "首报只回「已收工单/无」；首报后必须执行已收工单，"
+    "工单要素已明确则直接实施，不等待二次确认。遇阻 blocked。{dialog_rule}"
 )
 # T187/T192：启动只注入脚本摘要（角色摘要 + 任务表），不注入完整角色/规则；
 # 摘要注入失败时只读角色摘要，不整读角色文件。
@@ -2323,11 +2318,7 @@ CLAUDE_READ_ENTRY = (
     "（≤2KB），再跑 `python3 scripts/crew-read.py task` 读任务三视图；不整读角色文件，"
     "摘要不足用 `crew-read.py rule <编号|关键词>` 或定向读文件片段。"
 )
-CLAUDE_READ_ENTRY_INJECTED = (
-    "上方【启动摘要】已含角色摘要与任务三视图；角色定义已注入，不重复整读；"
-    "需要规则细节用 `crew-read.py rule <编号|关键词>`，需要文件内容用 `grep -n` / "
-    "`git show <ref>:<path>` / Read offset+limit 定向取段。"
-)
+CLAUDE_READ_ENTRY_INJECTED = "摘要不足用 crew-read.py 取段。\n"
 FIRST_INJECT_SUMMARY_TIMEOUT = 10.0
 FIRST_INJECT_SUMMARY_MAX_BYTES = 6 * 1024
 # T154：非总舵角色禁用交互式选择框，遇阻一律 blocked 回执上报总舵；
@@ -2873,6 +2864,8 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     if tail:
         argv.extend(["--"] + tail)
     run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
+    # 模板本体 ≤300B（需求9 D1）；角色差异规则按 dialog_rule 追加，
+    # 不把整段流程复述写回模板。
     dialog_rule = (CLAUDE_DIALOG_RULE_HELM if outcome.role_id == "helm"
                    else CLAUDE_DIALOG_RULE)
     summary = first_inject_summary(outcome.root, outcome.role_id)

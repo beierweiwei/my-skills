@@ -85,10 +85,17 @@ def _table(header: list[str], rows: list[list[str]]) -> None:
         print("\t".join(row))
 
 
+OPEN_STATES = ("running", "ready", "blocked")
+
+
 def _filter(tasks: dict, args) -> list[str]:
     ids = []
     for ident, rec in sorted(tasks.items()):
-        if args.status and rec.get("state") not in args.status:
+        state = rec.get("state")
+        if args.status:
+            if state not in args.status:
+                continue
+        elif not getattr(args, "all", False) and state not in OPEN_STATES:
             continue
         if args.owner and str(rec.get("owner") or "") != args.owner:
             continue
@@ -246,9 +253,10 @@ def _add_task_parsers(sub) -> None:
     create.add_argument("--actor", default="helm-1")
     create.set_defaults(func=cmd_create)
 
-    listing = sub.add_parser("list", help="列出任务")
+    listing = sub.add_parser("list", help="列出任务（默认未关闭）")
     listing.add_argument("--status", action="append", default=[])
     listing.add_argument("--owner", default="")
+    listing.add_argument("--all", action="store_true", help="含 done/cancelled")
     listing.add_argument("--json", action="store_true")
     listing.set_defaults(func=cmd_list)
 

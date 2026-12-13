@@ -1,5 +1,6 @@
 # 回执与写入纪律（全员适用）
 
+> 用途：回执与写入纪律唯一正文｜何时读：写回执、交付、占用/收口前｜体量：≈17KB｜章节：R1–R6、D3–D6、O1–O3/P1–P3、W4/F4/F6、S4.3｜下一跳：crew-rules.md、dispatch.md
 > 本文是回执（R1–R6）、写入纪律（D3–D6、O1–O3、P1–P3）、工位收口（W4、F4）、运行证据门槛（F6）、不假完成（S4.3）与「回执与证据落点」的技能源唯一正文。
 > 只存在于技能源 `references/`；项目与角色文件只留指针，不复制副本。编号索引见 [crew-rules.md](crew-rules.md)。
 > 读者：全部角色。编排者的收口四件（F1–F3）与状态机（S1–S3）见 `dispatch.md`；验收与完成声明（A3/A5）见 [crew-acceptance.md](crew-acceptance.md)。

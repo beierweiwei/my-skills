@@ -1,5 +1,6 @@
 # 剧本库（playbook）
 
+> 用途：剧本库索引与通用约定｜何时读：派活前选剧本｜体量：≈6KB｜章节：两层库、剧本清单、路由｜下一跳：具体剧本文件；规则见 references/crew-rules.md
 > 剧本＝派活的方法模板：按任务类型给出阶段与步骤骨架，**不是规则源**。可执行规则正文按索引 `references/crew-rules.md` 路由（回执/写入见 `receipts.md`、派活/状态机见 `dispatch.md`、审查见 `review.md`），剧本不新增规则、不复制红线。
 > 解析契约与流 plan 一致，出处为 `templates/plans/stream-task_plan.md` 头部注释与 `references/plan-discipline.md` §2。
 

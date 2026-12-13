@@ -5,8 +5,9 @@
 汇报或响应 guard 叫醒前现场取证 —— 禁止凭早前一次采样推断。
 
 用法：
-  python3 scripts/crew-workers.py --active          # 只列在跑工位与 headless 运行
-  python3 scripts/crew-workers.py --json            # 全量 JSON（含 claudeRuns/后台 shell）
+  python3 scripts/crew-workers.py                   # 默认只列 active 工位
+  python3 scripts/crew-workers.py --all             # 全量（含 idle/missing/历史）
+  python3 scripts/crew-workers.py --json            # JSON（含 claudeRuns/后台 shell）
   python3 scripts/crew-workers.py --crew-dir <crew> # 显式指定运行时目录
 
 判定要点（与 G4 三源一致）：
@@ -40,7 +41,9 @@ def build_parser() -> argparse.ArgumentParser:
                     " + 后台 shell + 未消费回执/在途任务）")
     parser.add_argument("--root", help="仓根（含 .git）；默认从 cwd 向上查找")
     parser.add_argument("--crew-dir", help="crew 运行时目录（默认 <git-common-dir>/crew）")
-    parser.add_argument("--active", action="store_true", help="只列 active 工位")
+    parser.add_argument("--all", action="store_true", help="全量（默认只看 active）")
+    parser.add_argument("--active", action="store_true",
+                        help="兼容旧参数：只列 active（现为默认）")
     parser.add_argument("--json", action="store_true",
                         help="输出 JSON（含 claudeRuns 明细与 runs_unknown）")
     return parser
@@ -56,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(crew_workers.format_text(result, active_only=args.active))
+        print(crew_workers.format_text(result, active_only=not args.all))
     ok = result.get("agents_ok", True) and not result.get("runs_unknown")
     return EXIT_OK if ok else EXIT_UNKNOWN
 

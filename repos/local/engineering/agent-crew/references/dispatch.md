@@ -1,5 +1,6 @@
 # 派活与收口（dispatch）
 
+> 用途：派活/收口规则唯一正文｜何时读：派单、收口、状态机判定前｜体量：≈18KB｜章节：D1–D10、S1–S4、F1–F3/F7–F9、并行门槛｜下一跳：receipts.md（回执）、crew-rules.md（编号索引）
 > 唯一正文：工单纪律 D1–D2/D8–D9、角色→模型选择（§0）、剧本路由、状态机 S1–S4（S4.3 除外）、收口 F1–F3、可验证单元 F7–F9、并行派单门槛。
 > 读者：总舵、大副。worker 交付纪律正文在 [receipts.md](receipts.md)；回执字段在 [receipts.md](receipts.md) R2。编号索引见 [crew-rules.md](crew-rules.md)。
 

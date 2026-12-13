@@ -322,7 +322,7 @@ class HandoffWarnTest(GuardTestBase):
                  if call[0] == "guard 交接预警"]
         self.assertEqual(3, len(warns), self.notify_calls)
         self.assertIn("带文档交接", warns[0][1])
-        self.assertIn("强制关闭", warns[1][1])
+        self.assertIn("强制换舵", warns[1][1])
         self.assertTrue(any("交接预警 通知结果：成功" in line
                             for line in self.logs), self.logs)
         alert = read_ctxalert(self.crew, "w1:p1", "warn")
@@ -403,7 +403,7 @@ class HandoffWarn55Test(GuardTestBase):
         self.assertEqual(1, len(self.prompt_calls))
         name, message = self.prompt_calls[0]
         self.assertEqual("helm-1", name)
-        for needle in ("带文档交接", "60%", "强制关闭"):
+        for needle in ("带文档交接", "60%", "强制换舵"):
             self.assertIn(needle, message)
         # 同读数不重复；+30 分钟按 T114 节奏重提醒。
         self.assertEqual("none", guard._check_handoff(self.agents)["action"])
