@@ -331,27 +331,190 @@ def receipt_kind(receipt: dict) -> str:
     return value or "work"
 
 
+# 角色 → 回执类型（工位名含标记即推断；显式 --kind 永远优先）。
+ROLE_KIND_HINTS = (
+    ("reviewer", "review"),
+    ("scout", "scout"),
+    ("planner", "design"),
+    ("runner", "ops"),
+)
+COMPLETION_VALUES = ("complete", "partial", "none")
+
+
+def derive_kind(receipt: dict, role: str = "") -> str:
+    """kind：显式 > 角色推断 > 默认 work；不静默编造具体类型。"""
+    explicit = str(receipt.get("kind") or "").strip()
+    if explicit:
+        return explicit
+    ident = str(role or receipt.get("from") or "").lower()
+    for marker, kind in ROLE_KIND_HINTS:
+        if marker in ident:
+            return kind
+    return "work"
+
+
+def _evidence_type_from_item(item) -> str:
+    text = str(item or "").strip()
+    low = text.lower()
+    if not low:
+        return ""
+    if low.startswith(("real-run:", "run:")):
+        return "real-run"
+    if low.startswith("dry-run:"):
+        return "dry-run"
+    if low.startswith(("review-commit:", "review:")):
+        return "review"
+    if low.startswith("unit/"):
+        return "unit"
+    if low.startswith("integration"):
+        return "integration"
+    if low.startswith(("e2e/", "e2e:")):
+        return "e2e"
+    if low.startswith(("repro:", "repro/")):
+        return "repro"
+    if low.startswith(("regression:", "regression/")):
+        return "regression"
+    if (low.startswith("gate:") or "doctor" in low or "audit" in low
+            or "crew-lint" in low):
+        return "gate"
+    if low.endswith(IMAGE_SUFFIXES):
+        return "screenshot"
+    return ""
+
+
 def derive_evidence_type(receipt: dict) -> str:
+    """证据类型：显式 > kind=review 默认 review > 证据前缀/命令推导。
+
+    推不出时返回空串（保持缺失），不再标 `legacy`；`legacy` 仅存量回填使用。
+    """
     explicit = str(receipt.get("evidence_type") or "").strip()
     if explicit:
         return explicit
     kind = receipt_kind(receipt)
     if kind == "review":
         return "review"
-    evidence = receipt.get("evidence") or []
-    for item in evidence:
-        text = str(item)
-        if text.startswith(("real-run:", "run:")):
-            return "real-run"
-        if text.startswith("gate:") or "doctor.py" in text or "audit.py" in text:
-            return "gate"
-        if text.startswith("dry-run:"):
-            return "dry-run"
-        if text.lower().endswith(IMAGE_SUFFIXES):
-            return "screenshot"
+    for item in receipt.get("evidence") or []:
+        derived = _evidence_type_from_item(item)
+        if derived:
+            return derived
     if kind == "ops":
         return "real-run"
-    return "legacy"
+    return ""
+
+
+def derive_task_id(task: str, ticket: str = "", refs=None) -> str:
+    """任务 ID：T\\d+/flow: 直接用；否则从 ticket/plan 路径提取 T\\d+；
+    再否则由路径推导 `flow:<flow>/<slug>`。原 task 保留为 alias。"""
+    text = str(task or "").strip()
+    if text:
+        if TASK_ID_RE.match(text) or FLOW_RE.match(text):
+            return text
+        match = re.search(r"\bT\d+\b", text)
+        if match:
+            return match.group(0)
+    candidates: list[str] = []
+    if ticket:
+        candidates.append(str(ticket))
+    for ref in refs or []:
+        if isinstance(ref, dict) and ref.get("kind") == "plan":
+            path = str(ref.get("path") or "").strip()
+            if path:
+                candidates.append(path)
+    for value in candidates:
+        match = (re.search(r"\bT\d+\b", Path(value).name)
+                 or re.search(r"\bT\d+\b", value))
+        if match:
+            return match.group(0)
+    if candidates:
+        path = Path(candidates[0])
+        parts = path.parts
+        flow = ""
+        for index, part in enumerate(parts[:-1]):
+            if part in (".planning", "planning"):
+                flow = parts[index + 1] if index + 1 < len(parts) - 1 else ""
+                break
+        if path.stem:
+            return f"flow:{flow or 'adhoc'}/{_slug(path.stem)}"
+    if text:
+        # 兜底沿用 ADR §2.2 归一化（flow:legacy/<slug>），仍是合法 task_id。
+        normalized, _ = normalize_task(text)
+        return normalized
+    return ""
+
+
+def derive_completion(receipt: dict) -> str:
+    """完成度：done 无 remaining→complete，有→partial；blocked→partial/none。"""
+    explicit = str(receipt.get("completion") or "").strip()
+    if explicit in COMPLETION_VALUES:
+        return explicit
+    status = str(receipt.get("status") or "").strip().lower()
+    remaining = [item for item in (receipt.get("remaining") or [])
+                 if str(item).strip()]
+    if status == "done":
+        return "partial" if remaining else "complete"
+    if status == "blocked":
+        return "partial" if remaining else "none"
+    return ""
+
+
+def derive_receipt_fields(receipt: dict, *, ticket: str = "",
+                          role: str = "") -> dict:
+    """写前自动派生（显式字段优先）；返回本次补写的字段，不静默覆盖。"""
+    derived: dict = {}
+    if not str(receipt.get("task_id") or "").strip():
+        task_id = derive_task_id(
+            str(receipt.get("task") or ""), ticket=ticket,
+            refs=receipt.get("task_refs"))
+        if task_id:
+            receipt["task_id"] = task_id
+            derived["task_id"] = task_id
+    if not str(receipt.get("kind") or "").strip():
+        kind = derive_kind(receipt, role=role)
+        receipt["kind"] = kind
+        derived["kind"] = kind
+    if not str(receipt.get("evidence_type") or "").strip():
+        evidence_type = derive_evidence_type(receipt)
+        if evidence_type:
+            receipt["evidence_type"] = evidence_type
+            derived["evidence_type"] = evidence_type
+    if not str(receipt.get("completion") or "").strip():
+        completion = derive_completion(receipt)
+        if completion:
+            receipt["completion"] = completion
+            derived["completion"] = completion
+    return derived
+
+
+def compliance_issues(receipt: dict, *, ticket: str = "") -> list[str]:
+    """新回执必填字段问题（先用派生探针补全）；写前校验与合规报告共用。"""
+    probe = dict(receipt)
+    derive_receipt_fields(probe, ticket=ticket,
+                          role=str(probe.get("from") or ""))
+    issues: list[str] = []
+    status = str(probe.get("status") or "").strip().lower()
+    kind = receipt_kind(probe)
+    if not str(probe.get("task_id") or "").strip():
+        issues.append("缺 task_id")
+    if not [item for item in (probe.get("evidence") or [])
+            if str(item).strip()]:
+        issues.append("evidence 为空")
+    evidence_type = derive_evidence_type(probe)
+    changed = [item for item in (probe.get("changed_files") or [])
+               if str(item).strip()]
+    if kind in WORK_KINDS:
+        if not evidence_type:
+            issues.append("缺 evidence_type")
+        elif evidence_type not in WORK_EVIDENCE_TYPES and not changed:
+            issues.append(
+                "work 需 changed_files 或 evidence_type∈unit/integration/"
+                "e2e/repro/regression/gate")
+    elif kind in REVIEW_KINDS:
+        if evidence_type not in REVIEW_EVIDENCE_TYPES:
+            issues.append(
+                "review 需 evidence_type∈review/real-run/gate/dry-run/screenshot")
+    if status == "done" and not str(probe.get("completion") or "").strip():
+        issues.append("done 缺 completion")
+    return issues
 
 
 def done_judgement(receipt: dict, protocol_start_ts: str | None = None) -> dict:

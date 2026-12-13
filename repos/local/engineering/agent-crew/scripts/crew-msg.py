@@ -350,44 +350,53 @@ def _attach_gate_fields(receipt: dict, task_refs, completion, remaining,
 
 
 def _apply_task_protocol(receipt: dict, crew_dir: Path, root: Path) -> None:
-    """W2-3：kind 分支校验（P3 前只 warn）+ review phase 强制/推导。
+    """W2-3：派生后校验；receiptGate.mode=enforce 时硬拒，否则 warn。
 
     `legacy` 仅派生、不得写入新回执；receipt_id 幂等由 write_receipt 负责，
-    这里不做内容去重。
+    这里不做内容去重。错误信息固定给一行可执行修复，不靠 warning 提醒格式。
     """
     if str(receipt.get("evidence_type") or "") == "legacy":
         raise CrewMsgError("evidence_type=legacy 仅用于存量派生，新回执不得标 legacy")
     kind = crew_protocol.receipt_kind(receipt)
     if kind == "review" and not str(receipt.get("phase") or "").strip():
         target, _ = crew_protocol.normalize_task(str(receipt.get("task") or ""))
+        reviewer = str(receipt.get("from") or "").strip()
         count = 0
         for data in list_receipts(crew_dir):
             peer_id, _ = crew_protocol.normalize_task(str(data.get("task") or ""))
             if (peer_id == target and crew_protocol.receipt_kind(data) == "review"
-                    and str(data.get("status") or "").lower() == "done"):
+                    and str(data.get("status") or "").lower() == "done"
+                    and str(data.get("from") or "").strip() == reviewer):
                 count += 1
         receipt["phase"] = f"R{count + 1}"
-    evidence_type = crew_protocol.derive_evidence_type(receipt)
-    changed = [item for item in (receipt.get("changed_files") or []) if str(item).strip()]
-    evidence = [item for item in (receipt.get("evidence") or []) if str(item).strip()]
-    if kind in crew_protocol.WORK_KINDS:
-        ok = bool(changed) or evidence_type in crew_protocol.WORK_EVIDENCE_TYPES
-        requirement = "changed_files≥1 或 evidence_type∈unit/integration/e2e/repro/regression/gate"
-    elif kind in crew_protocol.REVIEW_KINDS:
-        ok = evidence_type in crew_protocol.REVIEW_EVIDENCE_TYPES
-        requirement = "evidence_type∈review/real-run/gate/dry-run/screenshot"
-    else:
-        ok = bool(changed) or evidence_type in crew_protocol.WORK_EVIDENCE_TYPES
-        requirement = "按 work 处理：changed_files≥1 或可复算证据类型"
-    problems = []
-    if not evidence:
-        problems.append("evidence 为空")
-    if not ok:
-        problems.append(f"kind={kind} 需 {requirement}")
-    if not problems:
+    issues = crew_protocol.compliance_issues(receipt)
+    if not issues:
         return
-    message = "回执任务协议校验：" + "；".join(problems)
-    print(f"warning: {message}（P3 前只 warn，不拒收）", file=sys.stderr)
+    message = "回执任务协议校验：" + "；".join(issues)
+    fix = _receipt_fix_hint(issues)
+    mode = "off"
+    if receipt_gate is not None:
+        try:
+            mode = str(receipt_gate.load_gate_config(root).get("mode") or "off")
+        except Exception:  # noqa: BLE001  配置不可读按未开启处理
+            mode = "off"
+    if mode == "enforce":
+        raise CrewMsgError(f"{message}。修复：{fix}")
+    print(f"warning: {message}；修复：{fix}（P3 未开启，仅告警）", file=sys.stderr)
+
+
+def _receipt_fix_hint(issues: list[str]) -> str:
+    """按缺失字段给一行可执行修复示例（优先级：task→completion→evtype）。"""
+    joined = " ".join(issues)
+    if "task_id" in joined:
+        return "--task T123 或 --ticket <工单路径>"
+    if "completion" in joined:
+        return "--completion complete（或 --completion partial --remaining <项>）"
+    if "evidence_type" in joined or "changed_files" in joined:
+        return "--evidence-type unit 或 evidence:unit:<path>"
+    if "evidence" in joined:
+        return "--evidence evidence:unit:<path>"
+    return "--task T123 --evidence evidence:unit:<path>"
 
 
 def validate_receipt(receipt: dict) -> None:
@@ -1847,6 +1856,10 @@ def _cmd_write(args, crew_dir: Path) -> int:
         evidence_type=getattr(args, "evidence_type", ""),
         evidence_level=getattr(args, "evidence_level", ""),
     )
+    # 默认合规：显式参数优先，缺省字段按工单/角色/证据自动派生（不静默编造）。
+    crew_protocol.derive_receipt_fields(
+        receipt, ticket=getattr(args, "ticket", "") or "",
+        role=str(getattr(args, "from_", "") or ""))
     _apply_task_protocol(receipt, crew_dir, _project_root_from_crew(crew_dir))
     try:
         result = write_receipt(
@@ -1881,6 +1894,154 @@ def _cmd_write(args, crew_dir: Path) -> int:
     if push_result and not push_result.get("ok"):
         print(f"error: 推送失败（回执仍成立）: {push_result.get('error')}", file=sys.stderr)
         return EXIT_PUSH_FAILED
+    return EXIT_OK
+
+
+def _compliance_sample(crew_dir: Path, *, days: float | None,
+                       last: int) -> list[dict]:
+    """2.2.96 后新回执（按 protocolStart），默认最近 `last` 张。"""
+    receipts = [
+        data for data in list_receipts(crew_dir)
+        if str(data.get("kind") or "") != "notification"
+        and str(data.get("status") or "") != "invalid"
+    ]
+    start_ts = crew_protocol.parse_ts(crew_protocol.protocol_start(crew_dir))
+    if start_ts is not None:
+        receipts = [data for data in receipts
+                    if (crew_protocol.parse_ts(data.get("ts")) or 0) >= start_ts]
+    if days:
+        cutoff = time.time() - days * 86400
+        receipts = [data for data in receipts
+                    if (crew_protocol.parse_ts(data.get("ts")) or 0) >= cutoff]
+    receipts.sort(key=lambda data: (str(data.get("ts") or ""),
+                                    str(data.get("receipt_id") or "")))
+    if last and last > 0:
+        receipts = receipts[-last:]
+    return receipts
+
+
+def _protocol_metrics(crew_dir: Path) -> dict:
+    """协议运行指标：accepted 无 done 回执 / 同周期重复完成 / guard 写 accepted。"""
+    try:
+        events = crew_protocol.read_events(crew_dir)
+    except Exception:  # noqa: BLE001  事件日志损坏不影响合规报告
+        events = []
+    done_tasks = set()
+    for data in list_receipts(crew_dir):
+        if str(data.get("status") or "").lower() == "done":
+            done_tasks.add(crew_protocol.normalize_task(
+                str(data.get("task") or ""))[0])
+    accepted_without_done: list[str] = []
+    guard_accepted: list[str] = []
+    duplicate_done: list[str] = []
+    cycles: dict[str, int] = {}
+    for event in events:
+        if str(event.get("kind") or "") != "task":
+            continue
+        action = str(event.get("action") or "")
+        ident = crew_protocol.normalize_task(str(event.get("id") or ""))[0]
+        if action == "accepted":
+            cycles[ident] = 0
+            if ident not in done_tasks:
+                accepted_without_done.append(ident)
+            if (str(event.get("actor") or "") == "guard"
+                    or str(event.get("source") or "") == "guard"):
+                guard_accepted.append(ident)
+        elif action in ("archived", "cancelled"):
+            cycles[ident] = 0
+        elif action == "done_claimed":
+            cycles[ident] = cycles.get(ident, 0) + 1
+            if cycles[ident] > 1:
+                duplicate_done.append(ident)
+    return {
+        "acceptedWithoutDone": sorted(set(accepted_without_done)),
+        "duplicateDone": sorted(set(duplicate_done)),
+        "guardAccepted": sorted(set(guard_accepted)),
+    }
+
+
+def _compliance_report(receipts: list[dict]) -> dict:
+    rows = []
+    kind_stats: dict[str, dict[str, int]] = {}
+    issue_counts: dict[str, int] = {}
+    for data in receipts:
+        probe = dict(data)
+        crew_protocol.derive_receipt_fields(
+            probe, role=str(probe.get("from") or ""))
+        kind = crew_protocol.receipt_kind(probe)
+        issues = crew_protocol.compliance_issues(data)
+        stats = kind_stats.setdefault(kind, {"ok": 0, "total": 0})
+        stats["total"] += 1
+        if not issues:
+            stats["ok"] += 1
+        for issue in issues:
+            issue_counts[issue] = issue_counts.get(issue, 0) + 1
+        rows.append({
+            "receipt_id": str(data.get("receipt_id") or ""),
+            "task": str(data.get("task") or ""),
+            "kind": kind,
+            "ok": not issues,
+            "issues": issues,
+        })
+    total = len(rows)
+    compliant = sum(1 for row in rows if row["ok"])
+    rate = (compliant / total) if total else 0.0
+    return {
+        "total": total,
+        "compliant": compliant,
+        "rate": rate,
+        "kinds": kind_stats,
+        "issues": dict(sorted(issue_counts.items(),
+                              key=lambda item: (-item[1], item[0]))),
+        "rows": rows,
+    }
+
+
+def _cmd_compliance(args, crew_dir: Path) -> int:
+    """合规报告：最近新回执字段合规率；--gate 达标返回 0，否则 1。"""
+    receipts = _compliance_sample(crew_dir, days=args.days, last=args.last)
+    report = _compliance_report(receipts)
+    metrics = _protocol_metrics(crew_dir)
+    total = report["total"]
+    rate = report["rate"]
+    approved = total > 0 and rate >= 0.95
+    if args.json:
+        payload = dict(report)
+        payload["gate"] = {"threshold": 0.95, "ok": approved}
+        payload["metrics"] = metrics
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"回执合规报告：最近 {total} 张（2.2.96 后新回执）")
+        print(f"合规率 {rate:.1%}（{report['compliant']}/{total}）"
+              f"｜门限 95%：{'达标' if approved else '未达标'}")
+        kinds = "、".join(
+            f"{kind} {stats['ok']}/{stats['total']}"
+            for kind, stats in sorted(report["kinds"].items()))
+        if kinds:
+            print(f"按 kind：{kinds}")
+        if report["issues"]:
+            top = "；".join(f"{issue} ×{count}"
+                            for issue, count in list(report["issues"].items())[:5])
+            print(f"top 缺失：{top}")
+            print("修复示例：--evidence-type unit 或 evidence:unit:<path>；"
+                  "--completion complete；--task T123")
+        if approved:
+            print("下一步：合规率已达标，可显式设置 "
+                  "receiptGate.mode=enforce（.planning/orchestration.json）")
+        else:
+            print("下一步：先按上述修复示例补齐写入；达标后再显式开启 "
+                  "receiptGate.mode=enforce")
+        print("协议指标："
+              f"accepted 无 done 回执 {len(metrics['acceptedWithoutDone'])}；"
+              f"同周期重复完成 {len(metrics['duplicateDone'])}；"
+              f"guard 写 accepted {len(metrics['guardAccepted'])}")
+        for label, key in (("accepted 无 done 回执", "acceptedWithoutDone"),
+                           ("同周期重复完成", "duplicateDone"),
+                           ("guard 写 accepted", "guardAccepted")):
+            if metrics[key]:
+                print(f"  - {label}：{', '.join(metrics[key])}")
+    if args.gate:
+        return EXIT_OK if approved else EXIT_ERROR
     return EXIT_OK
 
 
@@ -2813,6 +2974,20 @@ def _add_write_parser(subparsers, common) -> None:
     write.add_argument("--timeout", type=float, default=10.0, help="HTTP/herdr 推送超时秒数")
 
 
+def _add_compliance_parser(subparsers, common) -> None:
+    compliance = subparsers.add_parser(
+        "compliance", parents=[common],
+        help="回执字段合规率报告（--gate 达标 rc=0，否则 1）")
+    compliance.add_argument(
+        "--days", type=float, default=None, metavar="N",
+        help="只统计最近 N 天（缺省按 protocolStart 起）")
+    compliance.add_argument(
+        "--last", type=int, default=20, metavar="M",
+        help="只统计最近 M 张（默认 20）")
+    compliance.add_argument(
+        "--gate", action="store_true", help="合规率 ≥95%% 返回 0，否则 1")
+
+
 def _add_ls_parser(subparsers, common) -> None:
     ls = subparsers.add_parser(
         "ls", parents=[common],
@@ -2924,6 +3099,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = _common_parser()
     _add_write_parser(subparsers, common)
     _add_ls_parser(subparsers, common)
+    _add_compliance_parser(subparsers, common)
     _add_todo_parser(subparsers, common)
     _add_digest_parser(subparsers, common)
     _add_read_push_parsers(subparsers, common)
@@ -2940,6 +3116,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_write(args, crew_dir)
         if args.command == "ls":
             return _cmd_ls(args, crew_dir)
+        if args.command == "compliance":
+            return _cmd_compliance(args, crew_dir)
         if args.command == "todo":
             return _cmd_todo(args, crew_dir)
         if args.command == "digest":

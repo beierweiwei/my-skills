@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.97 — 2026-12-13
+
+回执字段自动派生 + 合规门（默认合规，不靠 agent 记格式）：
+
+- **自动派生（crew-msg write）**：显式参数优先；缺省时自动补 `task_id`（T\d+/flow:/工单路径/归一化）、`kind`（角色推断：reviewer→review、scout→scout、planner→design、runner→ops）、`evidence_type`（unit/、integration、gate:/doctor/audit/crew-lint、real-run:/run:、dry-run:、review-commit:、图片→screenshot）、`phase`（同 task+reviewer 历史 R<n>）、`completion`（done 无 remaining→complete，有→partial；blocked→partial/none）。推不出保持缺失并 warn，不标 legacy。
+- **合规报告**：新增 `crew-msg.py compliance [--days N|--last M] [--json] [--gate]`，统计 2.2.96 后新回执（默认最近 20 张）按 kind 的必填字段合规率；`--gate` 合规率 ≥95% 返回 0，否则 1，列出 top 缺失与一行修复示例；附带协议指标（accepted 无 done 回执 / 同周期重复完成 / guard 写 accepted）。
+- **P3 硬拒**：`receiptGate.mode=enforce` 时写前按合规判定拒绝，错误信息带可执行修复；默认 off 仍只 warn，不自动开启；存量 legacy 豁免，新回执不得标 legacy。
+- **测试**：新增派生矩阵/合规阈值/硬拒/协议指标用例；全量 3948 测试 0F/0E；crew-lint ok。
+
 ## 2.2.96 — 2026-12-13
 
 文档去重瘦身 + 任务协议默认启用（不搞影子）：
