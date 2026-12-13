@@ -390,5 +390,44 @@ class M0ReworkTest(unittest.TestCase):
         self.assertIsNotNone(decision.next_at)
 
 
+class UnconsumedContentRetryTest(unittest.TestCase):
+    """2.2.94/T209：unconsumed content defer 下一轮重试、不累计、不升级。"""
+
+    def test_content_retries_next_round_without_attempts(self):
+        pending = cw.PendingView(attempts=2, first_blocked_at=T0 - 60)
+        decision = decide(channel="unconsumed", pending=pending,
+                          verdict={"verdict": "content"})
+        self.assertEqual(decision.action, "wait-retry")
+        self.assertEqual(decision.reason_code, "verdict-content")
+        self.assertEqual(decision.next_at, T0)
+        self.assertFalse(decision.notify_captain)
+        self.assertNotIn("attempts", decision.item_patch)
+        self.assertEqual(decision.item_patch["phase"], "deferred")
+
+    def test_three_rounds_stay_wait_and_keep_attempts(self):
+        pending = cw.PendingView(attempts=2, first_blocked_at=T0 - 60)
+        for _ in range(3):
+            decision = decide(channel="unconsumed", pending=pending,
+                              verdict={"verdict": "content"})
+            self.assertEqual(decision.action, "wait-retry")
+            self.assertNotIn("attempts", decision.item_patch)
+
+    def test_force_boundary_still_applies(self):
+        at_limit = decide(channel="unconsumed",
+                          pending=cw.PendingView(first_blocked_at=T0 - 3600),
+                          verdict={"verdict": "content"})
+        self.assertEqual(at_limit.action, "force-inject")
+        before = decide(channel="unconsumed",
+                        pending=cw.PendingView(first_blocked_at=T0 - 3599),
+                        verdict={"verdict": "content"})
+        self.assertEqual(before.action, "wait-retry")
+
+    def test_guard_main_content_keeps_backoff(self):
+        decision = decide(channel="guard-main", pending=cw.PendingView(),
+                          verdict={"verdict": "content"})
+        self.assertEqual(decision.action, "wait-retry")
+        self.assertGreaterEqual(decision.next_at - T0, 60)
+
+
 if __name__ == "__main__":
     unittest.main()

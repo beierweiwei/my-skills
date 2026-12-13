@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.94 — 2026-12-13
+
+草稿退避回归修复 + helm 回执龄期分级：
+
+- **T209 退避回归修复（仅 helm 回执/unconsumed 通道）**：目标输入区有可信草稿时改为下一轮重试，不累计 `attempts`、不升级、不进入「只通知直到 1h」卡死态；`guard-main` 等其它通道仍按失败退避。保留安全门、按 receipt_id 去重与 1h force 兜底。
+- **回执龄期按 status 分级**：`done` 默认 2 分钟（原 5，可经 `guard.helmReceiptWakeMinutes` 覆盖，夹取 1–60），`blocked/captain` 固定 1 分钟；端到端上界 done ≤240s、blocked/captain ≤180s（阈值 + 1 轮 120s 轮询）。
+- **测试**：新增/更新 content defer 不累计不升级、龄期分级边界断言；版本断言随定版同步。
+
 ## 2.2.93 — 2026-12-12
 
 CASE 两项规则文档增量（零 schema、零脚本、零配置键）：跨工单「待验断言」闭环 + 规则/闸门/权限/状态机类评审的语义边界硬门。

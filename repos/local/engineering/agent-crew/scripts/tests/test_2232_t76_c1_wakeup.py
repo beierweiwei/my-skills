@@ -413,15 +413,32 @@ class UnconsumedWakeTest(unittest.TestCase):
         self.assertFalse(any("无在册归属" in line for line in self.logs))
 
     def test_helm_receipt_age_threshold_defers_recent(self):
-        """T148：未读到龄阈值（默认 5 分钟）前不叫，到龄后叫。"""
+        """T148/2.2.94：done 默认 2 分钟、blocked/captain 固定 1 分钟。"""
         self.write_receipt("r-t148-age", to="crew-helm-live", age_seconds=60)
+        self.write_receipt("r-t148-blocked-age", to="crew-helm-live",
+                           status=" Blocked ", age_seconds=59)
+        self.write_receipt("r-t148-captain-age", to="crew-helm-live",
+                           status="captain", age_seconds=59)
         guard = self.make_guard()
         agents = [self.agent("crew-helm-live")]
+        # 直调 _scan_unconsumed_wake 模拟每轮：重置 run_once 才会清的 owner。
+        guard.round_wake_owner = None
+        # done 60s < 120s；blocked/captain 59s < 60s：均不叫。
         guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
         self.assertEqual([], self.prompt_calls)
-        self.now[0] += 240  # 龄期达 5 分钟
+        self.now[0] += 1  # blocked/captain 达 60s
+        guard.round_wake_owner = None
         guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
         self.assertEqual(1, len(self.prompt_calls))
+        body = self.prompt_calls[0][1]
+        self.assertIn("r-t148-blocked-age", body)
+        self.assertIn("r-t148-captain-age", body)
+        self.assertNotIn("r-t148-age", body)
+        self.now[0] += 59  # done 达 120s
+        guard.round_wake_owner = None
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=agents)
+        self.assertEqual(2, len(self.prompt_calls))
+        self.assertIn("r-t148-age", self.prompt_calls[1][1])
 
     def test_helm_receipt_status_filter(self):
         """T148：未读 done/blocked/captain 叫醒；processed 等非行动态忽略。"""

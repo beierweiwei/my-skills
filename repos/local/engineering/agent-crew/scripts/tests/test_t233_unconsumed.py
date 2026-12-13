@@ -223,14 +223,50 @@ class UnconsumedEngineTest(unittest.TestCase):
             fake = self._guard(
                 tmp, [receipt("r-1")],
                 verdicts=[{"verdict": "content", "reason": "draft"}])
+            before = time.time()
             result = self.run_engine(fake)
+            after = time.time()
             self.assertEqual(result["injected"], 0)
             self.assertEqual(fake.wakes, [])
             self.assertTrue(fake.unconsumed_woken["receipt|r-1"]["pending"])
             store = cw.WakeStore(fake.crew_dir / "wake-state.json")
             item = store.get_item(cw.state_key(HELM, "receipt:r-1"))
-            self.assertEqual(item.attempts, 1)
-            self.assertGreater(item.next_attempt_at, 0)
+            # T209/2.2.94：content 是安全门不是失败——不累计 attempts，
+            # next_attempt_at 显式写 now（落盘 phase 被 settle 覆写为 retry）。
+            self.assertEqual(item.phase, "retry")
+            self.assertEqual(item.attempts, 0)
+            self.assertGreaterEqual(item.next_attempt_at, before)
+            self.assertLessEqual(item.next_attempt_at, after)
+            rows = [row for row in self.audit(fake)
+                    if row.get("engine_owned")]
+            self.assertEqual(rows[-1]["reason_code"], "verdict-content")
+
+    def test_content_then_empty_injects_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._guard(
+                tmp, [receipt("r-1")],
+                verdicts=[{"verdict": "content", "reason": "draft"},
+                          {"verdict": "empty", "reason": "ok"}])
+            self.assertEqual(self.run_engine(fake)["injected"], 0)
+            self.assertEqual(self.run_engine(fake)["injected"], 1)
+            self.assertEqual(len(fake.wakes), 1)
+            self.assertEqual(self.run_engine(fake)["injected"], 0)
+
+    def test_content_three_rounds_never_escalates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = self._guard(
+                tmp, [receipt("r-1")],
+                verdicts=[{"verdict": "content", "reason": "draft"}] * 3)
+            for _ in range(3):
+                result = self.run_engine(fake)
+                self.assertEqual(result["injected"], 0)
+                self.assertEqual(fake.wakes, [])
+            store = cw.WakeStore(fake.crew_dir / "wake-state.json")
+            item = store.get_item(cw.state_key(HELM, "receipt:r-1"))
+            self.assertEqual(item.attempts, 0)
+            self.assertEqual(item.phase, "retry")
+            self.assertFalse(any(row.get("decision") == "escalate"
+                                 for row in self.audit(fake)))
 
     def test_busy_goes_inbox_without_inject(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -324,7 +360,8 @@ class UnconsumedEngineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake = self._guard(
                 tmp, [receipt("r-1"), receipt("r-2")],
-                verdicts=[{"verdict": "content", "reason": "draft"}])
+                verdicts=[{"verdict": "unknown", "rechecked": True,
+                           "clear_ok": False}])
             store = cw.WakeStore(fake.crew_dir / "wake-state.json")
             store.upsert_item(cw.state_key(HELM, "receipt:r-1"), cw.WakeItem(
                 target=HELM, event_id="receipt:r-1", scope="receipt",

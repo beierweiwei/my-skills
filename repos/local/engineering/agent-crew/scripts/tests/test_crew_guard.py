@@ -825,7 +825,7 @@ class BlockedSlaTest(GuardTestBase):
              "approvalGraceMinutes": 60, "approvalMaxAgeMinutes": 240,
              "wakeCooldownMinutes": 10, "pendingHeartbeatMinutes": 15,
              "wakeDigestMinutes": 5,
-             "helmReceiptWakeMinutes": 5,
+             "helmReceiptWakeMinutes": 2,
              "idleWakeRounds": 0, "wakeMode": "interrupt", "wakeDigest": True,
              "focusedEmptyInject": True,
              "helmMissingRounds": 3,

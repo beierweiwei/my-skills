@@ -57,6 +57,9 @@ class ChannelPolicy:
     max_attempts: int | None = None
     backoff_base: float | None = None
     backoff_cap: float | None = None
+    # 2.2.94/T209：content 决策策略。backoff=按失败退避；next-round=下一轮
+    # 重试（安全门不是失败，不累计 attempts、不升级）。
+    content_retry: str = "backoff"
 
 
 DEFAULT_POLICY = ChannelPolicy()
@@ -67,7 +70,7 @@ TRANSPORT_POLICY = ChannelPolicy(
 CHANNEL_POLICIES: dict[str, ChannelPolicy] = {
     "guard-main": DEFAULT_POLICY,
     "guard-content-fallback": DEFAULT_POLICY,
-    "unconsumed": DEFAULT_POLICY,
+    "unconsumed": ChannelPolicy(content_retry="next-round"),
     "edge": DEFAULT_POLICY,
     "dispatch-notify": DEFAULT_POLICY,
     "crew-msg": DEFAULT_POLICY,
@@ -382,6 +385,32 @@ class _DecisionCtx:
         return self.make(ACTION_WAIT, code, "verdict", next_at=next_at,
                          item_patch=patch)
 
+    def defer_content(self) -> WakeDecision:
+        """T209：content 是安全门不是失败——保留 pending，下一轮重试，不累计。"""
+        blocked_since = self.first_blocked or self.now
+        next_at = _clamp_to_force(self.now, blocked_since,
+                                  self.cfg.force_after,
+                                  self.policy.force_allowed)
+        patch = {
+            "phase": "deferred",
+            "last_reason": self.reason,
+            "last_verdict": self.vstate,
+            "first_blocked_at": blocked_since,   # 仅用于 1h force 兜底
+            "next_attempt_at": next_at,          # 必须显式写，供 settle 保留
+            "last_attempt_at": self.now,
+            # P2-1：清理存量 escalate 残留，避免后续代码单读字段误判。
+            "ack_required": False,
+            "escalated_at": None,
+        }
+        if self.pending.ack_at:
+            # 已 ack 未投递：保持 acknowledged，避免丢失 ack 语义。
+            patch.update({"phase": "acknowledged", "ack_required": True})
+            return self.make(ACTION_WAIT, "ack-wait-delivery", "verdict",
+                             next_at=next_at, ack_required=True,
+                             item_patch=patch)
+        return self.make(ACTION_WAIT, "verdict-content", "verdict",
+                         next_at=next_at, item_patch=patch)
+
 
 def _busy_outcome(d: _DecisionCtx) -> WakeDecision | None:
     """忙状态硬门（自 decide_wake 拆出）；不命中返回 None。"""
@@ -425,6 +454,8 @@ def _verdict_outcome(d: _DecisionCtx) -> WakeDecision:
                                   "last_verdict": d.vstate,
                                   "first_blocked_at": d.first_blocked})
     if d.vstate == "content" and d.web_client is not True:
+        if d.policy.content_retry == "next-round":
+            return d.defer_content()
         return d.retry("verdict-content")
     if d.vstate in ("unknown", "degraded") or d.web_client is True:
         if not _verdict_rechecked(d.verdict):

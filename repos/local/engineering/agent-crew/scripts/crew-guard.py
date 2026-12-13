@@ -129,8 +129,9 @@ rotate 失败或异常只写 guard.log 告警，继续原交接流程（不阻�
 同一 task ≥3 条时写一行 guard.log「返工提醒」（同一进程每 task 只记一次）；
 不叫醒、不改 plan、不阻断、不删回执；--once --json 输出 `rework` 数组。
 helm 未读回执叫醒（T148/FB-096）：每轮扫 helm 收件箱，未读且
-status ∈ {done,blocked,captain}、龄期 ≥ `guard.helmReceiptWakeMinutes`（默认
-5，夹取 1–60）、非 helm 自身发出的回执，在总舵 idle/done 时注入叫醒；
+status ∈ {done,blocked,captain}、龄期按 status 分级（done ≥
+`guard.helmReceiptWakeMinutes`，默认 2，夹取 1–60；blocked/captain 固定
+1 分钟）、非 helm 自身发出的回执，在总舵 idle/done 时注入叫醒；
 注入内容附 ≤2KB 回执摘要（T209，`guard.wakeDigest` 可关）。按 receipt_id
 成功注入一次即止；安全门延后/失败保留 pending，下一轮继续重试，不设退避
 或冷却；回执标读后停止。叫醒/延后/停止均落 agent-log
@@ -265,10 +266,12 @@ WAKE_DIGEST_MINUTES_MIN = 0
 WAKE_DIGEST_MINUTES_MAX = 60
 # T148/FB-096：helm 未读回执叫醒。回执龄期达到阈值才叫（避开正常回合间隙），
 # T209：按 receipt_id 成功注入一次即止；pending 每轮重试，不设退避/冷却。
-# 龄期阈值可经 orchestration.json 的 guard.helmReceiptWakeMinutes 覆盖。
-DEFAULT_HELM_RECEIPT_WAKE_MINUTES = 5
+# done 龄期阈值可经 guard.helmReceiptWakeMinutes 覆盖；blocked/captain 固定
+# 1 分钟（2.2.94 按 status 分级，不新增配置键）。
+DEFAULT_HELM_RECEIPT_WAKE_MINUTES = 2
 HELM_RECEIPT_WAKE_MINUTES_MIN = 1
 HELM_RECEIPT_WAKE_MINUTES_MAX = 60
+HELM_RECEIPT_WAKE_URGENT_MINUTES = 1
 
 HELM_RECEIPT_WAKE_STATUSES = ("done", "blocked", "captain")
 # T208：叫醒统一 inject。wakeMode 仅接受 interrupt；旧值 notify/silent 与非法值
@@ -3046,14 +3049,21 @@ class Guard:
             return None
         return max(0.0, now - stamp)
 
-    def _helm_wake_settings(self) -> float:
-        """T148/T209：helm 未读回执叫醒的龄期阈值（秒）；不设重试冷却。"""
+    def _helm_wake_settings(self) -> dict[str, float]:
+        """T148/T209/2.2.94：helm 未读回执叫醒的分级龄期阈值（秒）。
+
+        done 走 `guard.helmReceiptWakeMinutes`（默认 2，夹取 1–60）；
+        blocked/captain 固定 1 分钟（内部常量，不暴露配置键）；不设重试冷却。
+        """
         try:
             guard_cfg = load_config(self.root)["guard"]
         except Exception:  # noqa: BLE001 - 配置不可读用默认值
             guard_cfg = _config_defaults()["guard"]
-        return float(guard_cfg.get(
-            "helmReceiptWakeMinutes", DEFAULT_HELM_RECEIPT_WAKE_MINUTES)) * 60
+        done = float(guard_cfg.get(
+            "helmReceiptWakeMinutes", DEFAULT_HELM_RECEIPT_WAKE_MINUTES))
+        urgent = float(HELM_RECEIPT_WAKE_URGENT_MINUTES)
+        return {"done": done * 60, "blocked": urgent * 60,
+                "captain": urgent * 60}
 
     def _helm_target_receipts(self, unread: list[dict],
                               registry_roles: dict) -> tuple[list[dict], set[str]]:
@@ -3079,9 +3089,12 @@ class Guard:
                      "核收，停止重叫")
 
     def _helm_wake_due(self, helm_receipts: list[dict], now: float,
-                       age_limit: float) -> list[tuple[str, dict, float | None]]:
-        """T148/T209：按 status/龄期筛出本轮应叫醒的回执。
+                       age_limits: dict[str, float]
+                       ) -> list[tuple[str, dict, float | None]]:
+        """T148/T209/2.2.94：按 status 分级龄期筛出本轮应叫醒的回执。
 
+        阈值取 `age_limits[status]`；未知 status 落 done（保守慢叫；
+        当前已被 HELM_RECEIPT_WAKE_STATUSES 过滤，新增 status 须同步 map）。
         已成功注入（done）的不再重叫；安全门延后的 pending 每轮重试，
         不设退避/冷却（Captain 2026-12-08：投递可靠性优先）。
         """
@@ -3092,11 +3105,12 @@ class Guard:
                 continue
             if str(receipt.get("from") or "").strip() == self.helm:
                 continue  # 自身发出的回执不叫醒
-            if str(receipt.get("status") or "").strip().lower() not in (
-                    HELM_RECEIPT_WAKE_STATUSES):
+            status = str(receipt.get("status") or "").strip().lower()
+            if status not in HELM_RECEIPT_WAKE_STATUSES:
                 continue
             age = self._receipt_wake_age(receipt, now)
-            if age is not None and age < age_limit:
+            limit = age_limits.get(status, age_limits["done"])
+            if age is not None and age < limit:
                 continue
             key = f"receipt|{rid}"
             if (self.unconsumed_woken.get(key) or {}).get("done"):
@@ -3283,8 +3297,9 @@ class Guard:
         """T148/FB-096：`to == helm` 的未读回执在总舵空闲时作为叫醒理由走 `_wake`。
 
         只认配置总舵名 / dispatch 注册表 role=helm；排除 helm 自身发出的回执与
-        herdr 直投回执。actionable = status ∈ {done,blocked,captain} 且龄期 ≥
-        `guard.helmReceiptWakeMinutes`（默认 5 分钟；ts 不可解析按已到龄）。
+        herdr 直投回执。actionable = status ∈ {done,blocked,captain} 且龄期达到
+        分级阈值（done 默认 2 分钟，可经 `guard.helmReceiptWakeMinutes` 覆盖；
+        blocked/captain 固定 1 分钟；ts 不可解析按已到龄）。
         helm 非 idle/done（working 等）延后并记原因，下一轮继续。按
         receipt_id 成功注入一次即止；安全门延后/失败保留 pending、不设冷却。
         叫醒走 `_wake`（聚焦/审批安全矩阵不变），成功以 prompt 返回为准并更新
@@ -7802,8 +7817,9 @@ interrupt 档注入失败按心跳重试、3 次后按通知契约落 helm inbox
 （at-least-once，损坏转人工）；
 blocked 与 awaiting_approval 单独叫醒；pending 真 idle 按
 guard.pendingHeartbeatMinutes 心跳；helm 未读回执叫醒（T148/FB-096）：未读
-status∈{done,blocked,captain} 的回执龄期 ≥ guard.helmReceiptWakeMinutes
-（默认 5 分钟）时注入叫醒（附 ≤2KB 回执摘要，`guard.wakeDigest` 可关）；
+status∈{done,blocked,captain} 的回执龄期按 status 分级（done ≥
+guard.helmReceiptWakeMinutes，默认 2 分钟；blocked/captain 固定 1 分钟）
+时注入叫醒（附 ≤2KB 回执摘要，`guard.wakeDigest` 可关）；
 按 receipt_id 成功一次即止，安全门延后保留 pending 下轮重试、无退避；
 agent-log 记 wake-receipt / wake-receipt-defer / wake-receipt-clear；
 空闲兜底（2.2.26 T63，2.2.31 改版）：idleWakeRounds=0（默认）为状态变化驱动——
