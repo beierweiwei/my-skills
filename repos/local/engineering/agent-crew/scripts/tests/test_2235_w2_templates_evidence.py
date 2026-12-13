@@ -70,8 +70,8 @@ class TemplateFieldsTest(unittest.TestCase):
                 with self.subTest(stack=stack, role=role):
                     text = template_include.expand_includes(
                         read(f"templates/agents/{stack}/{role}.md"), SKILL_ROOT)
-                    for flag in ("--ref", "--completion", "--kind"):
-                        self.assertIn(flag, text, f"{stack}/{role} 缺 {flag}")
+                    self.assertIn("references/receipts.md", text,
+                                  f"{stack}/{role} 缺回执字段指针")
 
     def test_builder_points_to_gate_fields(self):
         for stack in STACKS:

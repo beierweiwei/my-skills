@@ -102,7 +102,7 @@
 - **S4.3 不假完成**：`status=done` 必须带 `changed_files[]` 与可复验 `evidence[]`；缺证据不得报完成。
 - **worktree 切片**：开工前跑 `worktree-watch.py --whereami --expect-path <树> --expect-branch <分支>`；只写工单指定路径；不写 `.planning/**`；回执在任意树内执行都落 common-dir。
 - **红线优先（硬，T207）**：工单要求与 `references/` 红线（如 `login.md` 禁跨会话复用/复制 cookie）或项目数据安全冲突时，**红线优先**：停止执行，按 `blocked` 回执引用条款与冲突事实，不得照单执行。
-- **红线与凭据**：项目红线以项目 `AGENTS.md` 为准；凭据/会话文件只放 `.scratch/`（0600）或平台 env，涉凭据上抛 Captain。
+- **红线与凭据**：项目红线已在 AGENTS 注入，禁止再读；冲突按红线优先；凭据/会话文件只放 `.scratch/`（0600）或平台 env，涉凭据上抛 Captain。
 
 ## 收口（F4、W4）
 
@@ -113,7 +113,7 @@
 
 - **编排问题上报路径（全员，硬）**：工作中发现自身任务之外的流程/编排问题（派单不合理、角色规则不合理、重复派发、多读无意义文档等），立即 `python3 scripts/crew-msg.py write --kind ops` 报总舵（或 blocked 回执），只报不修、不沉默；总舵汇总后按 P0/P1 分诊（重复/低效派单=P0），重要项报 Captain。
 - 发现先分四路，不混用：①阻断级走回执 `blocked` + 即时推送；②repo 犯错记该流 plan `## Errors Encountered`（回执 findings 带出）；③跨项目认知由总舵/大副当场 inone 推送，船员只报不推、不写 auto-memory；④仅编排/流程/提示词问题进 feedback 信箱并预填「预判去向」。
-- **当轮转 T（T83）**：④流程问题登记后用 `python3 scripts/crew-bug.py add --title … --evidence … --priority P1` 一次写 feedback 表与 portfolio Backlog（校验 ID/字段、原子写），不手改两张表；超过 7 天仍「待复盘」且无去向的由 guard 记 warn。
+- **当轮转 T（T83）**：④流程问题登记后用 `python3 scripts/crew-bug.py add --title … --evidence … --priority P1` 一次写 feedback 表与 portfolio Backlog（校验 ID/字段、原子写），不手改两张表（流程缺陷/反馈走本入口；交付待验断言由 helm 在 Backlog 登记 `[待验]` 行，见 plan-discipline.md:16）；超过 7 天仍「待复盘」且无去向的由 guard 记 warn。
 - **重复/无意义/低收益派单=P0 级 bug（T180）**：判例=根因已明仍派调查单、已知优化未生效仍开跑；命中即撤单或改派，不硬跑；禁止无意义等待/安全闸门/审批（红线除外），工作流最简、先达成目标再完善。此类流程缺陷按 P0 走 `crew-bug.py add --priority P0` 立项。
 - **流程问题按 bug 闭环（T131）**：④类不得以「下次注意 / 待排期」收尾，必须走定性 → 根因 → 修复 → 验证 → 关闭；只登记不修复视为未处置。总舵自身判断错误（误报、错判、错误立项）同样按 bug。
 - **先归因再定去向**：同源合并、异源拆分、重排或关闭；去向写入 feedback 行「预判去向」或 plan Decisions（合并/拆分/重排/关闭各留痕），不机械一条一单。

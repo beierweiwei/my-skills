@@ -8,12 +8,12 @@
 - **使用范围**：≥3 步或 ≥5 次工具调用的任务；简单问答、单文件小修不建 plan。
 - **派单前红线（T180）**：重复/无意义/低收益派单=P0 级 bug；命中不派或撤单；禁止无意义等待/安全闸门/审批（红线除外），工作流最简、先达成目标再完善。**成本与轮次上限（T181）**：每个任务必须设成本上限（轮次 ≤3 / 时长 / 工位数 / token 可观测时）并写进工单，超限即停并回执，禁止无上限投入；同一问题修复超过 3 轮直接放弃、不得第 4 轮，放弃给回退方案与已知限制记录。
 - **三文件**：`task_plan.md`（真源）、`findings.md`、`progress.md`——队列、进度、决策、错误的唯一记录（原生三文件，ASCII 命名）；并行任务各自一个命名 plan。
-- **建/恢复/校验**：用上游技能 planning-with-files 的脚本 `init-session.sh`（ASCII 名）建命名 plan（`.planning/YYYY-MM-DD-<slug>/`），填完跑 `check-complete.sh --validate` 校验；按需读三份文件中与当前步骤相关的段落 + `git diff --stat`；有 `.planning/` 时不回退根 plan；多 plan 无 `PLAN_ID` 先纠偏。新建 plan 可从技能源 `templates/plans/` 骨架起步。
-- **写者**：一 plan 一 owner；worker 只写自己的报告/ledger，不改 `task_plan.md`（多写者会静默覆盖）。
+- **建/恢复/校验**：用上游技能 planning-with-files 的脚本 `init-session.sh`（ASCII 名）建命名 plan（`.planning/YYYY-MM-DD-<slug>/`），填完跑 `check-complete.sh --validate` 校验；用 `grep -n '<关键词>'` 定位相关段后 Read offset+limit，单次 ≤2KB，无命中记 `未命中` + `git diff --stat`；有 `.planning/` 时不回退根 plan；多 plan 无 `PLAN_ID` 先纠偏。新建 plan 可从技能源 `templates/plans/` 骨架起步。
+- **写者**：一 plan 一 owner；worker 只写自己的报告/ledger，**作为本流 plan owner 时**写本流 `task_plan.md`，不改 portfolio（多写者会静默覆盖）。**写者矩阵（唯一正文）**：portfolio=helm/firstmate；本流 plan=owner worker/firstmate；看板=仅 `plan-status.py --write`；派生表禁手改。
 - **阶段纪律**：阶段完成改该 Phase 下**唯一**的 `**Status:**` 行（pending → in_progress → complete）并刷新 `## Next Step`（单一动作）；错误**当轮**记录到 `## Errors Encountered`（Error/Resolution），不攒到收口；收口时空表写「无」，**不得留「待记录」**；决策进 `## Decisions Made`（Decision/Rationale，代决标注「代决（可覆盖）」）。
 - **Current Phase 自动推导**：`## Current Phase` 由 `plan-status.py` 自动推导（首个非 complete 的 Phase），勿手工维护；所有 Phase 都 complete 时，可在该节写收口说明文字，作为看板兜底显示。
 - **Deviation 解决标记**：Deviation 条目解决后在行内（建议「待决策」列）追加「已解决（YYYY-MM-DD）」标记，看板按「活跃 N 条 / 已解决 M 条（折叠）」计数呈现，不再僵尸堆积；未带标记的计入活跃条数，明细留在 plan（看板不导出明细）。
-- **待验断言登记与勾销**：worker 发现本次交付把验证推迟到后续批次（措辞含「随下一批/另立单/后续/待 e2e/暂不验」）时，只在回执 `summary` 写 `待验断言：backlog:<ID>[；…]`（声明意图），**不直接改 portfolio plan**；由 helm/firstmate（plan owner）当轮在 portfolio `## Backlog` 登记 T 行：目标以 `[待验]` 开头并注明来源（例：`[待验] S1 watch 三项真机断言（源自 <流> 部署单）`）。开单前先拉清单：`grep -n '\[待验\]' <portfolio>/task_plan.md`；验证完成后由 helm 在该行末列写 `已验收（YYYY-MM-DD）`（终态词，看板自动折叠）。无推迟写「待验断言：无」。不改表列、不新增字段。
+- **待验断言登记与勾销**：worker 发现本次交付把验证推迟到后续批次（措辞含「随下一批/另立单/后续/待 e2e/暂不验」）时，只在回执 `summary` 写 `待验断言：backlog:<ID>[；…]`（声明意图），**不直接改 portfolio plan**；由 helm/firstmate（plan owner）当轮在 portfolio `## Backlog` 登记 T 行：目标以 `[待验]` 开头并注明来源（例：`[待验] S1 watch 三项真机断言（源自 <流> 部署单）`）。开单前先拉清单：`grep -n '\[待验\]' <portfolio>/task_plan.md`；验证完成后由 helm 在该行末列写 `已验收（YYYY-MM-DD）`（终态词，看板自动折叠）。无推迟写「待验断言：无」。流程缺陷/反馈走 `crew-bug.py add`；交付待验断言由 helm/firstmate 在此行登记 `[待验]`，两入口不混用。不改表列、不新增字段。
 - **待办**：需用户/客户/IT 做的事记入需求文档待澄清节，或在 Backlog 阻塞列标 `待 Cx`；不另建待办文件。
 - **Anti-pattern**：手改派生看板；同一状态多处记录；覆盖已有 plan；多写者改同一 plan；把队列字段塞进 Phases。
 
@@ -111,7 +111,7 @@
 1. **Next Step 只放未完成**（≤10 条、每条 ≤1 行 ≤100 字）；完成项迁入 `## 最近完成`（≤10 条，含 commit/测试/证据指针）。
 2. **待 Captain 项只在 Backlog**（C 行）；Next Step 只引用编号，不复制待办正文。
 3. **progress 事件触发写入**：决策/阻塞/派单/收口/异常各写一次，最长 30–60 分钟兜底；一段多里程碑、一条一行。
-4. **交接一屏优先**：交接只读白名单＝`python3 scripts/plan-status.py --brief` 一屏 + `python3 scripts/plan-status.py --handover` 摘要 + 活跃流 Next Step 未完成首条（跳过 `- [x]` 已完成项，折叠计数；grep；Status 仅核对进度时按需 grep，不计入交接必读预算）+ feedback 待复盘条目（grep）+ `guard.handoff` + 最近 3 段 progress + 需求当前章节；禁整读 看板/progress/task_plan/feedback/历史流 plan/共识；交接必读 ≤32KB（含 `--handover` 输出与必读文件），超阈值先摘要/关键词 grep，写明只读段，再定向补读；`Decisions`/`Deviation`/`Backlog` 不整读（需要时按关键词 grep）；单文件 >20KB 不整读；看板仅按关键词 grep，不整读；看板未刷新或源 sha 不一致时，禁止交接。看板与 `--brief` 同口径（同一表头/待 Captain 计数/今日变化来源），只做一屏速读视图，不整段导出计划正文；看板体量 ≤120 行且 ≤24KB。交接预算只计实际要求读的段（摘要/brief/活跃流整行/feedback 待复盘命中/handoff），整看板/整 plan 不计入；`--handover` 输出硬 ≤8KB（必读预算 ≤32KB 语义不变），超限截断并标注「已截断，详情见 plan」。
+4. **交接一屏优先**：交接只读白名单＝`python3 scripts/plan-status.py --brief` 一屏 + `python3 scripts/plan-status.py --handover` 摘要 + 活跃流 Next Step 未完成首条（跳过 `- [x]` 已完成项，折叠计数；grep；Status 仅核对进度时按需 grep，不计入交接必读预算）+ feedback 待复盘条目（grep）+ `guard.handoff` + 最近 3 段 progress + 需求当前章节；禁整读 看板/progress/task_plan/feedback/历史流 plan/共识；交接必读 ≤32KB（交接窗口；首报窗口：单流 ≤8.5KB / 多流 ≤9.5KB，见 orchestration-core.md:80；含 `--handover` 输出与必读文件），超阈值先摘要/关键词 grep，写明只读段，再定向补读；`Decisions`/`Deviation`/`Backlog` 不整读（需要时按关键词 grep）；单文件 >20KB 不整读；看板仅按关键词 grep，不整读；看板未刷新或源 sha 不一致时，禁止交接。看板与 `--brief` 同口径（同一表头/待 Captain 计数/今日变化来源），只做一屏速读视图，不整段导出计划正文；看板体量 ≤120 行且 ≤24KB。交接预算只计实际要求读的段（摘要/brief/活跃流整行/feedback 待复盘命中/handoff），整看板/整 plan 不计入；`--handover` 输出硬 ≤8KB（必读预算 ≤32KB 语义不变），超限截断并标注「已截断，详情见 plan」。
 
 > 交接 digest 另含 pane 清单与待关项；工位/tab 回收规则见 [orchestration-core.md](orchestration-core.md)（工位回收节，单一真源，此处只留指针）。
 

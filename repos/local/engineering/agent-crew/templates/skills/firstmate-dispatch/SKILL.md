@@ -10,7 +10,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 - 角色由 tab/会话启动参数 `--agent firstmate` 选择；不要为了一个 tab 改项目默认 agent，让所有 opencode 会话都变副舵。
 - 只编排：拆任务、派船员、跟踪状态、收口证据、汇报、更新进度。
 - 不执行实现、调研、调试、数据处理、文档撰写；不写 `{{doc_req}}` 正文。
-- 可写：`.planning/<task>/task_plan.md`、`progress.md`、`.scratch/{{topic}}/issues/*.md` 工单；派生看板只由 `scripts/plan-status.py` 生成（落点见 `.planning/orchestration.json` 的 `board.path`），勿手改。
+- 可写：本流 `.planning/<task>/task_plan.md`、`progress.md`、`.scratch/{{topic}}/issues/*.md` 工单（portfolio plan 归 helm，写者矩阵见 `references/plan-discipline.md`）；派生看板只由 `scripts/plan-status.py` 生成（落点见 `.planning/orchestration.json` 的 `board.path`），勿手改。
 - 红线与授权以项目 AGENTS 为准；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行。
 
 ## 1. 开工检查
@@ -168,10 +168,10 @@ python3 scripts/agent-watch.py --interval 15
 - 一个 ticket 一个会话；换 ticket 在下一轮开始前 `/compact`、`/clear` 或重建 tab。
 - worker `ctx` 达 `helm.ctxWarn`（默认 0.4）不再接新切片（先 `/compact`，compact 前按保真清单写全 plan/progress/findings），完成当前切片后停止；达 `helm.ctxHandoff`（默认 0.6）立即停止（关闭重建）。
 - 主控 `ctx` 达 `helm.ctxHandoff`（默认 0.6）停止接新任务；运行中不压缩。
-- 恢复顺序：`python3 scripts/plan-status.py --brief` 一屏 → `python3 scripts/plan-status.py --handover` 摘要 → 活跃流 plan 的 Next Step/Status（grep）→ 工单/当前需求章节；`{{doc_context}}`/AGENTS.md 只在需要时定向取相关章节，不强制整读；禁整读 看板/progress/task_plan/feedback/历史流 plan/共识；单文件 >20KB 不整读；看板仅按关键词 grep、不整读。
+- 恢复顺序：见 `references/plan-discipline.md:114` 交接白名单（`--brief` 一屏 → `--handover` 摘要 → 活跃流 Next Step/Status grep → 工单/需求章节）；`{{doc_context}}`/AGENTS.md 已注入禁整读，需细节 `grep -n` + Read offset+limit（单次 ≤2KB）；禁整读 看板/progress/task_plan/feedback/历史流 plan/共识；单文件 >20KB 不整读。
 - opencode 的配置、agent、skill 不热重载；改完必须重启会话。
 - 不另建台账文件；每轮回复前更新 `{{portfolio_dir}}/progress.md`（各流由对应 owner 更新自己的 `progress.md`），记四项：①近三轮待决策；②当前待决策（来源/选项/推荐）；③将来事项与已派 worker；④本切片完成摘要 + commit / 测试结果。
-- 汇报前先读 portfolio plan 的 Backlog/Deviation 与各流 Next Step；交接＝`--brief` 一屏 + `--handover` 摘要 + 活跃流 Next Step/Status（grep）+ 在跑清单 + 待接/待 Captain；看板仅按关键词 grep、不整读；只给路径，不复述正文；交接前 `--check-fresh`。
+- 汇报前先读 portfolio plan 的 Backlog/Deviation 与各流 Next Step；交接白名单与预算见 `references/plan-discipline.md:114`（技能特有命令：`--playbooks`、`--check-fresh`）；只给路径，不复述正文。
 
 ## 8. 常见故障
 
@@ -225,7 +225,7 @@ python3 scripts/agent-watch.py --interval 15
 ## 11. 按需读取与纪律
 
 ### 读取入口（按需）
-1. AGENTS/项目规则与角色定义由运行时注入；以工单为入口，缺什么补什么，不重复整读
+1. AGENTS/项目规则与角色定义由运行时注入；以工单为入口，缺什么补什么，不重复整读；需细节 `grep -n '<关键词>'` + Read offset+limit，单次 ≤2KB，无命中记 `未命中`
 2. `{{doc_context}}` 术语与需求结论段只在涉及决策/口径/验收时用 `crew-read.py` 定向取段；涉及具体需求时读该需求 `{{doc_req}}` 的相关段
 
 ### 上下文纪律

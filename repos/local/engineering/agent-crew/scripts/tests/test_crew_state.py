@@ -89,7 +89,7 @@ class CrewStateTest(unittest.TestCase):
         if target == "dispatched":
             return
         self.add_receipt(f"{ident}-ack", task=ident, status="ack")
-        self.cli("transition", "task", ident, "running", "--revision", "r1")
+        self.cli("transition", "task", ident, "running", "--revision", "r1", "--actor", slot)
         if target == "running":
             return
         if target == "blocked":
@@ -103,7 +103,7 @@ class CrewStateTest(unittest.TestCase):
             changed_files=["a.py"],
             evidence=["unit-test"],
         )
-        self.cli("transition", "task", ident, "review", "--revision", "r1")
+        self.cli("transition", "task", ident, "review", "--revision", "r1", "--actor", slot)
         if target == "review":
             return
         self.add_file(f"{ident}-review.md", "reviewer verdict: PASS\n")
@@ -131,15 +131,15 @@ class CrewStateTest(unittest.TestCase):
         self.cli("transition", "task", "T-1", "ready", "--revision", "r1")
         self.cli("transition", "task", "T-1", "dispatched", "--revision", "r1", "--slot", "s1")
         self.add_receipt("T-1-ack", task="T-1", status="ack")
-        self.cli("transition", "task", "T-1", "running", "--revision", "r1")
+        self.cli("transition", "task", "T-1", "running", "--revision", "r1", "--actor", "s1")
         self.add_receipt("T-1-blocked", task="T-1", status="blocked")
         self.cli("transition", "task", "T-1", "blocked", "--revision", "r1")
-        self.cli("transition", "task", "T-1", "running", "--revision", "r2")
+        self.cli("transition", "task", "T-1", "running", "--revision", "r2", "--actor", "s1")
         self.add_receipt(
             "T-1-done", task="T-1", status="done",
             changed_files=["a.py"], evidence=["unit-test"],
         )
-        self.cli("transition", "task", "T-1", "review", "--revision", "r1")
+        self.cli("transition", "task", "T-1", "review", "--revision", "r1", "--actor", "s1")
         self.add_file("review.md", "reviewer verdict: PASS\n")
         self.add_file("spot.md", "node|entry|result\n")
         self.cli(
@@ -375,14 +375,14 @@ class CrewStateTest(unittest.TestCase):
             "transition", "task", "T-1", "dispatched", "--revision", "r1",
             "--slot", "s1", "--files", "free.py",
         )
-        self.cli("transition", "task", "T-1", "running", "--revision", "r1", "--herdr-working")
+        self.cli("transition", "task", "T-1", "running", "--revision", "r1", "--herdr-working", "--actor", "s1")
         rejected = self.cli("transition", "task", "T-1", "blocked", "--revision", "r1", check=False)
         self.assertEqual(rejected.returncode, 2)
         self.assertIn("receipt", rejected.stderr)
 
         self.add_receipt("blocked-1", task="T-1", status="captain")
         self.cli("transition", "task", "T-1", "blocked", "--revision", "r1")
-        self.cli("transition", "task", "T-1", "running", "--revision", "r2")
+        self.cli("transition", "task", "T-1", "running", "--revision", "r2", "--actor", "s1")
 
         self.add_receipt("done-1", task="T-1", status="done", changed_files=["a.py"])
         rejected = self.cli("transition", "task", "T-1", "review", "--revision", "r1", check=False)
@@ -393,7 +393,7 @@ class CrewStateTest(unittest.TestCase):
             "done-2", task="T-1", status="done",
             changed_files=["a.py"], evidence=["proof"],
         )
-        self.cli("transition", "task", "T-1", "review", "--revision", "r1")
+        self.cli("transition", "task", "T-1", "review", "--revision", "r1", "--actor", "s1")
 
         rejected = self.cli("transition", "task", "T-1", "accepted", "--revision", "r1", check=False)
         self.assertEqual(rejected.returncode, 2)

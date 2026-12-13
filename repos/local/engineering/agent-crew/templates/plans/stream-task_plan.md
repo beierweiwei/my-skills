@@ -1,5 +1,7 @@
 # Task Plan: <流名称>
 
+> 字段定义以 `references/plan-discipline.md` §2 为准，本文件只给形状。
+
 <!-- agent-crew 流 plan 骨架（portfolio 之下的一条流，或独立任务 plan）。
      约定（plan-status.py 解析依赖，勿改结构）：
      - 每个 Phase 标题下恰好一行 `**Status:** pending|in_progress|complete`；

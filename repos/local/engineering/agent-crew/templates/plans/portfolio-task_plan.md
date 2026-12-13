@@ -1,5 +1,7 @@
 # Task Plan: <项目总览标题>
 
+> 字段定义以 `references/plan-discipline.md` §2 为准，本文件只给形状。
+
 <!-- agent-crew portfolio plan 骨架。
      约定（plan-status.py 解析依赖，勿改结构）：
      - 每个 Phase 标题下恰好一行 `**Status:** pending|in_progress|complete`；

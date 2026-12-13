@@ -193,12 +193,13 @@ class SessionOutputTest(unittest.TestCase):
 class TemplateAndRoleTest(AddendumTestBase):
     def test_templates_and_startup_have_inbox_rule(self):
         shared = SCRIPTS.parent / "templates/agents/_shared"
+        core = (SCRIPTS.parent / "references/orchestration-core.md").read_text(encoding="utf-8")
+        for phrase in ("首报只回", "禁止 `crew-msg.py ls` 全量", "长输出落"):
+            self.assertIn(phrase, core, "orchestration-core.md")
         for name in ("helm", "firstmate", "builder", "runner", "reviewer",
                      "scout", "planner"):
             text = (shared / f"{name}.body.md").read_text(encoding="utf-8")
-            self.assertIn("首报只回", text, name)
-            self.assertIn("禁止 `crew-msg.py ls` 全量", text, name)
-            self.assertIn("长输出落", text, name)
+            self.assertIn("orchestration-core.md:81", text, name)
         dispatch = _load("dispatch_t187a", "dispatch.py")
         self.assertIn("工单在本次注入消息中",
                       dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)

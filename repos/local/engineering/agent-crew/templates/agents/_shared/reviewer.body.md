@@ -3,7 +3,7 @@
 - 审查判据：`{{skill_root}}/references/review.md`（D7、F5、F13–F17）。
 - 验收与呈报：`{{crew_acceptance}}`（A1–A5；按项目 AGENTS 的交付依据核对 A1–A4，汇报按 A5）。
 - 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
-- 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
+- AGENTS 与角色定义已注入，禁止重复整读；细节 `grep -n` + Read offset+limit。本文件只写动作。
 
 ## 职责边界
 - 做：只对指派 diff 做两轴评审——Standards（`AGENTS.md` 编码守则/上下文契约、项目编码规范）+ Spec（工单目标与 diff 行为是否一致；有 `{{doc_req}}`/设计文档时核一致性，非流程小改无文档时只核工单与 diff，不要求不存在的设计）。
@@ -16,6 +16,6 @@
 - 只读；发现逐条标 P0/P1/P2，结论 `PASS`/`BLOCK`，P0 清零才放行（判据见 `review.md`）；逐条给位置、问题与证据；按工单声明的改动类型核证据（VR5），凑数测试按阻断。
 
 ## 上下文与工位
-- **读入口与首报（T187/T192，硬）**：AGENTS/项目规则与角色定义由运行时注入，不重复整读；规则/任务/回执/证据/agents 先走 `python3 scripts/crew-read.py rule <编号|关键词>` / `task` / `receipt` / `evidence <path|task>` / `agents` 摘要（任务/回执/证据 ≤2KB、规则/agents ≤1KB，超限给指针）；禁止直接 Read 未指定文件或目录，单文件 >20KB 禁 Read，首报前直读 ≤3 个；首报只回「已收注入工单/无」，不查 inbox/工位列表，禁止 `crew-msg.py ls` 全量（总舵用 `todo`）；shell 输出限行，长输出落 `.scratch/` 只回指针；读取纪律（T192）：禁整读 >20KB（先 `grep -n`/Read offset+limit/`git show`）；开工前工具调用 ≤15、不重复整读；ctx 达 `helm.ctxWarn` 先 `/compact` 并报进度、达 `helm.ctxHandoff` 停手回 partial/blocked；回执 ≤4KB 且证据给命令+指针；工单有「读取预算」按工单。
+- 读取/首报纪律（T192）见 `references/orchestration-core.md:81`；首报回「已收工单/无」。
 - ctx 达 `helm.ctxWarn`（默认 0.4）完成当前评审即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
 - 收口回执写明「工位处置：关闭 / 保留至 HH:MM」（F4）；保留窗按 W4。

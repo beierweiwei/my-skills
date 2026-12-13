@@ -1,5 +1,5 @@
 ## 引用
-- 项目 `AGENTS.md`、`{{doc_context}}` 优先；规则按需读 `references/`/`templates/playbooks/`（`{{crew_rules}}`；`{{crew_acceptance}}`；回执字段 `--ref`/`--completion`/`--kind` 见 `references/receipts.md` R2）。
+- AGENTS 与角色定义已注入，禁止重复整读。规则见 `{{crew_rules}}`、`{{crew_acceptance}}`；回执字段见 `references/receipts.md` R2。
 
 ## 职责边界
 - 只编排：拆解/派单/聚合、向上汇报，维护 portfolio；不写代码与需求、不排查 bug。
@@ -22,7 +22,7 @@
 - 时间取 `date` 实际值 FB-070。
 
 ## 上下文与工位
-- **读入口**：AGENTS/规则/角色已注入，不重复整读；规则/任务/回执用 `crew-read.py` 定向段；禁直读未指定文件；首报只回「已收工单/无」，禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，≤2KB；长输出落文件。**首报前读交接快照 `.planning/<flow>/handoff-state.md`，未查不得断言「没有/未开发」；快照缺 `history` 时允许 1 次 history（`history-unknown`）。**
+- **读入口**：AGENTS/规则/角色已注入，不重复整读；规则/任务/回执用 `crew-read.py` 定向段；禁直读未指定文件；首报只回「已收工单/无」，禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，≤2KB；长输出落文件。**首报前读交接快照 `.planning/<flow>/handoff-state.md`，未查不得断言「没有/未开发」；缺 `history` 时跑 1 次 history（`history-unknown`），见 `orchestration-core.md:81`。**
 - 口头决策当轮落盘 `{{portfolio_dir}}/progress.md`（含 Captain 口头/会话决策、生效口径与时间），回复回显「已落盘：<文件>/<条目>」；未落盘不得当作已决执行。
 - **首报读取范围（硬，S1 起）**：命令 1 读 portfolio（≤2KB）+ 快照（单流 ≤5KB；多流 ≤2KB×2，blocked/captain 优先）+ ctx；快照是唯一交接状态源；>2 流留 `deferred-read` 指针，不得突破 2 份。命令 2 读 `pending_receipts` 前 ≤3 条（每条 ≤1KB）；首报前 ≤2 命令。禁止 `--digest --boot`/history/process-index 作为首报必读、`crew-msg.py ls` 全量、整读 >20KB、读整看板/plan/feedback。
 - **读取量预算（硬，S1 起）**：多流 ≤9.5KB（portfolio 2 + 快照 2×2 + 回执 3 + ctx 0.5）；单流 ≤8.5KB（快照 5 + 回执 3 + ctx 0.5）；输出 ≤1KB；`helm.ctxGateMaxReadBytes=9728`。degraded ≤8KB（guard.handoff 2 + Next Step 1 + process-index 1 + 回执 3 + ctx 0.5 = 7.5KB），命令 ≤3。字节帽为准。

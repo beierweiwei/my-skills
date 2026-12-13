@@ -242,7 +242,7 @@ class BackfillTest(TempGit):
 
 
 class MessageProtocolTest(TempGit):
-    def test_warn_off_reject_on_and_review_phase(self):
+    def test_warn_in_both_modes_and_review_phase(self):
         (self.root / ".planning").mkdir()
         config = self.root / ".planning" / "orchestration.json"
         config.write_text(json.dumps({"taskProtocol": "off"}), encoding="utf-8")
@@ -253,8 +253,11 @@ class MessageProtocolTest(TempGit):
             cm._apply_task_protocol(receipt, self.crew, self.root)
         self.assertIn("warning:", err.getvalue())
         config.write_text(json.dumps({"taskProtocol": "on"}), encoding="utf-8")
-        with self.assertRaises(cm.CrewMsgError):
+        err_on = io.StringIO()
+        with redirect_stderr(err_on):
             cm._apply_task_protocol(dict(receipt), self.crew, self.root)
+        self.assertIn("warning:", err_on.getvalue())
+        self.assertNotIn("CrewMsgError", err_on.getvalue())
         # review phase 推导：已有 1 条 review done -> R2
         folder = self.crew / "inbox"
         folder.mkdir(parents=True, exist_ok=True)
@@ -269,14 +272,81 @@ class MessageProtocolTest(TempGit):
             cm._apply_task_protocol(review, self.crew, self.root)
         self.assertEqual(review["phase"], "R2")
 
-    def test_mode_defaults_off_and_lease_clamped(self):
+    def test_mode_defaults_on_and_lease_clamped(self):
         (self.root / ".planning").mkdir()
         config = self.root / ".planning" / "orchestration.json"
         config.write_text("{}", encoding="utf-8")
-        self.assertEqual(protocol.protocol_mode(self.root), "off")
+        self.assertEqual(protocol.protocol_mode(self.root), "on")
         config.write_text(json.dumps({"taskLeaseMinutes": 999}), encoding="utf-8")
         self.assertEqual(protocol.lease_minutes(self.root), 60)
 
+
+
+class ProtocolInvariantTest(TempGit):
+    """三条不变量 + 6 个故障场景（Captain 硬门槛，全过才定版）。"""
+
+    def run_reconcile(self, events, now, *, signals=None, state=None,
+                      receipts=None, notify=False):
+        return protocol.reconcile(
+            events, receipts or [], now=now, lease_seconds=600,
+            signals=signals or {}, guard_state=state or {}, notify=notify)
+
+    def dispatched(self, ident, *, owner="builder-1"):
+        return [task_event(1, ident, "ready", "dispatched", T0, 1,
+                           actor=owner, owner=owner)]
+
+    def test_inv1_no_owner_done_never_claims(self):
+        # 不变量1：无 owner 的 done 回执任何路径不得产生 done_claimed
+        events = [task_event(1, "T1", "ready", "dispatched", T0, 1)]
+        out = self.run_reconcile(events, T0 + 10,
+                                 receipts=[done_receipt("r1", "T1", work_slot="")])
+        tos = [e["to"] for e in out["events"]]
+        self.assertNotIn("done_claimed", tos)
+        self.assertNotIn("accepted", tos)
+        self.assertNotIn("rejected", tos)
+
+    def test_scene_receipt_without_event(self):
+        # 场景2：发回执但不改状态 -> 凭回执重放 done_claimed
+        out = self.run_reconcile(self.dispatched("T2"), T0 + 10,
+                                 receipts=[done_receipt("r2", "T2")])
+        self.assertEqual([e["to"] for e in out["events"]], ["done_claimed"])
+        self.assertNotIn("accepted", [e["to"] for e in out["events"]])
+
+    def test_scene_out_of_order_done_before_running(self):
+        # 场景5：乱序（done 先于 running）仍凭回执补 done_claimed
+        out = self.run_reconcile(self.dispatched("T3"), T0 + 10,
+                                 receipts=[done_receipt("r3", "T3")])
+        self.assertEqual([e["to"] for e in out["events"]], ["done_claimed"])
+
+    def test_scene_duplicate_done_single_migration(self):
+        # 场景4 + 不变量2：同一完成周期只迁移一次
+        r = done_receipt("r4", "T4")
+        events = self.dispatched("T4")
+        first = self.run_reconcile(events, T0 + 10, receipts=[r])
+        self.assertEqual([e["to"] for e in first["events"]], ["done_claimed"])
+        events += first["events"]
+        second = self.run_reconcile(events, T0 + 11, receipts=[r])
+        self.assertEqual(second["events"], [])
+
+    def test_scene_dead_worker_stalls_no_accept(self):
+        # 场景1/3：完成不发事件 / 心跳断 -> 2×TTL stalled，不写 accepted
+        out = self.run_reconcile(self.dispatched("T5"), T0 + 1201)
+        self.assertEqual([e["to"] for e in out["events"]], ["stalled"])
+        self.assertNotIn("accepted", [e["to"] for e in out["events"]])
+
+    def test_scene_done_without_evidence_no_accept(self):
+        # 场景6：pane done 但证据缺失 -> 任何路径不写 accepted
+        out = self.run_reconcile(self.dispatched("T6"), T0 + 10,
+                                 receipts=[done_receipt("r6", "T6", evidence=[])])
+        self.assertNotIn("accepted", [e["to"] for e in out["events"]])
+
+    def test_inv3_replay_rebuild_and_idempotent_append(self):
+        # 不变量3：事件可重建；重复事件无副作用
+        ev = task_event(1, "T7", "ready", "dispatched", T0, 1, owner="builder-1")
+        self.assertTrue(protocol.append_event(self.crew, ev))
+        self.assertFalse(protocol.append_event(self.crew, ev))
+        events = protocol.read_events(self.crew)
+        self.assertEqual(protocol.derive_state(events), protocol.derive_state(events))
 
 if __name__ == "__main__":
     unittest.main()

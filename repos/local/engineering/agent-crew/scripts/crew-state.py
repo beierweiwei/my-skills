@@ -518,7 +518,8 @@ def cmd_validate(crew: Crew, args) -> int:
                 issues.append(f"seq {ev['seq']}: stalled only by guard")
             if to == "done_claimed":
                 evidence = str(ev.get("evidence") or "")
-                if not evidence:
+                # 旧事件无 source（只读兼容）不强制 evidence；新写入必须带。
+                if not evidence and source:
                     issues.append(f"seq {ev['seq']}: done_claimed missing evidence")
                 seen = cycle_seen.setdefault(ev["id"], set())
                 if evidence and evidence in seen:

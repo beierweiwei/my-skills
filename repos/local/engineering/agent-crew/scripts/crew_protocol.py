@@ -7,7 +7,7 @@ ADR-001 r3（`.planning/token-optimization/adr-001-task-protocol.md`）：
   rejected（返工回 running）/ archived；旁路 blocked、stalled；任意 cancelled；
 - 旧 `review` 只读映射为 `done_claimed`，新写入不产生 review；
 - `heartbeat` / `meta` 为独立 kind，不参与任务状态派生，from/to 固定空串；
-- 默认 `taskProtocol=off`：只产 shadow 事件，不改变现有派单/叫醒/回执行为。
+- 默认 `taskProtocol=on`：写状态事件、guard 对账生效；回执校验仍只 warn（P3 严格拒收未启用）；非法值回落 `off`。
 
 本模块只依赖 stdlib 与 crew_paths/crew_util；CLI 入口见 crew-state.py。
 """
@@ -25,7 +25,7 @@ import crew_paths
 import crew_util
 
 PROTOCOL_MODES = ("off", "shadow", "on")
-DEFAULT_MODE = "off"
+DEFAULT_MODE = "on"
 DEFAULT_LEASE_MINUTES = 45
 LEASE_MINUTES_MAX = 60
 
@@ -100,14 +100,17 @@ def events_path(crew_dir: Path) -> Path:
 
 
 def protocol_mode(root: Path | str) -> str:
-    """读取 `.planning/orchestration.json` 的 taskProtocol；缺省/非法一律 off。"""
+    """读取 `.planning/orchestration.json` 的 taskProtocol；缺省=on，非法值回落 off。"""
     try:
         data = json.loads((Path(root) / ".planning" / "orchestration.json")
                           .read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return DEFAULT_MODE
-    mode = str(data.get("taskProtocol") or DEFAULT_MODE).strip().lower()
-    return mode if mode in PROTOCOL_MODES else DEFAULT_MODE
+    raw = data.get("taskProtocol")
+    if raw is None:
+        return DEFAULT_MODE
+    mode = str(raw).strip().lower()
+    return mode if mode in PROTOCOL_MODES else "off"
 
 
 def lease_minutes(root: Path | str) -> int:
@@ -569,7 +572,10 @@ def _replay_done(events, receipts, ident, state, current, now):
     if not receipt_id or _in_current_cycle(events, ident, receipt_id):
         return None
     rev = _rev_value(state.get("rev")) + 1
-    owner = state.get("owner") or str(done[0].get("work_slot") or "")
+    receipt_owner = str(done[0].get("work_slot") or "").strip()
+    if not receipt_owner:
+        return None
+    owner = receipt_owner or state.get("owner") or ""
     return _protocol_event(
         ident, "done_claimed", current, "done_claimed", rev, now=now,
         actor=owner, evidence=receipt_id, note=f"guard replay {receipt_id}")

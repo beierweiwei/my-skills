@@ -118,8 +118,8 @@ class TemplateLayerTest(unittest.TestCase):
         # FB-044 评审补口 R-1：恢复/交接与全库同口径——brief 一屏优先，
         # 整看板不整读、仅按关键词 grep。
         text = read(DISPATCH_SOP)
-        self.assertIn("python3 scripts/plan-status.py --brief", text)
-        self.assertIn("看板仅按关键词 grep", text)
+        self.assertIn("plan-discipline.md:114", text)
+        self.assertIn("--playbooks", text)
         self.assertNotIn("恢复顺序：派生看板", text)
         self.assertNotIn("交接＝看板", text)
 
@@ -147,8 +147,8 @@ class TemplateLayerTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version_225_in_three_places(self):
-        self.assertIn("version: 2.2.95", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.95"', read(INIT))
+        self.assertIn("version: 2.2.96", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.96"', read(INIT))
         self.assertIn("## 2.2.34", read(CHANGELOG))
 
 

@@ -29,7 +29,7 @@ ROLES = ("builder", "firstmate", "helm")
 
 WRITE_AHEAD = "写前记账"
 SINGLE_WRITER = (
-    "plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner"
+    "plan 由 owner 写，非 owner 只发回执"
 )
 
 

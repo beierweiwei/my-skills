@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.96 — 2026-12-13
+
+文档去重瘦身 + 任务协议默认启用（不搞影子）：
+
+- **文档合并（W3）**：5 份 worker body 的 T192 整段（各 968B）改一行指针到 `orchestration-core.md:81`，合计减 4.1KB；统一「AGENTS/CLAUDE 已注入、禁再整读」口径；plan 交接预算分「首报窗口 8.5/9.5KB」与「交接窗口 ≤32KB」；新增恢复命令表（helm→快照、firstmate→history 仅缺快照时、digest 仅 degraded）；plan-discipline 增写者矩阵与 Backlog 双入口分工；receipts:55 为唯一写入口清单；session-pickup/SKILL/plans/ticket/项目 AGENTS 改指针。
+- **协议默认 on（不搞影子）**：`taskProtocol` 默认 `off`→`on`（crew_config/crew_protocol/init 同步），写状态事件、guard 对账生效；**不启用 P3 严格拒收**，`crew-msg.py` 回执校验在 on 下仍只 warn；guard 永不写 accepted/rejected，仅补 running/stalled 与凭 owner 回执重放 done_claimed；非法配置值回落 off。
+- **测试**：更新默认模式与 on 下 warn 断言；全量测试 0F/0E。
+
 ## 2.2.95 — 2026-12-13
 
 W2 任务协议（ADR-001 r3）：状态机扩展 + guard 对账 + 回执 kind 校验，默认 `taskProtocol=off` 只产 shadow 事件。

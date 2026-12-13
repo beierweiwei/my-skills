@@ -90,14 +90,18 @@ ROLE_DOC_ALLOWED = {
                   "review.md", "plan-discipline.md", "herdr-cheatsheet.md",
                   "crew-acceptance.md", "receipts.md", "reporting.md",
                   "crew-rules.md"},
-    "planner": {"receipts.md", "crew-acceptance.md", "crew-rules.md"},
+    "planner": {"receipts.md", "crew-acceptance.md", "crew-rules.md",
+                "orchestration-core.md"},
     "builder": {"receipts.md", "verification-redlines.md",
-                "crew-acceptance.md", "crew-rules.md"},
+                "crew-acceptance.md", "crew-rules.md",
+                "orchestration-core.md", "plan-discipline.md"},
     "reviewer": {"receipts.md", "review.md", "verification-redlines.md",
-                 "crew-acceptance.md", "crew-rules.md"},
+                 "crew-acceptance.md", "crew-rules.md", "orchestration-core.md"},
     "runner": {"receipts.md", "verification-redlines.md",
-               "crew-acceptance.md", "herdr-cheatsheet.md", "crew-rules.md"},
-    "scout": {"receipts.md", "crew-acceptance.md", "crew-rules.md"},
+               "crew-acceptance.md", "herdr-cheatsheet.md", "crew-rules.md",
+               "orchestration-core.md"},
+    "scout": {"receipts.md", "crew-acceptance.md", "crew-rules.md",
+              "orchestration-core.md"},
 }
 ROLE_TOKEN_DOCS = {"{{crew_rules}}": "crew-rules.md",
                    "{{crew_acceptance}}": "crew-acceptance.md"}
@@ -145,6 +149,8 @@ SHARED_RUNTIME_WORDS = ("qoder", "opencode", "claude", "decline", "审批")
 SHARED_RUNTIME_EXCEPTIONS = {
     "templates/agents/_shared/runner.body.md": (
         "crew-claude.py", "backend=claude", "claude flag"),
+    "templates/agents/_shared/builder.body.md": (
+        "crew-claude.py",),
 }
 # 汇报分流：日常三句与进度三块名称近似，helm/firstmate 常读面必须显式分流。
 REPORTING_SPLIT_FILES = (

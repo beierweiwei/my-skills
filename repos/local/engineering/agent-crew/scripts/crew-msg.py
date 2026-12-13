@@ -387,9 +387,7 @@ def _apply_task_protocol(receipt: dict, crew_dir: Path, root: Path) -> None:
     if not problems:
         return
     message = "回执任务协议校验：" + "；".join(problems)
-    if crew_protocol.protocol_mode(root) == "on":
-        raise CrewMsgError(message)
-    print(f"warning: {message}（P3 前只 warn）", file=sys.stderr)
+    print(f"warning: {message}（P3 前只 warn，不拒收）", file=sys.stderr)
 
 
 def validate_receipt(receipt: dict) -> None:
