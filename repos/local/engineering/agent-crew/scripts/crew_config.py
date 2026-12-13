@@ -44,7 +44,7 @@ HELM_TAB_LABEL = "总舵"  # 总舵 tab 默认标签；自定义 helm.tabLabel �
 DEFAULT_LEASE_MINUTES = 45
 
 DEFAULT_CONFIG: dict = {
-    # W2 任务协议：默认 on（状态事件 + guard 对账）；P3 严格拒收未启用，回执校验仍 warn。
+    # W2 任务协议：默认 on（状态事件 + guard 对账）；回执闸门默认 enforce。
     "taskProtocol": "on",
     "taskLeaseMinutes": DEFAULT_LEASE_MINUTES,
     "portfolioDir": ".planning/portfolio",

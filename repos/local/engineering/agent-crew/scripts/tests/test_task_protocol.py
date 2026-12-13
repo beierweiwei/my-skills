@@ -282,12 +282,12 @@ class EvidenceTest(TempGit):
         self.assertIn("reason", " ".join(protocol.compliance_issues(blocked)))
         ok = dict(base, status="done", evidence=["cmd:ok"], completion="complete")
         self.assertEqual(protocol.compliance_issues(ok), [])
-        captain = dict(base, status="captain", evidence=[],
-                       reason="need:decision")
-        self.assertEqual(protocol.compliance_issues(captain), [])
-        captain_missing = dict(base, status="captain", evidence=[])
+        captain = dict(base, status="captain", evidence=[])
+        self.assertEqual(protocol.compliance_issues(captain), [],
+                         "captain + summary 是权威契约，缺省自动派生 need:decision")
+        blocked_missing = dict(base, status="blocked", evidence=[])
         self.assertIn("reason",
-                      " ".join(protocol.compliance_issues(captain_missing)))
+                      " ".join(protocol.compliance_issues(blocked_missing)))
 
 
 class DeriveTest(TempGit):

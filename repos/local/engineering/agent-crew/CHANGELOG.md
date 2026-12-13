@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.101 — 2026-12-13
+
+2.2.100 评审 R1 BLOCK 修复：
+
+- **P0-1 预警注入安全门**：55% 交接预警注入前先判 `_helm_has_pending_ask`（审批未闭合）与 `crew_prompt_box` 输入区双采样；不满足只写 `guard.wake`，绝不 `herdr agent prompt`；安全时才注入一次。
+- **P1-1 幂等优先**：`receipt_id` 已存在时在 enforce 闸门之前短路返回 `duplicate=true`，legacy 存量重试不被回溯拒收。
+- **P1-2 captain 契约**：恢复 `status=captain` + summary 的权威写法（缺省自动派生 `need:decision`）；`_receipt_fix_hint` 按实际 status 输出，不再误导为 `--status blocked`。
+- **P2**：清 guard/crew_config 旧口径注释；`evidence_issue` 注明仅供测试/下游；legacy 用例改为真实同 id 重发路径。
+- **测试**：新增审批未闭合/输入区草稿只落 wake、安全时注入一次、legacy 重发 duplicate、captain 契约与提示用例；全量测试绿、crew-lint ok。
+
 ## 2.2.100 — 2026-12-13
 
 交接阈值 55% 预警 + 回执闸门默认 enforce：

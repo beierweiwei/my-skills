@@ -5399,46 +5399,69 @@ class Guard:
                 self.log("55–60% 窗口未完成，强制交接")
             return self._start_handoff(agents, ctx_k, pane, retry=retry_next)
         if ratio >= cfg["ctxWarn"]:
-            # T114：warn 不再一次性——每 +5%（50k）或 30 分钟重提醒一次；60%
-            # 交接判断在此分支之前，phase=warn 不阻断交接。
-            now_epoch = self.clock()
-            last_warn_ctx = _float_or_none(fields.get("warnCtx"))
-            last_warn_at = _float_or_none(fields.get("warnAtEpoch"))
-            remind = (phase not in ("warn", "done") or last_warn_ctx is None
-                      or last_warn_at is None
-                      or ctx_k - last_warn_ctx >= CTX_WARN_REMIND_STEP_K
-                      or now_epoch - last_warn_at >= CTX_WARN_REMIND_SECONDS)
-            if not remind:
-                # 仍在预警线以上：只刷新 warn 时间戳，保持告警新鲜，不重复通知。
-                self._refresh_ctx_alert(pane, kinds={"warn"})
-                return {"action": "none"}
-            reason = f"ctx {ctx_k:g}k/1M ≥ {cfg['ctxWarn']:.0%} 预警阈值"
-            if phase == "done":
-                # T114 round-2：交接完成后只更新 warn 独立字段，绝不把
-                # phase=done/result/doneAt 改回 warn（否则继任 30 分钟观察窗提前终止）。
-                self._write_handoff(warnCtx=f"{ctx_k:g}",
-                                    warnAtEpoch=f"{now_epoch:.0f}")
-            else:
-                helm_agent = self._find_agent(agents, self.helm)
-                old_tab = str(helm_agent.get("tab_id") or "") if helm_agent else ""
-                self._write_handoff(
-                    phase="warn", old=self.helm, oldPane=pane, oldTab=old_tab,
-                    time=utc_now(), reason=reason, tabCheck="", reclaim="",
-                    warnCtx=f"{ctx_k:g}", warnAtEpoch=f"{now_epoch:.0f}",
-                )
-            body = (f"总舵 {self.helm} ctx 已达 {ctx_k:g}k/1M（{ratio:.0%}）。"
-                    f"请立即带文档交接：把进行中结论/进度写入任务文档与交接快照，"
-                    f"确保下任只读文档即可接手；到 {cfg['ctxHandoff']:.0%} "
-                    f"未完成将强制关闭。")
-            self._notify_logged("guard 交接预警", body, "交接预警")
-            if not self._prompt_wake(body):
-                self._write_wake_file(body)
-                self.log("交接预警注入失败，已落 guard.wake 待重试")
-            self._update_ctx_alert(
-                pane, kind="warn", line=f"guard 交接预警：{body}", name=self.helm)
-            self.log(f"交接预警：{self.helm} ctx {ctx_k:g}k/1M")
-            return {"action": "warn", "reason": reason}
+            return self._warn_handoff(
+                agents, ctx_k, pane, ratio, phase, fields, cfg)
         return {"action": "none"}
+
+    def _warn_handoff(self, agents: list[dict], ctx_k: float, pane: str,
+                      ratio: float, phase: str | None, fields: dict,
+                      cfg: dict) -> dict:
+        """T114/55%：带文档交接预警；注入走审批矩阵 + 输入区空安全门。"""
+        # warn 不再一次性——每 +5%（50k）或 30 分钟重提醒一次；60% 交接判断
+        # 在调用方先执行，phase=warn 不阻断交接。
+        now_epoch = self.clock()
+        last_warn_ctx = _float_or_none(fields.get("warnCtx"))
+        last_warn_at = _float_or_none(fields.get("warnAtEpoch"))
+        remind = (phase not in ("warn", "done") or last_warn_ctx is None
+                  or last_warn_at is None
+                  or ctx_k - last_warn_ctx >= CTX_WARN_REMIND_STEP_K
+                  or now_epoch - last_warn_at >= CTX_WARN_REMIND_SECONDS)
+        if not remind:
+            # 仍在预警线以上：只刷新 warn 时间戳，保持告警新鲜，不重复通知。
+            self._refresh_ctx_alert(pane, kinds={"warn"})
+            return {"action": "none"}
+        reason = f"ctx {ctx_k:g}k/1M ≥ {cfg['ctxWarn']:.0%} 预警阈值"
+        if phase == "done":
+            # T114 round-2：交接完成后只更新 warn 独立字段，绝不把
+            # phase=done/result/doneAt 改回 warn（否则继任 30 分钟观察窗提前终止）。
+            self._write_handoff(warnCtx=f"{ctx_k:g}",
+                                warnAtEpoch=f"{now_epoch:.0f}")
+        else:
+            helm_agent = self._find_agent(agents, self.helm)
+            old_tab = str(helm_agent.get("tab_id") or "") if helm_agent else ""
+            self._write_handoff(
+                phase="warn", old=self.helm, oldPane=pane, oldTab=old_tab,
+                time=utc_now(), reason=reason, tabCheck="", reclaim="",
+                warnCtx=f"{ctx_k:g}", warnAtEpoch=f"{now_epoch:.0f}",
+            )
+        body = (f"总舵 {self.helm} ctx 已达 {ctx_k:g}k/1M（{ratio:.0%}）。"
+                f"请立即带文档交接：把进行中结论/进度写入任务文档与交接快照，"
+                f"确保下任只读文档即可接手；到 {cfg['ctxHandoff']:.0%} "
+                f"未完成将强制关闭。")
+        self._notify_logged("guard 交接预警", body, "交接预警")
+        # P0-1：与 _wake 同口径——审批未闭合或输入区非空只落 guard.wake，
+        # 绝不 herdr agent prompt（对话框会把注入消费成「批准」/覆盖草稿）。
+        helm_agent = self._find_agent(agents, self.helm)
+        approval_open = (helm_agent is not None
+                         and self._helm_has_pending_ask(helm_agent, now_epoch))
+        verdict = self._focused_empty_verdict()
+        input_empty = str(verdict.get("verdict") or "") == "empty"
+        prompted = False
+        if not approval_open and input_empty:
+            prompted = self._prompt_wake(body)
+        if not prompted:
+            self._write_wake_file(body)
+            if approval_open:
+                self.log("交接预警（审批未闭合，只写 guard.wake，不注入）")
+            elif not input_empty:
+                self.log(f"交接预警（输入区非空：{verdict.get('verdict')}，"
+                         "只写 guard.wake，不注入）")
+            else:
+                self.log("交接预警注入失败，已落 guard.wake 待重试")
+        self._update_ctx_alert(
+            pane, kind="warn", line=f"guard 交接预警：{body}", name=self.helm)
+        self.log(f"交接预警：{self.helm} ctx {ctx_k:g}k/1M")
+        return {"action": "warn", "reason": reason}
 
     def _retro_due(self, running: list[dict], handoff: dict) -> str:
         """返回周复盘提醒文案；不满足（未到期/有在跑/交接中/同日已提醒）返回空串。"""
@@ -5624,7 +5647,7 @@ class Guard:
 
         helm 按 dispatch registry role 排除（交接机制另走 `_ctx_for_helm`）。
         firstmate 纳入扫描（T169/FB-106）：阈值读 helm.ctxWarn/ctxHandoff
-        （默认 0.40/0.60，`>=` 语义、等值先判 handoff），>预警线写独立
+        （默认 0.55/0.60，`>=` 语义、等值先判 handoff），>预警线写独立
         kind=firstmate_ctx 告警（不混用 helm 的 warn）；降到阈值下由
         `_record_ctx_success` 清除。worker 保持 >40% 收进 reason 的既有口径。
         发布门修复（2026-11-14 guard.log 17:19 事故）：helm 工位名带代号漂移

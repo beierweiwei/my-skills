@@ -299,8 +299,8 @@ class HandoffWarnTest(GuardTestBase):
                         "workspace_id": "w1"}]
         self.pauses: list[float] = []
 
-    def make_warn_guard(self, reads):
-        return self.make_guard(
+    def make_warn_guard(self, reads, **overrides):
+        kwargs = dict(
             pane_read=lambda pane, lines: reads.pop(0) if reads else "",
             pane_read_visible=lambda pane, lines: "",
             pane_read_detection=lambda pane, lines: "",
@@ -308,6 +308,8 @@ class HandoffWarnTest(GuardTestBase):
             list_panes=lambda: [],
             list_tabs=lambda: [],
         )
+        kwargs.update(overrides)
+        return self.make_guard(**kwargs)
 
     def test_warn_reminds_every_five_percent_and_handoff_at_sixty(self):
         guard = self.make_warn_guard(
@@ -375,8 +377,8 @@ class HandoffWarn55Test(GuardTestBase):
                         "workspace_id": "w1"}]
         self.pauses: list[float] = []
 
-    def make_warn_guard(self, reads):
-        return self.make_guard(
+    def make_warn_guard(self, reads, **overrides):
+        kwargs = dict(
             pane_read=lambda pane, lines: reads.pop(0) if reads else "",
             pane_read_visible=lambda pane, lines: "",
             pane_read_detection=lambda pane, lines: "",
@@ -384,6 +386,8 @@ class HandoffWarn55Test(GuardTestBase):
             list_panes=lambda: [],
             list_tabs=lambda: [],
         )
+        kwargs.update(overrides)
+        return self.make_guard(**kwargs)
 
     def test_forty_five_percent_no_warn_or_inject(self):
         guard = self.make_warn_guard(["ctx 450k/1M"])
@@ -407,6 +411,27 @@ class HandoffWarn55Test(GuardTestBase):
         self.now[0] += 1800
         self.assertEqual("warn", guard._check_handoff(self.agents)["action"])
         self.assertEqual(2, len(self.prompt_calls))
+
+    def test_pending_approval_only_writes_guard_wake(self):
+        guard = self.make_warn_guard(
+            ["ctx 550k/1M"] * 3,
+            stuck_detect=lambda agents, now: [{"agent": "helm-1"}])
+        self.assertEqual("warn", guard._check_handoff(self.agents)["action"])
+        self.assertEqual([], self.prompt_calls, "审批未闭合不得注入")
+        self.assertTrue((self.crew / "guard.wake").exists())
+        wake = (self.crew / "guard.wake").read_text(encoding="utf-8")
+        self.assertIn("带文档交接", wake)
+        self.assertTrue(any("审批未闭合" in line for line in self.logs), self.logs)
+
+    def test_draft_input_only_writes_guard_wake(self):
+        guard = self.make_warn_guard(
+            ["ctx 550k/1M"] * 3,
+            focused_verdict_fn=lambda _target: {
+                "verdict": "content", "reason": "draft"})
+        self.assertEqual("warn", guard._check_handoff(self.agents)["action"])
+        self.assertEqual([], self.prompt_calls, "输入区有草稿不得注入")
+        self.assertTrue((self.crew / "guard.wake").exists())
+        self.assertTrue(any("输入区非空" in line for line in self.logs), self.logs)
 
     def test_inject_failure_falls_back_to_guard_wake(self):
         self.prompt_ok = False

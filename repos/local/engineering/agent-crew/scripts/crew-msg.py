@@ -373,7 +373,7 @@ def _apply_task_protocol(receipt: dict, crew_dir: Path, root: Path) -> None:
     if not issues:
         return
     message = "回执任务协议校验：" + "；".join(issues)
-    fix = _receipt_fix_hint(issues)
+    fix = _receipt_fix_hint(issues, str(receipt.get("status") or ""))
     mode = "enforce"
     if receipt_gate is not None:
         try:
@@ -385,7 +385,7 @@ def _apply_task_protocol(receipt: dict, crew_dir: Path, root: Path) -> None:
     print(f"warning: {message}；修复：{fix}（mode=warn，仅告警）", file=sys.stderr)
 
 
-def _receipt_fix_hint(issues: list[str]) -> str:
+def _receipt_fix_hint(issues: list[str], status: str = "") -> str:
     """按缺失字段给一行可执行修复示例（优先级：task→completion→reason→evidence）。"""
     joined = " ".join(issues)
     if "task_id" in joined:
@@ -393,7 +393,9 @@ def _receipt_fix_hint(issues: list[str]) -> str:
     if "completion" in joined:
         return "--completion complete（或 --completion partial --remaining <项>）"
     if "reason" in joined:
-        return "--status blocked --reason need:decision（或 dependency:<id>）"
+        if str(status or "").strip().lower() == "captain":
+            return "--reason need:decision（captain 缺省自动派生）"
+        return "--missing <缺什么>（或 --reason dependency:<id>）"
     if "evidence" in joined:
         return "--evidence \"cmd:<命令>\" 或 \"file:<路径>\""
     return "--task T123 --evidence \"cmd:<命令>\""
@@ -1860,7 +1862,11 @@ def _cmd_write(args, crew_dir: Path) -> int:
     crew_protocol.derive_receipt_fields(
         receipt, ticket=getattr(args, "ticket", "") or "",
         role=str(getattr(args, "from_", "") or ""))
-    _apply_task_protocol(receipt, crew_dir, _project_root_from_crew(crew_dir))
+    # P1-1：receipt_id 幂等先于 enforce 闸门——存量回执重试直接短路 duplicate，
+    # 不得被新规则回溯拒收（write_receipt 对已存在 id 原样返回）。
+    existing = inbox_dir(crew_dir) / f"{receipt['receipt_id']}.json"
+    if not existing.exists():
+        _apply_task_protocol(receipt, crew_dir, _project_root_from_crew(crew_dir))
     try:
         result = write_receipt(
             crew_dir,

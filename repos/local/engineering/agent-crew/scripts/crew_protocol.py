@@ -639,6 +639,8 @@ def derive_receipt_fields(receipt: dict, *, ticket: str = "",
 def evidence_issue(pointer: str, root: Path | None = None) -> str:
     """证据指针 scheme 校验；返回问题文本，空表示通过或未知 scheme 放行。
 
+    仅供测试/下游显式调用：写前闸门已收敛为三条规则，不再校验证据指针。
+
     scheme：file:/report:/commit:/cmd:/url:；file/report 校验存在，commit 校验
     有对象，cmd 记录字符串，未知 scheme 只记录不拦。
     """
@@ -677,6 +679,10 @@ def compliance_issues(receipt: dict, *, ticket: str = "",
         reason = "; ".join(
             str(item).strip() for item in (probe.get("missing") or [])
             if str(item).strip())
+    # captain 权威契约（receipts.md:127）：status=captain + summary 即合法；
+    # 缺省 reason 自动派生 need:decision，不要求调用方另填。
+    if status == "captain" and not reason:
+        reason = "need:decision"
     if status == "done" and not evidence:
         issues.append("done 缺 evidence")
     elif status in ("blocked", "captain") and not reason:

@@ -202,17 +202,34 @@ class DeriveTest(Base):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual("T300", self.read_receipt("r-valid")["task_id"])
 
-    def test_legacy_inbox_read_not_rejected(self):
-        """protocolStart 之前的存量回执只读，不触发写前闸门。"""
+    def test_legacy_duplicate_retry_short_circuits_before_gate(self):
+        """P1-1/P2-3：legacy 存量同 id 重发走真实幂等路径，不被 enforce 回溯拒收。"""
         self.set_gate("enforce")
-        legacy = {"receipt_id": "r-legacy", "ts": iso(-10), "from": "builder",
+        legacy = {"receipt_id": "r-old", "ts": iso(-10), "from": "builder",
                   "status": "done", "summary": "old"}
-        (self.crew / "inbox" / "r-legacy.json").write_text(
-            json.dumps(legacy), encoding="utf-8")
-        proc = self.cli("read", "--crew-dir", str(self.crew), "--json",
-                        "r-legacy")
+        path = self.crew / "inbox" / "r-old.json"
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        before = path.read_bytes()
+        proc = self.write("--json", "--receipt-id", "r-old")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual("r-legacy", json.loads(proc.stdout)["receipt_id"])
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["duplicate"])
+        self.assertEqual(before, path.read_bytes(), "存量回执不得被改写")
+
+    def test_captain_contract_passes_and_hint_is_status_aware(self):
+        """P1-2：captain + summary 是权威契约；修复提示按 status 输出。"""
+        self.set_gate("enforce")
+        proc = self.cli(
+            "write", "--crew-dir", str(self.crew), "--from", "builder-x",
+            "--runtime", "claude", "--task", "T300", "--status", "captain",
+            "--summary", "待 Captain：范围变更", "--no-push",
+            "--receipt-id", "r-cap")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((self.crew / "inbox" / "r-cap.json").exists())
+        self.assertIn("--reason need:decision",
+                      cm._receipt_fix_hint(["blocked 缺 reason"], "captain"))
+        self.assertIn("--missing",
+                      cm._receipt_fix_hint(["blocked 缺 reason"], "blocked"))
 
 
 class ComplianceTest(Base):
