@@ -63,7 +63,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.97"
+SKILL_VERSION_FALLBACK = "2.2.98"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -152,6 +152,7 @@ SCRIPT_MANIFEST = [
     "worktree-watch.py",
     "plan-status.py",
     "crew-state.py",
+    "crew-task.py",  # 2.2.98：统一任务域薄 CLI（人/agent 共用）
     "crew-guard.py",
     "crew-guard-watchdog.sh",  # T227：外部 watchdog（self-check 失败拉起 guard）
     "crew-workers.py",  # T130：单一口径命令（crew-workers --active）

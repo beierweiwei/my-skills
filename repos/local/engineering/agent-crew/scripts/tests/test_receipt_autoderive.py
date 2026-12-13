@@ -160,12 +160,11 @@ class DeriveTest(Base):
         self.assertEqual(receipt["evidence_type"], "unit")
         self.assertEqual(receipt["completion"], "complete")
 
-    def test_enforce_rejects_missing_evidence_type(self):
+    def test_enforce_rejects_missing_evidence(self):
         self.set_gate("enforce")
-        proc = self.write("--evidence", "python3 -m pytest",
-                          "--receipt-id", "r-reject")
+        proc = self.write("--receipt-id", "r-reject")
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("--evidence-type unit", proc.stderr)
+        self.assertIn("done 缺 evidence", proc.stderr)
         self.assertFalse((self.crew / "inbox" / "r-reject.json").exists())
 
     def test_legacy_explicit_rejected(self):
@@ -181,11 +180,11 @@ class DeriveTest(Base):
 class ComplianceTest(Base):
     def add_samples(self, total: int, compliant: int) -> None:
         for index in range(total):
-            evidence = (["unit/tests/x.py"] if index < compliant
-                        else ["python3 -m pytest"])
+            evidence = ["unit/tests/x.py"] if index < compliant else []
             self.add_receipt(
                 f"r{index:02d}", ts=iso(10 + index), from_="crew-builder-x",
-                task=f"T{index}", status="done", evidence=evidence)
+                task=f"T{index}", status="done", evidence=evidence,
+                completion="complete")
 
     def compliance(self, *extra: str) -> subprocess.CompletedProcess:
         return self.cli("compliance", "--crew-dir", str(self.crew),
@@ -204,38 +203,37 @@ class ComplianceTest(Base):
         proc = self.compliance("--gate")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("修复示例", proc.stdout)
-        self.assertIn("缺 evidence_type", proc.stdout)
+        self.assertIn("done 缺 evidence", proc.stdout)
         self.assertIn("未达标", proc.stdout)
 
     def test_metrics(self):
         self.add_receipt("r-ok", ts=iso(10), from_="crew-builder-x",
                          task="T8", status="done",
-                         evidence=["unit/tests/x.py"])
+                         evidence=["unit/tests/x.py"], completion="complete")
         self.add_events([
             {"seq": 1, "ts": iso(1), "kind": "task", "id": "T8",
-             "action": "dispatched", "from": "ready", "to": "dispatched",
-             "key": "task:T8:1", "rev": 1},
+             "action": "running", "from": "ready", "to": "running",
+             "key": "task:T8:1", "rev": 1, "evidence": ""},
             {"seq": 2, "ts": iso(2), "kind": "task", "id": "T8",
-             "action": "done_claimed", "from": "running",
-             "to": "done_claimed", "key": "task:T8:2", "rev": 2},
+             "action": "done", "from": "running", "to": "done",
+             "key": "task:T8:2", "rev": 2, "evidence": "cmd:ok"},
             {"seq": 3, "ts": iso(3), "kind": "task", "id": "T8",
-             "action": "done_claimed", "from": "running",
-             "to": "done_claimed", "key": "task:T8:3", "rev": 3},
+             "action": "done", "from": "running", "to": "done",
+             "key": "task:T8:3", "rev": 3, "evidence": "cmd:ok"},
             {"seq": 4, "ts": iso(4), "kind": "task", "id": "T9",
-             "action": "accepted", "from": "done_claimed", "to": "accepted",
-             "key": "task:T9:4", "rev": 1, "actor": "helm"},
-            {"seq": 5, "ts": iso(5), "kind": "task", "id": "T7",
-             "action": "accepted", "from": "done_claimed", "to": "accepted",
-             "key": "task:T7:5", "rev": 1, "actor": "guard",
-             "source": "guard"},
+             "action": "done", "from": "", "to": "done",
+             "key": "task:T9:4", "rev": 1, "actor": "guard",
+             "source": "guard", "evidence": "cmd:x"},
+            {"seq": 5, "ts": iso(5), "kind": "task", "id": "T10",
+             "action": "done", "from": "running", "to": "done",
+             "key": "task:T10:5", "rev": 1, "evidence": ""},
         ])
         proc = self.compliance("--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         metrics = json.loads(proc.stdout)["metrics"]
-        self.assertIn("T9", metrics["acceptedWithoutDone"])
-        self.assertIn("T7", metrics["acceptedWithoutDone"])
         self.assertIn("T8", metrics["duplicateDone"])
-        self.assertEqual(metrics["guardAccepted"], ["T7"])
+        self.assertEqual(metrics["guardDone"], ["T9"])
+        self.assertEqual(metrics["doneWithoutEvidence"], ["T10"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""统一任务域薄 CLI：人和 agent 共用。
+
+只做参数映射与查询展示；写操作复用 `crew-state.py transition`（内部即
+`crew_protocol` 事件），不复制状态机/权限/依赖逻辑。默认输出人类表格，
+`--json` 供自动化。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew_protocol as protocol  # noqa: E402
+
+STATE = Path(__file__).resolve().parent / "crew-state.py"
+
+
+def _root(value: str | None) -> Path:
+    if value:
+        return Path(value).resolve()
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return Path.cwd()
+    return Path(top.strip()).resolve()
+
+
+def _tasks(root: Path) -> dict:
+    events = protocol.read_events(protocol.crew_root(root))
+    return protocol.derive_state(events)["tasks"]
+
+
+def _next_rev(rec: dict) -> str:
+    try:
+        return str(int(rec.get("rev") or 0) + 1)
+    except (TypeError, ValueError):
+        return "1"
+
+
+def _run(root: Path, ident: str, to: str, *, actor: str, source: str = "cli",
+         revision: str | None = None, **opts) -> None:
+    tasks = _tasks(root)
+    revision = revision or _next_rev(tasks.get(ident, {}))
+    args = [sys.executable, str(STATE), "--root", str(root), "transition",
+            "task", ident, to, "--actor", actor, "--source", source,
+            "--revision", revision]
+    for name, value in opts.items():
+        if value is None or value == "" or value == []:
+            continue
+        flag = "--" + name.replace("_", "-")
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                args.extend([flag, str(item)])
+        else:
+            args.extend([flag, str(value)])
+    proc = subprocess.run(args, capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr or proc.stdout)
+        raise SystemExit(proc.returncode)
+    print(proc.stdout.strip())
+
+
+def _owner(tasks: dict, ident: str, fallback: str = "") -> str:
+    return str((tasks.get(ident) or {}).get("owner") or fallback).strip()
+
+
+def _rows(tasks: dict, ids) -> list[list[str]]:
+    return [[ident, str(tasks[ident].get("state") or ""),
+             str(tasks[ident].get("priority", "")),
+             str(tasks[ident].get("owner") or ""),
+             str(tasks[ident].get("title") or ""),
+             ",".join(tasks[ident].get("depends_on") or [])] for ident in ids]
+
+
+def _table(header: list[str], rows: list[list[str]]) -> None:
+    print("\t".join(header))
+    for row in rows:
+        print("\t".join(row))
+
+
+def _filter(tasks: dict, args) -> list[str]:
+    ids = []
+    for ident, rec in sorted(tasks.items()):
+        if args.status and rec.get("state") not in args.status:
+            continue
+        if args.owner and str(rec.get("owner") or "") != args.owner:
+            continue
+        ids.append(ident)
+    return ids
+
+
+def cmd_create(args, root):
+    _run(root, args.id, "ready", actor=args.actor, revision="create",
+         title=args.title, priority=args.priority, depends_on=args.depends_on,
+         type=args.type, owner=args.owner)
+
+
+def cmd_list(args, root):
+    tasks = _tasks(root)
+    ids = _filter(tasks, args)
+    if args.json:
+        print(json.dumps([{"id": i, **{k: tasks[i].get(k) for k in
+                         ("state", "owner", "priority", "title", "depends_on",
+                          "verdict", "reason")}} for i in ids],
+                         ensure_ascii=False, indent=2))
+        return
+    _table(["ID", "STATE", "PRI", "OWNER", "TITLE", "DEPENDS"], _rows(tasks, ids))
+
+
+def cmd_show(args, root):
+    tasks = _tasks(root)
+    rec = tasks.get(args.id)
+    if rec is None:
+        raise SystemExit(f"task not found: {args.id}")
+    if args.json:
+        print(json.dumps({"id": args.id, **rec}, ensure_ascii=False, indent=2))
+        return
+    for key in ("state", "owner", "priority", "title", "type", "depends_on",
+                "evidence", "verdict", "reason", "created", "updated"):
+        print(f"{key}\t{rec.get(key)}")
+
+
+def cmd_ready(args, root):
+    tasks = _tasks(root)
+    levels = _priority_levels(root)
+    order = protocol.ready_order(tasks, levels)
+    if args.json:
+        print(json.dumps([{"id": i, "priority": tasks[i].get("priority"),
+                           "title": tasks[i].get("title", "")} for i in order],
+                         ensure_ascii=False, indent=2))
+        return
+    _table(["ID", "PRI", "TITLE"],
+           [[i, str(tasks[i].get("priority")), str(tasks[i].get("title") or "")]
+            for i in order])
+
+
+def _priority_levels(root: Path) -> list[str]:
+    try:
+        data = json.loads((root / ".planning" / "orchestration.json")
+                          .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    levels = data.get("priorityLevels") if isinstance(data, dict) else None
+    return [str(item) for item in levels] if isinstance(levels, list) else []
+
+
+def cmd_start(args, root):
+    _run(root, args.id, "running", actor=args.owner, owner=args.owner,
+         slot=args.owner)
+
+
+def cmd_done(args, root):
+    tasks = _tasks(root)
+    owner = _owner(tasks, args.id, args.owner)
+    source = "cli" if owner and args.actor == owner else "helm"
+    actor = args.actor or owner or "helm"
+    _run(root, args.id, "done", actor=actor, source=source,
+         evidence=args.evidence, verdict=args.verdict)
+
+
+def cmd_block(args, root):
+    tasks = _tasks(root)
+    actor = args.actor or _owner(tasks, args.id) or "helm"
+    _run(root, args.id, "blocked", actor=actor, reason=args.reason)
+
+
+def cmd_unblock(args, root):
+    tasks = _tasks(root)
+    actor = args.actor or _owner(tasks, args.id) or "helm"
+    _run(root, args.id, "running", actor=actor)
+
+
+def cmd_cancel(args, root):
+    _run(root, args.id, "cancelled", actor=args.actor or "helm",
+         note=args.reason)
+
+
+def cmd_dep(args, root):
+    tasks = _tasks(root)
+    if args.action == "graph":
+        for ident in sorted(tasks):
+            deps = tasks[ident].get("depends_on") or []
+            if deps:
+                print(f"{ident} -> {', '.join(deps)}")
+        return
+    rec = tasks.get(args.id)
+    if rec is None:
+        raise SystemExit(f"task not found: {args.id}")
+    deps = list(rec.get("depends_on") or [])
+    if args.action == "add" and args.dep not in deps:
+        deps.append(args.dep)
+    elif args.action == "remove" and args.dep in deps:
+        deps.remove(args.dep)
+    else:
+        print(f"no change: {args.id} {args.action} {args.dep}")
+        return
+    _run(root, args.id, rec.get("state") or "ready", actor="helm-1",
+         depends_on=deps)
+
+
+def cmd_priority(args, root):
+    tasks = _tasks(root)
+    rec = tasks.get(args.id)
+    if rec is None:
+        raise SystemExit(f"task not found: {args.id}")
+    _run(root, args.id, rec.get("state") or "ready", actor="helm-1",
+         priority=args.value)
+
+
+def cmd_verify(args, root):
+    tasks = _tasks(root)
+    rec = tasks.get(args.id) or {}
+    if str(rec.get("type") or "") != "verification":
+        raise SystemExit(f"{args.id} 不是 verification 任务（--type verification）")
+    owner = _owner(tasks, args.id, args.owner)
+    _run(root, args.id, "done", actor=args.actor or owner or "helm",
+         evidence=args.evidence, verdict=args.verdict)
+
+
+def cmd_migrate(args, root):
+    mode = "migrate" if args.dry_run else "backfill"
+    cmd = [sys.executable, str(STATE), "--root", str(root), mode]
+    if not args.dry_run:
+        cmd.append("--apply")
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    raise SystemExit(proc.returncode)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="统一任务域薄 CLI（人/agent 共用）")
+    parser.add_argument("--root", help="仓根；默认从 cwd 向上找 git")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    create = sub.add_parser("create", help="创建任务（ready）")
+    create.add_argument("id")
+    create.add_argument("--title", default="")
+    create.add_argument("--priority", default="")
+    create.add_argument("--depends-on", action="append", default=[])
+    create.add_argument("--type", default="")
+    create.add_argument("--owner", default="")
+    create.add_argument("--actor", default="helm-1")
+    create.set_defaults(func=cmd_create)
+
+    listing = sub.add_parser("list", help="列出任务")
+    listing.add_argument("--status", action="append", default=[])
+    listing.add_argument("--owner", default="")
+    listing.add_argument("--json", action="store_true")
+    listing.set_defaults(func=cmd_list)
+
+    show = sub.add_parser("show", help="查看任务")
+    show.add_argument("id")
+    show.add_argument("--json", action="store_true")
+    show.set_defaults(func=cmd_show)
+
+    ready = sub.add_parser("ready", help="ready 队列（priority 排序）")
+    ready.add_argument("--sort", default="priority")
+    ready.add_argument("--json", action="store_true")
+    ready.set_defaults(func=cmd_ready)
+
+    start = sub.add_parser("start", help="开始任务（owner）")
+    start.add_argument("id")
+    start.add_argument("--owner", required=True)
+    start.set_defaults(func=cmd_start)
+
+    done = sub.add_parser("done", help="完成任务（owner 带证据）")
+    done.add_argument("id")
+    done.add_argument("--evidence", action="append", default=[])
+    done.add_argument("--verdict", default="")
+    done.add_argument("--owner", default="")
+    done.add_argument("--actor", default="")
+    done.set_defaults(func=cmd_done)
+
+    block = sub.add_parser("block", help="阻塞任务")
+    block.add_argument("id")
+    block.add_argument("--reason", required=True)
+    block.add_argument("--actor", default="")
+    block.set_defaults(func=cmd_block)
+
+    unblock = sub.add_parser("unblock", help="解除阻塞")
+    unblock.add_argument("id")
+    unblock.add_argument("--actor", default="")
+    unblock.set_defaults(func=cmd_unblock)
+
+    cancel = sub.add_parser("cancel", help="取消任务")
+    cancel.add_argument("id")
+    cancel.add_argument("--reason", default="")
+    cancel.add_argument("--actor", default="helm-1")
+    cancel.set_defaults(func=cmd_cancel)
+
+    dep = sub.add_parser("dep", help="依赖增删/图")
+    dep.add_argument("action", choices=["add", "remove", "graph"])
+    dep.add_argument("id", nargs="?")
+    dep.add_argument("dep", nargs="?")
+    dep.set_defaults(func=cmd_dep)
+
+    priority = sub.add_parser("priority", help="设置优先级")
+    priority.add_argument("id")
+    priority.add_argument("value")
+    priority.set_defaults(func=cmd_priority)
+
+    verify = sub.add_parser("verify", help="验收任务 done（verdict）")
+    verify.add_argument("id")
+    verify.add_argument("--verdict", required=True, choices=["PASS", "FAIL"])
+    verify.add_argument("--evidence", action="append", default=[])
+    verify.add_argument("--owner", default="")
+    verify.add_argument("--actor", default="")
+    verify.set_defaults(func=cmd_verify)
+
+    migrate = sub.add_parser("migrate", help="旧状态迁移")
+    grp = migrate.add_mutually_exclusive_group(required=True)
+    grp.add_argument("--dry-run", action="store_true")
+    grp.add_argument("--apply", action="store_true")
+    migrate.set_defaults(func=cmd_migrate)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    root = _root(args.root)
+    try:
+        args.func(args, root)
+    except SystemExit:
+        raise
+    except protocol.CorruptEventLog as exc:
+        print(f"corrupt: {exc}; run crew-state.py recover", file=sys.stderr)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""W2 任务协议单一实现：状态机扩展、事件校验、回填、guard 对账、影子报告。
+"""W2 任务协议单一实现：统一任务域模型、事件校验、回填、guard 对账、影子报告。
 
-ADR-001 r3（`.planning/token-optimization/adr-001-task-protocol.md`）：
+统一任务域模型（2.2.98；取代 ADR-001 的 done_claimed/accepted 双阶段）：
+- 一个 Task 实体，五状态 `ready / running / done / blocked / cancelled`；
 - 真源 `<git-common-dir>/crew/events.jsonl`，只追加；状态由事件重放派生；
-- 新任务状态链 ready -> dispatched -> running -> done_claimed -> accepted ->
-  rejected（返工回 running）/ archived；旁路 blocked、stalled；任意 cancelled；
-- 旧 `review` 只读映射为 `done_claimed`，新写入不产生 review；
+- 验收是独立任务（type=verification，done 带 verdict PASS|FAIL），不是原任务状态；
+- 依赖为 DAG；满足 = 依赖 done 且 verdict≠FAIL；失败 = 依赖 cancelled 或 verdict=FAIL；
+- blocked 以 reason 区分：dependency:<id>（不叫醒）/ need:<missing>（叫醒）；
+- 旧状态（backlog/dispatched/review/done_claimed/accepted/archived/rejected/stalled）
+  在 derive 层幂等映射为新五状态，事件日志 append-only、不重写；
 - `heartbeat` / `meta` 为独立 kind，不参与任务状态派生，from/to 固定空串；
-- 默认 `taskProtocol=on`：写状态事件、guard 对账生效；回执校验仍只 warn（P3 严格拒收未启用）；非法值回落 `off`。
+- 默认 `taskProtocol=on`：写状态事件、guard 对账生效；回执校验仍只 warn。
 
 本模块只依赖 stdlib 与 crew_paths/crew_util；CLI 入口见 crew-state.py。
 """
@@ -29,18 +32,15 @@ DEFAULT_MODE = "on"
 DEFAULT_LEASE_MINUTES = 45
 LEASE_MINUTES_MAX = 60
 
+# 统一任务域模型（2.2.98）：一个 Task 实体、五状态、验收是独立任务。
+# 状态迁移允许自循环，用于同一状态下更新 reason/verdict/archived_at 等字段。
 TASK_FLOW = {
-    "backlog": {"ready", "cancelled"},
-    "ready": {"dispatched", "cancelled"},
-    "dispatched": {"running", "stalled", "cancelled"},
-    "running": {"done_claimed", "blocked", "stalled", "cancelled"},
-    "blocked": {"running", "stalled", "cancelled"},
-    "stalled": {"running", "blocked", "done_claimed", "cancelled"},
-    "done_claimed": {"accepted", "rejected", "cancelled"},
-    "accepted": {"archived", "cancelled"},
-    "rejected": {"running", "cancelled"},
-    "archived": {"cancelled"},
-    "cancelled": set(),
+    "": {"ready"},
+    "ready": {"ready", "running", "blocked", "cancelled"},
+    "running": {"running", "done", "blocked", "cancelled"},
+    "blocked": {"blocked", "running", "ready", "cancelled"},
+    "done": {"done"},
+    "cancelled": {"cancelled"},
 }
 SLOT_FLOW = {
     "starting": {"working"},
@@ -49,11 +49,29 @@ SLOT_FLOW = {
     "done": {"closed"},
     "closed": set(),
 }
-TASK_STATES = set(TASK_FLOW)
+TASK_STATES = {"ready", "running", "done", "blocked", "cancelled"}
+TASK_INITIAL = ""
 SLOT_STATES = set(SLOT_FLOW)
-STATE_ALIAS = {"review": "done_claimed"}
+# 旧事件状态 → 新状态别名（derive 层幂等映射；事件日志 append-only）。
+STATE_ALIAS = {
+    "backlog": "ready",
+    "dispatched": "running",
+    "review": "done",
+    "done_claimed": "done",
+    "accepted": "done",
+    "archived": "done",
+    "rejected": "blocked",
+    "stalled": "blocked",
+}
+BLOCKED_REASON_ALIAS = {"rejected": "need:rejected", "stalled": "need:stalled"}
+TASK_TYPES = ("work", "verification")
+VERDICTS = ("PASS", "FAIL")
+EVIDENCE_SCHEMES = ("file", "report", "commit", "cmd", "url")
 EVENT_KEYS = ("seq", "ts", "kind", "id", "action", "from", "to", "key", "rev")
 HEARTBEAT_KINDS = ("heartbeat", "meta")
+# 实体字段（事件可选携带，derive 累积）。
+TASK_FIELDS = ("title", "type", "priority", "depends_on", "reason", "verdict",
+               "archived_at")
 
 WORK_KINDS = {"work", "investigation", "design"}
 REVIEW_KINDS = {"review", "ops"}
@@ -68,7 +86,68 @@ PREFIX_NUM_RE = re.compile(r"^([A-Za-z][A-Za-z0-9]*)-(\d+)-(.+)$")
 
 
 def norm_state(value: str) -> str:
+    """旧状态别名映射为新状态；未知值原样返回。"""
+    value = str(value or "").strip().lower()
     return STATE_ALIAS.get(value, value)
+
+
+def norm_deps(value) -> list[str]:
+    """依赖归一化：接受 list 或逗号/空白分隔字符串，去空去重保序。"""
+    if value is None:
+        return []
+    items = value if isinstance(value, (list, tuple, set)) else str(value).split(",")
+    out: list[str] = []
+    for item in items:
+        text = str(item).strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def priority_value(value, levels=()) -> int:
+    """优先级归一化：数值直接用；有序级别表按位置（表首最高）；缺省 5。"""
+    if value is None or str(value).strip() == "":
+        return 5
+    text = str(value).strip()
+    try:
+        return max(0, min(9, int(text)))
+    except (TypeError, ValueError):
+        pass
+    ordered = [str(item) for item in levels]
+    if text in ordered:
+        # 有序表按比例映射到 0-9，表首最高优先。
+        span = max(len(ordered) - 1, 1)
+        return round(ordered.index(text) * 9 / span)
+    return 5
+
+
+def detect_cycle(deps: dict[str, list[str]]) -> list[str]:
+    """返回参与依赖环的任务 ID（空表示无环）。只检查图内已知节点。"""
+    graph = {node: [d for d in norm_deps(edges) if d in deps]
+             for node, edges in deps.items()}
+    visiting: set[str] = set()
+    done: set[str] = set()
+    cycle: list[str] = []
+
+    def visit(node: str, path: list[str]) -> None:
+        if node in done or cycle:
+            return
+        if node in visiting:
+            cycle.extend(path[path.index(node):] if node in path else [node])
+            return
+        visiting.add(node)
+        path.append(node)
+        for dep in graph.get(node, []):
+            visit(dep, path)
+        path.pop()
+        visiting.discard(node)
+        done.add(node)
+
+    for node in graph:
+        visit(node, [])
+        if cycle:
+            break
+    return cycle
 
 
 def now_ts() -> str:
@@ -211,7 +290,8 @@ def event_error(obj) -> str | None:
             return "heartbeat/meta from/to must be empty"
         return None
     states = TASK_STATES if kind == "task" else SLOT_STATES
-    if norm_state(str(obj.get("from"))) not in states:
+    frm = norm_state(str(obj.get("from")))
+    if frm not in states and not (kind == "task" and frm == TASK_INITIAL):
         return "bad from state"
     if norm_state(str(obj.get("to"))) not in states:
         return "bad to state"
@@ -270,33 +350,104 @@ def _rev_value(value) -> int:
         return 0
 
 
+def _task_record() -> dict:
+    return {
+        "title": "", "type": "", "status": None, "state": None,
+        "owner": None, "priority": 5, "depends_on": [], "evidence": [],
+        "reason": "", "verdict": None, "archived_at": None,
+        "created": None, "updated": None, "last_key": None, "rev": None,
+        "events": 0, "level": None,
+    }
+
+
+def _reason_for(ev: dict, raw_to: str) -> str:
+    reason = str(ev.get("reason") or "").strip()
+    if reason:
+        return reason
+    return BLOCKED_REASON_ALIAS.get(raw_to, "")
+
+
 def derive_state(events: list[dict]) -> dict:
-    """事件重放；heartbeat/meta 忽略，review 映射 done_claimed。"""
+    """事件重放；heartbeat/meta 忽略；旧任务状态在 derive 层映射为新五状态。"""
     tasks: dict[str, dict] = {}
     slots: dict[str, dict] = {}
     for ev in events:
         if ev.get("kind") in HEARTBEAT_KINDS:
             continue
-        bucket = tasks if ev["kind"] == "task" else slots
-        rec = bucket.setdefault(ev["id"], {
-            "state": None, "updated": None, "last_key": None, "rev": None,
-            "owner": None, "level": None, "evidence": None, "events": 0,
-        })
-        state = norm_state(str(ev.get("to")))
+        if ev["kind"] == "task":
+            rec = tasks.setdefault(ev["id"], _task_record())
+        else:
+            rec = slots.setdefault(ev["id"], {
+                "state": None, "updated": None, "last_key": None, "rev": None,
+                "owner": None, "level": None, "evidence": None, "events": 0,
+            })
+        raw_to = str(ev.get("to") or "").strip().lower()
+        state = norm_state(raw_to)
         rec["state"] = state
         rec["updated"] = ev["ts"]
         rec["last_key"] = ev["key"]
         rec["rev"] = _rev_value(ev.get("rev"))
         rec["events"] += 1
+        if ev["kind"] == "task":
+            rec["status"] = state
+            if rec["events"] == 1:
+                rec["created"] = ev["ts"]
         if ev.get("owner"):
             rec["owner"] = ev["owner"]
-        elif state == "dispatched" and ev.get("actor"):
+        elif state == "running" and ev.get("actor"):
             rec["owner"] = ev["actor"]
         if ev.get("level"):
             rec["level"] = ev["level"]
         if ev.get("evidence"):
-            rec["evidence"] = ev["evidence"]
+            for item in norm_deps(ev.get("evidence")):
+                if item not in rec["evidence"]:
+                    rec["evidence"].append(item)
+        if ev["kind"] != "task":
+            continue
+        for field in ("title", "type", "archived_at"):
+            if str(ev.get(field) or "").strip():
+                rec[field] = str(ev[field]).strip()
+        if ev.get("priority") is not None:
+            rec["priority"] = priority_value(ev.get("priority"))
+        if ev.get("depends_on") is not None:
+            rec["depends_on"] = norm_deps(ev.get("depends_on"))
+        if state == "blocked":
+            rec["reason"] = _reason_for(ev, raw_to)
+        elif raw_to not in BLOCKED_REASON_ALIAS:
+            rec["reason"] = ""
+        if state == "done" and ev.get("verdict"):
+            rec["verdict"] = str(ev["verdict"]).strip().upper()
     return {"tasks": tasks, "slots": slots}
+
+
+def dependency_outcome(task_id: str, tasks: dict[str, dict]) -> str:
+    """依赖终态：'satisfied' / 'failed' / 'pending'。
+
+    满足 = 依赖 done 且 verdict != FAIL；失败 = 依赖 cancelled 或 verdict=FAIL。
+    """
+    rec = tasks.get(task_id) or {}
+    for dep in norm_deps(rec.get("depends_on")):
+        dep_rec = tasks.get(dep)
+        if dep_rec is None:
+            return "pending"
+        state = dep_rec.get("state")
+        verdict = str(dep_rec.get("verdict") or "").upper()
+        if state == "cancelled" or verdict == "FAIL":
+            return "failed"
+        if state != "done":
+            return "pending"
+    return "satisfied"
+
+
+def ready_order(tasks: dict[str, dict], levels=()) -> list[str]:
+    """ready 队列排序：priority（0 最高）+ created_at + id，返回任务 ID。"""
+    ready = [(ident, rec) for ident, rec in tasks.items()
+             if rec.get("state") == "ready"]
+    ready.sort(key=lambda item: (
+        priority_value(item[1].get("priority"), levels),
+        str(item[1].get("created") or ""),
+        item[0]))
+    return [ident for ident, _ in ready]
 
 
 def next_revision(events: list[dict], ident: str, kind: str = "task") -> int:
@@ -485,69 +636,77 @@ def derive_receipt_fields(receipt: dict, *, ticket: str = "",
     return derived
 
 
-def compliance_issues(receipt: dict, *, ticket: str = "") -> list[str]:
-    """新回执必填字段问题（先用派生探针补全）；写前校验与合规报告共用。"""
+def evidence_issue(pointer: str, root: Path | None = None) -> str:
+    """证据指针 scheme 校验；返回问题文本，空表示通过或未知 scheme 放行。
+
+    scheme：file:/report:/commit:/cmd:/url:；file/report 校验存在，commit 校验
+    有对象，cmd 记录字符串，未知 scheme 只记录不拦。
+    """
+    text = str(pointer or "").strip()
+    if not text or ":" not in text:
+        return ""
+    scheme, rest = text.split(":", 1)
+    scheme = scheme.strip().lower()
+    if scheme not in EVIDENCE_SCHEMES:
+        return ""
+    if scheme in ("file", "report") and root is not None:
+        target = Path(rest.strip())
+        if not target.is_absolute():
+            target = Path(root) / target
+        if not target.exists():
+            return f"证据不存在: {text}"
+    if scheme == "commit" and root is not None and not rest.strip():
+        return f"commit 证据缺对象: {text}"
+    return ""
+
+
+def compliance_issues(receipt: dict, *, ticket: str = "",
+                      root: Path | None = None) -> list[str]:
+    """新回执必填规则（统一模型）：done 要 evidence，blocked 要 reason。"""
     probe = dict(receipt)
     derive_receipt_fields(probe, ticket=ticket,
                           role=str(probe.get("from") or ""))
-    issues: list[str] = []
     status = str(probe.get("status") or "").strip().lower()
-    kind = receipt_kind(probe)
+    if status == "captain" and not str(probe.get("reason") or "").strip():
+        probe["reason"] = "need:decision"
+    issues: list[str] = []
     if not str(probe.get("task_id") or "").strip():
         issues.append("缺 task_id")
-    if not [item for item in (probe.get("evidence") or [])
-            if str(item).strip()]:
-        issues.append("evidence 为空")
-    evidence_type = derive_evidence_type(probe)
-    changed = [item for item in (probe.get("changed_files") or [])
-               if str(item).strip()]
-    if kind in WORK_KINDS:
-        if not evidence_type:
-            issues.append("缺 evidence_type")
-        elif evidence_type not in WORK_EVIDENCE_TYPES and not changed:
-            issues.append(
-                "work 需 changed_files 或 evidence_type∈unit/integration/"
-                "e2e/repro/regression/gate")
-    elif kind in REVIEW_KINDS:
-        if evidence_type not in REVIEW_EVIDENCE_TYPES:
-            issues.append(
-                "review 需 evidence_type∈review/real-run/gate/dry-run/screenshot")
-    if status == "done" and not str(probe.get("completion") or "").strip():
-        issues.append("done 缺 completion")
+    evidence = [str(item) for item in (probe.get("evidence") or [])
+                if str(item).strip()]
+    reason = str(probe.get("reason") or "").strip()
+    if status == "done":
+        if not evidence:
+            issues.append("done 缺 evidence")
+        if not str(probe.get("completion") or "").strip():
+            issues.append("done 缺 completion")
+    elif status in ("blocked", "captain"):
+        if not reason:
+            issues.append("blocked 缺 reason（dependency:<id> 或 need:<missing>）")
+    if status in ("done", "blocked", "captain"):
+        for pointer in evidence:
+            problem = evidence_issue(pointer, root)
+            if problem:
+                issues.append(problem)
     return issues
 
 
 def done_judgement(receipt: dict, protocol_start_ts: str | None = None) -> dict:
-    """按 ADR §1.3 判定一条 done 回执是否可生成 done_claimed。"""
-    kind = receipt_kind(receipt)
+    """统一模型：done 回执有证据即可完成；kind/evidence_type 仅元数据。"""
     evidence = [str(item) for item in (receipt.get("evidence") or []) if str(item).strip()]
     changed = [str(item) for item in (receipt.get("changed_files") or []) if str(item).strip()]
-    evidence_type = derive_evidence_type(receipt)
     window_legacy = bool(
         protocol_start_ts
         and (parse_ts(receipt.get("ts")) or 0) < (parse_ts(protocol_start_ts) or 0))
     result = {
-        "ok": False, "reason": "", "kind": kind,
-        "evidence_type": evidence_type, "changed_files": len(changed),
+        "ok": False, "reason": "", "kind": receipt_kind(receipt),
+        "evidence_type": derive_evidence_type(receipt), "changed_files": len(changed),
         "legacy_window": window_legacy,
     }
     if not evidence:
         result["reason"] = "missing evidence"
         return result
-    if kind in REVIEW_KINDS:
-        if evidence_type in REVIEW_EVIDENCE_TYPES:
-            result["ok"] = True
-            return result
-        result["reason"] = "review/ops requires review|real-run|gate|dry-run|screenshot"
-        return result
-    # work/investigation/design，以及缺失 kind 按 work
-    if changed:
-        result["ok"] = True
-        return result
-    if evidence_type in WORK_EVIDENCE_TYPES:
-        result["ok"] = True
-        return result
-    result["reason"] = "work requires changed_files or unit/integration/e2e/repro/regression/gate"
+    result["ok"] = True
     return result
 
 
@@ -610,13 +769,13 @@ def backfill(crew_dir: Path, receipts: list[dict], *, apply: bool,
     appended = 0
     skipped = 0
     conflicts = 0
+    allowed = (None, "ready", "running", "blocked")
     for task_id, row in sorted(latest.items()):
         state = existing.get(task_id)
-        if state and state.get("state") == "done_claimed":
+        if state and state.get("state") == "done":
             skipped += 1
             continue
-        if state and state.get("state") not in (None, "backlog", "ready", "dispatched",
-                                                "running", "blocked", "stalled", "rejected"):
+        if state and state.get("state") not in allowed:
             conflicts += 1
             continue
         if not apply:
@@ -624,9 +783,9 @@ def backfill(crew_dir: Path, receipts: list[dict], *, apply: bool,
         rev = _rev_value(state.get("rev") if state else 0) + 1
         event = {
             "ts": row["ts"] or now_ts(),
-            "kind": "task", "id": task_id, "action": "done_claimed",
-            "from": "running", "to": "done_claimed",
-            "key": f"task:{task_id}:done_claimed:{rev}", "rev": rev,
+            "kind": "task", "id": task_id, "action": "done",
+            "from": "running", "to": "done",
+            "key": f"task:{task_id}:done:{rev}", "rev": rev,
             "actor": row["receipt_id"], "source": "backfill",
             "evidence": row["receipt_id"],
             "note": f"backfill from {row['receipt_id']}",
@@ -694,159 +853,136 @@ def _last_signal_ts(state: dict, receipts: list[dict], signals: list[float],
     return (max(values) if values else dispatched_ts), bool(external)
 
 
-def _in_current_cycle(events: list[dict], task_id: str, receipt_id: str) -> bool:
-    cycle_start = 0
-    rejected_open = False
-    for index, ev in enumerate(events):
-        if ev.get("kind") != "task" or ev.get("id") != task_id:
-            continue
-        state = norm_state(str(ev.get("to")))
-        if state == "rejected":
-            rejected_open = True
-        elif rejected_open and state == "running":
-            cycle_start = index
-            rejected_open = False
-    for ev in events[cycle_start:]:
-        if (ev.get("kind") == "task" and ev.get("id") == task_id
-                and norm_state(str(ev.get("to"))) == "done_claimed"
-                and str(ev.get("evidence") or "") == receipt_id):
-            return True
-    return False
-
-
 def _protocol_event(ident: str, action: str, frm: str, to: str, rev: int, *,
-                    now: float, actor: str = "", evidence: str, note: str) -> dict:
-    return {
+                    now: float, actor: str = "", evidence: str = "", note: str = "",
+                    source: str = "guard", **extra) -> dict:
+    event = {
         "ts": iso_from_epoch(now), "kind": "task", "id": ident, "action": action,
         "from": frm, "to": to, "key": f"task:{ident}:{to}:{rev}", "rev": rev,
-        "actor": actor, "source": "guard", "evidence": evidence, "note": note,
+        "actor": actor, "source": source, "evidence": evidence, "note": note,
     }
+    event.update(extra)
+    return event
 
 
-def _replay_done(events, receipts, ident, state, current, now):
-    """凭已存在 owner done 回执按原键重放；同一周期同一 receipt 只一次。"""
-    done = [r for r in receipts
-            if str(r.get("status") or "").lower() == "done"
-            and done_judgement(r)["ok"]]
-    done.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
-    if not done:
-        return None
-    receipt_id = str(done[0].get("receipt_id") or "")
-    if not receipt_id or _in_current_cycle(events, ident, receipt_id):
-        return None
-    rev = _rev_value(state.get("rev")) + 1
-    receipt_owner = str(done[0].get("work_slot") or "").strip()
-    if not receipt_owner:
-        return None
-    owner = receipt_owner or state.get("owner") or ""
-    return _protocol_event(
-        ident, "done_claimed", current, "done_claimed", rev, now=now,
-        actor=owner, evidence=receipt_id, note=f"guard replay {receipt_id}")
+def _failed_deps(ident: str, tasks: dict) -> list[str]:
+    """返回 ident 的失败依赖 ID（依赖 cancelled 或 verdict=FAIL）。"""
+    failed = []
+    for dep in norm_deps((tasks.get(ident) or {}).get("depends_on")):
+        rec = tasks.get(dep) or {}
+        if (rec.get("state") == "cancelled"
+                or str(rec.get("verdict") or "").upper() == "FAIL"):
+            failed.append(dep)
+    return failed
 
 
-def _handle_stalled(ident, state, task_receipts, signals, dispatched_ts, now,
-                    lease_seconds, guard_state, notify):
-    """stalled 恢复/升级；返回 (event|None, notices)。"""
+def _pending_dep(ident: str, tasks: dict) -> str:
+    """返回 ident 的首个未完成依赖 ID（空表示无；FAIL 由 _failed_deps 处理）。"""
+    for dep in norm_deps((tasks.get(ident) or {}).get("depends_on")):
+        rec = tasks.get(dep)
+        if rec is None or rec.get("state") != "done":
+            return dep
+    return ""
+
+
+def _stall_notices(ident, state, now, lease_seconds, guard_state, notify):
+    """blocked(need:stalled) 的限次叫醒/升级；返回 notices。"""
     notices: list[dict] = []
-    rev = _rev_value(state.get("rev")) + 1
-    last = _last_signal_ts(state, task_receipts, signals.get(ident, []),
-                           dispatched_ts)[0]
-    stalled_at = parse_ts(guard_state.get(ident, {}).get("stalled_at"))
-    if last is not None and stalled_at is not None and last > stalled_at + 0.5:
-        event = _protocol_event(
-            ident, "running", "stalled", "running", rev, now=now,
-            actor=state.get("owner") or "", evidence="heartbeat-resume",
-            note="guard resume from stalled")
-        guard_state.pop(ident, None)
-        return event, notices
-    entry = guard_state.setdefault(
-        ident, {"stalled_at": state.get("updated") or iso_from_epoch(now),
-                "wakes": 0, "escalated": False})
-    stall_age = now - (stalled_at or now)
-    if notify and stall_age > 2 * lease_seconds and entry.get("wakes", 0) < 2:
+    entry = guard_state.setdefault(ident, {
+        "blocked_at": state.get("updated") or iso_from_epoch(now),
+        "wakes": 0, "escalated": False})
+    stalled_at = (parse_ts(entry.get("blocked_at"))
+                  or parse_ts(state.get("updated")) or now)
+    age = now - stalled_at
+    if notify and age > 2 * lease_seconds and int(entry.get("wakes", 0)) < 2:
         entry["wakes"] = int(entry.get("wakes", 0)) + 1
         notices.append({"target": state.get("owner") or "helm", "kind": "wake",
                         "message": f"任务 {ident} stalled 超过 2×lease"})
-    if notify and stall_age > 3 * lease_seconds and not entry.get("escalated"):
+    if notify and age > 3 * lease_seconds and not entry.get("escalated"):
         entry["escalated"] = True
         notices.append({"target": "helm", "kind": "escalate",
                         "message": f"任务 {ident} stalled 超过 3×lease"})
-    return None, notices
-
-
-def _handle_active(ident, state, current, task_receipts, signals, dispatched_ts,
-                   now, lease_seconds):
-    """dispatched/running：补 running 声明或按 lease 标 stalled；返回事件列表。"""
-    out: list[dict] = []
-    rev = _rev_value(state.get("rev")) + 1
-    last, external = _last_signal_ts(state, task_receipts, signals.get(ident, []),
-                                     dispatched_ts)
-    if current == "dispatched" and external:
-        out.append(_protocol_event(
-            ident, "running", "dispatched", "running", rev, now=now,
-            actor=state.get("owner") or "", evidence="heartbeat",
-            note="guard heartbeat declaration"))
-        current = "running"
-        rev += 1
-    threshold = lease_seconds if external else 2 * lease_seconds
-    base = last if last is not None else now
-    if now - base > threshold:
-        out.append(_protocol_event(
-            ident, "stalled", current, "stalled", rev, now=now,
-            actor=state.get("owner") or "", evidence="lease-expired",
-            note=f"lease {int(lease_seconds)}s exceeded"))
-    return out
+    return notices
 
 
 def reconcile(events: list[dict], receipts: list[dict], *, now: float,
               lease_seconds: float, signals: dict[str, list[float]] | None = None,
               guard_state: dict | None = None,
               notify: bool = False) -> dict:
-    """计算一轮 guard 对账结果（纯函数，不落盘，便于 tick 级测试）。
+    """统一模型 guard 对账（纯函数，不落盘）。
 
-    - dispatched 且有 owner 心跳/回执 → running；
-    - 有 owner done 回执 → 按原键重放 done_claimed（source=guard）；
-    - lease 超时 → stalled；永不产生 accepted/rejected；
-    - 返回 events（待追加）、notify（mode=on 时由调用方发送）。
+    - 依赖 pending：ready → blocked(dependency:<id>)，不叫醒；
+    - 依赖 failed：ready/running/blocked → blocked(need:dependency-failed) 且叫醒；
+    - 依赖 satisfied：blocked(dependency) → ready；
+    - running lease 超时 → blocked(need:stalled)；
+    - 永不写 done（完成必须由 owner 带证据发起）。
     """
     signals = signals or {}
     guard_state = dict(guard_state or {})
-    derived = derive_state(events)
+    tasks = derive_state(events)["tasks"]
     out_events: list[dict] = []
     notices: list[dict] = []
-    for ident, state in sorted(derived["tasks"].items()):
+    for ident, state in sorted(tasks.items()):
         current = state.get("state")
-        if current not in ("dispatched", "running", "blocked", "stalled"):
+        if current not in ("ready", "running", "blocked"):
             continue
-        task_events = [ev for ev in events if ev.get("kind") == "task"
-                       and ev.get("id") == ident]
-        dispatched_ts = None
-        for ev in task_events:
-            if norm_state(str(ev.get("to"))) == "dispatched":
-                dispatched_ts = parse_ts(ev.get("ts"))
-        task_receipts = _task_receipts(receipts, ident)
-        if current == "blocked":
-            # blocked 暂停 lease；恢复到 running 由 owner/helm 显式发起。
-            continue
-        replay = _replay_done(events, task_receipts, ident, state, current, now)
-        if replay:
-            out_events.append(replay)
-            continue
-        if current == "stalled":
-            event, more = _handle_stalled(
-                ident, state, task_receipts, signals, dispatched_ts, now,
-                lease_seconds, guard_state, notify)
-            if event:
+        rev = _rev_value(state.get("rev")) + 1
+        deps = norm_deps(state.get("depends_on"))
+        if deps:
+            failed = _failed_deps(ident, tasks)
+            if failed:
+                if not (current == "blocked"
+                        and str(state.get("reason") or "").startswith("need:dependency-failed")):
+                    event = _protocol_event(
+                        ident, "blocked", current, "blocked", rev, now=now,
+                        actor="system", evidence="dependency-failed",
+                        note=f"dependency failed: {', '.join(failed)}",
+                        source="system", reason="need:dependency-failed")
+                    out_events.append(event)
+                if notify:
+                    notices.append({
+                        "target": "helm", "kind": "wake",
+                        "message": f"任务 {ident} 依赖失败，需决定返工/改依赖/取消"})
+                continue
+            pending = _pending_dep(ident, tasks)
+            if pending:
+                if current == "ready":
+                    event = _protocol_event(
+                        ident, "blocked", current, "blocked", rev, now=now,
+                        actor="system", evidence=f"dependency:{pending}",
+                        note=f"waiting dependency {pending}",
+                        source="system", reason=f"dependency:{pending}")
+                    out_events.append(event)
+                continue
+            if current == "blocked" and str(state.get("reason") or "").startswith("dependency"):
+                event = _protocol_event(
+                    ident, "ready", current, "ready", rev, now=now,
+                    actor="system", evidence="dependency-satisfied",
+                    note="dependencies satisfied", source="system")
                 out_events.append(event)
-            notices.extend(more)
+                guard_state.pop(ident, None)
+                continue
+        if current == "blocked":
+            reason = str(state.get("reason") or "")
+            if reason == "need:stalled":
+                notices.extend(_stall_notices(
+                    ident, state, now, lease_seconds, guard_state, notify))
+            # 其他 blocked 由 owner/helm 显式恢复，guard 不动。
             continue
-        tasks_events = _handle_active(
-            ident, state, current, task_receipts, signals, dispatched_ts, now,
-            lease_seconds)
-        out_events.extend(tasks_events)
-        if any(ev["to"] == "stalled" for ev in tasks_events):
-            guard_state[ident] = {"stalled_at": iso_from_epoch(now),
-                                  "wakes": 0, "escalated": False}
+        if current == "running":
+            last, external = _last_signal_ts(
+                state, _task_receipts(receipts, ident), signals.get(ident, []), None)
+            threshold = lease_seconds if external else 2 * lease_seconds
+            base = last if last is not None else now
+            if now - base > threshold:
+                event = _protocol_event(
+                    ident, "blocked", "running", "blocked", rev, now=now,
+                    actor=state.get("owner") or "", evidence="lease-expired",
+                    note=f"lease {int(lease_seconds)}s exceeded",
+                    reason="need:stalled")
+                out_events.append(event)
+                guard_state[ident] = {"blocked_at": iso_from_epoch(now),
+                                      "wakes": 0, "escalated": False}
     return {"events": out_events, "notify": notices, "state": guard_state}
 
 

@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""crew-state.py 用例：python3 scripts/tests/test_crew_state.py
-
-覆盖 decisions §8：
-① 每条合法任务/工位迁移可执行且 status/history 可见；
-② 非法迁移拒绝且状态不变；
-③ 同一幂等键重复 transition 只产生一条事件；
-④ 删除派生状态后 recover/rebuild 从 events.jsonl 还原一致状态；
-⑤ 并发追加日志不损坏（多进程）；
-⑥ recover 处理末尾半行/损坏行并给出明确结果；
-⑦ 交付前置条件（工单/回执/占用/评审/抽验/归档）按放行条件校验。
-全部用临时目录 + --root，不触网、不调用 herdr。
-"""
+"""crew-state 状态机用例（统一模型 2.2.98）：五状态/权限/前置条件/幂等/恢复/并发。"""
 
 from __future__ import annotations
 
@@ -67,7 +56,7 @@ class CrewStateTest(unittest.TestCase):
     def add_receipt(self, receipt_id: str, **payload) -> Path:
         path = self.root / ".git" / "crew" / "inbox" / f"{receipt_id}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
     def add_file(self, name: str, text: str = "evidence") -> Path:
@@ -79,101 +68,63 @@ class CrewStateTest(unittest.TestCase):
     def start_slot(self, slot: str = "s1") -> None:
         self.cli("transition", "slot", slot, "working", "--revision", "r1")
 
+    def create_task(self, ident: str, *, actor="helm-1", owner="s1",
+                    check=True, **opts):
+        args = ["transition", "task", ident, "ready", "--revision", "r1",
+                "--actor", actor, "--owner", owner]
+        for name, value in opts.items():
+            args.extend(["--" + name.replace("_", "-"), str(value)])
+        return self.cli(*args, check=check)
+
     def drive_task(self, ident: str, target: str, slot: str = "s1") -> None:
-        """把任务从 backlog 推到 target（target 属于合法链上的状态）。"""
-        self.add_ticket(ident)
-        self.cli("transition", "task", ident, "ready", "--revision", "r1")
+        """把任务推到 target：ready -> running -> blocked/done。"""
+        self.create_task(ident, owner=slot)
         if target == "ready":
             return
-        self.cli("transition", "task", ident, "dispatched", "--revision", "r1", "--slot", slot)
-        if target == "dispatched":
-            return
-        self.add_receipt(f"{ident}-ack", task=ident, status="ack")
-        self.cli("transition", "task", ident, "running", "--revision", "r1", "--actor", slot)
+        self.cli("transition", "task", ident, "running", "--revision", "r1",
+                 "--actor", slot, "--owner", slot)
         if target == "running":
             return
         if target == "blocked":
-            self.add_receipt(f"{ident}-blocked", task=ident, status="blocked")
-            self.cli("transition", "task", ident, "blocked", "--revision", "r1")
+            self.cli("transition", "task", ident, "blocked", "--revision", "r1",
+                     "--actor", slot, "--reason", "need:decision")
             return
-        self.add_receipt(
-            f"{ident}-done",
-            task=ident,
-            status="done",
-            changed_files=["a.py"],
-            evidence=["unit-test"],
-        )
-        self.cli("transition", "task", ident, "review", "--revision", "r1", "--actor", slot)
-        if target == "review":
-            return
-        self.add_file(f"{ident}-review.md", "reviewer verdict: PASS\n")
-        self.add_file(f"{ident}-spot.md", "node|entry|result\n")
-        self.cli(
-            "transition", "task", ident, "accepted", "--revision", "r1",
-            "--review", f"{ident}-review.md",
-            "--spot-check", f"{ident}-spot.md",
-            "--plan-updated",
-        )
-        if target == "accepted":
-            return
-        self.add_file(f"{ident}-archive.md")
-        self.cli(
-            "transition", "task", ident, "archived", "--revision", "r1",
-            "--evidence-archive", f"{ident}-archive.md",
-            "--plan-closed",
-        )
+        self.cli("transition", "task", ident, "done", "--revision", "r1",
+                 "--actor", slot, "--evidence", "cmd:ok")
 
     # ---- ① 合法迁移可执行且可见 -------------------------------------------
 
     def test_task_full_path_and_blocked_cycle_visible(self):
         self.start_slot()
-        self.add_ticket("T-1")
-        self.cli("transition", "task", "T-1", "ready", "--revision", "r1")
-        self.cli("transition", "task", "T-1", "dispatched", "--revision", "r1", "--slot", "s1")
-        self.add_receipt("T-1-ack", task="T-1", status="ack")
-        self.cli("transition", "task", "T-1", "running", "--revision", "r1", "--actor", "s1")
-        self.add_receipt("T-1-blocked", task="T-1", status="blocked")
-        self.cli("transition", "task", "T-1", "blocked", "--revision", "r1")
-        self.cli("transition", "task", "T-1", "running", "--revision", "r2", "--actor", "s1")
-        self.add_receipt(
-            "T-1-done", task="T-1", status="done",
-            changed_files=["a.py"], evidence=["unit-test"],
-        )
-        self.cli("transition", "task", "T-1", "review", "--revision", "r1", "--actor", "s1")
-        self.add_file("review.md", "reviewer verdict: PASS\n")
-        self.add_file("spot.md", "node|entry|result\n")
-        self.cli(
-            "transition", "task", "T-1", "accepted", "--revision", "r1",
-            "--review", "review.md", "--spot-check", "spot.md", "--plan-updated",
-        )
-        self.add_file("archive.md")
-        self.cli(
-            "transition", "task", "T-1", "archived", "--revision", "r1",
-            "--evidence-archive", "archive.md", "--plan-closed",
-        )
+        self.create_task("T-1")
+        self.cli("transition", "task", "T-1", "running", "--revision", "r1",
+                 "--actor", "s1")
+        self.cli("transition", "task", "T-1", "blocked", "--revision", "r1",
+                 "--actor", "s1", "--reason", "need:decision")
+        self.cli("transition", "task", "T-1", "running", "--revision", "r2",
+                 "--actor", "s1")
+        self.cli("transition", "task", "T-1", "done", "--revision", "r1",
+                 "--actor", "s1", "--evidence", "cmd:ok")
 
         state = self.status()
-        self.assertEqual(state["tasks"]["T-1"]["state"], "archived")
+        self.assertEqual(state["tasks"]["T-1"]["state"], "done")
         history = self.cli("history", "--task", "T-1").stdout.strip().splitlines()
-        self.assertEqual(len(history), 8)
-        self.assertIn("backlog->ready", history[0])
+        self.assertEqual(len(history), 5)
+        self.assertIn("->ready", history[0])
         self.assertIn("running->blocked", "\n".join(history))
         self.assertIn("blocked->running", "\n".join(history))
-        self.assertIn("accepted->archived", history[-1])
+        self.assertIn("running->done", history[-1])
 
     def test_cancel_from_every_state(self):
         self.start_slot()
-        states = [
-            "backlog", "ready", "dispatched", "running",
-            "blocked", "review", "accepted", "archived",
-        ]
+        states = ["ready", "running", "blocked"]
         for index, state in enumerate(states):
             ident = f"T-C{index}"
-            if state != "backlog":
-                self.drive_task(ident, state)
+            self.drive_task(ident, state)
             self.cli(
                 "transition", "task", ident, "cancelled",
                 "--revision", "cancel", "--note", "测试取消",
+                "--actor", "helm-1",
             )
             current = self.status()["tasks"][ident]["state"]
             self.assertEqual(current, "cancelled", state)
@@ -211,15 +162,17 @@ class CrewStateTest(unittest.TestCase):
 
     def test_illegal_transitions_rejected_state_unchanged(self):
         self.add_ticket("T-1")
-        rejected = self.cli("transition", "task", "T-1", "accepted", "--revision", "r1", check=False)
+        rejected = self.cli("transition", "task", "T-1", "done",
+                            "--revision", "r1", check=False)
         self.assertEqual(rejected.returncode, 2)
         self.assertEqual(len(rejected.stderr.strip().splitlines()), 1)
         self.assertIn("illegal transition", rejected.stderr)
         self.assertEqual(self.log_lines(), [])
         self.assertNotIn("T-1", self.status()["tasks"])
 
-        self.cli("transition", "task", "T-1", "ready", "--revision", "r1")
-        rejected = self.cli("transition", "task", "T-1", "running", "--revision", "r1", check=False)
+        self.create_task("T-1")
+        rejected = self.cli("transition", "task", "T-1", "done",
+                            "--revision", "r1", check=False)
         self.assertEqual(rejected.returncode, 2)
         self.assertEqual(self.status()["tasks"]["T-1"]["state"], "ready")
 
@@ -236,8 +189,8 @@ class CrewStateTest(unittest.TestCase):
 
     def test_idempotent_transition_single_event(self):
         self.add_ticket("T-1")
-        self.cli("transition", "task", "T-1", "ready", "--revision", "r1")
-        again = self.cli("transition", "task", "T-1", "ready", "--revision", "r1")
+        self.create_task("T-1")
+        again = self.create_task("T-1")
         self.assertIn("duplicate", again.stdout)
         self.assertEqual(len(self.log_lines()), 1)
 
@@ -278,6 +231,7 @@ class CrewStateTest(unittest.TestCase):
         cmd = [
             sys.executable, str(SCRIPT), "--root", str(self.root),
             "transition", "task", "T-1", "ready", "--revision", "r1",
+            "--actor", "helm-1",
         ]
         procs = [
             subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -298,6 +252,7 @@ class CrewStateTest(unittest.TestCase):
                 [
                     sys.executable, str(SCRIPT), "--root", str(self.root),
                     "transition", "task", ident, "ready", "--revision", "r1",
+                    "--actor", "helm-1",
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -318,7 +273,7 @@ class CrewStateTest(unittest.TestCase):
 
     def test_recover_handles_partial_and_corrupt_lines(self):
         self.add_ticket("T-1")
-        self.cli("transition", "task", "T-1", "ready", "--revision", "r1")
+        self.create_task("T-1")
         log = self.root / ".git" / "crew" / "events.jsonl"
         with open(log, "a", encoding="utf-8") as fh:
             fh.write("this is not json\n")
@@ -346,105 +301,55 @@ class CrewStateTest(unittest.TestCase):
     def test_gates_reject_and_allow(self):
         self.start_slot()
 
-        rejected = self.cli("transition", "task", "T-1", "ready", "--revision", "r1", check=False)
-        self.assertEqual(rejected.returncode, 2)
-        self.assertIn("ticket", rejected.stderr)
-
         self.add_ticket("T-1", acceptance=[])
-        rejected = self.cli("transition", "task", "T-1", "ready", "--revision", "r1", check=False)
+        rejected = self.create_task(
+            "T-1", check=False,
+            ticket_file=str(self.root / ".git/crew/tickets/T-1.json"))
         self.assertEqual(rejected.returncode, 2)
         self.assertIn("acceptance", rejected.stderr)
 
         self.add_ticket("T-1")
-        self.cli("transition", "task", "T-1", "ready", "--revision", "r1")
-
-        rejected = self.cli("transition", "task", "T-1", "dispatched", "--revision", "r1", check=False)
-        self.assertEqual(rejected.returncode, 2)
-        self.assertIn("--slot", rejected.stderr)
+        self.create_task("T-1", ticket_file=str(self.root / ".git/crew/tickets/T-1.json"))
 
         occupancy = self.root / ".git" / "crew" / "occupancy.json"
         occupancy.write_text(json.dumps({"files": {"shared.py": "other"}}), encoding="utf-8")
         rejected = self.cli(
-            "transition", "task", "T-1", "dispatched", "--revision", "r1",
-            "--slot", "s1", "--files", "shared.py", check=False,
+            "transition", "task", "T-1", "running", "--revision", "r1",
+            "--actor", "s1", "--slot", "s1", "--files", "shared.py", check=False,
         )
         self.assertEqual(rejected.returncode, 2)
         self.assertIn("occupancy conflict", rejected.stderr)
 
         self.cli(
-            "transition", "task", "T-1", "dispatched", "--revision", "r1",
-            "--slot", "s1", "--files", "free.py",
+            "transition", "task", "T-1", "running", "--revision", "r1",
+            "--actor", "s1", "--slot", "s1", "--files", "free.py",
         )
-        self.cli("transition", "task", "T-1", "running", "--revision", "r1", "--herdr-working", "--actor", "s1")
-        rejected = self.cli("transition", "task", "T-1", "blocked", "--revision", "r1", check=False)
+        rejected = self.cli("transition", "task", "T-1", "blocked",
+                            "--revision", "r1", "--actor", "s1", check=False)
         self.assertEqual(rejected.returncode, 2)
-        self.assertIn("receipt", rejected.stderr)
+        self.assertIn("reason", rejected.stderr)
 
-        self.add_receipt("blocked-1", task="T-1", status="captain")
-        self.cli("transition", "task", "T-1", "blocked", "--revision", "r1")
-        self.cli("transition", "task", "T-1", "running", "--revision", "r2", "--actor", "s1")
+        self.cli("transition", "task", "T-1", "blocked", "--revision", "r1",
+                 "--actor", "s1", "--reason", "need:decision")
+        self.cli("transition", "task", "T-1", "running", "--revision", "r2",
+                 "--actor", "s1")
 
-        self.add_receipt("done-1", task="T-1", status="done", changed_files=["a.py"])
-        rejected = self.cli("transition", "task", "T-1", "review", "--revision", "r1", check=False)
+        rejected = self.cli("transition", "task", "T-1", "done",
+                            "--revision", "r1", "--actor", "s1", check=False)
         self.assertEqual(rejected.returncode, 2)
         self.assertIn("evidence", rejected.stderr)
 
-        self.add_receipt(
-            "done-2", task="T-1", status="done",
-            changed_files=["a.py"], evidence=["proof"],
-        )
-        self.cli("transition", "task", "T-1", "review", "--revision", "r1", "--actor", "s1")
-
-        rejected = self.cli("transition", "task", "T-1", "accepted", "--revision", "r1", check=False)
-        self.assertEqual(rejected.returncode, 2)
-        self.assertIn("--review", rejected.stderr)
-
-        self.add_file("review.md", "verdict: FAIL\n")
-        self.add_file("spot.md", "node|entry\n")
-        rejected = self.cli(
-            "transition", "task", "T-1", "accepted", "--revision", "r1",
-            "--review", "review.md", "--spot-check", "spot.md", "--plan-updated", check=False,
-        )
-        self.assertEqual(rejected.returncode, 2)
-        self.assertIn("PASS", rejected.stderr)
-
-        self.add_file("review.md", "verdict: PASS\n")
-        rejected = self.cli(
-            "transition", "task", "T-1", "accepted", "--revision", "r1",
-            "--review", "review.md", "--spot-check", "spot.md", check=False,
-        )
-        self.assertEqual(rejected.returncode, 2)
-        self.assertIn("--plan-updated", rejected.stderr)
-
-        self.cli(
-            "transition", "task", "T-1", "accepted", "--revision", "r1",
-            "--review", "review.md", "--spot-check", "spot.md", "--plan-updated",
-        )
-        rejected = self.cli("transition", "task", "T-1", "archived", "--revision", "r1", check=False)
-        self.assertEqual(rejected.returncode, 2)
-        self.assertIn("--evidence-archive", rejected.stderr)
-
-        self.add_file("archive.md")
-        rejected = self.cli(
-            "transition", "task", "T-1", "archived", "--revision", "r1",
-            "--evidence-archive", "archive.md", check=False,
-        )
-        self.assertEqual(rejected.returncode, 2)
-        self.assertIn("--plan-closed", rejected.stderr)
-
-        self.cli(
-            "transition", "task", "T-1", "archived", "--revision", "r1",
-            "--evidence-archive", "archive.md", "--plan-closed",
-        )
-        self.assertEqual(self.status()["tasks"]["T-1"]["state"], "archived")
+        self.cli("transition", "task", "T-1", "done", "--revision", "r1",
+                 "--actor", "s1", "--evidence", "cmd:ok")
+        self.assertEqual(self.status()["tasks"]["T-1"]["state"], "done")
 
     def test_validate_flags_semantically_illegal_event(self):
         self.add_ticket("T-1")
-        self.cli("transition", "task", "T-1", "ready", "--revision", "r1")
+        self.create_task("T-1")
         log = self.root / ".git" / "crew" / "events.jsonl"
         bad_event = {
             "seq": 2, "ts": "2026-11-09T00:00:00Z", "kind": "task", "id": "T-1",
-            "action": "running", "from": "backlog", "to": "running",
+            "action": "running", "from": "cancelled", "to": "running",
             "key": "task:T-1:running:bad", "rev": "bad", "actor": "", "note": "",
         }
         with open(log, "a", encoding="utf-8") as fh:

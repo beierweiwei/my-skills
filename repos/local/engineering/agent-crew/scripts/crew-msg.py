@@ -369,7 +369,7 @@ def _apply_task_protocol(receipt: dict, crew_dir: Path, root: Path) -> None:
                     and str(data.get("from") or "").strip() == reviewer):
                 count += 1
         receipt["phase"] = f"R{count + 1}"
-    issues = crew_protocol.compliance_issues(receipt)
+    issues = crew_protocol.compliance_issues(receipt, root=root)
     if not issues:
         return
     message = "回执任务协议校验：" + "；".join(issues)
@@ -386,17 +386,17 @@ def _apply_task_protocol(receipt: dict, crew_dir: Path, root: Path) -> None:
 
 
 def _receipt_fix_hint(issues: list[str]) -> str:
-    """按缺失字段给一行可执行修复示例（优先级：task→completion→evtype）。"""
+    """按缺失字段给一行可执行修复示例（优先级：task→completion→reason→evidence）。"""
     joined = " ".join(issues)
     if "task_id" in joined:
         return "--task T123 或 --ticket <工单路径>"
     if "completion" in joined:
         return "--completion complete（或 --completion partial --remaining <项>）"
-    if "evidence_type" in joined or "changed_files" in joined:
-        return "--evidence-type unit 或 evidence:unit:<path>"
+    if "reason" in joined:
+        return "--status blocked --reason need:decision（或 dependency:<id>）"
     if "evidence" in joined:
-        return "--evidence evidence:unit:<path>"
-    return "--task T123 --evidence evidence:unit:<path>"
+        return "--evidence \"cmd:<命令>\" 或 \"file:<路径>\""
+    return "--task T123 --evidence \"cmd:<命令>\""
 
 
 def validate_receipt(receipt: dict) -> None:
@@ -1921,42 +1921,34 @@ def _compliance_sample(crew_dir: Path, *, days: float | None,
 
 
 def _protocol_metrics(crew_dir: Path) -> dict:
-    """协议运行指标：accepted 无 done 回执 / 同周期重复完成 / guard 写 accepted。"""
+    """协议运行指标：guard 写 done / 同周期重复完成 / 无证据 done。"""
     try:
         events = crew_protocol.read_events(crew_dir)
     except Exception:  # noqa: BLE001  事件日志损坏不影响合规报告
         events = []
-    done_tasks = set()
-    for data in list_receipts(crew_dir):
-        if str(data.get("status") or "").lower() == "done":
-            done_tasks.add(crew_protocol.normalize_task(
-                str(data.get("task") or ""))[0])
-    accepted_without_done: list[str] = []
-    guard_accepted: list[str] = []
+    guard_done: list[str] = []
     duplicate_done: list[str] = []
+    done_without_evidence: list[str] = []
     cycles: dict[str, int] = {}
     for event in events:
         if str(event.get("kind") or "") != "task":
             continue
         action = str(event.get("action") or "")
         ident = crew_protocol.normalize_task(str(event.get("id") or ""))[0]
-        if action == "accepted":
-            cycles[ident] = 0
-            if ident not in done_tasks:
-                accepted_without_done.append(ident)
-            if (str(event.get("actor") or "") == "guard"
-                    or str(event.get("source") or "") == "guard"):
-                guard_accepted.append(ident)
-        elif action in ("archived", "cancelled"):
-            cycles[ident] = 0
-        elif action == "done_claimed":
+        if action == "done":
             cycles[ident] = cycles.get(ident, 0) + 1
             if cycles[ident] > 1:
                 duplicate_done.append(ident)
+            if str(event.get("source") or "") == "guard":
+                guard_done.append(ident)
+            if not str(event.get("evidence") or "").strip():
+                done_without_evidence.append(ident)
+        elif action in ("cancelled", "blocked"):
+            cycles[ident] = 0
     return {
-        "acceptedWithoutDone": sorted(set(accepted_without_done)),
+        "guardDone": sorted(set(guard_done)),
         "duplicateDone": sorted(set(duplicate_done)),
-        "guardAccepted": sorted(set(guard_accepted)),
+        "doneWithoutEvidence": sorted(set(done_without_evidence)),
     }
 
 
@@ -2032,12 +2024,12 @@ def _cmd_compliance(args, crew_dir: Path) -> int:
             print("下一步：先按上述修复示例补齐写入；达标后再显式开启 "
                   "receiptGate.mode=enforce")
         print("协议指标："
-              f"accepted 无 done 回执 {len(metrics['acceptedWithoutDone'])}；"
+              f"guard 写 done {len(metrics['guardDone'])}；"
               f"同周期重复完成 {len(metrics['duplicateDone'])}；"
-              f"guard 写 accepted {len(metrics['guardAccepted'])}")
-        for label, key in (("accepted 无 done 回执", "acceptedWithoutDone"),
+              f"无证据 done {len(metrics['doneWithoutEvidence'])}")
+        for label, key in (("guard 写 done", "guardDone"),
                            ("同周期重复完成", "duplicateDone"),
-                           ("guard 写 accepted", "guardAccepted")):
+                           ("无证据 done", "doneWithoutEvidence")):
             if metrics[key]:
                 print(f"  - {label}：{', '.join(metrics[key])}")
     if args.gate:

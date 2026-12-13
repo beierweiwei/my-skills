@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.98 — 2026-12-13
+
+统一任务域模型（状态/权限/依赖/验收单一实现）：
+
+- **五状态**：`ready/running/done/blocked/cancelled`；删除 done_claimed/accepted/rejected/stalled；旧状态在 derive 层幂等映射、事件日志 append-only。验收是独立任务（type=verification，done 带 verdict PASS|FAIL），验收 owner ≠ 实现 owner。
+- **权限矩阵**：创建/取消由 helm/firstmate；running→done 仅 owner 带 evidence；owner 失联由 helm 代标（须已有回执）；guard 只标 blocked(need:stalled)，永不写 done。
+- **依赖 DAG**：创建与变更时检环；依赖满足（done 且 verdict≠FAIL）自动回 ready；依赖 cancelled/FAIL → blocked(need:dependency-failed) 并叫醒 helm。
+- **回执规则**：done 必须有 evidence；blocked 必须有 reason（dependency:<id> / need:<missing>）；删除 kind/evidence_type 必填与矩阵；证据 scheme 校验（file/report/commit/cmd/url，未知放行）。
+- **ready 排序**：`crew-state.py ready` 按 priority（0 最高）+ created_at 排序；`migrate --json` 提供旧状态迁移 dry-run。
+- **ADR-001 任务协议段标 superseded**，crew_protocol.py docstring 同步。
+- **薄 CLI `crew-task.py`**：人/agent 共用 create/list/show/ready/start/done/block/unblock/cancel/dep/priority/verify/migrate；写操作复用 crew-state transition（即 crew_protocol 事件），默认表格、`--json` 自动化。
+- **测试**：重写 task-protocol/crew-state 用例，覆盖五状态、权限、依赖终态、环路、排序、迁移、证据 scheme；新增 task-cli 七条。
+
 ## 2.2.97 — 2026-12-13
 
 回执字段自动派生 + 合规门（默认合规，不靠 agent 记格式）：

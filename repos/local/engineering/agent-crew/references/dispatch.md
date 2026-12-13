@@ -36,19 +36,19 @@
 
   | 迁移 | 放行条件 |
   |---|---|
-  | backlog → ready | 工单五段齐（根因栏写已知线索或「待 builder 定位」；T183 不因缺根因拒派）；D1 优先于本表 |
-  | ready → dispatched | worker 可路由、文件占用无冲突 |
-  | dispatched → running | 有回执确认或运行时 working |
-  | running → review | 回执 done + 改动文件清单 + 证据 |
-  | running → blocked | 回执 blocked/captain；解除后回 running |
-  | review → accepted | reviewer PASS + 逐节点抽验记录 + plan 已更新 |
-  | accepted → archived | 证据归档 + plan 收口 |
-  | 任意 → cancelled | 任意状态可取消 |
+  | "" → ready（创建） | helm/firstmate 写；D1 优先于本表；带 depends_on 时创建即检环 |
+  | ready → running | owner 开始，或 helm/firstmate 指派；文件占用无冲突 |
+  | running → done（work） | owner 带 evidence；无证据不得 done |
+  | running → done（verification） | 验收 owner ≠ 实现任务 owner；带 verdict PASS\|FAIL |
+  | owner 失联代标 done | helm；须已有 owner 回执，记 source=helm |
+  | running → blocked | reason：dependency:<id> / need:<missing>；need:stalled 只能 guard |
+  | blocked → running/ready | owner/helm；依赖满足自动 ready；依赖失败叫醒 helm |
+  | 任意 → cancelled | helm/firstmate（或 owner） |
 
 - **S2 工位状态**：`starting → working → blocked / done → closed`；`idle ≠ done`；`done` 必须有回执；`closed` 才可从注册表删除。
 - **S3 派生与幂等**：状态从工单、回执、注册表、plan 派生，不新建数据库；非法迁移拒绝或告警；动作按幂等键去重；崩溃后由事件日志（`<git-common-dir>/crew/events.jsonl`）重建已应用状态。
 - **S4 稳定性八条验收**（任意一条不成立即视为不稳定，不得发布）：
-  - **S4.1 不丢任务**：dispatched 任务必须有回执或超时告警，不因监控中断、重启或换舵而消失。ctx 未知一律放行并审计 `ctx_unknown_allowed=1`，任务不被 ctx 门静默滞留；已知 ctx 仍按 `>40%`/`≥60%` 阈值门，被拒（含混合队列部分被拒）flush 非 0 并给原因；排队过期转人工时主动通知队列项 sender（稳定 id 幂等，T223/FB-032）。
+  - **S4.1 不丢任务**：running 任务必须有回执或超时告警，不因监控中断、重启或换舵而消失。ctx 未知一律放行并审计 `ctx_unknown_allowed=1`，任务不被 ctx 门静默滞留；已知 ctx 仍按 `>40%`/`≥60%` 阈值门，被拒（含混合队列部分被拒）flush 非 0 并给原因；排队过期转人工时主动通知队列项 sender（稳定 id 幂等，T223/FB-032）。
   - **S4.2 不重复派单**：同一工单/动作幂等，重复触发不产生第二份派单或第二次执行。
   - S4.3 不假完成：worker 面正文与证据要求见 [receipts.md](receipts.md)「worker 交付纪律」，本文件不重复。
   - **S4.4 不跳步**：非法状态迁移必须拒绝或告警，不得静默放行。
