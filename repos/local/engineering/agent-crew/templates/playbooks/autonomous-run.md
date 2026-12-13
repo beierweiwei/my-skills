@@ -5,7 +5,7 @@
 ## 适用与退出条件
 
 - 适用：目标能写成可检查谓词（测试通过、回执齐全、看板状态达成），授权范围内可连续迭代，证据可观测；Captain 不在场或明确要求自动驾驶。
-- 退出：谓词达成；遇到真死路；触红线或出现只能由 Captain 拍板的决策；worker ctx 达 `helm.ctxWarn`（默认 0.4）收尾当前切片并 `/compact`，达 `helm.ctxHandoff`（默认 0.6）立即停止待关闭重建；helm/firstmate 自身交接阈值同按 `helm.ctxWarn`/`helm.ctxHandoff`。
+- 退出：谓词达成；遇到真死路；触红线或出现只能由 Captain 拍板的决策；worker ctx 达 `helm.ctxWarn`（默认 0.55）收尾当前切片并 `/compact`，达 `helm.ctxHandoff`（默认 0.6）立即停止待关闭重建；helm/firstmate 自身交接阈值同按 `helm.ctxWarn`/`helm.ctxHandoff`。
 
 ## Phases
 

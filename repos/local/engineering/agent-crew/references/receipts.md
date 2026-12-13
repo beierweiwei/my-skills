@@ -147,4 +147,4 @@
 ## 与闸门的契约
 
 - 本文字段表是人工契约，`receipt_gate.py` 是执行真源；一致性由 `crew-lint` 字段检查守护。
-- `mode=warn` 只记录不阻断；`enforce` 后按判定表打回。
+- 默认 `mode=enforce`：按判定表在写前打回，错误信息带可执行修复；`mode=warn` 只记录不阻断；`protocolStart` 之前的 legacy 存量只读，不追溯拒收。

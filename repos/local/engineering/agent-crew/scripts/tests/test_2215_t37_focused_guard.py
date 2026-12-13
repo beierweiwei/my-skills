@@ -130,6 +130,7 @@ class CrewMsgFocusTest(unittest.TestCase):
             "write", "--crew-dir", str(self.crew), "--json",
             "--from", "builder-1", "--runtime", "qoder",
             "--task", "T37", "--status", "done", "--summary", "聚焦守卫",
+            "--evidence", "cmd:test",
             "--receipt-id", receipt_id, "--to", to,
             "--target-runtime", "qoder", "--via", via,
         ]

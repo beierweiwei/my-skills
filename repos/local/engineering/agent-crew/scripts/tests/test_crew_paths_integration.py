@@ -59,6 +59,7 @@ class CrewPathsIntegrationTest(unittest.TestCase):
             "transition", "slot", "s1", "working", "--revision", "r1")
         run(self.worktree / "scripts/crew-msg.py", "write", "--from", "builder-1",
             "--runtime", "qoder", "--task", "T1", "--status", "done",
+            "--evidence", "cmd:test",
             "--summary", "完成", cwd=self.worktree)
         run(self.worktree / "scripts/crew-ticket.py", "--root", str(self.worktree),
             "close", "--task", "T1")

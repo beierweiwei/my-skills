@@ -23,7 +23,7 @@
     "helm.tabLabel": "{{helm_tab_label}}（总舵 tab 标签）",
     "helm.expectedModel": "{{helm_expected_model}}（总舵期望模型；空=只提示实测值）",
     "helm.agentName": "空=start-helm 派生 helm-<projectName slug>（同机全局唯一）",
-    "helm.ctxWarn": "总舵 ctx 预警阈值（默认 0.4；写 guard.handoff phase=warn）",
+    "helm.ctxWarn": "总舵 ctx 预警阈值（默认 0.55；写 guard.handoff phase=warn 并带文档交接叫醒）",
     "helm.ctxHandoff": "总舵 ctx 自动交接阈值（默认 0.6；须大于 ctxWarn）",
     "guard.wakeMode": "叫醒档位；仅接受 interrupt（默认；notify/silent 旧值按 interrupt 迁移）",
     "guard.wakeDigest": "叫醒注入附 ≤2KB 回执摘要（from/task/status/summary/证据/receipt_id；默认 true，false 只回计数）",
@@ -74,7 +74,7 @@
     "tabLabel": "总舵",
     "expectedModel": "",
     "agentName": "",
-    "ctxWarn": 0.4,
+    "ctxWarn": 0.55,
     "ctxHandoff": 0.6
   },
   "retro": {

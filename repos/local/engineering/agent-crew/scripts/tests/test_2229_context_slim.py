@@ -162,6 +162,8 @@ class S6HandoffReadBytesTest(CrewDirTestBase):
             "done",
             "--summary",
             "s",
+            "--evidence",
+            "cmd:test",
             "--no-push",
             *extra,
         ]
@@ -497,21 +499,21 @@ class S5NextStepUnfinishedTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 版本 2.2.99 四处一致（release-check version.source 口径）
+# 版本 2.2.100 四处一致（release-check version.source 口径）
 # ---------------------------------------------------------------------------
 
 
 class Version2229Test(unittest.TestCase):
     def test_version_four_places_consistent(self):
         skill = (_SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("version: 2.2.99", skill, "SKILL.md frontmatter version")
-        self.assertIn("（v2.2.99）", skill, "SKILL.md 标题版本")
+        self.assertIn("version: 2.2.100", skill, "SKILL.md frontmatter version")
+        self.assertIn("（v2.2.100）", skill, "SKILL.md 标题版本")
         changelog = (_SKILL_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         top = re.search(r"^## (2\.2\.\d+)", changelog, flags=re.MULTILINE)
         self.assertIsNotNone(top, "CHANGELOG 缺少发布段")
-        self.assertEqual("2.2.99", top.group(1), "CHANGELOG 顶部发布段应为 2.2.99")
+        self.assertEqual("2.2.100", top.group(1), "CHANGELOG 顶部发布段应为 2.2.100")
         init_src = (_SCRIPTS / "init.py").read_text(encoding="utf-8")
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.99"', init_src)
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.100"', init_src)
 
 
 if __name__ == "__main__":

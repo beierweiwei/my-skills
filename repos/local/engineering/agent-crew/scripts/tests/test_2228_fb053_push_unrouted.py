@@ -130,6 +130,7 @@ class Fb053PushUnroutedTest(unittest.TestCase):
                     "write", "--crew-dir", str(self.crew),
                     "--from", "builder-1", "--runtime", "opencode",
                     "--task", "T-2", "--status", "done",
+                    "--evidence", "cmd:test",
                     "--summary", "第二片", "--receipt-id", "r-2",
                     "--to", "wrong-name"])
         self.assertEqual(3, code)

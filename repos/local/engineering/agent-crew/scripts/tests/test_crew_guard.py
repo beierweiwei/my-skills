@@ -1499,7 +1499,7 @@ class HandoffTest(GuardTestBase):
         self.assertIsNone(cg.parse_ctx_k(""))
 
     def test_warn_threshold_marks_and_notifies_once(self):
-        self.prepare_handoff(ctx_k=420)
+        self.prepare_handoff(ctx_k=560)
         guard = self.make_guard()
 
         first = guard.run_once()
@@ -1509,9 +1509,9 @@ class HandoffTest(GuardTestBase):
         self.assertEqual("helm-1", fields["old"])
         self.assertEqual(self.OLD_PANE, fields["oldPane"])
         self.assertEqual("wX:tOLD", fields["oldTab"])
-        self.assertIn("40%", fields["reason"])
+        self.assertIn("55%", fields["reason"])
         self.assertEqual([], self.dispatch_calls)
-        self.assertTrue(any("准备交接" in body for _, body in self.notify_calls))
+        self.assertTrue(any("带文档交接" in body for _, body in self.notify_calls))
 
         count = len(self.notify_calls)
         guard.run_once()
@@ -1642,7 +1642,7 @@ class HandoffTest(GuardTestBase):
         self.assertEqual("started", self.handoff_fields()["phase"])
 
     def test_warn_round_does_not_rotate(self):
-        self.prepare_handoff(ctx_k=420)
+        self.prepare_handoff(ctx_k=560)
         self.make_guard().run_once()
         self.assertEqual([], self.rotate_calls)
         self.assertEqual("warn", self.handoff_fields()["phase"])
@@ -2160,8 +2160,8 @@ class Fb008CtxHandoffTest(GuardTestBase):
             with self.subTest(text=text):
                 self.assertIsNone(cg.parse_ctx_k(text))
 
-    def test_threshold_boundaries_39_40_59_60(self):
-        self.prepare(ctx="ctx 390k/1M")
+    def test_threshold_boundaries_54_55_59_60(self):
+        self.prepare(ctx="ctx 540k/1M")
         guard = self.make_guard()
 
         none = guard.run_once()
@@ -2170,20 +2170,19 @@ class Fb008CtxHandoffTest(GuardTestBase):
         self.assertEqual([], self.dispatch_calls)
         self.assertEqual([], self.notify_calls)
 
-        self.pane_outputs[self.OLD_PANE] = "ctx 400k/1M"
+        self.pane_outputs[self.OLD_PANE] = "ctx 550k/1M"
         warn = guard.run_once()
         self.assertEqual("warn", warn["handoff"]["action"])
         self.assertEqual("warn", self.handoff_fields()["phase"])
         self.assertEqual(1, len(self.notify_calls))
-        self.assertIn("40%", self.handoff_fields()["reason"])
+        self.assertIn("55%", self.handoff_fields()["reason"])
 
         self.pane_outputs[self.OLD_PANE] = "ctx 590k/1M"
         still = guard.run_once()
-        # T114：warn 不再一次性——每 +5%（59% 相对 40% 已超）重提醒一次。
-        self.assertEqual("warn", still["handoff"]["action"])
+        # 59% 未跨 +5k 重提醒步长：保持 warn 记录、不重复通知。
+        self.assertEqual("none", still["handoff"]["action"])
         self.assertEqual("warn", self.handoff_fields()["phase"])
-        self.assertEqual(2, len(self.notify_calls))
-        self.assertIn("距 60% 交接线还差 10k", self.notify_calls[1][1])
+        self.assertEqual(1, len(self.notify_calls))
         self.assertEqual([], self.dispatch_calls)
 
         self.pane_outputs[self.OLD_PANE] = "ctx 600k/1M"
@@ -2209,7 +2208,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-1-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "workspace_id": "wX", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.NEW_PANE] = "ctx 420k/1M"
+        self.pane_outputs[self.NEW_PANE] = "ctx 560k/1M"
         guard = self.make_guard()
 
         result = guard.run_once()
@@ -2221,9 +2220,9 @@ class Fb008CtxHandoffTest(GuardTestBase):
         self.assertEqual("ok", fields["result"])
         self.assertEqual("helm-1", fields["old"])
         self.assertEqual("wX:pOLD", fields["oldPane"])
-        self.assertEqual("420", fields["warnCtx"])
+        self.assertEqual("560", fields["warnCtx"])
         self.assertIn("warnAtEpoch", fields)
-        self.assertTrue(any("420k/1M" in body for _, body in self.notify_calls))
+        self.assertTrue(any("560k/1M" in body for _, body in self.notify_calls))
         self.assertEqual([], self.dispatch_calls)
 
         guard.run_once()
@@ -2287,7 +2286,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-1-renamed", "pane_id": self.OLD_PANE,
              "tab_id": "wX:tOLD", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.OLD_PANE] = "ctx 420k/1M"
+        self.pane_outputs[self.OLD_PANE] = "ctx 560k/1M"
         guard = self.make_guard()
 
         result = guard.run_once()
@@ -2311,7 +2310,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "agent_status": "idle"},
         ]
-        self.pane_outputs[self.NEW_PANE] = "ctx 420k/1M"
+        self.pane_outputs[self.NEW_PANE] = "ctx 560k/1M"
         guard = self.make_guard()
 
         result = guard.run_once()

@@ -176,7 +176,7 @@ class CtxRetryTest(GuardTestBase):
         self.assertIsNone(restarted._ctx_for_helm(self.agents))
         alerts = [call for call in self.notify_calls if "ctx" in call[0]]
         self.assertEqual(1, len(alerts), self.notify_calls)
-        self.assertIn("最后已知 ctx 550k/1M ≥ 40%", alerts[0][1])
+        self.assertIn("最后已知 ctx 550k/1M ≥ 55%", alerts[0][1])
 
     def test_failure_snapshot_redacts_and_truncates(self):
         """P2-1：快照只留状态行邻域并打码长串/凭据样串。"""
@@ -259,13 +259,13 @@ class CtxRetryTest(GuardTestBase):
 
     def test_single_failure_near_warn_threshold_alerts(self):
         self.write_fixture()
-        guard = self.make_ctx_guard(["ctx 450k/1M", ""], "")
+        guard = self.make_ctx_guard(["ctx 550k/1M", ""], "")
         self.agents = [{"name": "helm-1", "agent_status": "idle", "pane_id": "p1"}]
         self.assertIsNotNone(guard._ctx_for_helm(self.agents))
         self.assertIsNone(guard._ctx_for_helm(self.agents))
         alerts = [call for call in self.notify_calls if "ctx" in call[0]]
         self.assertEqual(1, len(alerts), self.notify_calls)
-        self.assertIn("最后已知 ctx 450k/1M ≥ 40%", alerts[0][1])
+        self.assertIn("最后已知 ctx 550k/1M ≥ 55%", alerts[0][1])
 
     def test_normal_read_no_alert(self):
         guard = self.make_ctx_guard(["ctx 450k/1M"] * 5, "")
@@ -319,8 +319,8 @@ class HandoffWarnTest(GuardTestBase):
         warns = [call for call in self.notify_calls
                  if call[0] == "guard 交接预警"]
         self.assertEqual(3, len(warns), self.notify_calls)
-        self.assertIn("距 60% 交接线还差 150k", warns[0][1])
-        self.assertIn("距 60% 交接线还差 100k", warns[1][1])
+        self.assertIn("带文档交接", warns[0][1])
+        self.assertIn("强制关闭", warns[1][1])
         self.assertTrue(any("交接预警 通知结果：成功" in line
                             for line in self.logs), self.logs)
         alert = read_ctxalert(self.crew, "w1:p1", "warn")
@@ -362,6 +362,67 @@ class HandoffWarnTest(GuardTestBase):
         fields = self.handoff_fields()
         self.assertEqual("warn", fields["phase"])
         self.assertEqual("450", fields["warnCtx"])
+
+
+class HandoffWarn55Test(GuardTestBase):
+    """55% 带文档交接预警 / 60% 强制换舵（默认配置）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.write_fixture()
+        self.agents = [{"name": "helm-1", "agent_status": "idle",
+                        "pane_id": "w1:p1", "tab_id": "w1:t1",
+                        "workspace_id": "w1"}]
+        self.pauses: list[float] = []
+
+    def make_warn_guard(self, reads):
+        return self.make_guard(
+            pane_read=lambda pane, lines: reads.pop(0) if reads else "",
+            pane_read_visible=lambda pane, lines: "",
+            pane_read_detection=lambda pane, lines: "",
+            pause=self.pauses.append,
+            list_panes=lambda: [],
+            list_tabs=lambda: [],
+        )
+
+    def test_forty_five_percent_no_warn_or_inject(self):
+        guard = self.make_warn_guard(["ctx 450k/1M"])
+        self.assertEqual("none", guard._check_handoff(self.agents)["action"])
+        self.assertEqual([], self.prompt_calls)
+        self.assertEqual([], [c for c in self.notify_calls
+                              if c[0] == "guard 交接预警"])
+        self.assertFalse((self.crew / "guard.handoff").exists())
+
+    def test_fifty_five_percent_warns_and_injects_doc_handoff(self):
+        guard = self.make_warn_guard(["ctx 550k/1M"] * 3)
+        self.assertEqual("warn", guard._check_handoff(self.agents)["action"])
+        self.assertEqual(1, len(self.prompt_calls))
+        name, message = self.prompt_calls[0]
+        self.assertEqual("helm-1", name)
+        for needle in ("带文档交接", "60%", "强制关闭"):
+            self.assertIn(needle, message)
+        # 同读数不重复；+30 分钟按 T114 节奏重提醒。
+        self.assertEqual("none", guard._check_handoff(self.agents)["action"])
+        self.assertEqual(1, len(self.prompt_calls))
+        self.now[0] += 1800
+        self.assertEqual("warn", guard._check_handoff(self.agents)["action"])
+        self.assertEqual(2, len(self.prompt_calls))
+
+    def test_inject_failure_falls_back_to_guard_wake(self):
+        self.prompt_ok = False
+        guard = self.make_warn_guard(["ctx 550k/1M"] * 3)
+        self.assertEqual("warn", guard._check_handoff(self.agents)["action"])
+        wake = (self.crew / "guard.wake").read_text(encoding="utf-8")
+        self.assertIn("带文档交接", wake)
+        self.assertTrue(any("注入失败" in line for line in self.logs), self.logs)
+
+    def test_sixty_percent_forces_handoff_after_warn_window(self):
+        guard = self.make_warn_guard(["ctx 550k/1M", "ctx 600k/1M"])
+        self.assertEqual("warn", guard._check_handoff(self.agents)["action"])
+        self.assertEqual("started", guard._check_handoff(self.agents)["action"])
+        self.assertTrue(
+            any("55–60% 窗口未完成，强制交接" in line for line in self.logs),
+            self.logs)
 
 
 class DoctorCtxHelmTest(unittest.TestCase):

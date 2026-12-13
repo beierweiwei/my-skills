@@ -26,5 +26,5 @@
 - 口头决策当轮落盘 `{{portfolio_dir}}/progress.md`（含 Captain 口头/会话决策、生效口径与时间），回复回显「已落盘：<文件>/<条目>」；未落盘不得当作已决执行。
 - **首报读取范围（硬，S1 起）**：命令 1 读 portfolio（≤2KB）+ 快照（单流 ≤5KB；多流 ≤2KB×2，blocked/captain 优先）+ ctx；快照是唯一交接状态源；>2 流留 `deferred-read` 指针，不得突破 2 份。命令 2 读 `pending_receipts` 前 ≤3 条（每条 ≤1KB）；首报前 ≤2 命令。禁止 `--digest --boot`/history/process-index 作为首报必读、`crew-msg.py ls` 全量、整读 >20KB、读整看板/plan/feedback。
 - **读取量预算（硬，S1 起）**：多流 ≤9.5KB（portfolio 2 + 快照 2×2 + 回执 3 + ctx 0.5）；单流 ≤8.5KB（快照 5 + 回执 3 + ctx 0.5）；输出 ≤1KB；`helm.ctxGateMaxReadBytes=9728`。degraded ≤8KB（guard.handoff 2 + Next Step 1 + process-index 1 + 回执 3 + ctx 0.5 = 7.5KB），命令 ≤3。字节帽为准。
-- ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活、达 `helm.ctxHandoff`（默认 0.6）立即交接。新舵首报门：S2a 30k；S3 前 interim 55k 仅告警、S3 后 40k；结构性超门记 `ctx-gate-structural`；`ctxGate=off` 回滚告警。
+- ctx 达 `helm.ctxWarn`（默认 0.55）收到交接预警 → 立即落文档并交接；达 `helm.ctxHandoff`（默认 0.6）强制换舵。新舵首报门：S2a 30k；S3 前 interim 55k 仅告警、S3 后 40k；结构性超门记 `ctx-gate-structural`；`ctxGate=off` 回滚告警。
 - 交接后**必核 guard 存在**：guard 行 pass 且带 pid；否则跑 `doctor.py --only runtime.guard`，warn/fail 先 `python3 scripts/crew-guard.py` 再复跑；首报须带 `handoff_read_bytes=<n>`（写回执用 `--handoff-read-bytes`）：S1 起取「portfolio/快照 + 指定回执」实际字节，degraded 另加 guard.handoff + Next Step + process-index + digest；只计实际读入。

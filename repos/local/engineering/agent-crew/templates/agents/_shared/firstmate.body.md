@@ -30,6 +30,6 @@
 
 ## 上下文与工位
 - **读入口**：AGENTS/项目规则与角色已注入，不整读；规则/任务/回执用 `crew-read.py` 摘要/定向取段；禁直读未指定文件（首报前≤3）；首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，摘要≤2KB；长输出落文件。**接手首报见 `orchestration-core.md:81`：缺 `history` 时 1 次 `crew-read.py history`；未查不得断言「没有/未开发」。**
-- 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活，完成当前切片后按 `progress.md` 交接；达 `helm.ctxHandoff` 立即换副舵；guard 写 `firstmate_ctx` 告警，dispatch 同阈值拒派；交接回执 `--via herdr`。
+- 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.55）停止接新活，完成当前切片后按 `progress.md` 交接；达 `helm.ctxHandoff` 立即换副舵；guard 写 `firstmate_ctx` 告警，dispatch 同阈值拒派；交接回执 `--via herdr`。
 - 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
 - 定时自检（20-30分）：`python3 scripts/pane-audit.py --apply`（working 保留）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动双确认后续派。

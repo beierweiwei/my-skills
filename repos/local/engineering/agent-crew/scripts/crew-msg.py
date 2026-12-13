@@ -374,15 +374,15 @@ def _apply_task_protocol(receipt: dict, crew_dir: Path, root: Path) -> None:
         return
     message = "回执任务协议校验：" + "；".join(issues)
     fix = _receipt_fix_hint(issues)
-    mode = "off"
+    mode = "enforce"
     if receipt_gate is not None:
         try:
-            mode = str(receipt_gate.load_gate_config(root).get("mode") or "off")
-        except Exception:  # noqa: BLE001  配置不可读按未开启处理
-            mode = "off"
+            mode = str(receipt_gate.load_gate_config(root).get("mode") or "enforce")
+        except Exception:  # noqa: BLE001  配置不可读按默认 enforce 处理
+            mode = "enforce"
     if mode == "enforce":
         raise CrewMsgError(f"{message}。修复：{fix}")
-    print(f"warning: {message}；修复：{fix}（P3 未开启，仅告警）", file=sys.stderr)
+    print(f"warning: {message}；修复：{fix}（mode=warn，仅告警）", file=sys.stderr)
 
 
 def _receipt_fix_hint(issues: list[str]) -> str:

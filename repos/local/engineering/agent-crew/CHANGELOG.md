@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.100 — 2026-12-13
+
+交接阈值 55% 预警 + 回执闸门默认 enforce：
+
+- **55% 带文档交接预警**：`helm.ctxWarn` 默认 0.40→0.55、`helm.ctxHandoff` 保持 0.60；guard 预警经 `_prompt_wake` 叫醒总舵，文案要求「带文档交接：把进行中结论/进度写入任务文档与交接快照，确保下任只读文档即可接手；到 60% 未完成将强制关闭」；注入失败落 `guard.wake` + 通知，按 T114（+5k 或 30min）重试；60% 强制交接语义不变，补「55–60% 窗口未完成」日志。
+- **回执闸门默认 enforce（P3）**：`receipt_gate.load_gate_config` 与 `crew-msg.py` 缺省 mode 改为 `enforce`；规则仅保留三条（缺 task_id / done 缺 evidence / blocked·captain 缺 reason），自动派生先跑；`protocolStart` 前 legacy 存量只读不追溯；错误信息带可执行修复。
+- **模板与文档**：三栈 helm/agent 模板与 `project.config.json` 默认值同步 0.55；`references/receipts.md` 闸门契约改为默认 enforce。
+- **测试**：新增 45/55/60 交接断言、enforce 默认/blocked 缺 reason/legacy 只读/合法派生通过用例；全量测试绿、crew-lint ok。
+
 ## 2.2.99 — 2026-12-13
 
 清 2.2.98 两处残留：
@@ -27,7 +36,7 @@
 
 - **自动派生（crew-msg write）**：显式参数优先；缺省时自动补 `task_id`（T\d+/flow:/工单路径/归一化）、`kind`（角色推断：reviewer→review、scout→scout、planner→design、runner→ops）、`evidence_type`（unit/、integration、gate:/doctor/audit/crew-lint、real-run:/run:、dry-run:、review-commit:、图片→screenshot）、`phase`（同 task+reviewer 历史 R<n>）、`completion`（done 无 remaining→complete，有→partial；blocked→partial/none）。推不出保持缺失并 warn，不标 legacy。
 - **合规报告**：新增 `crew-msg.py compliance [--days N|--last M] [--json] [--gate]`，统计 2.2.96 后新回执（默认最近 20 张）按 kind 的必填字段合规率；`--gate` 合规率 ≥95% 返回 0，否则 1，列出 top 缺失与一行修复示例；附带协议指标（accepted 无 done 回执 / 同周期重复完成 / guard 写 accepted）。
-- **P3 硬拒**：`receiptGate.mode=enforce` 时写前按合规判定拒绝，错误信息带可执行修复；默认 off 仍只 warn，不自动开启；存量 legacy 豁免，新回执不得标 legacy。
+- **P3 硬拒**：`receiptGate.mode=enforce` 时写前按合规判定拒绝，错误信息带可执行修复；**2.2.100 起默认 enforce（本节 2.2.97 发布时为默认 off）**；存量 legacy 豁免，新回执不得标 legacy。
 - **测试**：新增派生矩阵/合规阈值/硬拒/协议指标用例；全量 3948 测试 0F/0E；crew-lint ok。
 
 ## 2.2.96 — 2026-12-13
@@ -35,7 +44,7 @@
 文档去重瘦身 + 任务协议默认启用（不搞影子）：
 
 - **文档合并（W3）**：5 份 worker body 的 T192 整段（各 968B）改一行指针到 `orchestration-core.md:81`，合计减 4.1KB；统一「AGENTS/CLAUDE 已注入、禁再整读」口径；plan 交接预算分「首报窗口 8.5/9.5KB」与「交接窗口 ≤32KB」；新增恢复命令表（helm→快照、firstmate→history 仅缺快照时、digest 仅 degraded）；plan-discipline 增写者矩阵与 Backlog 双入口分工；receipts:55 为唯一写入口清单；session-pickup/SKILL/plans/ticket/项目 AGENTS 改指针。
-- **协议默认 on（不搞影子）**：`taskProtocol` 默认 `off`→`on`（crew_config/crew_protocol/init 同步），写状态事件、guard 对账生效；**不启用 P3 严格拒收**，`crew-msg.py` 回执校验在 on 下仍只 warn；guard 永不写 accepted/rejected，仅补 running/stalled 与凭 owner 回执重放 done_claimed；非法配置值回落 off。
+- **协议默认 on（不搞影子）**：`taskProtocol` 默认 `off`→`on`（crew_config/crew_protocol/init 同步），写状态事件、guard 对账生效；**2.2.100 起回执闸门默认 enforce**（2.2.96 发布时为 P3 off、仅 warn）；guard 永不写 accepted/rejected，仅补 running/stalled 与凭 owner 回执重放 done_claimed；非法配置值回落 off。
 - **测试**：更新默认模式与 on 下 warn 断言；全量测试 0F/0E。
 
 ## 2.2.95 — 2026-12-13

@@ -17,5 +17,5 @@
 
 ## 上下文与工位
 - 读取/首报纪律（T192）见 `references/orchestration-core.md:81`；首报回「已收工单/无」。
-- ctx 达 `helm.ctxWarn`（默认 0.4）完成当前评审即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
+- ctx 达 `helm.ctxWarn`（默认 0.55）完成当前评审即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
 - 收口回执写明「工位处置：关闭 / 保留至 HH:MM」（F4）；保留窗按 W4。

@@ -74,22 +74,22 @@ class SingleWriterClauseTest(unittest.TestCase):
 
 
 class HelmThresholdTest(unittest.TestCase):
-    def test_guard_defaults_and_help_are_40_60(self):
+    def test_guard_defaults_and_help_are_55_60(self):
         text = read("scripts/crew-guard.py")
-        self.assertIn("DEFAULT_CTX_WARN = 0.40", text)
+        self.assertIn("DEFAULT_CTX_WARN = 0.55", text)
         self.assertIn("DEFAULT_CTX_HANDOFF = 0.60", text)
-        self.assertIn("ctxWarn（默认 40%）", text)
+        self.assertIn("ctxWarn（默认 55%）", text)
         self.assertIn("ctxHandoff（默认 60%）", text)
 
-    def test_init_default_config_is_40_60(self):
+    def test_init_default_config_is_55_60(self):
         init_mod = load_module("init_t2234_05", "scripts/init.py")
         defaults = init_mod.load_defaults()
-        self.assertEqual(0.4, defaults["helm"]["ctxWarn"])
+        self.assertEqual(0.55, defaults["helm"]["ctxWarn"])
         self.assertEqual(0.6, defaults["helm"]["ctxHandoff"])
 
     def test_project_config_template_matches_defaults(self):
         template = json.loads(read("templates/project.config.json"))
-        self.assertEqual(0.4, template["helm"]["ctxWarn"])
+        self.assertEqual(0.55, template["helm"]["ctxWarn"])
         self.assertEqual(0.6, template["helm"]["ctxHandoff"])
 
     def test_helm_templates_declare_config_keys(self):
@@ -98,7 +98,7 @@ class HelmThresholdTest(unittest.TestCase):
             with self.subTest(runtime=runtime):
                 self.assertIn("helm.ctxWarn", text)
                 self.assertIn("helm.ctxHandoff", text)
-                self.assertIn("0.4", text)
+                self.assertIn("0.55", text)
                 self.assertIn("0.6", text)
 
     def test_explicit_config_still_wins(self):

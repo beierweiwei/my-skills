@@ -135,6 +135,7 @@ class ReceiptFieldsTest(unittest.TestCase):
                 "--from", "builder-10", "--runtime", "claude",
                 "--task", "flow-a/10", "--status", "done",
                 "--summary", "切片完成", "--receipt-id", "r-cli-10",
+                "--evidence", "cmd:test",
                 "--phase", "Phase C",
                 "--decisions-needed", "拍板甲", "--decisions-needed", "拍板乙",
             ])

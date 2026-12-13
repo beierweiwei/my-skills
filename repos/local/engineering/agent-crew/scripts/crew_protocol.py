@@ -662,32 +662,25 @@ def evidence_issue(pointer: str, root: Path | None = None) -> str:
 
 def compliance_issues(receipt: dict, *, ticket: str = "",
                       root: Path | None = None) -> list[str]:
-    """新回执必填规则（统一模型）：done 要 evidence，blocked 要 reason。"""
+    """新回执必填规则（统一模型）：只校验 task_id、done 证据、blocked/captain reason。"""
     probe = dict(receipt)
     derive_receipt_fields(probe, ticket=ticket,
                           role=str(probe.get("from") or ""))
     status = str(probe.get("status") or "").strip().lower()
-    if status == "captain" and not str(probe.get("reason") or "").strip():
-        probe["reason"] = "need:decision"
     issues: list[str] = []
     if not str(probe.get("task_id") or "").strip():
         issues.append("缺 task_id")
     evidence = [str(item) for item in (probe.get("evidence") or [])
                 if str(item).strip()]
     reason = str(probe.get("reason") or "").strip()
-    if status == "done":
-        if not evidence:
-            issues.append("done 缺 evidence")
-        if not str(probe.get("completion") or "").strip():
-            issues.append("done 缺 completion")
-    elif status in ("blocked", "captain"):
-        if not reason:
-            issues.append("blocked 缺 reason（dependency:<id> 或 need:<missing>）")
-    if status in ("done", "blocked", "captain"):
-        for pointer in evidence:
-            problem = evidence_issue(pointer, root)
-            if problem:
-                issues.append(problem)
+    if not reason:
+        reason = "; ".join(
+            str(item).strip() for item in (probe.get("missing") or [])
+            if str(item).strip())
+    if status == "done" and not evidence:
+        issues.append("done 缺 evidence")
+    elif status in ("blocked", "captain") and not reason:
+        issues.append("blocked 缺 reason（dependency:<id> 或 need:<missing>）")
     return issues
 
 

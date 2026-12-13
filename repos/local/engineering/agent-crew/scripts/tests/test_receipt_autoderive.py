@@ -176,6 +176,44 @@ class DeriveTest(Base):
         with self.assertRaises(cm.CrewMsgError):
             cm._apply_task_protocol(receipt, self.crew, self.root)
 
+    def test_default_mode_is_enforce(self):
+        """无 receiptGate 配置 → 默认 enforce，不合规回执拒写。"""
+        (self.root / ".planning" / "orchestration.json").write_text(
+            json.dumps({"projectId": "p"}), encoding="utf-8")
+        proc = self.write("--receipt-id", "r-default-enforce")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("done 缺 evidence", proc.stderr)
+        self.assertFalse(
+            (self.crew / "inbox" / "r-default-enforce.json").exists())
+
+    def test_enforce_rejects_blocked_missing_reason(self):
+        self.set_gate("enforce")
+        receipt = {"receipt_id": "r-blocked", "from": "crew-builder-x",
+                   "runtime": "claude", "task": "T300", "status": "blocked",
+                   "summary": "s", "ts": iso(10)}
+        with self.assertRaises(cm.CrewMsgError) as ctx:
+            cm._apply_task_protocol(receipt, self.crew, self.root)
+        self.assertIn("blocked 缺 reason", str(ctx.exception))
+
+    def test_enforce_accepts_autoderived_valid_receipt(self):
+        self.set_gate("enforce")
+        proc = self.write("--evidence", "unit/tests/x.py",
+                          "--receipt-id", "r-valid")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual("T300", self.read_receipt("r-valid")["task_id"])
+
+    def test_legacy_inbox_read_not_rejected(self):
+        """protocolStart 之前的存量回执只读，不触发写前闸门。"""
+        self.set_gate("enforce")
+        legacy = {"receipt_id": "r-legacy", "ts": iso(-10), "from": "builder",
+                  "status": "done", "summary": "old"}
+        (self.crew / "inbox" / "r-legacy.json").write_text(
+            json.dumps(legacy), encoding="utf-8")
+        proc = self.cli("read", "--crew-dir", str(self.crew), "--json",
+                        "r-legacy")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual("r-legacy", json.loads(proc.stdout)["receipt_id"])
+
 
 class ComplianceTest(Base):
     def add_samples(self, total: int, compliant: int) -> None:

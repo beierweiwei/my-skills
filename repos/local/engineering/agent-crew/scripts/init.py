@@ -63,7 +63,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.99"
+SKILL_VERSION_FALLBACK = "2.2.100"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -234,7 +234,7 @@ DEFAULT_CONFIG: dict = {
     "dataDir": "data/raw/",
     "occupancy": {"warnUnclaimed": True},
     "helm": {"tabLabel": "总舵", "expectedModel": "", "agentName": "",
-             "ctxWarn": 0.4, "ctxHandoff": 0.6},
+             "ctxWarn": 0.55, "ctxHandoff": 0.6},
     "retro": {"enabled": True, "periodDays": 7},
     # T208：guard 叫醒统一 inject；wakeMode 仅接受 interrupt，notify/silent
     # 旧值按 interrupt 迁移。

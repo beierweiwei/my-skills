@@ -1705,7 +1705,7 @@ def _detail_first_line(detail: str, limit: int = 200) -> str:
 
 
 def _ctx_warn(root: Path) -> float:
-    """helm.ctxWarn（默认 0.4，crew_config 唯一来源）；读配置失败回默认值。"""
+    """helm.ctxWarn（默认 0.55，crew_config 唯一来源）；读配置失败回默认值。"""
     try:
         helm = crew_config.load_config(root).get("helm") or {}
         return float(helm.get("ctxWarn", crew_config.CTX_WARN))

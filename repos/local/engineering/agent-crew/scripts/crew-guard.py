@@ -107,7 +107,7 @@ detection → recent，总延迟 ≥4s，失败落 <crew-dir>/guard.ctxfail-<pan
 兼容小数与百分比（`ctx 75.4k/1M`、`ctx 62.3%`）；pane 先按 agent 名解析，
 名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json（按名或最近 role=helm 条目反查，
 反查关系不可解释时 fail-safe），解析不到则 fail-safe 不动作。按 config
-`helm.ctxWarn`（默认 0.40）/`helm.ctxHandoff`（默认 0.60）写 <crew-dir>/guard.handoff
+`helm.ctxWarn`（默认 0.55）/`helm.ctxHandoff`（默认 0.60）写 <crew-dir>/guard.handoff
 并通知；≥交接阈值一次性新建 tab/扁平递增继任（`helm-<slug>-r<seq>`，T230）/首报后
 关旧 pane 与旧 tab；关闭失败入 <crew-dir>/guard.cleanup.queue 有界重试（T230）。
 `tab create` 后按 pane list 校验新 tab pane 数=1，多出的明确空 pane 经
@@ -209,7 +209,7 @@ PID_MAX_VALID = 2 ** 31 - 1
 # 交接启动前 progress 轮转保留条数（与 plan-status.py --rotate 默认一致；显式常量便于审计）
 ROTATE_KEEP = 10
 PROBE_NAME_PREFIXES = ("s9-", "probe-", "test-")
-DEFAULT_CTX_WARN = 0.40
+DEFAULT_CTX_WARN = 0.55
 DEFAULT_CTX_HANDOFF = 0.60
 # 交接等待有界：继任缺失/blocked/unknown，或旧舵持续未收口满 N 轮
 # → phase=done result=failed（idle 属可达不累计，FB-104）
@@ -371,7 +371,7 @@ CALL_ID_NORMAL_RE = re.compile(r"call_\d")
 # T69②（2.2.28 Captain 口径，与 dispatch.py 同值同清单）：worker ctx 扫描阈值——
 # >40% 收进 reason（唤醒只留原因，动作见 ctxalert/派单门）。helm 由 _excluded
 # 排除；firstmate 纳入扫描（T169/FB-106），阈值读 helm.ctxWarn/helm.ctxHandoff
-# （默认 0.40/0.60，`>=` 语义、等值先判 handoff），告警写独立 kind=firstmate_ctx。
+# （默认 0.55/0.60，`>=` 语义、等值先判 handoff），告警写独立 kind=firstmate_ctx。
 WORKER_CTX_COMPACT = 0.40
 WORKER_CTX_REBUILD = 0.60
 # T192/FB-124：worker 开工前 ctx 预警线（可配 guard.preEditCtxWarn）。
@@ -417,7 +417,7 @@ CTX_SNAPSHOT_REDACT_RE = re.compile(
     r"(?:sk-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{20,}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
     r"|[A-Za-z0-9_-]{32,})")
-# T114：40% 预警后每 +5%（50k）或 30 分钟重提醒一次，文案带当前值与距交接线差值。
+# T114：55% 预警后每 +5%（50k）或 30 分钟重提醒一次，文案带当前值与距交接线差值。
 CTX_WARN_REMIND_STEP_K = 50.0
 CTX_WARN_REMIND_SECONDS = 1800
 WAKE_FILE_NAME = "guard.wake"
@@ -5395,6 +5395,8 @@ class Guard:
         ratio = ctx_k / 1000.0
         cfg = load_config(self.root)["helm"]
         if ratio >= cfg["ctxHandoff"]:
+            if phase == "warn":
+                self.log("55–60% 窗口未完成，强制交接")
             return self._start_handoff(agents, ctx_k, pane, retry=retry_next)
         if ratio >= cfg["ctxWarn"]:
             # T114：warn 不再一次性——每 +5%（50k）或 30 分钟重提醒一次；60%
@@ -5424,11 +5426,14 @@ class Guard:
                     time=utc_now(), reason=reason, tabCheck="", reclaim="",
                     warnCtx=f"{ctx_k:g}", warnAtEpoch=f"{now_epoch:.0f}",
                 )
-            gap_k = max(0.0, cfg["ctxHandoff"] * 1000.0 - ctx_k)
-            body = (f"总舵 {self.helm} ctx 已达 {ctx_k:g}k/1M（{ratio:.0%}），"
-                    f"距 {cfg['ctxHandoff']:.0%} 交接线还差 {gap_k:g}k"
-                    f"（{max(0.0, cfg['ctxHandoff'] - ratio):.0%}），该准备交接。")
+            body = (f"总舵 {self.helm} ctx 已达 {ctx_k:g}k/1M（{ratio:.0%}）。"
+                    f"请立即带文档交接：把进行中结论/进度写入任务文档与交接快照，"
+                    f"确保下任只读文档即可接手；到 {cfg['ctxHandoff']:.0%} "
+                    f"未完成将强制关闭。")
             self._notify_logged("guard 交接预警", body, "交接预警")
+            if not self._prompt_wake(body):
+                self._write_wake_file(body)
+                self.log("交接预警注入失败，已落 guard.wake 待重试")
             self._update_ctx_alert(
                 pane, kind="warn", line=f"guard 交接预警：{body}", name=self.helm)
             self.log(f"交接预警：{self.helm} ctx {ctx_k:g}k/1M")
@@ -7983,7 +7988,7 @@ guard.pendingHeartbeatMinutes（默认 15，夹取 1–240）重复叫醒，受�
 `ctx (412k/1M)`、`ctx 75.4k/1M`（小数）、`ctx 62.3%`（百分比折算），多行取最后；
 pane 先按 agent 名解析，名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json
 （按名或最近 role=helm 条目反查；关系不可解释或解析不到时 fail-safe 不动作）。
-ctxWarn（默认 40%）写 <crew-dir>/guard.handoff phase=warn 并通知，此后每 +5%（50k）
+ctxWarn（默认 55%）写 <crew-dir>/guard.handoff phase=warn 并通知/叫醒，此后每 +5%（50k）
 或 30 分钟重提醒一次（文案带当前值与距交接线差值），同步 guard.wake 留痕；
 ctxHandoff（默认 60%）一次性 `dispatch.py tab create` 新 tab（配置 helm.tabLabel
 默认「总舵」）→ `start --name <继任>` → `prompt` → 首报后 close 旧 pane，确认旧 tab

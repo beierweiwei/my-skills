@@ -212,6 +212,7 @@ class ReceiptSizeCapTest(CrewDirTestBase):
         code, _out, err = self._run([
             "write", "--crew-dir", str(self.crew), "--from", "builder-1",
             "--runtime", "claude", "--task", "T-1", "--status", "done",
+            "--evidence", "cmd:test",
             "--summary", "x" * 5000, "--receipt-id", "r-cap-cli",
         ])
         self.assertEqual(code, 1)
@@ -525,6 +526,8 @@ class CliTest(CrewDirTestBase):
                 "T-1",
                 "--status",
                 "done",
+                "--evidence",
+                "cmd:test",
                 "--summary",
                 "ok",
                 "--no-push",

@@ -353,7 +353,7 @@ def load_gate_config(root: Path | None) -> dict:
     if work_fields_mode not in WORK_FIELDS_MODES:
         work_fields_mode = "warn"
     config = {
-        "mode": str(gate.get("mode") or "off"),
+        "mode": str(gate.get("mode") or "enforce"),
         "workFieldsMode": work_fields_mode,
         "templateVersion": gate.get("templateVersion") or "",
         "warnStartedAt": gate.get("warnStartedAt") or "",

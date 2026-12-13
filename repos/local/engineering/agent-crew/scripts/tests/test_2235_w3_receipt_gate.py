@@ -374,7 +374,10 @@ class AttachGateFailOpenTest(GateFixture):
                                    return_value=None):
                 field = receipt_gate.attach_gate(
                     self.receipt(), crew_dir=self.crew_dir)
-        self.assertIsNone(field)  # mode 无从读取 → 按 off 不写 gate
+        # 默认 mode=enforce：根不可解析也落 unchecked 观测，不静默丢弃。
+        self.assertIsNotNone(field)
+        self.assertEqual("unchecked", field["result"])
+        self.assertIn("项目根不可解析", field["reasons"][0])
 
     def test_gate_root_recorded_in_field_and_log(self):
         """P2-3：gate 字段与 gate 日志记录实际读取根，便于识别 linked worktree 回退。"""

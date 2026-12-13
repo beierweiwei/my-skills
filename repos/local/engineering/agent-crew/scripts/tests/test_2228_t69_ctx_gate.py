@@ -263,8 +263,8 @@ class CtxGateTest(CtxGateHarness):
             "ctxWarn": warn, "ctxHandoff": handoff}}), encoding="utf-8")
 
     def test_firstmate_over_warn_rejected_with_handoff_directive(self):
-        """T169：firstmate 超 warn（默认 0.4）拒派新切片，文案为交接语义。"""
-        self.pane_text = "ctx 450k/1M"
+        """T169：firstmate 超 warn（默认 0.55）拒派新切片，文案为交接语义。"""
+        self.pane_text = "ctx 560k/1M"
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-fm", "--message-file", self._write_msg("hi"))
         self.assertEqual(1, code)
@@ -316,7 +316,7 @@ class CtxGateTest(CtxGateHarness):
                 "t69-fm", "firstmate", False, root=self.root)
             self.assertEqual(0.35, ratio)
         with mock.patch.object(dispatch_mod, "worker_ctx_ratio",
-                               return_value=(0.45, "pane wX:p9")):
+                               return_value=(0.56, "pane wX:p9")):
             with self.assertRaises(dispatch_mod.DispatchError) as ctx:
                 dispatch_mod.check_worker_ctx(
                     "t69-fm", "firstmate", False, root=self.root)
@@ -827,18 +827,18 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self._write(self.crew / "dispatch-agents.json", json.dumps(
             {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
         self.agents = [{"name": "fm-1", "agent_status": "idle"}]
-        self.pane_text = "ctx 450k/1M"
+        self.pane_text = "ctx 560k/1M"
         guard = self.make_guard()
         guard.prompt_box_state = lambda _target: {
             "verdict": "empty", "reason": "empty_input", "evidence": {}}
         result = guard.run_once()
         self.assertIn("firstmate ctx 超阈值", result["reason"])
-        self.assertIn("fm-1 45%", result["reason"])
+        self.assertIn("fm-1 56%", result["reason"])
         entry = self._ctx_alerts()["pane-fm-1"]["firstmate_ctx"]
         self.assertIn("停止接新切片", entry["line"])
         self.assertIn("compact 或交接", entry["line"])
         message = self.prompt_calls[0][1]
-        self.assertIn("firstmate ctx 超阈值：fm-1 45%", message)
+        self.assertIn("firstmate ctx 超阈值：fm-1 56%", message)
         self.assertNotIn("/compact", message)
 
     def test_firstmate_at_handoff_action_is_handoff(self):
@@ -877,7 +877,7 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self._write(self.crew / "dispatch-agents.json", json.dumps(
             {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
         self.agents = [{"name": "fm-1", "agent_status": "idle"}]
-        self.pane_text = "ctx 450k/1M"
+        self.pane_text = "ctx 560k/1M"
         guard = self.make_guard()
         guard.run_once()
         self.assertIn("firstmate_ctx", self._ctx_alerts()["pane-fm-1"])
@@ -893,14 +893,14 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self._write(self.crew / "dispatch-agents.json", json.dumps(
             {"fm-1": {"role": "firstmate", "runtime": "qoder"}}))
         self.agents = [{"name": "fm-1", "agent_status": "idle"}]
-        self.pane_text = "ctx 500k/1M"
+        self.pane_text = "ctx 560k/1M"
         guard = self.make_guard()
         guard.run_once()
         self.pane_text = "无 ctx 字样"
         guard.run_once()
         alerts = self._ctx_alerts().get("pane-fm-1", {})
         self.assertIn("alert", alerts)
-        self.assertIn("最后已知 ctx 500k/1M ≥ 40%", alerts["alert"]["line"])
+        self.assertIn("最后已知 ctx 560k/1M ≥ 55%", alerts["alert"]["line"])
 
     def test_firstmate_read_failure_last_known_below_threshold_silent(self):
         """P2-4：最后已知 ctx 未跨线且未达连续阈值 → 不告警。"""
@@ -945,11 +945,11 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self._write(self.crew / "dispatch-agents.json", json.dumps(
             {"fm-drifted-2": {"role": "firstmate", "runtime": "qoder"}}))
         self.agents = [{"name": "fm-drifted-2", "agent_status": "idle"}]
-        self.pane_text = "ctx 450k/1M"
+        self.pane_text = "ctx 560k/1M"
         guard = self.make_guard(helm_name="fm-drifted-1")
         result = guard.run_once()
         self.assertIn("firstmate ctx 超阈值", result["reason"])
-        self.assertIn("fm-drifted-2 45%", result["reason"])
+        self.assertIn("fm-drifted-2 56%", result["reason"])
 
     def test_unresolved_ctx_logged_and_deduped(self):
         """4c②：ctx 解析不出必须可见（按 agent 去重记日志），恢复后复位。"""
@@ -1067,12 +1067,12 @@ class CtxGateTextTest(unittest.TestCase):
                     self.assertIn(key, text, f"{rel} 保真清单缺要素：{key}")
 
     def test_self_clauses_of_helm_firstmate_unchanged(self):
-        """helm 与副舵自身交接阈值均为 `helm.ctxWarn/ctxHandoff`（默认 0.4/0.6）。"""
+        """helm 与副舵自身交接阈值均为 `helm.ctxWarn/ctxHandoff`（默认 0.55/0.6）。"""
         for rel, needle in (
-            ("templates/agents/qoder/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活"),
-            ("templates/agents/claude/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.4）停止接新活"),
-            ("templates/agents/qoder/firstmate.md", "副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）"),
-            ("templates/agents/claude/firstmate.md", "副舵自身 ctx 达 `helm.ctxWarn`（默认 0.4）"),
+            ("templates/agents/qoder/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.55）收到交接预警"),
+            ("templates/agents/claude/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.55）收到交接预警"),
+            ("templates/agents/qoder/firstmate.md", "副舵自身 ctx 达 `helm.ctxWarn`（默认 0.55）"),
+            ("templates/agents/claude/firstmate.md", "副舵自身 ctx 达 `helm.ctxWarn`（默认 0.55）"),
         ):
             with self.subTest(rel=rel):
                 self.assertIn(needle, self.read(rel))

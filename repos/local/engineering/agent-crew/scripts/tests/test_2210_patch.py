@@ -121,7 +121,7 @@ class Fb008CtxThresholdRegressionTest(unittest.TestCase):
         for path in (HELM_QODER, HELM_OPENCODE):
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
                 text = read(path)
-                self.assertIn("`helm.ctxWarn`（默认 0.4）", text)
+                self.assertIn("`helm.ctxWarn`（默认 0.55）", text)
                 self.assertIn("`helm.ctxHandoff`（默认 0.6）", text)
 
     def test_helm_templates_use_only_60_immediate_handoff(self):
@@ -130,11 +130,11 @@ class Fb008CtxThresholdRegressionTest(unittest.TestCase):
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
                 text = read(path)
                 self.assertNotIn("≥50% 立即交接", text)
-                self.assertIn("达 `helm.ctxHandoff`（默认 0.6）立即交接", text)
+                self.assertIn("达 `helm.ctxHandoff`（默认 0.6）强制换舵", text)
 
     def test_guard_default_thresholds_and_help(self):
         text = read(CREW_GUARD)
-        self.assertIn("DEFAULT_CTX_WARN = 0.40", text)
+        self.assertIn("DEFAULT_CTX_WARN = 0.55", text)
         self.assertIn("DEFAULT_CTX_HANDOFF = 0.60", text)
         self.assertNotIn("DEFAULT_CTX_HANDOFF = 0.50", text)
         self.assertIn("ctxHandoff（默认 60%）", text)

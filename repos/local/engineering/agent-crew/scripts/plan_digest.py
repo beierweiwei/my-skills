@@ -340,7 +340,7 @@ def _boot_runtime_lines(root, cfg) -> list[str]:
         lines.append("- guard.wake：不可用（预检检查器加载失败）")
     lines.append(f"- guard：{_guard_handoff_line(root)}")
     if runtime.get("available"):
-        warn = runtime.get("ctxWarn", 0.4)
+        warn = runtime.get("ctxWarn", 0.55)
         over = runtime.get("over") or []
         lines.append(f"- 超阈 agent（ctxWarn={warn:g}）："
                      + ("；".join(over) if over else "无"))

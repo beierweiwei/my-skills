@@ -18,6 +18,7 @@ class OrchestrationReportTest(CrewDirTestBase):
         argv = ["write", "--crew-dir", str(self.crew),
                 "--from", "builder-1", "--runtime", "claude",
                 "--task", "issue-report", "--status", "done",
+                "--evidence", "cmd:test",
                 "--kind", "ops", "--completion", "complete",
                 "--summary", "派单重复：同一 task 已投递两次，报总舵分诊",
                 "--no-push"]

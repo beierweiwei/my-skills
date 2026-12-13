@@ -91,7 +91,7 @@ python3 scripts/dispatch.py start --role builder --runtime opencode --pane <root
 
 ```bash
 MSG=/tmp/<task>-builder-msg.md  # 先落临时文件（2.2.32/T76：--message 只收文件路径）
-printf '目标：<一句话>；读 <{{doc_req}}/工单路径>；只改 <文件>；验收：<命令/口径>；完成写 <报告路径>；ctx 达 `helm.ctxWarn`（默认 0.4）停止接新切片（先 `/compact`），达 `helm.ctxHandoff`（默认 0.6）关闭重建（dispatch prompt 已内置 ctx 硬性限制，超阈自动拒派）。\n' > "$MSG"
+printf '目标：<一句话>；读 <{{doc_req}}/工单路径>；只改 <文件>；验收：<命令/口径>；完成写 <报告路径>；ctx 达 `helm.ctxWarn`（默认 0.55）停止接新切片（先 `/compact`），达 `helm.ctxHandoff`（默认 0.6）关闭重建（dispatch prompt 已内置 ctx 硬性限制，超阈自动拒派）。\n' > "$MSG"
 python3 scripts/dispatch.py prompt --agent <task>-builder --message-file "$MSG"
 ```
 
@@ -166,7 +166,7 @@ python3 scripts/agent-watch.py --interval 15
 ## 7. 上下文与会话
 
 - 一个 ticket 一个会话；换 ticket 在下一轮开始前 `/compact`、`/clear` 或重建 tab。
-- worker `ctx` 达 `helm.ctxWarn`（默认 0.4）不再接新切片（先 `/compact`，compact 前按保真清单写全 plan/progress/findings），完成当前切片后停止；达 `helm.ctxHandoff`（默认 0.6）立即停止（关闭重建）。
+- worker `ctx` 达 `helm.ctxWarn`（默认 0.55）不再接新切片（先 `/compact`，compact 前按保真清单写全 plan/progress/findings），完成当前切片后停止；达 `helm.ctxHandoff`（默认 0.6）立即停止（关闭重建）。
 - 主控 `ctx` 达 `helm.ctxHandoff`（默认 0.6）停止接新任务；运行中不压缩。
 - 恢复顺序：见 `references/plan-discipline.md:114` 交接白名单（`--brief` 一屏 → `--handover` 摘要 → 活跃流 Next Step/Status grep → 工单/需求章节）；`{{doc_context}}`/AGENTS.md 已注入禁整读，需细节 `grep -n` + Read offset+limit（单次 ≤2KB）；禁整读 看板/progress/task_plan/feedback/历史流 plan/共识；单文件 >20KB 不整读。
 - opencode 的配置、agent、skill 不热重载；改完必须重启会话。
@@ -229,7 +229,7 @@ python3 scripts/agent-watch.py --interval 15
 2. `{{doc_context}}` 术语与需求结论段只在涉及决策/口径/验收时用 `crew-read.py` 定向取段；涉及具体需求时读该需求 `{{doc_req}}` 的相关段
 
 ### 上下文纪律
-- `ctx` 达 `helm.ctxWarn`（默认 0.4）：完成当前切片即停并 `/compact`（保真清单写全 plan/progress/findings），不再接新活；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）
+- `ctx` 达 `helm.ctxWarn`（默认 0.55）：完成当前切片即停并 `/compact`（保真清单写全 plan/progress/findings），不再接新活；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）
 - 运行中不压缩；由副舵在下一轮开工前 `/compact` 或**关闭重建**（优先关旧开新，不硬撑）
 - 只接「当前切片」：不自行扩范围、不顺手重构、不新增未要求的功能
 
