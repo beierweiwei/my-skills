@@ -181,6 +181,7 @@ from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E40
 import crew_identity  # noqa: E402  # T199：收件人解析唯一实现
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
+import crew_protocol  # noqa: E402  # W2：任务协议/对账单一实现
 import crew_handoff  # noqa: E402  # CTX-HANDOFF S1：快照生成/degraded 记账唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
 import backlog_doc  # noqa: E402  # Backlog 状态词表/表解析唯一实现（v0.7 §7.1）
@@ -2657,6 +2658,103 @@ class Guard:
         if isinstance(seq, int):
             return f"seq:{seq}"
         return None
+
+    def _task_signals(self, tasks: dict, guard_state: dict) -> dict[str, list[float]]:
+        """W2 heartbeat 五源归并：agent-log / registry lastSeen / completion_seq。
+
+        回执 ts 与状态迁移 ts 由 crew_protocol.reconcile 直接读取；此处只补齐
+        guard 侧可观测的运行时信号。registry 的 lastSeen 兼作 pane 存活代理
+        （pane mtime 在 herdr 内部，guard 不直读）。
+        """
+        owner_to_task = {
+            str(rec.get("owner")): task_id for task_id, rec in tasks.items()
+            if rec.get("owner")}
+        if not owner_to_task:
+            return {}
+        raw: dict[str, list[float]] = {}
+        log_path = self.crew_dir / "agent-log.jsonl"
+        if log_path.is_file():
+            try:
+                size = log_path.stat().st_size
+                with open(log_path, "rb") as fh:
+                    fh.seek(max(0, size - 262144))
+                    chunk = fh.read().decode("utf-8", errors="replace")
+                for line in chunk.splitlines():
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    agent = str(row.get("agent") or "")
+                    if agent not in owner_to_task:
+                        continue
+                    ts = crew_protocol.parse_ts(row.get("ts"))
+                    if ts is not None:
+                        raw.setdefault(agent, []).append(ts)
+            except OSError:
+                pass
+        registry_path = self.crew_dir / "registry.json"
+        if registry_path.is_file():
+            try:
+                data = json.loads(registry_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            entries = data.get("slots") if isinstance(data.get("slots"), dict) else data
+            for slot in owner_to_task:
+                entry = entries.get(slot)
+                if not isinstance(entry, dict):
+                    continue
+                for key in ("lastSeen", "last_seen", "heartbeatAt", "updated"):
+                    ts = crew_protocol.parse_ts(entry.get(key))
+                    if ts is not None:
+                        raw.setdefault(slot, []).append(ts)
+                        break
+                seq = entry.get("completionSeq", entry.get("completion_seq"))
+                if seq is None:
+                    continue
+                stored = (guard_state.get("_completion") or {}).get(slot)
+                if stored is None:
+                    guard_state.setdefault("_completion", {})[slot] = str(seq)
+                elif str(seq) != str(stored):
+                    guard_state["_completion"][slot] = str(seq)
+                    raw.setdefault(slot, []).append(self.clock())
+        return {task_id: raw.get(owner, [])
+                for owner, task_id in owner_to_task.items()}
+
+    def _scan_task_protocol(self, now: float) -> None:
+        """W2 shadow 双写：lease/心跳/对账事件；永不写 accepted/rejected。"""
+        try:
+            events = crew_protocol.read_events(self.crew_dir)
+        except crew_protocol.CorruptEventLog as exc:
+            self.log(f"任务协议跳过：事件日志损坏（{exc}）")
+            return
+        tasks = crew_protocol.derive_state(events)["tasks"]
+        if not tasks:
+            return
+        mode = crew_protocol.protocol_mode(self.root)
+        receipts = self._inbox_receipts()
+        state_path = self.crew_dir / "task-protocol-guard.json"
+        try:
+            guard_state = (json.loads(state_path.read_text(encoding="utf-8"))
+                           if state_path.is_file() else {})
+        except (OSError, ValueError):
+            guard_state = {}
+        signals = self._task_signals(tasks, guard_state)
+        result = crew_protocol.reconcile(
+            events, receipts, now=now,
+            lease_seconds=crew_protocol.lease_minutes(self.root) * 60,
+            signals=signals, guard_state=guard_state, notify=(mode == "on"))
+        appended = 0
+        for event in result["events"]:
+            if crew_protocol.append_event(self.crew_dir, event):
+                appended += 1
+        if appended or result["notify"]:
+            crew_util.atomic_write_json(state_path, result["state"])
+            self.log(
+                f"task-protocol[{mode}]: +{appended} event(s), "
+                f"{len(result['notify'])} notice(s)")
+        for notice in result["notify"]:
+            self.log(f"task-protocol 告警：{notice['target']} {notice['message']}")
+            herdr_notify("任务协议", notice["message"])
 
     def _scan_stalled_workers(self, workers: list[dict], registry: dict,
                               now: float) -> None:
@@ -7748,6 +7846,10 @@ class Guard:
         if error is not None:
             return error
         self.content_guard_cfg = guard_cfg
+        try:
+            self._scan_task_protocol(now)
+        except Exception as exc:  # noqa: BLE001 - W2 shadow 不阻断值守
+            self.log(f"任务协议对账异常：{type(exc).__name__}: {exc}")
         self._check_feedback_aging()
         ctx = self._collect_round(agents, guard_cfg, now)
         ctx["agents"] = agents

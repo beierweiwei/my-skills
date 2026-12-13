@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.95 — 2026-12-13
+
+W2 任务协议（ADR-001 r3）：状态机扩展 + guard 对账 + 回执 kind 校验，默认 `taskProtocol=off` 只产 shadow 事件。
+
+- **W2-1 状态机**：新增 `stalled/rejected` 与 `done_claimed`（旧 `review` 只读映射）；事件 schema 加 `actor/source/evidence/owner/level`，`heartbeat/meta` 独立 kind 且 from/to 固定空串；迁移权限矩阵（guard 专属 stalled、owner 专属 done_claimed、accepted/rejected 非 owner）；`validate` 增同周期完成唯一性、返工二次完成、guard 重放审计字段检查；新增 `backfill`（按 task 去重取最新、dry-run/apply 幂等）与 `protocolStart`。
+- **W2-2 guard 对账**：任务 lease 自 `ready→dispatched` 起算；heartbeat 五源（agent-log、registry lastSeen、completion_seq、新回执、状态迁移）+ 全无信号 2×TTL fallback；`dispatched→running` 补声明、lease 超时标 `stalled`、凭 owner 回执按原键重放 `done_claimed`（`source=guard`、`evidence=receipt_id`）；**永不写 accepted/rejected**；T+2×lease 叫醒、T+3×lease 升级仅 `on` 模式生效。
+- **W2-3 回执校验**：按 kind 分支校验（work 需 changed_files 或可复算证据；review/ops 需 review/real-run/gate/dry-run/screenshot）；P3 前只 warn 不拒写；`legacy` 仅派生、新回执拒绝；review 回执自动推导 `phase=R<n>`；`receipt_id` 幂等沿用现有单入口，不做内容去重。
+- **配置与影子**：新增 `taskProtocol=off|shadow|on`、`taskLeaseMinutes`（默认 45，上限 60）；`crew-state.py shadow` 输出事件 vs 回执一致性报告骨架。
+- **测试**：新增 `test_task_protocol.py`（状态机、6 类非合规 fixture、回填 dry-run/apply、kind 校验与 phase 推导）；全量测试 0F/0E。
+
 ## 2.2.94 — 2026-12-13
 
 草稿退避回归修复 + helm 回执龄期分级：

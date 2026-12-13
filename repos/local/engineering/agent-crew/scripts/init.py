@@ -63,7 +63,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.94"
+SKILL_VERSION_FALLBACK = "2.2.95"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -122,6 +122,7 @@ SCRIPT_MANIFEST = [
     "receipt_gate.py",  # 2.2.35/W3：回执闸门观察（判定/证据/日志；crew-msg 依赖）
     "plan_checks.py",  # 2.2.34/S12a：plan 结构 lint / 内容卫生唯一实现
     "crew_config.py",  # 2.2.34/S10：配置默认值/重复常量
+    "crew_protocol.py",  # 2.2.95/W2：任务协议（状态机/回填/对账）唯一实现
     "guard_core.py",  # 2.2.34/S11a：guard 检测规则唯一实现
     "guard_wake_digest.py",  # T176 A1：叫醒聚合缓冲（crew-guard 依赖）
     "crew_wake.py",  # T233：唤醒引擎门面

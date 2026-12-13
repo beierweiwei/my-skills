@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """轻量编排状态机：任务/工位状态 + 事件日志（仅审计与恢复）。
 
-任务：backlog -> ready -> dispatched -> running -> review -> accepted -> archived；
-      running <-> blocked；任意状态 -> cancelled。
+任务：backlog -> ready -> dispatched -> running -> done_claimed -> accepted ->
+      archived；旁路 blocked/stalled；done_claimed -> rejected（返工回 running）；
+      任意状态 -> cancelled。旧 review 只读映射 done_claimed（W2，ADR-001 r3）。
 工位：starting -> working -> blocked/done -> closed；
       blocked <-> working；idle ≠ done；done 需回执；只有 closed 才删注册表记录。
 真源：plan 仍是任务状态真源；本脚本只校验交付前置条件、追加事件、重放派生状态，不写 .planning。
@@ -50,28 +51,13 @@ sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import CrewPathsError, crew_dir  # noqa: E402
 import crew_util  # noqa: E402  # flock / 原子写唯一实现
+import crew_protocol as protocol  # noqa: E402  # W2 任务协议单一实现
 
-TASK_FLOW = {
-    "backlog": {"ready", "cancelled"},
-    "ready": {"dispatched", "cancelled"},
-    "dispatched": {"running", "cancelled"},
-    "running": {"review", "blocked", "cancelled"},
-    "blocked": {"running", "cancelled"},
-    "review": {"accepted", "cancelled"},
-    "accepted": {"archived", "cancelled"},
-    "archived": {"cancelled"},
-    "cancelled": set(),
-}
-SLOT_FLOW = {
-    "starting": {"working"},
-    "working": {"blocked", "done"},
-    "blocked": {"working"},
-    "done": {"closed"},
-    "closed": set(),
-}
-TASK_STATES = set(TASK_FLOW)
-SLOT_STATES = set(SLOT_FLOW)
-EVENT_KEYS = ("seq", "ts", "kind", "id", "action", "from", "to", "key", "rev")
+TASK_FLOW = protocol.TASK_FLOW
+SLOT_FLOW = protocol.SLOT_FLOW
+TASK_STATES = protocol.TASK_STATES
+SLOT_STATES = protocol.SLOT_STATES
+EVENT_KEYS = protocol.EVENT_KEYS
 
 EXIT_OK, EXIT_REJECT, EXIT_CORRUPT = 0, 2, 3
 
@@ -116,74 +102,24 @@ class Crew:
 
 
 def event_error(obj) -> str | None:
-    if not isinstance(obj, dict):
-        return "not an object"
-    for key in EVENT_KEYS:
-        if key not in obj:
-            return f"missing {key}"
-    if obj["kind"] not in ("task", "slot"):
-        return "bad kind"
-    states = TASK_STATES if obj["kind"] == "task" else SLOT_STATES
-    if obj["from"] not in states or obj["to"] not in states:
-        return "bad state"
-    if not isinstance(obj["seq"], int):
-        return "bad seq"
-    return None
+    return protocol.event_error(obj)
 
 
 def scan_events(crew: Crew) -> tuple[list[dict], list[int], bool]:
     """宽容扫描：返回 (合法事件, 损坏行号, 是否有末尾半行)。"""
-    if not crew.log.exists():
-        return [], [], False
-    raw = crew.log.read_bytes()
-    if not raw:
-        return [], [], False
-    partial = not raw.endswith(b"\n")
-    chunks = raw.split(b"\n")
-    if partial:
-        chunks.pop()
-    else:
-        chunks.pop()  # 末尾换行后的空串
-    events: list[dict] = []
-    bad: list[int] = []
-    for lineno, chunk in enumerate(chunks, 1):
-        if not chunk.strip():
-            bad.append(lineno)
-            continue
-        try:
-            obj = json.loads(chunk.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            bad.append(lineno)
-            continue
-        if event_error(obj):
-            bad.append(lineno)
-            continue
-        events.append(obj)
+    events, bad, partial = protocol.scan_events(crew.dir)
     return events, bad, partial
 
 
 def read_events(crew: Crew) -> list[dict]:
-    events, bad, partial = scan_events(crew)
-    if bad or partial:
-        parts = []
-        if bad:
-            parts.append("corrupt line(s) " + ",".join(str(n) for n in bad))
-        if partial:
-            parts.append("partial trailing line")
-        raise Corrupt("; ".join(parts))
-    return events
+    try:
+        return protocol.read_events(crew.dir)
+    except protocol.CorruptEventLog as exc:
+        raise Corrupt(str(exc)) from exc
 
 
 def derive_state(events: list[dict]) -> dict:
-    tasks: dict[str, dict] = {}
-    slots: dict[str, dict] = {}
-    for ev in events:
-        bucket = tasks if ev["kind"] == "task" else slots
-        rec = bucket.setdefault(ev["id"], {"state": None, "updated": None, "last_key": None})
-        rec["state"] = ev["to"]
-        rec["updated"] = ev["ts"]
-        rec["last_key"] = ev["key"]
-    return {"tasks": tasks, "slots": slots}
+    return protocol.derive_state(events)
 
 
 def append_event(crew: Crew, event: dict) -> None:
@@ -306,6 +242,42 @@ def split_files(values: list[str]) -> list[str]:
     return files
 
 
+def find_done_receipt(crew: Crew, receipt: str | None, ident: str) -> dict | None:
+    """按 task 归一化匹配 done 回执，并按 ADR §1.3 kind 分支判定。"""
+    target, _ = protocol.normalize_task(ident)
+    for data in candidate_receipts(crew, receipt):
+        task_id, _ = protocol.normalize_task(str(data.get("task") or ""))
+        if task_id != target:
+            continue
+        if str(data.get("status") or "").lower() != "done":
+            continue
+        if protocol.done_judgement(data)["ok"]:
+            return data
+    return None
+
+
+def _permission_error(kind: str, ident: str, frm: str, to: str, args, rec: dict) -> str | None:
+    """ADR §1.4 迁移权限矩阵；off/shadow 只告警，on 拒绝。"""
+    if kind != "task" or (args.source or "cli") == "backfill":
+        return None
+    source = args.source or "cli"
+    actor = (args.actor or "").strip()
+    owner = str(rec.get("owner") or "").strip()
+    if to == "stalled" and source != "guard":
+        return "stalled 只能由 guard 标记"
+    if to == "done_claimed":
+        if source == "guard":
+            if not (args.evidence or "").strip():
+                return "guard 重放 done_claimed 必须带 --evidence <receipt_id>"
+        elif owner and actor and actor != owner:
+            return f"done_claimed 只能由 owner（{owner}）发起"
+    if to in ("accepted", "rejected") and owner and actor == owner:
+        return "accepted/rejected 必须由非 owner（helm/firstmate）发起"
+    if (frm, to) == ("dispatched", "running") and source != "guard" and owner and actor and actor != owner:
+        return f"dispatched->running 只能由 owner（{owner}）或 guard 发起"
+    return None
+
+
 def check_gate(crew: Crew, kind: str, ident: str, frm: str, to: str, args, state: dict) -> None:
     if kind == "task":
         if to == "cancelled":
@@ -333,22 +305,24 @@ def check_gate(crew: Crew, kind: str, ident: str, frm: str, to: str, args, state
                 crew, args.receipt, task=ident, statuses={"blocked", "captain"}
             ):
                 raise Rejected("running->blocked requires blocked/captain receipt")
-        elif (frm, to) == ("running", "review"):
-            if not find_receipt(
-                crew,
-                args.receipt,
-                task=ident,
-                statuses={"done"},
-                require_done_payload=True,
-            ):
-                raise Rejected("running->review requires done receipt with changed_files and evidence")
-        elif (frm, to) == ("review", "accepted"):
+        elif to == "done_claimed":
+            if not find_done_receipt(crew, args.receipt, ident):
+                raise Rejected(
+                    "running->done_claimed requires done receipt satisfying kind branch "
+                    "(evidence + changed_files 或可复算证据类型)")
+        elif to == "accepted":
             review = require_file(crew, args.review, "--review (reviewer PASS)")
             if "PASS" not in review.read_text(encoding="utf-8", errors="replace"):
                 raise Rejected("--review does not contain PASS")
             require_file(crew, args.spot_check, "--spot-check (逐节点抽验记录)")
             if not args.plan_updated:
-                raise Rejected("review->accepted requires --plan-updated")
+                raise Rejected("done_claimed->accepted requires --plan-updated")
+        elif to == "rejected":
+            if not (args.note or "").strip():
+                raise Rejected("rejected requires --note (失败断言)")
+        elif to == "stalled":
+            if (args.source or "cli") != "guard":
+                raise Rejected("stalled 只能由 guard 标记（--source guard）")
         elif (frm, to) == ("accepted", "archived"):
             require_file(crew, args.evidence_archive, "--evidence-archive")
             if not args.plan_closed:
@@ -376,10 +350,14 @@ def drop_registry_entry(crew: Crew, ident: str) -> None:
 
 
 def cmd_transition(crew: Crew, args) -> int:
-    kind, ident, to = args.kind, args.ident, args.to
+    kind, ident = args.kind, args.ident
+    to = protocol.norm_state(args.to)
     flow = TASK_FLOW if kind == "task" else SLOT_FLOW
     if to not in flow:
-        raise Rejected(f"unknown {kind} state: {to}")
+        raise Rejected(f"unknown {kind} state: {args.to}")
+    if args.to != to:
+        # 旧 review 只读兼容：新写入统一 done_claimed。
+        print(f"note: {args.to} -> {to} (legacy alias)", file=sys.stderr)
     with crew.locked(exclusive=True):
         events = read_events(crew)
         key = f"{kind}:{ident}:{to}:{args.revision}"
@@ -393,11 +371,28 @@ def cmd_transition(crew: Crew, args) -> int:
             frm = state["tasks"].get(ident, {}).get("state", "backlog")
         else:
             frm = state["slots"].get(ident, {}).get("state", "starting")
-        if args.expect and args.expect != frm:
+        frm = protocol.norm_state(frm)
+        if args.expect and protocol.norm_state(args.expect) != frm:
             raise Rejected(f"expect {args.expect}, actual {frm}")
         if to not in flow.get(frm, set()):
             raise Rejected(f"illegal transition: {kind} {ident} {frm}->{to}")
         check_gate(crew, kind, ident, frm, to, args, state)
+        if kind == "task":
+            rec = state["tasks"].get(ident, {})
+            permission = _permission_error(kind, ident, frm, to, args, rec)
+            if permission:
+                mode = protocol.protocol_mode(crew.root)
+                if mode == "on":
+                    raise Rejected(permission)
+                if mode == "shadow":
+                    print(f"warning: {permission} (shadow)", file=sys.stderr)
+        evidence = (args.evidence or "").strip()
+        if to == "done_claimed" and not evidence:
+            receipt = find_done_receipt(crew, args.receipt, ident)
+            evidence = str((receipt or {}).get("receipt_id") or "")
+        owner = (args.owner or "").strip()
+        if not owner and kind == "task" and to == "dispatched":
+            owner = (args.slot or "").strip()
         event = {
             "seq": max((ev["seq"] for ev in events), default=0) + 1,
             "ts": now_ts(),
@@ -409,8 +404,15 @@ def cmd_transition(crew: Crew, args) -> int:
             "key": key,
             "rev": args.revision,
             "actor": args.actor,
-            "note": args.note,
+            "source": args.source,
+            "evidence": evidence,
         }
+        if owner:
+            event["owner"] = owner
+        if (args.level or "").strip():
+            event["level"] = args.level.strip()
+        if args.note:
+            event["note"] = args.note
         append_event(crew, event)
         if kind == "slot" and to == "closed":
             drop_registry_entry(crew, ident)
@@ -477,24 +479,64 @@ def cmd_validate(crew: Crew, args) -> int:
     seen_keys: set[str] = set()
     tasks: dict[str, str] = {}
     slots: dict[str, str] = {}
+    owners: dict[str, str] = {}
+    cycle_seen: dict[str, set[str]] = {}
     for ev in events:
         key = ev["key"]
         if key in seen_keys:
             issues.append(f"seq {ev['seq']}: duplicate key {key}")
         seen_keys.add(key)
+        if ev["kind"] in protocol.HEARTBEAT_KINDS:
+            if ev.get("from") != "" or ev.get("to") != "":
+                issues.append(f"seq {ev['seq']}: {ev['kind']} carries from/to")
+            continue
+        source = str(ev.get("source") or "")
+        frm = protocol.norm_state(str(ev.get("from")))
+        to = protocol.norm_state(str(ev.get("to")))
         bucket = tasks if ev["kind"] == "task" else slots
         flow = TASK_FLOW if ev["kind"] == "task" else SLOT_FLOW
         initial = "backlog" if ev["kind"] == "task" else "starting"
         current = bucket.get(ev["id"], initial)
-        if ev["from"] != current:
-            issues.append(
-                f"seq {ev['seq']}: {ev['kind']} {ev['id']} from={ev['from']} but state={current}"
-            )
-        if ev["to"] not in flow.get(ev["from"], set()):
-            issues.append(
-                f"seq {ev['seq']}: illegal {ev['kind']} {ev['id']} {ev['from']}->{ev['to']}"
-            )
-        bucket[ev["id"]] = ev["to"]
+        if source == "backfill":
+            if to != "done_claimed":
+                issues.append(f"seq {ev['seq']}: backfill must target done_claimed")
+        else:
+            if frm != current:
+                issues.append(
+                    f"seq {ev['seq']}: {ev['kind']} {ev['id']} from={frm} but state={current}"
+                )
+            if to not in flow.get(frm, set()):
+                issues.append(
+                    f"seq {ev['seq']}: illegal {ev['kind']} {ev['id']} {frm}->{to}"
+                )
+        if ev.get("owner"):
+            owners[ev["id"]] = ev["owner"]
+        elif ev["kind"] == "task" and to == "dispatched" and ev.get("actor"):
+            owners.setdefault(ev["id"], ev["actor"])
+        if ev["kind"] == "task":
+            if to == "stalled" and source != "guard":
+                issues.append(f"seq {ev['seq']}: stalled only by guard")
+            if to == "done_claimed":
+                evidence = str(ev.get("evidence") or "")
+                if not evidence:
+                    issues.append(f"seq {ev['seq']}: done_claimed missing evidence")
+                seen = cycle_seen.setdefault(ev["id"], set())
+                if evidence and evidence in seen:
+                    issues.append(
+                        f"seq {ev['seq']}: duplicate done_claimed in same cycle: {evidence}"
+                    )
+                seen.add(evidence)
+                if source == "guard" and not str(ev.get("actor") or ""):
+                    issues.append(f"seq {ev['seq']}: guard replay missing actor=owner")
+            if to == "rejected":
+                cycle_seen[ev["id"]] = set()
+            if to in ("accepted", "rejected"):
+                owner = owners.get(ev["id"], "")
+                if owner and ev.get("actor") == owner:
+                    issues.append(
+                        f"seq {ev['seq']}: {to} must be non-owner, actor={owner}"
+                    )
+        bucket[ev["id"]] = to
     if issues:
         for issue in issues:
             print(f"invalid: {issue}", file=sys.stderr)
@@ -524,6 +566,56 @@ def cmd_recover(crew: Crew, args) -> int:
     return EXIT_OK
 
 
+def _inbox_receipts(crew: Crew) -> list[dict]:
+    inbox = crew.dir / "inbox"
+    if not inbox.is_dir():
+        return []
+    receipts = []
+    for path in sorted(inbox.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict):
+            receipts.append(data)
+    return receipts
+
+
+def cmd_backfill(crew: Crew, args) -> int:
+    start = args.protocol_start or protocol.protocol_start(crew.dir)
+    report = protocol.backfill(
+        crew.dir, _inbox_receipts(crew), apply=args.apply,
+        protocol_start_ts=start, by=args.by)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"backfill {report['mode']}: receipts={report['total_receipts']} "
+            f"done={report['done_receipts']} would_backfill={report['would_backfill']} "
+            f"appended={report['appended']} skipped={report['skipped']} "
+            f"conflicts={report['conflicts']} unclassified={report['unclassified']}")
+        print("classes: " + ", ".join(
+            f"{key}={value}" for key, value in sorted(report["classified"].items())))
+        print("evidence: " + ", ".join(
+            f"{key}={value}" for key, value in sorted(report["by_evidence_type"].items())))
+    return EXIT_OK
+
+
+def cmd_shadow(crew: Crew, args) -> int:
+    report = protocol.shadow_report(read_events(crew), _inbox_receipts(crew))
+    if args.write:
+        protocol.crew_util.atomic_write_json(Path(args.write), report)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"shadow: events={report['tasks_with_events']} "
+            f"receipts={report['tasks_with_receipts']} overlap={report['overlap']} "
+            f"agree={report['agree']} disagree={report['disagree']} "
+            f"ratio={report['agreement_ratio']}")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="轻量编排状态机（任务/工位 + 事件日志）")
     parser.add_argument("--root", help="仓根（含 .git）；默认从 cwd 向上查找")
@@ -536,6 +628,12 @@ def build_parser() -> argparse.ArgumentParser:
     transition.add_argument("--revision", required=True, help="幂等键的一部分")
     transition.add_argument("--expect", help="仅当当前状态匹配时才执行")
     transition.add_argument("--actor", default=os.environ.get("USER", ""))
+    transition.add_argument("--source", default="cli",
+                            choices=["cli", "guard", "backfill"],
+                            help="迁移来源（权限矩阵；guard 重放需 --evidence）")
+    transition.add_argument("--owner", default="", help="任务 owner（dispatched 时绑定）")
+    transition.add_argument("--level", default="", help="L0/L1/L2（dispatch 时写入）")
+    transition.add_argument("--evidence", default="", help="迁移证据 ID（done_claimed 用 receipt_id）")
     transition.add_argument("--note", default="")
     transition.add_argument("--ticket-file", help="工单 JSON（默认 tickets/<id>.json）")
     transition.add_argument("--slot", default="", help="ready->dispatched 的工位名")
@@ -568,6 +666,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     recover = sub.add_parser("recover", help="清理末尾半行/损坏行并从日志重建状态")
     recover.set_defaults(func=cmd_recover)
+
+    backfill = sub.add_parser("backfill", help="存量 done 回执回填 done_claimed（W2-1）")
+    backfill.add_argument("--apply", action="store_true", help="真正追加事件（默认 dry-run）")
+    backfill.add_argument("--dry-run", action="store_true", help="只统计，不写事件（默认）")
+    backfill.add_argument("--protocol-start", help="存量边界时刻（缺省读 protocol-start.json）")
+    backfill.add_argument("--by", default="backfill")
+    backfill.add_argument("--json", action="store_true")
+    backfill.set_defaults(func=cmd_backfill)
+
+    shadow = sub.add_parser("shadow", help="事件 vs 回执一致性报告（7 天影子骨架）")
+    shadow.add_argument("--json", action="store_true")
+    shadow.add_argument("--write", help="报告落盘路径")
+    shadow.set_defaults(func=cmd_shadow)
     return parser
 
 

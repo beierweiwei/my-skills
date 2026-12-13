@@ -40,8 +40,13 @@ CTX_GATE_MAX_COMMANDS = 2
 CTX_GATE_MAX_READ_BYTES = 9728
 CTX_GATE_MAX_READ_BYTES_SINGLE = 8704
 HELM_TAB_LABEL = "总舵"  # 总舵 tab 默认标签；自定义 helm.tabLabel 时两者都算（T118）
+# W2 任务租约：试点期默认 45min，上限 60min（ADR §3）。
+DEFAULT_LEASE_MINUTES = 45
 
 DEFAULT_CONFIG: dict = {
+    # W2 任务协议：off（只产 shadow 事件）/ shadow / on（严格对账与校验）。
+    "taskProtocol": "off",
+    "taskLeaseMinutes": DEFAULT_LEASE_MINUTES,
     "portfolioDir": ".planning/portfolio",
     "portfolioMatch": "*portfolio*",
     "board": {"path": "docs/进度追踪.md", "title": "进度追踪", "archive": ""},

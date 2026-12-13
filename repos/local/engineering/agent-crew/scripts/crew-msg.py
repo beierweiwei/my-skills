@@ -109,6 +109,7 @@ import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一检测实现）
 import crew_prompt_adapters  # noqa: E402  # P0：runtime 判定/清空/ctx 唯一接口
 import crew_evidence  # noqa: E402  # T186：证据指针校验独立模块
+import crew_protocol  # noqa: E402  # W2：任务协议 kind 分支/归一化唯一实现
 try:  # W3：回执闸门只观测；模块缺失（旧安装）不阻断回执写入。
     import receipt_gate  # noqa: E402
 except Exception:  # noqa: BLE001
@@ -346,6 +347,49 @@ def _attach_gate_fields(receipt: dict, task_refs, completion, remaining,
                         ("evidence_level", evidence_level)):
         if isinstance(value, str) and value.strip():
             receipt[name] = value.strip()
+
+
+def _apply_task_protocol(receipt: dict, crew_dir: Path, root: Path) -> None:
+    """W2-3：kind 分支校验（P3 前只 warn）+ review phase 强制/推导。
+
+    `legacy` 仅派生、不得写入新回执；receipt_id 幂等由 write_receipt 负责，
+    这里不做内容去重。
+    """
+    if str(receipt.get("evidence_type") or "") == "legacy":
+        raise CrewMsgError("evidence_type=legacy 仅用于存量派生，新回执不得标 legacy")
+    kind = crew_protocol.receipt_kind(receipt)
+    if kind == "review" and not str(receipt.get("phase") or "").strip():
+        target, _ = crew_protocol.normalize_task(str(receipt.get("task") or ""))
+        count = 0
+        for data in list_receipts(crew_dir):
+            peer_id, _ = crew_protocol.normalize_task(str(data.get("task") or ""))
+            if (peer_id == target and crew_protocol.receipt_kind(data) == "review"
+                    and str(data.get("status") or "").lower() == "done"):
+                count += 1
+        receipt["phase"] = f"R{count + 1}"
+    evidence_type = crew_protocol.derive_evidence_type(receipt)
+    changed = [item for item in (receipt.get("changed_files") or []) if str(item).strip()]
+    evidence = [item for item in (receipt.get("evidence") or []) if str(item).strip()]
+    if kind in crew_protocol.WORK_KINDS:
+        ok = bool(changed) or evidence_type in crew_protocol.WORK_EVIDENCE_TYPES
+        requirement = "changed_files≥1 或 evidence_type∈unit/integration/e2e/repro/regression/gate"
+    elif kind in crew_protocol.REVIEW_KINDS:
+        ok = evidence_type in crew_protocol.REVIEW_EVIDENCE_TYPES
+        requirement = "evidence_type∈review/real-run/gate/dry-run/screenshot"
+    else:
+        ok = bool(changed) or evidence_type in crew_protocol.WORK_EVIDENCE_TYPES
+        requirement = "按 work 处理：changed_files≥1 或可复算证据类型"
+    problems = []
+    if not evidence:
+        problems.append("evidence 为空")
+    if not ok:
+        problems.append(f"kind={kind} 需 {requirement}")
+    if not problems:
+        return
+    message = "回执任务协议校验：" + "；".join(problems)
+    if crew_protocol.protocol_mode(root) == "on":
+        raise CrewMsgError(message)
+    print(f"warning: {message}（P3 前只 warn）", file=sys.stderr)
 
 
 def validate_receipt(receipt: dict) -> None:
@@ -1805,6 +1849,7 @@ def _cmd_write(args, crew_dir: Path) -> int:
         evidence_type=getattr(args, "evidence_type", ""),
         evidence_level=getattr(args, "evidence_level", ""),
     )
+    _apply_task_protocol(receipt, crew_dir, _project_root_from_crew(crew_dir))
     try:
         result = write_receipt(
             crew_dir,
