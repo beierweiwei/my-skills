@@ -312,5 +312,19 @@ class DeriveTest(TempGit):
         self.assertEqual(state["reason"], "need:rejected")
 
 
+class ShadowReportTest(TempGit):
+    def test_done_receipt_uses_five_state(self):
+        events = [
+            task_event(1, "T1", "", "ready", T0, 1),
+            task_event(2, "T1", "ready", "running", T0 + 1, 2, actor="a"),
+            task_event(3, "T1", "running", "done", T0 + 2, 3, evidence="r1"),
+        ]
+        receipts = [{"task": "T1", "ts": iso(T0 + 2), "status": "done"}]
+        report = protocol.shadow_report(events, receipts)
+        self.assertEqual(report["agree"], 1)
+        self.assertEqual(report["disagreements"], [])
+        self.assertNotIn("done_claimed", json.dumps(report))
+
+
 if __name__ == "__main__":
     unittest.main()

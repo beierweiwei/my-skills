@@ -235,11 +235,7 @@ def cmd_migrate(args, root):
     raise SystemExit(proc.returncode)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="统一任务域薄 CLI（人/agent 共用）")
-    parser.add_argument("--root", help="仓根；默认从 cwd 向上找 git")
-    sub = parser.add_subparsers(dest="command", required=True)
-
+def _add_task_parsers(sub) -> None:
     create = sub.add_parser("create", help="创建任务（ready）")
     create.add_argument("id")
     create.add_argument("--title", default="")
@@ -296,6 +292,8 @@ def build_parser() -> argparse.ArgumentParser:
     cancel.add_argument("--actor", default="helm-1")
     cancel.set_defaults(func=cmd_cancel)
 
+
+def _add_admin_parsers(sub) -> None:
     dep = sub.add_parser("dep", help="依赖增删/图")
     dep.add_argument("action", choices=["add", "remove", "graph"])
     dep.add_argument("id", nargs="?")
@@ -320,6 +318,14 @@ def build_parser() -> argparse.ArgumentParser:
     grp.add_argument("--dry-run", action="store_true")
     grp.add_argument("--apply", action="store_true")
     migrate.set_defaults(func=cmd_migrate)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="统一任务域薄 CLI（人/agent 共用）")
+    parser.add_argument("--root", help="仓根；默认从 cwd 向上找 git")
+    sub = parser.add_subparsers(dest="command", required=True)
+    _add_task_parsers(sub)
+    _add_admin_parsers(sub)
     return parser
 
 

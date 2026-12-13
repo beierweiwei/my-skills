@@ -749,7 +749,7 @@ def classify_receipt(receipt: dict, protocol_start_ts: str | None = None) -> dic
 def backfill(crew_dir: Path, receipts: list[dict], *, apply: bool,
              protocol_start_ts: str | None = None,
              by: str = "backfill") -> dict:
-    """按 task 去重取最新且通过 §1.3 的 done 回执生成 done_claimed。
+    """按 task 去重取最新且通过 §1.3 的 done 回执生成 done。
 
     dry-run 只统计；apply 追加事件并写 task_alias 映射，重复执行 no-op。
     """
@@ -998,7 +998,7 @@ def shadow_report(events: list[dict], receipts: list[dict]) -> dict:
         if status == "captain":
             status = "blocked"
         if status in ("done", "blocked"):
-            state = "done_claimed" if status == "done" else "blocked"
+            state = "done" if status == "done" else "blocked"
             receipt_state[task_id] = state
     both = sorted(set(derived) & set(receipt_state))
     agree = [task for task in both if derived[task].get("state") == receipt_state[task]]

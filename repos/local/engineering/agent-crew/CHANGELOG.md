@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.99 — 2026-12-13
+
+清 2.2.98 两处残留：
+
+- `crew_protocol.shadow_report()`：done 回执的 receipt_state 由 `done_claimed` 改为 `done`，与五状态模型一致，影子一致性报告不再出现已删除状态。
+- `backfill()` docstring 同步改为「生成 done」。
+- 测试：新增 `ShadowReportTest`，断言 done 回执状态为 done、一致率 100%、报告无 `done_claimed`。
+
 ## 2.2.98 — 2026-12-13
 
 统一任务域模型（状态/权限/依赖/验收单一实现）：
