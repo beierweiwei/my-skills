@@ -112,6 +112,19 @@ class CrewReadTest(unittest.TestCase):
         # 2.2.109/P0：摘要瘦身（4 动作 + 3 职责）后不再必然截断，但必须 ≤2KB
         self.assertLessEqual(len(data["text"].encode("utf-8")), cr.ROLE_MAX_BYTES)
 
+    def test_role_summary_still_truncates_very_long_role(self):
+        # 2.2.109 评审 P2-6：超长角色（中文 3B/字）仍必须硬截断并给 --section 指针
+        body = ["---", "name: crew-builder", "description: 测试。", "---", "# Builder", ""]
+        for section in ("职责边界", "动作清单"):
+            body += [f"## {section}"]
+            body += [f"- 超长条目{i}" + "长" * 400 for i in range(8)]
+            body.append("")
+        self.role.write_text("\n".join(body), encoding="utf-8")
+        data = _json_run(["role", str(self.role), "--root", str(self.root)])
+        self.assertTrue(data["truncated"])
+        self.assertLessEqual(len(data["text"].encode("utf-8")), cr.ROLE_MAX_BYTES)
+        self.assertIn("--section", data["text"])
+
     def test_rule_prefers_unique_heading(self):
         refs = self.root / "references"
         refs.mkdir()
