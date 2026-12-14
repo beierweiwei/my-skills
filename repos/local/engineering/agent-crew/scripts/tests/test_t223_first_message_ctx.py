@@ -82,7 +82,7 @@ class T223Base(unittest.TestCase):
         stack.enter_context(mock.patch.object(
             d, "pending_approval_for", return_value=[]))
         stack.enter_context(mock.patch.object(
-            d, "_precheck_taskstate", return_value=None))
+            d, "_precheck_dispatch", return_value=None))
         stack.enter_context(mock.patch.object(d, "run_herdr"))
         deliver = stack.enter_context(mock.patch.object(d, "_prompt_deliver"))
         return stack, deliver
@@ -128,7 +128,7 @@ class T223Base(unittest.TestCase):
                 return_value=("default", "config", "w-1")),
             "_start_first_message": mock.Mock(
                 return_value=("首单正文\n", False)),
-            "_precheck_taskstate": mock.Mock(return_value=None),
+            "_precheck_dispatch": mock.Mock(return_value=None),
             "_start_helm_tab_gate": mock.Mock(return_value=None),
             "_start_sync_role_for_station": mock.Mock(return_value={}),
             "crew_dir": mock.Mock(return_value=self.crew),

@@ -473,7 +473,9 @@ class FlushDedupeTest(unittest.TestCase):
         args = Namespace(agent="w-1", message_file=str(self.msg), json=False,
                          task=None, no_require_receipt=False,
                          allow_unknown_ctx=False, flush=False)
-        self.assertEqual(0, d.cmd_prompt(args, self.root))
+        # T235：本用例测无 task 不落任务标记，隔离派单判重（无 key 会被默认拦）。
+        with mock.patch.object(d, "_precheck_dispatch", return_value=None):
+            self.assertEqual(0, d.cmd_prompt(args, self.root))
         run.assert_called_once()
         self.assertFalse([row for row in self.log_rows()
                           if row.get("focus") == "task-inject"],

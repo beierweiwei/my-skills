@@ -134,6 +134,7 @@ CORE_TOP_KEYS = {
     "receiptGate", "roles",
     "agents", "hooks", "schemaVersion",
     "taskProtocol", "taskLeaseMinutes", "preflight", "history",
+    "dispatchDedupe",
 }
 RUNTIME_DIRECT_PATTERNS = (
     re.compile(r"herdr\s+agent\s+(?:start|prompt|close)\b"),
@@ -1210,6 +1211,9 @@ class Doctor:
         if guard is not None:
             problems.extend(_schema_guard_problems(guard))
         warnings.extend(_schema_guard_warnings(guard))
+        dedupe = config.get("dispatchDedupe")
+        if dedupe is not None:
+            problems.extend(_schema_dispatch_dedupe_problems(dedupe))
         problems.extend(_schema_roles_problems(config.get("roles"), self.role_entries))
         if problems:
             return Result("config.schema", "fail", "；".join(problems),
@@ -3233,6 +3237,32 @@ METHODS = {
 
 
 # ---------- config.schema / agents.config 步骤函数（S12d：≤80 行） ----------
+
+def _schema_dispatch_dedupe_problems(value) -> list[str]:
+    """T235：dispatchDedupe 子键校验（mode/近似阈值/窗口）。"""
+    if not isinstance(value, dict):
+        return [f"dispatchDedupe 应为对象：{value!r}"]
+    problems: list[str] = []
+    mode = value.get("mode", "enforce")
+    if mode not in ("enforce", "warn", "off"):
+        problems.append(f"dispatchDedupe.mode 非法：{mode!r}（enforce|warn|off）")
+    near = value.get("nearDuplicate", "warn")
+    if near not in ("warn", "off"):
+        problems.append(
+            f"dispatchDedupe.nearDuplicate 非法：{near!r}（warn|off）")
+    for key, kind, low in (("nearJaccard", float, 0.0),
+                           ("nearHamming", int, 0),
+                           ("taskWindowMinutes", (int, float), 0),
+                           ("digestWindowMinutes", (int, float), 0),
+                           ("intentTtlMinutes", (int, float), 0),
+                           ("maxSupersedesPerHour", int, 1)):
+        if key not in value:
+            continue
+        item = value[key]
+        if isinstance(item, bool) or not isinstance(item, kind) or item < low:
+            problems.append(f"dispatchDedupe.{key} 非法：{item!r}")
+    return problems
+
 
 def _schema_capacity_problems(capacity) -> list[str]:
     if not isinstance(capacity, dict):

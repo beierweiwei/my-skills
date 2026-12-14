@@ -1116,7 +1116,7 @@ class NotifyCommandTest(unittest.TestCase):
 
         code, _ = self.dispatch_main(
             "notify", "--agent", "case-agent", "--message-file", self.write_msg("显式"),
-            "--require-receipt", "--json")
+            "--require-receipt", "--dedupe-key", "receipt-opt-in", "--json")
         self.assertEqual(0, code)
         self.assertEqual("显式\n" + dispatch_mod.RECEIPT_LINE, self.calls[-1][-1])
 

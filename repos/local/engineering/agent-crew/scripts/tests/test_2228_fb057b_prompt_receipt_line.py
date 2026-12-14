@@ -65,7 +65,9 @@ class Fb057bPromptReceiptLineTest(unittest.TestCase):
 
     def dispatch_main(self, *args: str) -> int:
         out = io.StringIO()
-        with mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr):
+        with mock.patch.object(dispatch_mod, "_precheck_dispatch",
+                return_value=None), \
+                mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr):
             with redirect_stdout(out):
                 return dispatch_mod.main(["--root", str(self.root), *args])
 

@@ -84,7 +84,9 @@ class CtxGateHarness(unittest.TestCase):
 
     def dispatch_main(self, *args: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr):
+        with mock.patch.object(dispatch_mod, "_precheck_dispatch",
+                return_value=None), \
+                mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr):
             with redirect_stdout(out), redirect_stderr(err):
                 code = dispatch_mod.main(["--root", str(self.root), *args])
         return code, out.getvalue(), err.getvalue()
@@ -233,7 +235,9 @@ class CtxGateTest(CtxGateHarness):
             return self.fake_herdr(argv)
 
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(dispatch_mod, "run_herdr", side_effect=broken_read):
+        with mock.patch.object(dispatch_mod, "_precheck_dispatch",
+                return_value=None), \
+                mock.patch.object(dispatch_mod, "run_herdr", side_effect=broken_read):
             with redirect_stdout(out), redirect_stderr(err):
                 code = dispatch_mod.main([
                     "--root", str(self.root), "prompt",
@@ -253,7 +257,9 @@ class CtxGateTest(CtxGateHarness):
             return self.fake_herdr(argv)
 
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(dispatch_mod, "run_herdr", side_effect=broken_read):
+        with mock.patch.object(dispatch_mod, "_precheck_dispatch",
+                return_value=None), \
+                mock.patch.object(dispatch_mod, "run_herdr", side_effect=broken_read):
             with redirect_stdout(out), redirect_stderr(err):
                 code = dispatch_mod.main([
                     "--root", str(self.root), "prompt",

@@ -90,7 +90,9 @@ class DispatchNotifyInboxTest(unittest.TestCase):
 
     def main(self, *args: str, root: Path | None = None) -> tuple[int, str]:
         out = io.StringIO()
-        with mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr):
+        with mock.patch.object(dispatch_mod, "_precheck_dispatch",
+                return_value=None), \
+                mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr):
             with redirect_stdout(out):
                 code = dispatch_mod.main(
                     ["--root", str(root or self.sender), *args])

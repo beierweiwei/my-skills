@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.105 — 2026-12-14
+
+T235 防重复派单（直接 enforce，不设 warn 观察期）：
+
+- **发送方台账**：新增 `<crew-dir>/dispatch-ledger.jsonl`（append-only，flock 临界区）；查重与 `intent` 预留同锁完成，投递后 `delivered`、失败 `failed`；`superseded/done/blocked/expired` 为终态。
+- **源正文归一化**：摘要按角色装饰前的原文计算（去 CLAIM/回执行/读取预算行、统一换行/空白）；精确 SHA-256；3-gram Jaccard 与 SimHash 汉明只做近似告警。
+- **判定**：身份（task/--dedupe-key）与精确内容跨 target 默认 block；同 target 同文幂等 skip、同 target 新文续派放行；近似重复只 warn；`broadcast` 一对多放行；执行派单无 key 默认 block；`notify --require-receipt` 无 key 默认 block。
+- **CLI**：`--kind task|broadcast`、`--dedupe-key`、`--allow-multi-target --reason`、`--supersedes`、`--files`、`--force` 必须配 `--reason`；prompt/start/notify 全覆盖。
+- **owner 唯一性**：`crew-task start`/`crew-state transition` 改 running owner 必须 `--reassign --from <旧owner> --reason`，事件记 `ownerFrom`；dispatch 侧 running owner 不符默认 block。
+- **配置**：`.planning/orchestration.json` 增 `dispatchDedupe`（mode/exactBlock/nearDuplicate/阈值/窗口/requireDedupeKey/requireTaskOwner/maxSupersedesPerHour），热读；`mode=off` 仅作故障回滚。
+- 测试：新增 `test_dispatch_dedupe.py`（CASE 同源双目标、身份/精确、近似只 warn、广播、改派、并发 flock、跨项目、owner/资源冲突）；T185/dispatch/guard 回归绿。
+
 ## 2.2.104 — 2026-12-14
 
 需求9 残留 P2 修复：

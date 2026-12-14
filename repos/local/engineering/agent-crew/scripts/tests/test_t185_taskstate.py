@@ -147,17 +147,21 @@ class TaskStateTest(unittest.TestCase):
         return module
 
     def test_dispatch_precheck_blocks_and_force_logs(self):
+        # T235：查重真源改为发送方台账（_precheck_dispatch），不再读 agent-log。
         dispatch = self._dispatch()
-        args = argparse.Namespace(force=False, command="prompt")
+        args = argparse.Namespace(
+            force=False, kind="task", dedupe_key=None,
+            allow_multi_target=False, reason="", supersedes="", files=None)
+        dispatch._precheck_dispatch(args, self.root, "w1", "继续 T1", "T1")
         with self.assertRaises(dispatch.DispatchError) as ctx:
-            dispatch._precheck_taskstate(
-                args, self.root, "w1", "继续 T1", "T1")
-        self.assertEqual(1, ctx.exception.code)
-        self.assertIn("查重命中", str(ctx.exception))
+            dispatch._precheck_dispatch(args, self.root, "w2", "继续 T1", "T1")
+        self.assertEqual(2, ctx.exception.code)
+        self.assertIn("派单已拦", str(ctx.exception))
         args.force = True
-        dispatch._precheck_taskstate(args, self.root, "w1", "继续 T1", "T1")
+        args.reason = "人工确认重派"
+        dispatch._precheck_dispatch(args, self.root, "w2", "继续 T1", "T1")
         log = self.log.read_text(encoding="utf-8")
-        self.assertIn("dedupe-force", log)
+        self.assertIn("dispatch-dup-warn", log)
 
 
 if __name__ == "__main__":

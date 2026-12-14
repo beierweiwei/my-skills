@@ -82,7 +82,7 @@ class PromptFlushT197Test(unittest.TestCase):
         self.assertFalse(d._prompt_is_first_report_pending(
             self.root, "w-1", {"role": "builder"}))
         run = self.patches()
-        with mock.patch.object(d, "_precheck_taskstate"):
+        with mock.patch.object(d, "_precheck_dispatch", return_value=None):
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
         run.assert_called_once()
         self.assertFalse((self.crew / "prompt-queue/w-1.json").exists())
@@ -124,7 +124,7 @@ class PromptFlushT197Test(unittest.TestCase):
         self.assertFalse(d._prompt_is_first_report_pending(
             self.root, "w-1", {"role": "builder"}))
         run = self.patches()
-        with mock.patch.object(d, "_precheck_taskstate"):
+        with mock.patch.object(d, "_precheck_dispatch", return_value=None):
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
         run.assert_called_once()
 

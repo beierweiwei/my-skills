@@ -2461,6 +2461,14 @@ def _flush_deliver_one(args: argparse.Namespace, info: dict, ctx_note: str,
     message = str(item["message"])
     task = item.get("task")
     digest = message_digest(message)
+    dedupe = item.get("dedupe") if isinstance(item.get("dedupe"), dict) else {}
+    dispatch_id = str(dedupe.get("dispatch_id") or "")
+    if dispatch_id:
+        # T235/plan 3.7：队列 flush 按 dispatch_id 复核，已投/已改派丢弃。
+        status = dispatch_dedupe.status_of(crew_dir(root), dispatch_id)
+        if status in ("delivered", "superseded", "done"):
+            _log_queue_dispatch_skip(root, args.agent, item, dispatch_id, status)
+            return False
     matched = _digest_task_match(seen.get(digest), task)
     if matched and not getattr(args, "force", False):
         _log_prompt_dedupe_skip(root, args.agent, task, digest, info)
@@ -2477,11 +2485,28 @@ def _flush_deliver_one(args: argparse.Namespace, info: dict, ctx_note: str,
             "reason": "flush --force 显式放行窗口内同 task+正文",
         })
     receipt_required = bool(item.get("receipt_required", True))
-    _prompt_deliver(args, info, ctx_note, receipt_required, root, message,
-                    focused_empty=focused_empty, task=task, queued_flush=True,
-                    compact=compact, source="flush")
+    try:
+        _prompt_deliver(args, info, ctx_note, receipt_required, root, message,
+                        focused_empty=focused_empty, task=task,
+                        queued_flush=True, compact=compact, source="flush",
+                        dispatch_id=dispatch_id or None)
+    except DispatchError:
+        if dispatch_id:
+            dispatch_dedupe.mark(crew_dir(root), dispatch_id, "failed")
+        raise
     seen.setdefault(digest, set()).add(str(task or "").strip())
     return True
+
+
+def _log_queue_dispatch_skip(root: Path, agent: str, item: dict,
+                             dispatch_id: str, status: str) -> None:
+    """T235：排队项对应派单已投递/已改派，丢弃重投并留审计。"""
+    append_log(root, {
+        "ts": utc_now(), "action": "prompt", "agent": agent,
+        "task": item.get("task"), "delivery": "none",
+        "result": "queue-dispatch-skip",
+        "reason": f"dispatch {dispatch_id} 状态 {status}，丢弃排队重投",
+    })
 
 
 def prompt_queue_path(root: Path, agent: str) -> Path:
@@ -2617,7 +2642,8 @@ def _prompt_is_first_report_pending(root: Path, agent: str, info: dict) -> bool:
 def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
                    task: str | None, compact: bool = False,
                    source: str = "enqueue",
-                   deadline: str | None = None) -> Path:
+                   deadline: str | None = None,
+                   meta: dict | None = None) -> Path:
     """把首报窗口内的派单原子追加到 `<crew-dir>/prompt-queue/<agent>.json`。
 
     P1-1：与 flush/restore 共用同一 flock，读改写串行；损坏 JSON 显式报错且
@@ -2651,6 +2677,9 @@ def enqueue_prompt(root: Path, agent: str, message: str, receipt_required: bool,
         }
         if deadline:
             item["deadline"] = deadline
+        if meta:
+            item["dedupe"] = {key: value for key, value in meta.items()
+                              if value not in (None, "")}
         data["messages"].append(item)
         write_json_atomic(path, data)
     return path
@@ -3408,7 +3437,8 @@ def _wait_agent_ready(name: str,
 def _start_deliver_first_message(args: argparse.Namespace, root: Path,
                                  info: dict, name: str, message: str,
                                  receipt_required: bool,
-                                 task: str | None) -> tuple[bool, str]:
+                                 task: str | None,
+                                 dispatch_id: str | None = None) -> tuple[bool, str]:
     """P0：start 就绪后直投首单；走与 prompt 相同的 ctx/聚焦/审批/投递门。"""
     # 复用 prompt 参数口径（agent/task/compact），但不污染 start --json 输出。
     deliver_args = argparse.Namespace(**vars(args))
@@ -3425,7 +3455,7 @@ def _start_deliver_first_message(args: argparse.Namespace, root: Path,
         _prompt_deliver(
             deliver_args, info, ctx_note, receipt_required, root, message,
             focused_empty=focused_empty, task=task, source="start-message",
-            quiet=True)
+            quiet=True, dispatch_id=dispatch_id)
     except DispatchError as exc:
         return False, str(exc)
     except Exception as exc:  # noqa: BLE001 - 首单不丢：异常也回退入队
@@ -3435,7 +3465,8 @@ def _start_deliver_first_message(args: argparse.Namespace, root: Path,
 
 def _start_handle_first_message(args: argparse.Namespace, root: Path,
                                 name: str, runtime: str, message: str,
-                                receipt_required: bool) -> str:
+                                receipt_required: bool,
+                                dispatch_id: str | None = None) -> str:
     """P0：首单就绪即投，否则入队并记录 deadline；返回 start 行 firstMessage。"""
     registry_info = load_registry(root).get(name)
     info = (registry_info if isinstance(registry_info, dict)
@@ -3446,7 +3477,7 @@ def _start_handle_first_message(args: argparse.Namespace, root: Path,
     if ready:
         delivered, why = _start_deliver_first_message(
             args, root, info, name, message, receipt_required,
-            getattr(args, "task", None))
+            getattr(args, "task", None), dispatch_id=dispatch_id)
     if delivered:
         # 投递行由 _prompt_deliver 记 source=start-message/result=ok。
         return "herdr"
@@ -3454,7 +3485,9 @@ def _start_handle_first_message(args: argparse.Namespace, root: Path,
     try:
         enqueue_prompt(root, name, message, receipt_required,
                        getattr(args, "task", None), source="start-message",
-                       deadline=deadline)
+                       deadline=deadline,
+                       meta={"dispatch_id": dispatch_id,
+                             "kind": _resolve_dispatch_kind(args, getattr(args, "task", None))})
     except DispatchError as exc:
         # P2-3：队列损坏先隔离再重投，避免 prompt 再次命中同一损坏队列。
         queue_path = prompt_queue_path(root, name)
@@ -3513,11 +3546,19 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     first_message: str | None = None
     first_message_text: str | None = None
     first_receipt_required = False
+    first_dispatch_id: str | None = None
     if getattr(args, "message_file", None):
         first_message_text, first_receipt_required = _start_first_message(
             args, args.role, root)
-        _precheck_taskstate(args, root, name, first_message_text,
-                            getattr(args, "task", None))
+        first_decision = _precheck_dispatch(
+            args, root, name, first_message_text, getattr(args, "task", None),
+            default_broadcast=False)
+        if first_decision is not None and first_decision.action == "skip":
+            _log_dispatch_skip(root, name, getattr(args, "task", None),
+                               first_message_text, first_decision)
+            first_message_text = None
+        elif first_decision is not None:
+            first_dispatch_id = first_decision.dispatch_id
     code = _start_helm_tab_gate(args, root, config)  # T118：worker 不得落总舵 tab
     if code is not None:
         return code
@@ -3535,7 +3576,7 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     if first_message_text is not None:
         first_message = _start_handle_first_message(
             args, root, name, runtime, first_message_text,
-            first_receipt_required)
+            first_receipt_required, dispatch_id=first_dispatch_id)
     _helm_tab_after(args)  # T118：override 启动后记录落点 tab（前后状态留痕）
     row = _start_log_row(args, outcome, runtime, name, delivery, model,
                          model_source, permission_mode, permission_source,
@@ -3577,10 +3618,12 @@ def _message_with_receipt(args: argparse.Namespace) -> tuple[str, bool]:
     显式 `--require-receipt` 才追加一行 ≤60B；`--no-require-receipt`
     保留兼容并优先生效。消息体只从文件读（--message-file / --message
     路径形态），内联文本拒绝（BUG-010 收口）。
+    T235：装饰前的源正文存 `args._source_message`，派单摘要按源正文计算。
     """
     receipt_required = bool(getattr(args, "require_receipt", False)) and not bool(
         getattr(args, "no_require_receipt", False))
     message = read_message_argument(args)
+    args._source_message = message
     if receipt_required and not message.rstrip("\n").endswith(RECEIPT_LINE):
         message = message.rstrip("\n") + "\n" + RECEIPT_LINE
     return message, receipt_required
@@ -3666,34 +3709,134 @@ def _start_first_message(args: argparse.Namespace, role: str,
     return _prompt_message(args, {"role": role}, root)
 
 
-def _precheck_taskstate(args: argparse.Namespace, root: Path, target: str,
-                        message: str, task: str | None) -> None:
-    """T185：发送前查同 task / 同目标+同正文；命中拒发，--force 留痕放行。"""
+DISPATCH_KIND_RE = re.compile(
+    r"^\s*kind\s*[:：]\s*(task|broadcast)\b", re.IGNORECASE)
+
+
+def _resolve_dispatch_kind(args: argparse.Namespace, task: str | None,
+                           default_broadcast: bool = False) -> str:
+    """T235：先分类再判重。CLI `--kind` 优先，其次消息首行 `kind:`，最后按
+    是否带 task/key 推断；notify 无 key 默认 broadcast，prompt/start 为
+    unclassified（执行派单无 key 默认 block）。"""
+    explicit = str(getattr(args, "kind", "") or "").strip().lower()
+    if explicit in ("task", "broadcast"):
+        return explicit
+    if task or getattr(args, "dedupe_key", None):
+        return "task"
+    source = str(getattr(args, "_source_message", "") or "")
+    match = DISPATCH_KIND_RE.match(source)
+    if match:
+        return match.group(1).lower()
+    return "broadcast" if default_broadcast else "unclassified"
+
+
+def _dispatch_dedupe_config(root: Path) -> dict:
     try:
-        hits = crew_taskstate.check(
-            root, crew_dir(root), task=task, target=target,
-            digest=message_digest(message))
-    except (CrewPathsError, OSError):
+        config = load_config(root)
+    except (DispatchError, OSError):
+        return {}
+    value = config.get("dispatchDedupe")
+    return value if isinstance(value, dict) else {}
+
+
+def _dispatch_stop_notice(root: Path, owner: str, task: str | None,
+                          new_target: str, old_id: str) -> None:
+    """改派后向旧 owner 发 `[stop]`（幂等键由台账 superseded 承担）。"""
+    if not owner:
         return
-    if not hits:
-        return
-    hit = hits[0]
-    if getattr(args, "force", False):
+    text = (f"[stop] 派单 {old_id} 已改派给 {new_target}"
+            f"（task={task or '—'}）。请停止该任务范围内的工作，保留现有证据。")
+    result = "ok"
+    try:
+        run_herdr(["herdr", "agent", "prompt", owner, text])
+    except DispatchError as exc:
+        result = "failed"
+        print(f"warning: [stop] 通知旧 owner {owner} 失败：{exc}", file=sys.stderr)
+    append_log(root, {
+        "ts": utc_now(), "action": "dispatch-stop", "agent": owner,
+        "sender": sender_agent_name(), "task": task, "result": result,
+        "reason": f"superseded by {new_target}（dispatch {old_id}）",
+    })
+
+
+def _precheck_dispatch(args: argparse.Namespace, root: Path, target: str,
+                       message: str, task: str | None,
+                       *, default_broadcast: bool = False,
+                       receipt_required: bool = False):
+    """T235：发送前统一查重并预留 intent；block 直接拒发。
+
+    身份/精确/owner/资源冲突默认 block；近似重复只 warn；显式 broadcast 按类型
+    放行。`--force --reason` 仅人工兜底；`--allow-multi-target --reason` 放行
+    跨目标重复并留痕。
+    """
+    kind = _resolve_dispatch_kind(args, task, default_broadcast)
+    key = getattr(args, "dedupe_key", None) or task
+    if kind == "unclassified" and bool(
+            _dispatch_dedupe_config(root).get("requireDedupeKey", True)):
+        raise DispatchError(
+            "派单已拦（unclassified）：执行派单必须带 `--task` 或 "
+            "`--dedupe-key`；广播用 `--kind broadcast`；确需无 key 执行派单用 "
+            "`--force --reason <理由>`。", 2)
+    if (default_broadcast and receipt_required and not key
+            and kind != "task"):
+        raise DispatchError(
+            "notify 已拦：`--require-receipt` 意味着存在执行 owner，"
+            "必须带 `--task` 或 `--dedupe-key`；纯通报去掉回执要求或用 "
+            "`--kind broadcast`。", 2)
+    source = str(getattr(args, "_source_message", "") or message)
+    try:
+        decision = dispatch_dedupe.precheck_and_reserve(
+            crew_dir(root),
+            project=project_identity(root),
+            sender=sender_agent_name(),
+            target=target,
+            kind=kind,
+            task=task,
+            dedupe_key=key,
+            message=source,
+            message_digest=message_digest(message),
+            config=_dispatch_dedupe_config(root),
+            root=root,
+            files=getattr(args, "files", None) or [],
+            allow_multi_target=bool(getattr(args, "allow_multi_target", False)),
+            reason=str(getattr(args, "reason", "") or ""),
+            supersedes=str(getattr(args, "supersedes", "") or ""),
+            force=bool(getattr(args, "force", False)),
+        )
+    except (CrewPathsError, OSError) as exc:
+        # 台账不可读：fail-open 放行，但显式告警（plan 4：回退不硬拦）。
+        print(f"warning: 派单台账不可用，已放行（{exc}）", file=sys.stderr)
+        return None
+    if decision.action == "block":
+        raise DispatchError(decision.message, 2)
+    for warning in decision.warnings:
+        print(f"warning: 派单查重 {warning}", file=sys.stderr)
         append_log(root, {
-            "ts": utc_now(),
-            "action": args.command if hasattr(args, "command") else "prompt",
-            "agent": target,
-            "sender": sender_agent_name(),
-            "task": task,
+            "ts": utc_now(), "action": "dispatch-dup-warn", "agent": target,
+            "sender": sender_agent_name(), "task": task,
             "message_digest": message_digest(message),
-            "result": "dedupe-force",
-            "reason": f"查重命中 {hit.get('source')}：{hit.get('task')}",
+            "result": "warn", "reason": warning,
         })
-        return
-    ref = hit.get("receipt") or hit.get("ts") or "—"
-    raise DispatchError(
-        f"派单查重命中（{hit.get('source')}）：task={hit.get('task')} @ "
-        f"{hit.get('agent')}，引用 {ref}；确需重派加 --force 留痕", 1)
+    if decision.superseded_owner:
+        _dispatch_stop_notice(root, decision.superseded_owner,
+                              decision.superseded_task, target,
+                              str(getattr(args, "supersedes", "")))
+    return decision
+
+
+def _log_dispatch_skip(root: Path, target: str, task: str | None,
+                       message: str, decision, info: dict | None = None) -> None:
+    """T235：同 target 同源正文幂等跳过，留审计行（不投递）。"""
+    append_log(root, {
+        "ts": utc_now(), "action": "prompt", "agent": target,
+        "role": (info or {}).get("role"),
+        "runtime": (info or {}).get("runtime"),
+        "delivery": "none", "focus": "dispatch-idempotent-skip",
+        "sender": sender_agent_name(), "task": task,
+        "message_digest": message_digest(message),
+        "result": "dispatch-skip",
+        "reason": decision.message or "同一源正文已投递给该目标",
+    })
 
 
 def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
@@ -3709,10 +3852,22 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
         return _prompt_flush(args, root, info)
     if _prompt_is_first_report_pending(root, args.agent, info):
         message, receipt_required = _prompt_message(args, info, root)
+        decision = None
         if not getattr(args, "compact", False):
-            _precheck_taskstate(args, root, args.agent, message, args.task)
+            decision = _precheck_dispatch(
+                args, root, args.agent, message, args.task,
+                default_broadcast=False)
+            if decision is not None and decision.action == "skip":
+                _log_dispatch_skip(root, args.agent, args.task, message,
+                                   decision, info)
+                return 0
+        meta = None
+        if decision is not None:
+            meta = {"dispatch_id": decision.dispatch_id,
+                    "kind": _resolve_dispatch_kind(args, args.task)}
         enqueue_prompt(root, args.agent, message, receipt_required, args.task,
-                       compact=bool(getattr(args, "compact", False)))
+                       compact=bool(getattr(args, "compact", False)),
+                       meta=meta)
         append_log(root, {
             "ts": utc_now(),
             "action": "prompt",
@@ -3736,13 +3891,25 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
         return 0
     ctx_note = _prompt_check_ctx(args, info, root)
     message, receipt_required = _prompt_message(args, info, root)
+    decision = None
     if not getattr(args, "compact", False):
-        _precheck_taskstate(args, root, args.agent, message, args.task)
+        decision = _precheck_dispatch(
+            args, root, args.agent, message, args.task, default_broadcast=False)
+        if decision is not None and decision.action == "skip":
+            _log_dispatch_skip(root, args.agent, args.task, message,
+                               decision, info)
+            return 0
     focused_empty = _prompt_check_focus(
         args, info, ctx_note, receipt_required, root)
     _prompt_check_approvals(args, info, ctx_note, receipt_required, root)
-    _prompt_deliver(args, info, ctx_note, receipt_required, root, message,
-                    focused_empty=focused_empty)
+    dispatch_id = decision.dispatch_id if decision is not None else None
+    try:
+        _prompt_deliver(args, info, ctx_note, receipt_required, root, message,
+                        focused_empty=focused_empty, dispatch_id=dispatch_id)
+    except DispatchError:
+        if dispatch_id:
+            dispatch_dedupe.mark(crew_dir(root), dispatch_id, "failed")
+        raise
     return 0
 
 
@@ -4200,7 +4367,8 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
                     queued_flush: bool = False,
                     compact: bool | None = None,
                     source: str = "prompt",
-                    quiet: bool = False) -> None:
+                    quiet: bool = False,
+                    dispatch_id: str | None = None) -> None:
     digest = message_digest(message)  # 前缀前计算，与队列 flush 去重同口径
     if compact is None:
         compact = bool(getattr(args, "compact", False))
@@ -4231,6 +4399,8 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
     if compact:
         row["compact"] = 1
     append_log(root, row)
+    if dispatch_id:
+        dispatch_dedupe.mark(crew_dir(root), dispatch_id, "delivered")
     # T145：任务级派单标记——guard 以「当前任务最近一次标记」为首报窗口起点，
     # 复用工位不重新 start 也能识别新任务首报；无 task 的提示（如 /compact）不落。
     # P1-1（评审第 1 轮）：flush/queuedFlush 是首报窗口内的重投，不构成任务级
@@ -4271,18 +4441,33 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
     # 不保留内联通道（否则 BUG-010 残留一条口子，与 Captain「不再手拼参数」矛盾）。
     message, receipt_required = _message_with_receipt(args)
     target, resolution, target_entry, agents, list_error = _notify_resolve_target(args)
-    _precheck_taskstate(args, root, target, message, None)
-    inbox_status, inbox_path, inbox_reason = _notify_write_inbox(
-        root, target, target_entry, message, receipt_required, list_error)
-    trace: dict = {}
-    channel, prompt_skipped, focus_reason, notified, skip_reason = _notify_deliver(
-        target, target_entry, agents, message, list_error, root=root,
-        force_inject=bool(getattr(args, "force_inject", False)),
-        receipt_required=receipt_required, trace=trace)
-    return _notify_finish(
-        args, root, target, resolution, channel, prompt_skipped, focus_reason,
-        notified, receipt_required, inbox_status, inbox_path, inbox_reason,
-        skip_reason, trace=trace)
+    task = getattr(args, "task", None)
+    decision = _precheck_dispatch(
+        args, root, target, message, task, default_broadcast=True,
+        receipt_required=receipt_required)
+    if decision is not None and decision.action == "skip":
+        _log_dispatch_skip(root, target, task, message, decision)
+        return 0
+    dispatch_id = decision.dispatch_id if decision is not None else None
+    try:
+        inbox_status, inbox_path, inbox_reason = _notify_write_inbox(
+            root, target, target_entry, message, receipt_required, list_error)
+        trace: dict = {}
+        channel, prompt_skipped, focus_reason, notified, skip_reason = _notify_deliver(
+            target, target_entry, agents, message, list_error, root=root,
+            force_inject=bool(getattr(args, "force_inject", False)),
+            receipt_required=receipt_required, trace=trace)
+        rc = _notify_finish(
+            args, root, target, resolution, channel, prompt_skipped, focus_reason,
+            notified, receipt_required, inbox_status, inbox_path, inbox_reason,
+            skip_reason, trace=trace)
+    except DispatchError:
+        if dispatch_id:
+            dispatch_dedupe.mark(crew_dir(root), dispatch_id, "failed")
+        raise
+    if dispatch_id:
+        dispatch_dedupe.mark(crew_dir(root), dispatch_id, "delivered")
+    return rc
 
 
 def _notify_resolve_target(args: argparse.Namespace):
@@ -5674,6 +5859,33 @@ def _add_compose_parser(sub) -> None:
     compose_p.set_defaults(func=cmd_compose)
 
 
+def _add_dedupe_parser(parser, *, notify: bool = False) -> None:
+    """T235：派单类型/去重键/改派/多目标/资源占位参数。"""
+    parser.add_argument(
+        "--kind", choices=["task", "broadcast"],
+        help="派单类型：task 有执行 owner 且期待回执；broadcast 通报一对多。"
+             "缺省按 --task/--dedupe-key 推断，消息首行 `kind: task|broadcast` 次之")
+    parser.add_argument(
+        "--dedupe-key",
+        help="显式去重键（优先于 task 归一化）；执行派单无 task/key 默认 block")
+    parser.add_argument(
+        "--allow-multi-target", dest="allow_multi_target", action="store_true",
+        help="显式允许同一正文发多个目标；必须同时给 --reason，台账留痕")
+    parser.add_argument(
+        "--reason", default="",
+        help="放行/改派/强制重发的原因（--force / --allow-multi-target / --supersedes 必填）")
+    parser.add_argument(
+        "--supersedes", metavar="DISPATCH_ID",
+        help="改派：把旧派单标 superseded 并向旧 owner 发 [stop]（每小时 ≤3 次）")
+    parser.add_argument(
+        "--files", action="append", default=None,
+        help="本派单预计改动的仓库相对路径（可重复）；被其他 owner 占用时默认 block")
+    if notify:
+        parser.add_argument(
+            "--task", default=None,
+            help="单 owner 通知的任务标识；带 task/key 的 notify 按 task 类型查重")
+
+
 def _add_start_parser(sub) -> None:
     start_p = sub.add_parser(
         "start", help="启动角色（组合 + 运行时交付）",
@@ -5713,6 +5925,7 @@ def _add_start_parser(sub) -> None:
                          help="显式追加读取预算块（默认不追加）")
     start_p.add_argument("--no-read-budget", action="store_true",
                          help="兼容旧参数：不追加读取预算块（现为默认）")
+    _add_dedupe_parser(start_p)
     start_p.add_argument("--json", action="store_true")
     start_p.set_defaults(func=cmd_start)
 
@@ -5749,7 +5962,8 @@ def _add_prompt_parser(sub) -> None:
              "T111/FB-082；无排队消息为 no-op）")
     prompt_p.add_argument(
         "--force", action="store_true",
-        help="T185：查重命中（同 task/同目标+同正文在途或近 1 天完成）时留痕放行")
+        help="T235：派单查重命中时人工兜底放行，必须同时给 --reason")
+    _add_dedupe_parser(prompt_p)
     prompt_p.add_argument("--json", action="store_true")
     prompt_p.set_defaults(func=cmd_prompt)
 
@@ -5778,11 +5992,12 @@ def _add_notify_parser(sub) -> None:
                           help="兼容旧参数：不追加回执要求行（现为默认）")
     notify_p.add_argument(
         "--force", action="store_true",
-        help="T185：查重命中（同目标+同正文在途）时留痕放行")
+        help="T235：派单查重命中时人工兜底放行，必须同时给 --reason")
     notify_p.add_argument(
         "--force-inject", dest="force_inject", action="store_true",
         help="T221：输入区 verdict=content/unknown 时仍显式注入并留痕；"
              "不绕过 done/working/blocked/审批硬门")
+    _add_dedupe_parser(notify_p, notify=True)
     notify_p.add_argument("--json", action="store_true")
     notify_p.set_defaults(func=cmd_notify)
 

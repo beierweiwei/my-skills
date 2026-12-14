@@ -303,7 +303,9 @@ class DispatchFocusTest(unittest.TestCase):
             return result.stdout
 
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(dm, "run_herdr", side_effect=dispatch_herdr), \
+        # T235：本文件测 ctx/聚焦门，不测派单判重；隔离台账判定。
+        no_dedupe = mock.patch.object(dm, "_precheck_dispatch", return_value=None)
+        with no_dedupe, mock.patch.object(dm, "run_herdr", side_effect=dispatch_herdr), \
                 mock.patch.object(
                     dm, "herdr_notify",
                     side_effect=lambda title, body: (

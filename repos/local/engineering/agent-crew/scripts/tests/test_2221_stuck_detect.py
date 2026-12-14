@@ -697,7 +697,9 @@ class InjectionFallbackTest(GuardHarness):
             return ""
 
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(dispatch, "pane_focus_state",
+        with mock.patch.object(dispatch, "_precheck_dispatch",
+                               return_value=None), \
+                mock.patch.object(dispatch, "pane_focus_state",
                                return_value=(False, "", True)), \
                 mock.patch.object(dispatch, "herdr_agents", return_value=[entry]), \
                 mock.patch.object(dispatch, "pending_approvals",

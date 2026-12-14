@@ -292,6 +292,23 @@ def _permission_error(kind: str, ident: str, frm: str, to: str, args, rec: dict,
         if _is_helm(actor) or not owner or actor == owner:
             return None
         return "指派/开始只能由 helm/firstmate 或 owner 发起"
+    if frm == to == "running":
+        # T235：running owner 变更必须显式改派，不静默覆盖（owner 唯一性）。
+        new_owner = (getattr(args, "owner", "") or "").strip() or (
+            getattr(args, "slot", "") or "").strip()
+        if owner and new_owner and new_owner != owner:
+            if not _is_helm(actor):
+                return "running owner 变更只能由 helm/firstmate 发起"
+            if not getattr(args, "reassign", False):
+                return (f"running->running 改 owner 需 --reassign --from {owner} "
+                        "--reason <理由>（不允许静默覆盖）")
+            from_owner = (getattr(args, "from_owner", "") or "").strip()
+            if from_owner != owner:
+                return (f"改派需 --from {owner}（收到 {from_owner or '空'}），"
+                        "防止基于过期 owner 覆盖")
+            if not str(getattr(args, "reason", "") or "").strip():
+                return "改派需 --reason <理由>（--reassign 必填）"
+        return None
     if (frm, to) == ("running", "done"):
         if source == "guard":
             return "guard 不得写 done"
@@ -471,6 +488,10 @@ def cmd_transition(crew: Crew, args) -> int:
         }
         if owner:
             event["owner"] = owner
+        old_owner = str(rec.get("owner") or "").strip() if kind == "task" else ""
+        if (kind == "task" and frm == to == "running" and owner
+                and old_owner and old_owner != owner):
+            event["ownerFrom"] = old_owner
         event.update(_event_fields(args))
         append_event(crew, event)
         if kind == "slot" and to == "closed":
@@ -723,12 +744,8 @@ def cmd_shadow(crew: Crew, args) -> int:
     return EXIT_OK
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="轻量编排状态机（任务/工位 + 事件日志）")
-    parser.add_argument("--root", help="仓根（含 .git）；默认从 cwd 向上查找")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    transition = sub.add_parser("transition", help="执行一次合法迁移（幂等）")
+def _add_transition_args(transition) -> None:
+    """transition 子命令参数（T235 的 --reassign/--from 也在此登记）。"""
     transition.add_argument("kind", choices=["task", "slot"])
     transition.add_argument("ident")
     transition.add_argument("to")
@@ -754,10 +771,24 @@ def build_parser() -> argparse.ArgumentParser:
     transition.add_argument("--note", default="")
     transition.add_argument("--ticket-file", help="工单 JSON（创建时校验）")
     transition.add_argument("--slot", default="", help="指派/开始的工位名")
+    transition.add_argument(
+        "--reassign", action="store_true",
+        help="改派 running 任务 owner（必须同时给 --from <旧owner> --reason <理由>）")
+    transition.add_argument(
+        "--from", dest="from_owner", default="",
+        help="改派前的旧 owner（与任务当前 owner 不符即拒绝）")
     transition.add_argument("--files", action="append", default=[], help="占用文件（可逗号分隔/重复）")
     transition.add_argument("--receipt", help="指定回执文件；默认扫描 inbox/*.json")
     transition.add_argument("--herdr-working", action="store_true", help="Herdr 显示 working 的自证")
     transition.set_defaults(func=cmd_transition)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="轻量编排状态机（任务/工位 + 事件日志）")
+    parser.add_argument("--root", help="仓根（含 .git）；默认从 cwd 向上查找")
+    sub = parser.add_subparsers(dest="command", required=True)
+    transition = sub.add_parser("transition", help="执行一次合法迁移（幂等）")
+    _add_transition_args(transition)
 
     status = sub.add_parser("status", help="一屏查看当前任务/工位状态")
     status.add_argument("--json", action="store_true")

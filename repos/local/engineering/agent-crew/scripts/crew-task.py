@@ -54,8 +54,11 @@ def _run(root: Path, ident: str, to: str, *, actor: str, source: str = "cli",
     for name, value in opts.items():
         if value is None or value == "" or value == []:
             continue
-        flag = "--" + name.replace("_", "-")
-        if isinstance(value, (list, tuple)):
+        flag = "--from" if name == "from_owner" else "--" + name.replace("_", "-")
+        if isinstance(value, bool):
+            if value:
+                args.append(flag)
+        elif isinstance(value, (list, tuple)):
             for item in value:
                 args.extend([flag, str(item)])
         else:
@@ -159,8 +162,21 @@ def _priority_levels(root: Path) -> list[str]:
 
 
 def cmd_start(args, root):
-    _run(root, args.id, "running", actor=args.owner, owner=args.owner,
-         slot=args.owner)
+    opts = {"owner": args.owner, "slot": args.owner}
+    reassign = bool(getattr(args, "reassign", False))
+    # 普通 start 由 owner 自己开始；改派由 helm/firstmate 发起（可用 --actor 覆盖）。
+    actor = str(getattr(args, "actor", "") or "").strip() or (
+        "helm" if reassign else args.owner)
+    if reassign:
+        # T235：改派 running owner 必须显式 --from --reason，禁止静默覆盖。
+        if not str(getattr(args, "from_owner", "") or "").strip():
+            raise SystemExit("--reassign 必须同时给 --from <旧 owner>")
+        if not str(getattr(args, "reason", "") or "").strip():
+            raise SystemExit("--reassign 必须同时给 --reason <理由>")
+        opts.update({"reassign": True,
+                     "from_owner": args.from_owner,
+                     "reason": args.reason})
+    _run(root, args.id, "running", actor=actor, **opts)
 
 
 def cmd_done(args, root):
@@ -273,6 +289,14 @@ def _add_task_parsers(sub) -> None:
     start = sub.add_parser("start", help="开始任务（owner）")
     start.add_argument("id")
     start.add_argument("--owner", required=True)
+    start.add_argument(
+        "--reassign", action="store_true",
+        help="改派 running 任务 owner（必须给 --from <旧owner> --reason <理由>）")
+    start.add_argument("--from", dest="from_owner", default="",
+                       help="改派前的旧 owner")
+    start.add_argument("--reason", default="", help="改派原因")
+    start.add_argument("--actor", default="",
+                       help="发起者（默认普通 start=owner，改派=helm）")
     start.set_defaults(func=cmd_start)
 
     done = sub.add_parser("done", help="完成任务（owner 带证据）")

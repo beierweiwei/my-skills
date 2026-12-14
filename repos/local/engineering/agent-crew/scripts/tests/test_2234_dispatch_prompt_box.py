@@ -80,6 +80,9 @@ class PromptBoxDispatchTest(unittest.TestCase):
         detector = stack.enter_context(mock.patch.object(
             d.crew_prompt_box, "focused_empty_inject", return_value=verdict))
         audit = stack.enter_context(mock.patch.object(d.crew_prompt_box, "audit"))
+        # T235：本文件测输入框注入，不测派单判重；隔离台账判定。
+        stack.enter_context(mock.patch.object(
+            d, "_precheck_dispatch", return_value=None))
         stack.enter_context(mock.patch.object(
             d.crew_prompt_box, "drift_warning", return_value=None))
         run = stack.enter_context(mock.patch.object(d, "run_herdr"))
