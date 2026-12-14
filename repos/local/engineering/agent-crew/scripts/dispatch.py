@@ -55,6 +55,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # spec 加载时保 crew_capacity 可导入
 import crew_capacity  # noqa: E402  # 2.2.31 工单 07B：容量计数/配置共用
 import crew_config  # noqa: E402  # T169：helm ctx 阈值默认/校验口径
+import crew_gitops  # noqa: E402  # T236：仓库身份判定（repo_identity/same_repo）
 import crew_taskstate  # noqa: E402  # T185：派单前任务状态查重
 import crew_identity  # noqa: E402  # T202：复用候选角色推导
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
@@ -2458,6 +2459,8 @@ def _flush_deliver_one(args: argparse.Namespace, info: dict, ctx_note: str,
 
     T144/P2-2：compact 与 receipt_required 按队列项取，不按整批 flush 参数。
     """
+    # T236：prompt 三处校验之三——flush 重投前复检；跨仓整批中止并保留队列。
+    _repo_guard_prompt(args, root)
     message = str(item["message"])
     task = item.get("task")
     digest = message_digest(message)
@@ -3173,6 +3176,8 @@ def _start_log_row(args: argparse.Namespace, outcome: ComposeOutcome,
         "result": "ok",
     }
     row.update(capacity_row)  # 2.2.31 工单 07B：helm 豁免/--force 覆盖留痕
+    # T236：跨仓护栏审计（workspace/repoRoot/repoCommon/repoMatch/repoGuard）
+    row.update(_repo_guard_start_fields(args))
     override = getattr(args, "_helm_tab_override", None)
     # T118/P1：每行显式标注守卫结论（clean/blocked/unknown），异常放行不得与正常行无差别
     row["helmTabGuard"] = getattr(args, "_helm_tab_guard", "clean")
@@ -3200,19 +3205,27 @@ def _same_path(left: str, right: str) -> bool:
         return os.path.abspath(left) == os.path.abspath(right)
 
 
-def _pane_cwd(pane: str) -> tuple[str, str]:
-    """目标 pane 的 cwd（herdr pane list）；不可判定返回 ("", 原因)。"""
+def _pane_info(pane: str) -> dict:
+    """目标 pane 的 cwd/workspace（herdr pane list）；不可判定返回空字段 + reason。"""
     try:
         output = run_herdr(["herdr", "pane", "list"], timeout=HERDR_LOCKED_TIMEOUT)
         panes = herdr_cli.parse_list(output, "panes")
     except Exception as exc:  # noqa: BLE001 - 不可判定不阻断启动（启动后校验兜底）
-        return "", f"herdr pane list 不可用：{exc}"
+        return {"cwd": "", "workspace": "", "reason": f"herdr pane list 不可用：{exc}"}
     entry = next((item for item in panes
                   if str(item.get("pane_id") or "") == pane), None)
     if entry is None:
-        return "", f"herdr pane list 未找到 {pane}"
+        return {"cwd": "", "workspace": "", "reason": f"herdr pane list 未找到 {pane}"}
     cwd = str(entry.get("cwd") or entry.get("foreground_cwd") or "").strip()
-    return cwd, "" if cwd else f"pane {pane} 缺 cwd 字段"
+    workspace = str(entry.get("workspace_id") or entry.get("workspace") or "").strip()
+    return {"cwd": cwd, "workspace": workspace,
+            "reason": "" if cwd else f"pane {pane} 缺 cwd 字段"}
+
+
+def _pane_cwd(pane: str) -> tuple[str, str]:
+    """目标 pane 的 cwd（herdr pane list）；不可判定返回 ("", 原因)。"""
+    info = _pane_info(pane)
+    return info["cwd"], info["reason"]
 
 
 def _ignore_pattern(rel: Path) -> str:
@@ -3342,6 +3355,10 @@ def _start_verify_cwd(root: Path, name: str, row: dict,
     cwd_mismatch = bool(cwd_actual) and not _same_path(cwd_actual, cwd_expected)
     row["cwd"] = cwd_actual or "unknown"
     row["cwdExpected"] = cwd_expected
+    # T236：同仓不同目录（linked worktree/子目录）与跨仓区分；后者才是护栏事故。
+    repo_match = (crew_gitops.same_repo(cwd_actual, cwd_expected)
+                  if cwd_actual else None)
+    row["repoMatch"] = repo_match
     info = sync if isinstance(sync, dict) else {}
     if not cwd_mismatch:
         if cwd_actual and info.get("status") in ("synced", "in-sync"):
@@ -3354,17 +3371,19 @@ def _start_verify_cwd(root: Path, name: str, row: dict,
         return
     if info.get("status") in ("synced", "in-sync") and _same_path(
             cwd_actual, str(info.get("cwd") or "")):
-        row["cwdMismatch"] = "synced"
+        row["cwdMismatch"] = "same-repo" if repo_match is True else "synced"
         print(f"dispatch: 工位 {name} cwd={cwd_actual} ≠ 项目根 {cwd_expected}；"
-              f"已同步角色产物到 {info.get('path')}（cwdMismatch=synced）")
+              f"已同步角色产物到 {info.get('path')}"
+              f"（cwdMismatch={row['cwdMismatch']}）")
         return
     if resync is not None:
         try:
             info = resync(cwd_actual)
-            row["cwdMismatch"] = "synced"
+            row["cwdMismatch"] = "same-repo" if repo_match is True else "synced"
             row["cwdSync"] = info.get("status", "synced")
             print(f"dispatch: 工位 {name} cwd={cwd_actual} ≠ 项目根 {cwd_expected}；"
-                  f"已补同步角色产物到 {info.get('path')}（cwdMismatch=synced）")
+                  f"已补同步角色产物到 {info.get('path')}"
+                  f"（cwdMismatch={row['cwdMismatch']}）")
             return
         except DispatchError as exc:
             row["result"] = "cwdMismatch"
@@ -3542,6 +3561,10 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         return code
     permission_mode, permission_source, name = _start_resolve_target(
         args, config, root, outcome, runtime)
+    # T236：跨仓硬门——目标 pane 属另一仓库即 rc=2；无法判定按 unknownRepo
+    # 告警放行并留痕（repoGuard=unknown）。位置在组合/名称校验之后、首报排队与
+    # 投递之前：拒启不写台账、不入队、不触碰目标工位。
+    _repo_guard_start(args, root, config)
     # T194：--message-file 在启动前读完并查重；启动成功后原子入首报队列
     first_message: str | None = None
     first_message_text: str | None = None
@@ -3730,6 +3753,337 @@ def _resolve_dispatch_kind(args: argparse.Namespace, task: str | None,
     return "broadcast" if default_broadcast else "unclassified"
 
 
+# —— T236 跨仓工位护栏（2.2.106） ——
+REPO_GUARD_DEFAULTS = {
+    "mode": "enforce", "unknownRepo": "warn", "forceActors": [],
+    "forceLimitPerHour": 3, "doctor": "warn", "guardAlert": True, "allow": [],
+}
+REPO_GUARD_OVERRIDE_WINDOW_SECONDS = 3600
+
+
+def _repo_guard_config(root: Path, config: dict | None = None) -> dict:
+    """repoGuard 配置（热读；非法值回退缺省，mode 仅 enforce/warn/off）。"""
+    source = config
+    if source is None:
+        try:
+            source = load_config(root)
+        except (DispatchError, OSError):
+            source = {}
+    section = source.get("repoGuard") if isinstance(source, dict) else None
+    merged = dict(REPO_GUARD_DEFAULTS)
+    if isinstance(section, dict):
+        merged.update({key: value for key, value in section.items()
+                       if value is not None})
+    mode = str(merged.get("mode") or "enforce").strip().lower()
+    merged["mode"] = mode if mode in ("enforce", "warn", "off") else "enforce"
+    unknown = str(merged.get("unknownRepo") or "warn").strip().lower()
+    merged["unknownRepo"] = "block" if unknown == "block" else "warn"
+    actors = merged.get("forceActors")
+    merged["forceActors"] = ([str(item) for item in actors]
+                             if isinstance(actors, list) else [])
+    allow = merged.get("allow")
+    merged["allow"] = ([item for item in allow if isinstance(item, dict)]
+                       if isinstance(allow, list) else [])
+    try:
+        merged["forceLimitPerHour"] = max(
+            1, int(merged.get("forceLimitPerHour", 3)))
+    except (TypeError, ValueError):
+        merged["forceLimitPerHour"] = 3
+    return merged
+
+
+def _agent_target_info(name: str) -> dict:
+    """目标 agent 的 cwd/workspace（herdr agent list）；不可判定返回原因。"""
+    try:
+        agents = herdr_agents()
+    except Exception as exc:  # noqa: BLE001 - herdr 不可用/输出异常按 unknown 放行
+        return {"cwd": "", "workspace": "",
+                "reason": f"herdr agent list 不可用：{exc}"}
+    entry = resolve_agent_entry(agents, name)
+    if entry is None:
+        return {"cwd": "", "workspace": "",
+                "reason": f"目标 {name} 不在本机 herdr agent list"}
+    cwd = str(entry.get("cwd") or entry.get("foreground_cwd") or "").strip()
+    workspace = str(entry.get("workspace_id") or entry.get("workspace") or "").strip()
+    return {"cwd": cwd, "workspace": workspace,
+            "reason": "" if cwd else f"agent {name} 缺 cwd 字段"}
+
+
+def _repo_guard_target(root: Path, target_cwd: str,
+                       target_workspace: str = "") -> dict:
+    """组装跨仓判定事实（不改策略）：from/to 仓、是否同仓。"""
+    source = crew_gitops.repo_identity(root)
+    text = str(target_cwd or "").strip()
+    target = (crew_gitops.repo_identity(text) if text
+              else {"root": "", "common": "", "status": "unknown"})
+    match = None
+    if source["status"] == "known" and target["status"] == "known" and text:
+        match = source["common"] == target["common"]
+    return {
+        "fromRepo": source["common"] or str(root),
+        "fromRoot": source["root"] or str(root),
+        "toRepo": target["common"],
+        "toRoot": target["root"],
+        "targetCwd": text,
+        "targetWorkspace": str(target_workspace or "").strip(),
+        "repoMatch": match,
+        "status": "unknown" if match is None else ("ok" if match else "cross"),
+    }
+
+
+def _repo_value_matches(value: object, root: str, common: str) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    try:
+        resolved = str(Path(text).expanduser().resolve())
+    except (OSError, RuntimeError, ValueError):
+        resolved = text
+    return resolved in (root, common)
+
+
+def _repo_guard_allow_hit(cfg: dict, info: dict) -> bool:
+    """repoGuard.allow 命中（fromRepo/toRepo 对，expiresAt 过期即失效）。"""
+    now = time.time()
+    for entry in cfg.get("allow") or []:
+        expires = parse_iso_ts(entry.get("expiresAt"))
+        if expires is not None and expires <= now:
+            continue
+        if (_repo_value_matches(entry.get("fromRepo"), info["fromRoot"],
+                                info["fromRepo"])
+                and _repo_value_matches(entry.get("toRepo"), info["toRoot"],
+                                        info["toRepo"])):
+            return True
+    return False
+
+
+def _repo_guard_override_count(root: Path, sender: str, from_repo: str,
+                               to_repo: str) -> int:
+    """近 1 小时同发送方/同仓对的 override 次数（读 agent-log 尾部）。"""
+    path = crew_dir(root) / "agent-log.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()[-2000:]
+    except OSError:
+        return 0
+    now = time.time()
+    count = 0
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("repoGuard") != "override":
+            continue
+        detail = row.get("repoGuardOverride")
+        if not isinstance(detail, dict):
+            continue
+        if (str(detail.get("sender") or "") != sender
+                or str(detail.get("fromRepo") or "") != from_repo
+                or str(detail.get("toRepo") or "") != to_repo):
+            continue
+        stamp = parse_iso_ts(row.get("ts"))
+        if stamp is not None and now - stamp <= REPO_GUARD_OVERRIDE_WINDOW_SECONDS:
+            count += 1
+    return count
+
+
+def _repo_guard_force_check(root: Path, cfg: dict, info: dict,
+                            args: argparse.Namespace) -> tuple[bool, str]:
+    """逃生口资格/理由/限流；返回 (ok, 拒绝文案)。"""
+    sender = sender_agent_name()
+    role = crew_identity.derive_role(sender)
+    reason = str(getattr(args, "reason", "") or "").strip()
+    if len(reason) < 10:
+        return False, (
+            "跨仓放行已拦（force-reason）：`--force-cross-repo` 必须同时带 "
+            "`--reason <≥10 字理由>`。")
+    actors = {str(item) for item in cfg.get("forceActors") or []}
+    if not (sender == "dispatch" or role in ("helm", "firstmate")
+            or sender in actors or (role and role in actors)):
+        return False, (
+            f"跨仓放行已拦（force-actor）：{sender}（{role or '未知角色'}）无权使用 "
+            "`--force-cross-repo`；仅 helm/firstmate/手工 CLI 或 "
+            "repoGuard.forceActors 显式列名的工位可用。")
+    limit = int(cfg.get("forceLimitPerHour", 3))
+    used = _repo_guard_override_count(
+        root, sender, info["fromRepo"], info["toRepo"])
+    if used >= limit:
+        return False, (
+            f"跨仓放行已拦（force-rate）：{sender} 近 1 小时对该仓对已放行 "
+            f"{used} 次（上限 {limit}）；请收敛后转 Captain 决策，或在配置 "
+            "repoGuard.allow 登记长期允许。")
+    return True, ""
+
+
+def _repo_guard_block_message(action: str, info: dict, role: str = "",
+                              detail: str = "") -> str:
+    target_root = info.get("toRoot") or info.get("targetCwd") or "<目标仓>"
+    if detail:
+        return (
+            f"跨仓护栏：无法判定目标 {info.get('target') or ''} 的仓库归属"
+            f"（{detail}）。按 repoGuard.unknownRepo=block 拒绝；"
+            "确认目标 cwd 后重试。")
+    if action == "start":
+        workspace = info.get("targetWorkspace") or "<ws>"
+        role_text = role or "<角色>"
+        return (
+            f"跨仓护栏：目标 pane 的 cwd={info.get('targetCwd')} 属于另一仓库"
+            f"（{target_root}），与项目根 {info.get('fromRoot')} 不同仓。\n"
+            "请在目标仓建独立 tab 后启动：\n"
+            f"  python3 scripts/dispatch.py --root {target_root} tab create "
+            f"--workspace {workspace} --label <流>·{role_text} --cwd {target_root}\n"
+            f"  python3 scripts/dispatch.py --root {target_root} start --role "
+            f"{role_text} --pane <新pane>\n"
+            "确需在此启动：helm/firstmate/手工 CLI 加 "
+            "`--force-cross-repo --reason <≥10 字理由>`。")
+    if action == "notify":
+        return (
+            "跨仓护栏：notify 的执行派单（task/dedupe-key）目标在另一仓库"
+            f"（{target_root}），与发送方 {info.get('fromRoot')} 不同仓。"
+            "notify 只做跨项目通报；执行任务请在目标仓派单（start/prompt），"
+            "或改为 `--kind broadcast` 纯通报。")
+    return (
+        f"跨仓护栏：目标 {info.get('target') or ''} 在另一仓库"
+        f"（{target_root}），与项目根 {info.get('fromRoot')} 不同仓。"
+        "请到目标仓起工位后派单，或改用 notify 发通报。"
+        "确需跨仓：helm/firstmate/手工 CLI 加 "
+        "`--force-cross-repo --reason <≥10 字理由>`。")
+
+
+def _log_repo_guard_override(root: Path, info: dict) -> None:
+    payload = {
+        "sender": info.get("sender") or sender_agent_name(),
+        "fromRepo": info.get("fromRepo"),
+        "toRepo": info.get("toRepo"),
+        "reason": info.get("reason") or "",
+    }
+    info["repoGuardOverride"] = payload
+    append_log(root, {
+        "ts": utc_now(), "action": info.get("action") or "repo-guard",
+        "agent": info.get("target"), "sender": payload["sender"],
+        "repoGuard": "override", "repoGuardOverride": payload,
+        "result": "override",
+    })
+
+
+def _repo_guard_decision(root: Path, args: argparse.Namespace, *,
+                         action: str, target: str, target_cwd: str,
+                         target_workspace: str = "", role: str = "",
+                         target_reason: str = "",
+                         config: dict | None = None) -> dict:
+    """T236 跨仓门：同仓/不可观测/allow/warn 放行，enforce 跨仓 rc=2。
+
+    判定结果挂到 `args._repo_guard` 供 agent-log/台账复用；override 立即写
+    agent-log（`repoGuardOverride`），限流按同发送方/同仓对近 1 小时计数。
+    """
+    cfg = _repo_guard_config(root, config)
+    info = _repo_guard_target(root, target_cwd, target_workspace)
+    info.update({"action": action, "target": target, "mode": cfg["mode"],
+                 "role": role,
+                 "reason": str(getattr(args, "reason", "") or "").strip()})
+    args._repo_guard = info
+    if cfg["mode"] == "off":
+        info["status"] = "off"
+        return info
+    if info["status"] == "unknown":
+        if cfg["unknownRepo"] == "block":
+            raise DispatchError(
+                _repo_guard_block_message(action, info, role,
+                                          detail=target_reason), 2)
+        return info
+    if info["status"] == "ok":
+        return info
+    if _repo_guard_allow_hit(cfg, info):
+        info["status"] = "allow"
+        return info
+    if getattr(args, "force_cross_repo", False):
+        ok, why = _repo_guard_force_check(root, cfg, info, args)
+        if not ok:
+            raise DispatchError(why, 2)
+        info["status"] = "override"
+        info["sender"] = sender_agent_name()
+        _log_repo_guard_override(root, info)
+        return info
+    if cfg["mode"] == "warn":
+        info["status"] = "warn"
+        print(f"dispatch: 警告：{target} 在另一仓库"
+              f"（{info['toRoot'] or target_cwd}），repoGuard=warn 放行"
+              "（mode=enforce 将拒绝）", file=sys.stderr)
+        return info
+    raise DispatchError(_repo_guard_block_message(action, info, role), 2)
+
+
+def _repo_guard_start(args: argparse.Namespace, root: Path,
+                      config: dict | None = None) -> dict | None:
+    """start --pane 门：目标 pane cwd known 且契约仓不同 → rc=2。"""
+    pane = str(getattr(args, "pane", "") or "").strip()
+    if not pane:
+        return None
+    info = _pane_info(pane)
+    return _repo_guard_decision(
+        root, args, action="start", target=pane, target_cwd=info["cwd"],
+        target_workspace=info["workspace"], role=str(args.role),
+        target_reason=info["reason"], config=config)
+
+
+def _repo_guard_prompt(args: argparse.Namespace, root: Path) -> dict | None:
+    """prompt --agent 门：目标 agent cwd known 且跨仓 → rc=2。"""
+    info = _agent_target_info(args.agent)
+    return _repo_guard_decision(
+        root, args, action="prompt", target=args.agent, target_cwd=info["cwd"],
+        target_workspace=info["workspace"], target_reason=info["reason"])
+
+
+def _repo_guard_notify(args: argparse.Namespace, root: Path, target: str,
+                       target_entry: dict | None, kind: str) -> dict | None:
+    """notify 门：仅 task 类拦截；broadcast 跨项目通报放行但保留审计字段。"""
+    entry = target_entry if isinstance(target_entry, dict) else {}
+    cwd = str(entry.get("cwd") or entry.get("foreground_cwd") or "").strip()
+    workspace = str(entry.get("workspace_id") or "").strip()
+    if kind != "task":
+        info = _repo_guard_target(root, cwd, workspace)
+        info.update({"action": "notify", "target": target, "role": "",
+                     "reason": "",
+                     "mode": _repo_guard_config(root)["mode"]})
+        args._repo_guard = info
+        return None
+    reason = "" if cwd else "目标不在本机 herdr agent list 或缺 cwd"
+    return _repo_guard_decision(
+        root, args, action="notify", target=target, target_cwd=cwd,
+        target_workspace=workspace, target_reason=reason)
+
+
+def _repo_guard_log_fields(args: argparse.Namespace) -> dict:
+    """prompt/notify 台账字段（方案 4）。"""
+    info = getattr(args, "_repo_guard", None)
+    if not isinstance(info, dict):
+        return {}
+    fields = {
+        "senderRepo": info.get("fromRepo"),
+        "targetRepo": info.get("toRepo") or None,
+        "targetCwd": info.get("targetCwd") or None,
+        "targetWorkspace": info.get("targetWorkspace") or None,
+        "repoGuard": info.get("status"),
+    }
+    if isinstance(info.get("repoGuardOverride"), dict):
+        fields["repoGuardOverride"] = info["repoGuardOverride"]
+    return fields
+
+
+def _repo_guard_start_fields(args: argparse.Namespace) -> dict:
+    """start 台账字段（方案 4：workspace/repoRoot/repoCommon/repoMatch）。"""
+    info = getattr(args, "_repo_guard", None)
+    if not isinstance(info, dict):
+        return {}
+    return {
+        "workspace": info.get("targetWorkspace") or None,
+        "repoRoot": info.get("toRoot") or None,
+        "repoCommon": info.get("toRepo") or None,
+        "repoMatch": info.get("repoMatch"),
+        "repoGuard": info.get("status"),
+    }
+
+
 def _dispatch_dedupe_config(root: Path) -> dict:
     try:
         config = load_config(root)
@@ -3784,6 +4138,9 @@ def _precheck_dispatch(args: argparse.Namespace, root: Path, target: str,
             "必须带 `--task` 或 `--dedupe-key`；纯通报去掉回执要求或用 "
             "`--kind broadcast`。", 2)
     source = str(getattr(args, "_source_message", "") or message)
+    repo_info = getattr(args, "_repo_guard", None)
+    repo_info = repo_info if isinstance(repo_info, dict) else {}
+    source_identity = crew_gitops.repo_identity(root)
     try:
         decision = dispatch_dedupe.precheck_and_reserve(
             crew_dir(root),
@@ -3802,6 +4159,11 @@ def _precheck_dispatch(args: argparse.Namespace, root: Path, target: str,
             reason=str(getattr(args, "reason", "") or ""),
             supersedes=str(getattr(args, "supersedes", "") or ""),
             force=bool(getattr(args, "force", False)),
+            # T236：台账补仓信息（判重键不变，仅审计字段）
+            source_repo=(source_identity["common"] or str(root)),
+            target_repo=str(repo_info.get("toRepo") or ""),
+            target_cwd=str(repo_info.get("targetCwd") or ""),
+            target_workspace=str(repo_info.get("targetWorkspace") or ""),
         )
     except (CrewPathsError, OSError) as exc:
         # 台账不可读：fail-open 放行，但显式告警（plan 4：回退不硬拦）。
@@ -3840,6 +4202,8 @@ def _log_dispatch_skip(root: Path, target: str, task: str | None,
 
 
 def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
+    # T236：prompt 三处校验之一——入口（首报入队/直达统一先判定目标仓库）。
+    _repo_guard_prompt(args, root)
     registry = load_registry(root)
     info = registry.get(args.agent)
     if not isinstance(info, dict):
@@ -3883,6 +4247,7 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
             "message_digest": message_digest(message),
             "source": "enqueue",
             "result": "queued",
+            **_repo_guard_log_fields(args),
         })
         if getattr(args, "json", False):
             print_json({"agent": args.agent, "queued": 1})
@@ -4369,6 +4734,8 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
                     source: str = "prompt",
                     quiet: bool = False,
                     dispatch_id: str | None = None) -> None:
+    # T236：prompt 三处校验之二——herdr 注入前复检（普通投递与 flush 共用）。
+    _repo_guard_prompt(args, root)
     digest = message_digest(message)  # 前缀前计算，与队列 flush 去重同口径
     if compact is None:
         compact = bool(getattr(args, "compact", False))
@@ -4393,6 +4760,7 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,
         "message_digest": digest,
         "source": source,
         "result": "ok",
+        **_repo_guard_log_fields(args),
     }
     if queued_flush:
         row["queuedFlush"] = True
@@ -4442,6 +4810,9 @@ def cmd_notify(args: argparse.Namespace, root: Path) -> int:
     message, receipt_required = _message_with_receipt(args)
     target, resolution, target_entry, agents, list_error = _notify_resolve_target(args)
     task = getattr(args, "task", None)
+    # T236：notify 只拦执行派单（task/dedupe-key）；broadcast 跨项目通报放行。
+    notify_kind = _resolve_dispatch_kind(args, task, default_broadcast=True)
+    _repo_guard_notify(args, root, target, target_entry, notify_kind)
     decision = _precheck_dispatch(
         args, root, target, message, task, default_broadcast=True,
         receipt_required=receipt_required)
@@ -4854,6 +5225,8 @@ def _notify_finish(args: argparse.Namespace, root: Path, target: str,
         "result": result,
     }
     row.update(_notify_trace_fields(trace))
+    # T236：notify 台账补 senderRepo/targetRepo/targetCwd/targetWorkspace/repoGuard
+    row.update(_repo_guard_log_fields(args))
     if args.role:
         row["role"] = args.role
     if skip_reason:
@@ -5757,7 +6130,6 @@ def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
     registry = load_registry(root)
     receipts = crew_taskstate.receipts(crew)
     busy = _reuse_busy(crew) | _reuse_occupancy(crew)
-    roots = crew_capacity.project_roots(root)
     wanted = (role or "").strip().lower()
     candidates: list[dict] = []
     excluded: list[dict] = []
@@ -5774,7 +6146,18 @@ def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
                       or crew_identity.derive_role(name))
         if wanted and agent_role != wanted:
             continue
-        if not crew_capacity._cwd_in_project(agent, roots):  # noqa: SLF001
+        # T236：候选只列同仓（common dir 相等）；缺 cwd/非 git 排除并给原因，
+        # 不再沿用「缺 cwd 视为包含」的容量口径（复用必须证明同仓）。
+        cwd = str(agent.get("cwd") or agent.get("foreground_cwd") or "").strip()
+        repo_match = crew_gitops.same_repo(cwd, root) if cwd else None
+        if repo_match is not True:
+            if not cwd:
+                reason = "缺 cwd（无法确认同仓）"
+            elif repo_match is None:
+                reason = f"cwd 非 git 或不可判定（{cwd}）"
+            else:
+                reason = f"跨仓（{cwd}）"
+            excluded.append({"agent": name, "reason": reason})
             continue
         if name in busy:
             excluded.append({"agent": name, "reason": "在途或有占用"})
@@ -5792,6 +6175,8 @@ def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
             "agent": name,
             "pane": pane,
             "role": agent_role,
+            "repo": crew_gitops.repo_identity(cwd)["root"],
+            "workspace": str(agent.get("workspace_id") or ""),
             "last_receipt": str(receipt.get("ts") or ""),
             "receipt_task": str(receipt.get("task") or ""),
             "ctx": "未知" if ratio is None else f"{ratio:.0%}",
@@ -5816,6 +6201,7 @@ def _reuse_text(data: dict) -> str:
     for item in candidates[:6]:
         lines.append(
             f"- agent={item['agent']} role={item['role']} pane={item['pane']} "
+            f"repo={item.get('repo') or '?'} ws={item.get('workspace') or '?'} "
             f"最近回执={item['last_receipt']} ctx={item['ctx']}")
         lines.append(f"  建议：{item['suggestion']}")
     if data["excluded"]:
@@ -5868,6 +6254,11 @@ def _add_dedupe_parser(parser, *, notify: bool = False) -> None:
     parser.add_argument(
         "--dedupe-key",
         help="显式去重键（优先于 task 归一化）；执行派单无 task/key 默认 block")
+    parser.add_argument(
+        "--force-cross-repo", dest="force_cross_repo", action="store_true",
+        help="T236：跨仓工位护栏人工逃生口；必须同时给 --reason（≥10 字），"
+             "仅 helm/firstmate/手工 CLI 或 repoGuard.forceActors 可用，"
+             "3 次/小时/发送方/仓对")
     parser.add_argument(
         "--allow-multi-target", dest="allow_multi_target", action="store_true",
         help="显式允许同一正文发多个目标；必须同时给 --reason，台账留痕")

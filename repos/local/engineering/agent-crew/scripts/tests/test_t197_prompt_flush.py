@@ -67,6 +67,14 @@ class PromptFlushT197Test(unittest.TestCase):
         self.addCleanup(stack.close)
         return run
 
+    @staticmethod
+    def prompt_calls(run) -> int:
+        """实际 herdr agent prompt 投递次数（T236：agent list 校验不计入）。"""
+        return sum(
+            1 for call in run.call_args_list
+            if call.args and isinstance(call.args[0], list)
+            and call.args[0][:3] == ["herdr", "agent", "prompt"])
+
     def log_rows(self) -> list[dict]:
         return [json.loads(line) for line in
                 (self.crew / "agent-log.jsonl").read_text(encoding="utf-8")
@@ -84,7 +92,8 @@ class PromptFlushT197Test(unittest.TestCase):
         run = self.patches()
         with mock.patch.object(d, "_precheck_dispatch", return_value=None):
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        # T236：prompt 三处跨仓校验会 live 读 agent list；投递仍只有一次。
+        self.assertEqual(1, self.prompt_calls(run))
         self.assertFalse((self.crew / "prompt-queue/w-1.json").exists())
 
     def test_flush_delivers_after_first_report_despite_start_message_log(self):
@@ -102,7 +111,7 @@ class PromptFlushT197Test(unittest.TestCase):
                   "role": "builder", "runtime": "claude", "baseRef": "x"})
         run = self.patches()
         self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, self.prompt_calls(run))
         self.assertFalse((self.crew / "prompt-queue/w-1.json").exists())
         self.assertFalse([row for row in self.log_rows()
                           if row.get("result") == "dedupe-skip"])
@@ -116,7 +125,7 @@ class PromptFlushT197Test(unittest.TestCase):
         run = self.patches()
         self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
         self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, self.prompt_calls(run))
 
     def test_empty_or_corrupt_log_falls_back_to_direct(self):
         (self.crew / "agent-log.jsonl").write_text(
@@ -126,7 +135,7 @@ class PromptFlushT197Test(unittest.TestCase):
         run = self.patches()
         with mock.patch.object(d, "_precheck_dispatch", return_value=None):
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, self.prompt_calls(run))
 
 
 if __name__ == "__main__":

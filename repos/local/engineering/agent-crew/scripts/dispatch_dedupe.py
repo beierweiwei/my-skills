@@ -533,7 +533,9 @@ def _write_intent(ledger: Path, *, ident: str, current: float, project: str,
                   sender: str, kind: str, target: str, task: str | None,
                   key: str, sha: str, sim: int, shingles: set[str],
                   message_digest: str, reason: str, supersedes: str,
-                  bypass: bool, force: bool) -> None:
+                  bypass: bool, force: bool, source_repo: str = "",
+                  target_repo: str = "", target_cwd: str = "",
+                  target_workspace: str = "") -> None:
     row = {
         "dispatch_id": ident, "ts": _iso(current), "project": project,
         "from": sender, "kind": kind, "target": target, "task": task,
@@ -543,6 +545,9 @@ def _write_intent(ledger: Path, *, ident: str, current: float, project: str,
         "message_digest": message_digest, "targets": [target],
         "reason": reason if bypass or force else "",
         "supersedes": supersedes, "status": "intent",
+        # T236：跨仓审计字段（不参与判重键）
+        "sourceRepo": source_repo, "targetRepo": target_repo,
+        "targetCwd": target_cwd, "targetWorkspace": target_workspace,
     }
     if supersedes:
         _append_row(ledger, {"dispatch_id": supersedes,
@@ -555,7 +560,8 @@ def precheck_and_reserve(
     crew_dir, *, project, sender, target, kind="task", task=None,
     dedupe_key=None, message="", message_digest="", config=None, root=None,
     files=None, allow_multi_target=False, reason="", supersedes="",
-    force=False, now=None,
+    force=False, now=None, source_repo="", target_repo="", target_cwd="",
+    target_workspace="",
 ) -> Decision:
     """查重并预留 intent。检查与写在同一把 flock 内（检查即预留）。
 
@@ -625,7 +631,9 @@ def precheck_and_reserve(
                       sender=sender, kind=kind, target=target, task=task,
                       key=key, sha=sha, sim=sim, shingles=shingles,
                       message_digest=message_digest, reason=reason,
-                      supersedes=supersedes, bypass=bypass, force=force)
+                      supersedes=supersedes, bypass=bypass, force=force,
+                      source_repo=source_repo, target_repo=target_repo,
+                      target_cwd=target_cwd, target_workspace=target_workspace)
         return decision
     finally:
         lock.__exit__(None, None, None)

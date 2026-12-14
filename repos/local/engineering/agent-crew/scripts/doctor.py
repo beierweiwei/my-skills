@@ -134,7 +134,7 @@ CORE_TOP_KEYS = {
     "receiptGate", "roles",
     "agents", "hooks", "schemaVersion",
     "taskProtocol", "taskLeaseMinutes", "preflight", "history",
-    "dispatchDedupe",
+    "dispatchDedupe", "repoGuard",
 }
 RUNTIME_DIRECT_PATTERNS = (
     re.compile(r"herdr\s+agent\s+(?:start|prompt|close)\b"),
@@ -2269,6 +2269,105 @@ class Doctor:
             next="用 `python3 scripts/dispatch.py tab create` 建独立 tab"
                  "（<流>·<角色>）后迁出；禁止 split 总舵 tab（T118/FB-087）")
 
+    def check_runtime_repo_guard(self) -> Result:
+        """T236：dispatch 托管工位的实际 cwd 必须与项目根同仓。
+
+        以 registry（dispatch-agents.json）圈定「应属本仓」的工位，对 live cwd
+        做 repo_identity/same_repo 比对；跨仓列 warn 清单（repoGuard.doctor=fail
+        可升级为 fail），cwd 缺失/非 git 按 unknown 清单单列。herdr/registry
+        不可用按 env 跳过；不自动 close，处置仍走 dispatch/流程。
+        """
+        try:
+            agents = herdr_cli.agents()
+        except herdr_cli.HerdrError as exc:
+            return Result("runtime.repo_guard", "env",
+                          f"herdr 不可用：{exc}",
+                          next="确认 herdr 可用（HERDR_ENV=1）后重跑 doctor")
+        try:
+            registry = dispatch_lib.load_registry(self.root)
+        except Exception as exc:  # noqa: BLE001 - registry 不可读按 env 跳过
+            return Result("runtime.repo_guard", "env",
+                          f"registry 不可读：{type(exc).__name__}: {exc}")
+        if not isinstance(registry, dict) or not registry:
+            return Result("runtime.repo_guard", "pass",
+                          "registry 为空，无托管工位可查")
+        by_name = {str(agent.get("name") or ""): agent
+                   for agent in agents if isinstance(agent, dict)}
+        offenders: list[str] = []
+        unknown: list[str] = []
+        for name, info in registry.items():
+            if not isinstance(info, dict):
+                continue
+            entry = by_name.get(str(name))
+            if entry is None:
+                continue  # 已退出/不在 live 列表，由 stale/registry 检查负责
+            cwd = str(entry.get("cwd")
+                      or entry.get("foreground_cwd") or "").strip()
+            if not cwd:
+                unknown.append(str(name))
+                continue
+            match = crew_gitops.same_repo(cwd, self.root)
+            if match is True:
+                continue
+            if match is None:
+                unknown.append(f"{name}（{cwd}）")
+            else:
+                offenders.append(f"{name}（cwd={cwd}）")
+        overrides = self._repo_guard_recent_overrides()
+        evidence = {"offenders": offenders, "unknown": unknown,
+                    "overrides": overrides}
+        mode = "warn"
+        try:
+            section = (self.config() or {}).get("repoGuard")
+            if (isinstance(section, dict)
+                    and str(section.get("doctor") or "").strip().lower()
+                    == "fail"):
+                mode = "fail"
+        except Exception:  # noqa: BLE001 - 配置不可读不阻断巡检
+            pass
+        if offenders:
+            return Result(
+                "runtime.repo_guard", mode,
+                f"{len(offenders)} 个托管工位 cwd 跨仓："
+                + "；".join(offenders[:5]),
+                evidence=evidence,
+                next="到目标仓 re-start 该工位；过渡可用 helm 手动 "
+                     "`--force-cross-repo --reason <理由>`；长期场景配 "
+                     "repoGuard.allow（Captain 批）")
+        if unknown:
+            return Result(
+                "runtime.repo_guard", "warn",
+                f"{len(unknown)} 个托管工位 cwd 不可判定："
+                + "；".join(unknown[:5]),
+                evidence=evidence,
+                next="确认工位 cwd 可观测；严格环境配 repoGuard.unknownRepo=block")
+        return Result("runtime.repo_guard", "pass",
+                      f"{len(registry)} 个托管工位均与本仓同仓",
+                      evidence=evidence)
+
+    def _repo_guard_recent_overrides(self) -> list[str]:
+        """agent-log 尾部最近 5 条 repoGuardOverride（审计展示，不改判定）。"""
+        path = crew_dir(self.root) / "agent-log.jsonl"
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()[-2000:]
+        except (OSError, CrewPathsError):
+            return []
+        rows: list[str] = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("repoGuard") != "override":
+                continue
+            detail = row.get("repoGuardOverride")
+            detail = detail if isinstance(detail, dict) else {}
+            rows.append(
+                f"{row.get('agent') or '?'}: {detail.get('fromRepo') or '?'} -> "
+                f"{detail.get('toRepo') or '?'}"
+                f"（{detail.get('reason') or '无理由'}）")
+        return rows[-5:]
+
     def check_runtime_helm_name(self) -> Result:
         """T102：配置 helm.agentName 与活 helm（registry 最新 role=helm）一致。
 
@@ -3154,6 +3253,7 @@ CHECKS = [
     "role.runtime-direct",
     "role.orphan",
     "runtime.dir", "runtime.state", "runtime.names", "runtime.helm_tab",
+    "runtime.repo_guard",
     "runtime.lock", "runtime.guard", "handoff.registry",
     "runtime.helm_name", "runtime.capacity", "runtime.worktree", "runtime.legacy-registry",
     "ctx.helm", "claim.coverage",
@@ -3207,6 +3307,7 @@ METHODS = {
     "runtime.state": "check_runtime_state",
     "runtime.names": "check_runtime_names",
     "runtime.helm_tab": "check_runtime_helm_tab",
+    "runtime.repo_guard": "check_runtime_repo_guard",
     "runtime.lock": "check_runtime_lock",
     "runtime.guard": "check_runtime_guard",
     "handoff.registry": "check_handoff_registry",

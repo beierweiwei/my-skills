@@ -265,6 +265,56 @@ def git_common_dir(root: Path) -> Path | None:
     return crew_paths.git_common_dir(root, timeout=10)
 
 
+# T236：仓库身份判定（跨仓工位护栏）。进程内按解析后路径缓存；只缓存结果，
+# 不缓存调用方传入的原始字符串——仓迁移/重命名后新路径会重新探测。
+_REPO_IDENTITY_CACHE: dict[str, dict] = {}
+
+
+def repo_identity(path: str | Path) -> dict:
+    """路径 → 仓库身份 `{root, common, status}`（status ∈ known / unknown）。
+
+    主判据是 `git rev-parse --git-common-dir` 的规范化路径：同一仓的 linked
+    worktree 共享 common dir；symlink 两侧先 `Path.resolve()`。`root` 仅用于
+    展示与给出修复命令（common 的父目录），不参与同仓判定。非 git / 不可解析
+    返回 `status=unknown`（无法证明同仓，由调用方按 unknownRepo 策略处置）。
+    """
+    try:
+        resolved = Path(path).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return {"root": "", "common": "", "status": "unknown"}
+    key = str(resolved)
+    cached = _REPO_IDENTITY_CACHE.get(key)
+    if cached is not None:
+        return dict(cached)
+    common = crew_paths.git_common_dir(resolved, timeout=10)
+    if common is None:
+        identity = {"root": "", "common": "", "status": "unknown"}
+    else:
+        try:
+            common = common.resolve()
+        except (OSError, RuntimeError):
+            identity = {"root": "", "common": "", "status": "unknown"}
+        else:
+            identity = {"root": str(common.parent), "common": str(common),
+                        "status": "known"}
+    _REPO_IDENTITY_CACHE[key] = identity
+    return dict(identity)
+
+
+def same_repo(left: str | Path, right: str | Path) -> bool | None:
+    """两路径是否属于同一仓（按 common dir 相等）。
+
+    返回 True/False；任一侧无法判定返回 None（调用方按 unknown 处置，不得
+    当作同仓放行）。
+    """
+    left_identity = repo_identity(left)
+    right_identity = repo_identity(right)
+    if (left_identity["status"] != "known"
+            or right_identity["status"] != "known"):
+        return None
+    return left_identity["common"] == right_identity["common"]
+
+
 def parse_worktree_paths(output: str) -> set[Path]:
     """`git worktree list --porcelain` 输出 → 工作树根集合（纯函数，唯一实现）。"""
     roots: set[Path] = set()

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.106 — 2026-12-14
+
+T236 跨仓工位护栏（直接 enforce，`unknownRepo=warn`）：
+
+- **仓库身份**：`crew_gitops.repo_identity()/same_repo()` 以 `git rev-parse --git-common-dir` 的规范化路径判定同仓（复用 `crew_paths.git_common_dir`，进程内缓存；非 git → unknown）；linked worktree/symlink 同仓放行。
+- **硬门**：`start --pane` 目标 cwd 跨仓 rc=2 并给目标仓 `tab create --cwd` 命令；`prompt --agent` 入队/投递/flush 三处校验；`reuse` 只列同仓（缺 cwd/非 git 排除并给原因）；`notify` broadcast 放行、task/dedupe-key 跨仓 rc=2。
+- **逃生口**：`--force-cross-repo --reason`（≥10 字；helm/firstmate/手工 CLI，worker 需 `repoGuard.forceActors`）；同发送方/同仓对 3 次/小时，agent-log 记 `repoGuardOverride`。
+- **台账/巡检**：agent-log start/prompt/notify 行补 repo 字段；T235 台账补 `sourceRepo/targetRepo/targetCwd/targetWorkspace`；doctor 增 `runtime.repo_guard`；preflight 增 `repo` 附项；guard 每轮跨仓告警（24h 去重，不自动 close）。
+- **配置**：`repoGuard {mode, unknownRepo, forceActors, forceLimitPerHour, doctor, guardAlert, allow}` 热读；`mode=warn|off` 即时回滚。
+- 测试：新增 `test_t236_repo_guard.py`（11 项：CASE 复现、worktree/symlink、unknown、override 上限、notify broadcast/task、reuse、doctor/preflight）；既有 prompt/flush 断言同步。
+
 ## 2.2.105 — 2026-12-14
 
 T235 防重复派单（直接 enforce，不设 warn 观察期）：

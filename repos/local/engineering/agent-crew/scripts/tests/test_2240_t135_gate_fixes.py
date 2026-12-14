@@ -427,6 +427,13 @@ class FlushDedupeTest(unittest.TestCase):
         self.addCleanup(stack.close)
         return run
 
+    @staticmethod
+    def prompt_calls(run) -> list[list[str]]:
+        """T236：只统计实际 herdr agent prompt 投递（跨仓校验的 agent list 不算）。"""
+        return [call.args[0] for call in run.call_args_list
+                if call.args and isinstance(call.args[0], list)
+                and call.args[0][:3] == ["herdr", "agent", "prompt"]]
+
     def log_rows(self) -> list[dict]:
         return [json.loads(line) for line in
                 (self.crew / "agent-log.jsonl").read_text(encoding="utf-8")
@@ -437,7 +444,7 @@ class FlushDedupeTest(unittest.TestCase):
         self.write_queue("同样的工单正文")
         self.write_log("同样的工单正文", seconds_ago=60)
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         rows = self.log_rows()
         self.assertTrue(any(row.get("result") == "dedupe-skip" for row in rows))
 
@@ -448,7 +455,7 @@ class FlushDedupeTest(unittest.TestCase):
         self.write_log("同样的工单正文",
                        seconds_ago=d.PROMPT_DEDUPE_WINDOW_SECONDS + 60)
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
         self.assertFalse(any(row.get("result") == "dedupe-skip"
                              for row in self.log_rows()))
         # P1-1：flush 是首报窗口内重投，不落任务级标记（与 queuedFlush 排除同口径）。
@@ -462,7 +469,7 @@ class FlushDedupeTest(unittest.TestCase):
                          task="T145", no_require_receipt=False,
                          allow_unknown_ctx=False, flush=False)
         self.assertEqual(0, d.cmd_prompt(args, self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
         markers = [row for row in self.log_rows()
                    if row.get("focus") == "task-inject"]
         self.assertTrue(markers, self.log_rows())
@@ -476,7 +483,7 @@ class FlushDedupeTest(unittest.TestCase):
         # T235：本用例测无 task 不落任务标记，隔离派单判重（无 key 会被默认拦）。
         with mock.patch.object(d, "_precheck_dispatch", return_value=None):
             self.assertEqual(0, d.cmd_prompt(args, self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
         self.assertFalse([row for row in self.log_rows()
                           if row.get("focus") == "task-inject"],
                          "无 task 派单不落任务级标记")
@@ -486,7 +493,7 @@ class FlushDedupeTest(unittest.TestCase):
         self.write_queue("新的工单正文", task="T135")
         self.write_log("旧的工单正文", task="T135", seconds_ago=60)
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
 
     def test_flush_delivers_same_digest_different_task(self):
         """T139：同正文不同非空 task（如多条「继续」）不得互相吞掉。"""
@@ -494,7 +501,7 @@ class FlushDedupeTest(unittest.TestCase):
         self.write_queue("继续", task="T139")
         self.write_log("继续", task="T135", seconds_ago=60)
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
         self.assertFalse(any(row.get("result") == "dedupe-skip"
                              for row in self.log_rows()))
 
@@ -504,7 +511,7 @@ class FlushDedupeTest(unittest.TestCase):
         self.write_queue("同样的工单正文", task="T135")
         self.write_log("同样的工单正文", task="", seconds_ago=60)
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_flush_skips_same_digest_when_queue_task_empty(self):
         """T139：任一方 task 为空即视为同单（队列 task 为空、日志有 task）。"""
@@ -512,7 +519,7 @@ class FlushDedupeTest(unittest.TestCase):
         self.write_queue("同样的工单正文", task="")
         self.write_log("同样的工单正文", task="T135", seconds_ago=60)
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_flush_skips_first_inject_order_digest(self):
         """A 场景：首注入已投递同一工单（focus=first-inject-queued），flush 跳过。"""
@@ -526,7 +533,7 @@ class FlushDedupeTest(unittest.TestCase):
                 "message_digest": d.message_digest("同样的工单正文"),
                 "result": "ok"}, ensure_ascii=False) + "\n")
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_flush_delivers_queued_record_without_delivery(self):
         """T197/FB-129：queued 记录不是实际送达，flush 不得据此跳过。"""
@@ -539,7 +546,7 @@ class FlushDedupeTest(unittest.TestCase):
                 "message_digest": d.message_digest("同样的工单正文"),
                 "result": "queued"}, ensure_ascii=False) + "\n")
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
         self.assertFalse(any(row.get("result") == "dedupe-skip"
                              for row in self.log_rows()))
 
@@ -555,13 +562,13 @@ class FlushDedupeTest(unittest.TestCase):
                 "source": "enqueue", "result": "queued"},
                 ensure_ascii=False) + "\n")
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
 
     def test_deliver_logs_message_digest(self):
         run = self.patches()
         self.write_queue("新工单正文")
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
         row = [r for r in self.log_rows() if r.get("action") == "prompt"][-1]
         self.assertEqual(d.message_digest("新工单正文"), row.get("message_digest"))
 
@@ -578,7 +585,8 @@ class FlushDedupeTest(unittest.TestCase):
                          [item["task"] for item in self.queue_messages()])
         run = self.patches()
         self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        self.assertEqual(2, run.call_count, "同文不同 task 两条都要投递")
+        self.assertEqual(2, len(self.prompt_calls(run)),
+                         "同文不同 task 两条都要投递")
 
     def test_enqueue_dedupes_same_message_same_task(self):
         d.enqueue_prompt(self.root, "w-1", "继续", True, "T1")

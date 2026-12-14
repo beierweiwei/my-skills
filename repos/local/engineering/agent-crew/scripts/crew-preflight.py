@@ -35,6 +35,9 @@
      执行以下步骤」等实现式措辞时告警，提示改为目标+真源指针；排除验收断言节、
      禁止语境与代码块。配置 `preflight.ticketWording.mode=off` 关闭，`keywords`
      可替换默认关键词；不改变退出码语义。
+  附项 跨仓工位（T236，warn 不阻断）：dispatch 托管工位的 live cwd 与项目根按
+     `git rev-parse --git-common-dir` 判定同仓；跨仓或 cwd 不可判定列清单，处置
+     走 dispatch/流程，不自动 close。
 
 每项输出「值 / 来源 / 是否可用」；`--json` 输出同一结构。
 退出码：0 检查完成（默认检查器语义）；`--strict` 时任一检查不可用或不健康 → 1
@@ -103,6 +106,7 @@ TITLES = {
     "task_scope": "任务类型/固定输入/读取预算（T170/T192）",
     "ticket_wording": "工单措辞（执行类，T207）",
     "plan_boundary": "plan 写入边界（规则类段落，T201）",
+    "repo": "跨仓工位（T236，附项）",
 }
 
 PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)
@@ -657,6 +661,62 @@ def check_helm_tab(root: Path, herdr_bin: str = "herdr") -> dict:
         value=f"{len(offenders)} 个工位在总舵 tab：{names}", source=source,
         detail=("worker 一律 `dispatch.py tab create` 建独立 tab（<流>·<角色>）后迁出；"
                 "禁止 split 总舵 tab（T118/FB-087）"))
+
+
+def check_repo(root: Path, herdr_bin: str = "herdr") -> dict:
+    """T236：dispatch 托管工位的 cwd 必须与项目根同仓（warn 附项）。
+
+    以 registry 圈定「应属本仓」的工位，对 live cwd 做 repo_identity/same_repo
+    比对；跨仓/cwd 不可判定列清单。仅展示，不改变退出码语义、不自动 close。
+    """
+    source = f"{herdr_bin} agent list + dispatch registry"
+    agents = _herdr_agents(herdr_bin)
+    if agents is None:
+        return _unavailable("repo", "herdr agent list 不可用", source)
+    try:
+        registry = json.loads(
+            (resolve_crew_dir(root) / "dispatch-agents.json")
+            .read_text(encoding="utf-8"))
+    except (CrewPathsError, OSError, ValueError):
+        registry = {}
+    if not isinstance(registry, dict) or not registry:
+        return _check("repo", available=True, ok=True,
+                      value="registry 为空，无托管工位可查", source=source)
+    by_name = {str(item.get("name") or ""): item
+               for item in agents if isinstance(item, dict)}
+    offenders: list[str] = []
+    unknown: list[str] = []
+    for name, info in registry.items():
+        if not isinstance(info, dict):
+            continue
+        entry = by_name.get(str(name))
+        if entry is None:
+            continue  # 已退出/不在 live 列表
+        cwd = str(entry.get("cwd") or entry.get("foreground_cwd") or "").strip()
+        if not cwd:
+            unknown.append(str(name))
+            continue
+        match = crew_gitops.same_repo(cwd, root)
+        if match is True:
+            continue
+        if match is None:
+            unknown.append(f"{name}（{cwd}）")
+        else:
+            offenders.append(f"{name}（cwd={cwd}）")
+    if offenders:
+        return _check(
+            "repo", available=True, ok=False,
+            value=f"{len(offenders)} 个托管工位跨仓", source=source,
+            detail=_cap_lines(offenders) + "\n处置：到目标仓 re-start；过渡可用 helm "
+                   "`--force-cross-repo --reason <理由>`（T236）")
+    if unknown:
+        return _check(
+            "repo", available=True, ok=False,
+            value=f"{len(unknown)} 个托管工位 cwd 不可判定", source=source,
+            detail=_cap_lines(unknown))
+    return _check("repo", available=True, ok=True,
+                  value=f"{len(registry)} 个托管工位均与项目根同仓",
+                  source=source)
 
 
 def check_board(root: Path, plan_status: Path = PLAN_STATUS) -> dict:
@@ -1688,6 +1748,8 @@ def collect_checks(root: Path, wake_ttl: int,
     items.append(check_plan_boundary(root))
     # T102：⑪ helm 名一致性（warn 附项；--ticket 时顺延）
     items.append(check_helm_name(root, crew, crew_error))
+    # T236：跨仓工位（warn 附项；不改变退出码语义）
+    items.append(check_repo(root))
     return items, crew, crew_error
 
 

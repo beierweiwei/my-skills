@@ -6474,6 +6474,78 @@ class Guard:
             return
         self._capacity_escalate(now, agents, cap2, cfg, total2)
 
+    def _repo_guard_audit(self, agents: list[dict], registry: dict,
+                          now: float) -> None:
+        """T236：跨仓工位周期告警（只告警，不自动 close）。
+
+        对 dispatch 注册表托管的 live 工位做 repo_identity 比对；跨仓按
+        (agent, repo) 24h 去重写 guard.log，状态落 `guard.repoguard.json`。
+        `repoGuard.guardAlert=false` 可单独关闭；处置仍走 dispatch/流程。
+        """
+        if not isinstance(registry, dict) or not registry:
+            return  # 未用 dispatch 托管工位时不误报个人 TUI
+        try:
+            data = json.loads((self.root / ".planning" / "orchestration.json")
+                              .read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        section = data.get("repoGuard") if isinstance(data, dict) else None
+        if isinstance(section, dict) and section.get("guardAlert") is False:
+            return
+        managed = set()
+        for key, info in registry.items():
+            if not isinstance(info, dict):
+                continue
+            managed.add(str(key))
+            name = str(info.get("agent") or "").strip()
+            if name:
+                managed.add(name)
+        if not managed:
+            return
+        state_path = self.crew_dir / "guard.repoguard.json"
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        changed = False
+        for agent in agents:
+            if not isinstance(agent, dict):
+                continue
+            name = str(agent.get("name") or "").strip()
+            if not name or name not in managed:
+                continue
+            cwd = str(agent.get("cwd") or agent.get("foreground_cwd") or "").strip()
+            if not cwd:
+                continue
+            if crew_gitops.same_repo(cwd, self.root) is not False:
+                continue
+            repo = crew_gitops.repo_identity(cwd)["root"] or cwd
+            key = f"{name}|{repo}"
+            stamp = state.get(key)
+            if isinstance(stamp, (int, float)) and now - stamp < 24 * 3600:
+                continue
+            self.log(f"跨仓工位：{name} cwd={cwd} 属 {repo}，非本仓 {self.root}；"
+                     "不自动关闭，请按 dispatch/流程处置（T236）")
+            state[key] = now
+            changed = True
+        for key in [key for key, stamp in state.items()
+                    if not isinstance(stamp, (int, float))
+                    or now - stamp >= 24 * 3600]:
+            state.pop(key, None)
+            changed = True
+        if not changed:
+            return
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = state_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+                           encoding="utf-8")
+            os.replace(tmp, state_path)
+        except OSError as exc:
+            self.log(f"跨仓工位去重状态写入失败：{exc}")
+
     # —— 2.2.31 状态变化驱动（guard-noise 流要件 1–7）——
 
     def _read_idle_state(self) -> dict | None:
@@ -7140,6 +7212,10 @@ class Guard:
             self._capacity_check(now, agents)
         except Exception as exc:  # noqa: BLE001
             self.log(f"容量检查异常：{type(exc).__name__}: {exc}")
+        try:
+            self._repo_guard_audit(agents, registry, now)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"跨仓工位巡检异常：{type(exc).__name__}: {exc}")
         claude_runs = self._claude_runs()
         blocked_since = self._track_blocked(now, blocked)
         stuck = self._detect_stuck(workers, now)

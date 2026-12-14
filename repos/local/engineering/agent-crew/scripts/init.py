@@ -63,7 +63,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.105"
+SKILL_VERSION_FALLBACK = "2.2.106"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -244,6 +244,13 @@ DEFAULT_CONFIG: dict = {
     # 工位容量硬检查（2.2.31 工单 07B，Captain 直令 7/10）：warn 警告、
     # hard 强制回收+拒建；夹取 warn≥1、hard≥warn；doctor >warn=warn >hard=fail
     "capacity": {"warn": 7, "hard": 10},
+    # T236：跨仓工位护栏（热读）。enforce 默认；unknownRepo=warn 兜住不可观测
+    # 环境；mode=warn|off 可即时回滚；allow 登记长期允许仓对（Captain 批）。
+    "repoGuard": {
+        "mode": "enforce", "unknownRepo": "warn", "forceActors": [],
+        "forceLimitPerHour": 3, "doctor": "warn", "guardAlert": True,
+        "allow": [],
+    },
     "roles": DEFAULT_ROLES,
     "agents": DEFAULT_AGENTS,
     "hooks": DEFAULT_HOOKS,

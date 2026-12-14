@@ -88,12 +88,19 @@ class PromptBoxDispatchTest(unittest.TestCase):
         run = stack.enter_context(mock.patch.object(d, "run_herdr"))
         return stack, detector, audit, run
 
+    @staticmethod
+    def prompt_calls(run) -> list[list[str]]:
+        """T236：只统计实际 herdr agent prompt 投递（跨仓校验的 agent list 不算）。"""
+        return [call.args[0] for call in run.call_args_list
+                if call.args and isinstance(call.args[0], list)
+                and call.args[0][:3] == ["herdr", "agent", "prompt"]]
+
     def test_prompt_focused_empty_injects_with_prefix(self):
         stack, _det, audit, run = self.patches(EMPTY)
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
-        argv = run.call_args[0][0]
+        self.assertEqual(1, len(self.prompt_calls(run)))
+        argv = self.prompt_calls(run)[-1]
         self.assertEqual(["herdr", "agent", "prompt", "helm-x"], argv[:4])
         self.assertTrue(argv[4].startswith("[guard 叫醒]"))
         self.assertEqual("inject", audit.call_args[0][3])
@@ -105,7 +112,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
                 d.cmd_prompt(self.args(), self.root)
         self.assertEqual(2, ctx.exception.code)
         self.assertIn("输入区不可注入", str(ctx.exception))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         self.assertEqual("skip", audit.call_args[0][3])
 
     def test_prompt_flag_off_keeps_t37(self):
@@ -117,7 +124,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.assertEqual(2, ctx.exception.code)
         self.assertIn("聚焦", str(ctx.exception))
         det.assert_not_called()
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_prompt_approval_gate_precedes_detector(self):
         stack, det, _audit, run = self.patches(EMPTY, pending=APPROVAL)
@@ -127,7 +134,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.assertEqual(2, ctx.exception.code)
         self.assertIn("审批", str(ctx.exception))
         det.assert_not_called()
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_prompt_worker_focused_empty_injects_with_prefix(self):
         """T132：worker 目标同样放行（不再限 helm）。"""
@@ -135,8 +142,8 @@ class PromptBoxDispatchTest(unittest.TestCase):
         with stack:
             self.assertEqual(0, d.cmd_prompt(
                 self.args("crew-worker"), self.root))
-        run.assert_called_once()
-        argv = run.call_args[0][0]
+        self.assertEqual(1, len(self.prompt_calls(run)))
+        argv = self.prompt_calls(run)[-1]
         self.assertEqual(["herdr", "agent", "prompt", "crew-worker"], argv[:4])
         self.assertTrue(argv[4].startswith("[guard 叫醒]"))
         self.assertEqual("inject", audit.call_args[0][3])
@@ -151,7 +158,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
                 d.cmd_prompt(self.args("crew-worker"), self.root)
         self.assertEqual(2, ctx.exception.code)
         self.assertIn("输入区不可注入", str(ctx.exception))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         self.assertEqual("skip", audit.call_args[0][3])
         row = self.agent_log()[-1]
         self.assertEqual("refused", row["result"])
@@ -167,7 +174,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
                 d.cmd_prompt(self.args("crew-worker"), self.root)
         self.assertEqual(2, ctx.exception.code)
         self.assertIn("state_working", str(ctx.exception))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         self.assertEqual("skip", audit.call_args[0][3])
         row = self.agent_log()[-1]
         self.assertEqual("refused", row["result"])
@@ -182,7 +189,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.assertEqual(2, ctx.exception.code)
         self.assertIn("审批", str(ctx.exception))
         det.assert_not_called()
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_prompt_worker_flag_off_keeps_t37(self):
         """T132：开关关闭时 worker 聚焦行为不变（T37 拒绝）。"""
@@ -194,7 +201,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.assertEqual(2, ctx.exception.code)
         self.assertIn("聚焦", str(ctx.exception))
         det.assert_not_called()
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_notify_focused_empty_injects(self):
         with mock.patch.object(d, "pane_focus_state",
@@ -213,8 +220,8 @@ class PromptBoxDispatchTest(unittest.TestCase):
                 "通知正文", "", root=self.root)
         self.assertEqual("herdr", channel)
         self.assertIsNone(skipped)
-        run.assert_called_once()
-        self.assertTrue(run.call_args[0][0][4].startswith("[guard 叫醒]"))
+        self.assertEqual(1, len(self.prompt_calls(run)))
+        self.assertTrue(self.prompt_calls(run)[-1][4].startswith("[guard 叫醒]"))
         notify.assert_not_called()
 
     def test_notify_focused_content_falls_back(self):
@@ -236,7 +243,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.assertEqual("inbox_fallback", channel)
         self.assertEqual("content", skipped)
         self.assertTrue(notified)
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         notify.assert_called_once()
 
     def test_flush_focused_empty_injects_with_prefix(self):
@@ -247,8 +254,8 @@ class PromptBoxDispatchTest(unittest.TestCase):
         with stack:
             self.assertEqual(0, d.cmd_prompt(
                 self.args("crew-worker", flush=True), self.root))
-        run.assert_called_once()
-        argv = run.call_args[0][0]
+        self.assertEqual(1, len(self.prompt_calls(run)))
+        argv = self.prompt_calls(run)[-1]
         self.assertEqual(["herdr", "agent", "prompt", "crew-worker"], argv[:4])
         self.assertTrue(argv[4].startswith("[guard 叫醒]"))
         self.assertEqual("inject", audit.call_args[0][3])
@@ -263,7 +270,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
             with self.assertRaises(d.DispatchError) as ctx:
                 d.cmd_prompt(self.args("crew-worker", flush=True), self.root)
         self.assertEqual(2, ctx.exception.code)
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         self.assertEqual("skip", audit.call_args[0][3])
         self.assertEqual(1, len(d.load_prompt_queue(path)))
 
@@ -279,7 +286,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.assertEqual(2, ctx.exception.code)
         self.assertIn("聚焦", str(ctx.exception))
         det.assert_not_called()
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         self.assertEqual(1, len(d.load_prompt_queue(path)))
 
     def test_notify_worker_focused_empty_injects(self):
@@ -300,8 +307,8 @@ class PromptBoxDispatchTest(unittest.TestCase):
                 "通知正文", "", root=self.root)
         self.assertEqual("herdr", channel)
         self.assertIsNone(skipped)
-        run.assert_called_once()
-        self.assertTrue(run.call_args[0][0][4].startswith("[guard 叫醒]"))
+        self.assertEqual(1, len(self.prompt_calls(run)))
+        self.assertTrue(self.prompt_calls(run)[-1][4].startswith("[guard 叫醒]"))
         notify.assert_not_called()
         self.assertEqual("inject", audit.call_args[0][3])
         self.assertEqual("dispatch", audit.call_args[0][4]["entry"])
@@ -327,7 +334,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.assertEqual("inbox_fallback", channel)
         self.assertEqual("content", skipped)
         self.assertTrue(notified)
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         notify.assert_called_once()
         self.assertIn("preview_non_empty", notify.call_args[0][1])
         self.assertEqual("skip", audit.call_args[0][3])
@@ -353,7 +360,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.assertIn("未闭合审批", notify.call_args[0][1])
         det.assert_not_called()
         audit.assert_not_called()
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
 
     def test_notify_focused_empty_disabled_falls_back_to_inbox(self):
@@ -372,7 +379,7 @@ class PromptBoxDispatchTest(unittest.TestCase):
                 [{"name": "helm-x", "agent_status": "idle"}],
                 "通知正文", "", root=self.root)
         self.assertIn("inbox", channel)
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         notify.assert_called_once()
 
 
