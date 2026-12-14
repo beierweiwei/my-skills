@@ -186,6 +186,7 @@ class StartGuardTest(TaskClassBase):
             self.run_guard(task="T2")
         self.assertEqual(2, ctx.exception.code)
         self.assertIn("事项类别", str(ctx.exception))
+        self.assertIn("helm 启动豁免", str(ctx.exception))
         self.run_guard(role="helm", task="T2")
 
     def test_capacity_warn_blocks_simple_without_same_class(self):
@@ -260,6 +261,38 @@ class StartGuardTest(TaskClassBase):
         with self.assertRaises(dispatch_mod.DispatchError) as ctx:
             self.run_guard(task_kind="cleanup", task="T2")
         self.assertIn("同类单工位", str(ctx.exception))
+
+    def test_allow_parallel_invalid_expires_rejected(self):
+        cfg = {"allowParallel": [{
+            "taskKind": "cleanup", "expiresAt": "not-a-date"}]}
+        err = io.StringIO()
+        with redirect_stderr(err):
+            allowed = dispatch_mod._task_class_allow_parallel(cfg, "cleanup")
+        self.assertFalse(allowed)
+        self.assertIn("expiresAt", err.getvalue())
+
+    def test_start_warns_idle_same_role_station(self):
+        self.write_registry({"reviewer-a": {"role": "reviewer"}})
+        args = self.start_args(role="reviewer", task="T9")
+        args._live_agents = [{
+            "name": "reviewer-a", "agent_status": "idle",
+            "cwd": str(self.root)}]
+        err = io.StringIO()
+        with redirect_stderr(err):
+            dispatch_mod._start_station_reuse_warn(args, self.root)
+        self.assertIn("同仓已有 idle 同角色工位", err.getvalue())
+        self.assertIn("reuse --role reviewer", err.getvalue())
+
+    def test_start_reuse_warn_skips_cross_repo(self):
+        self.write_registry({"reviewer-a": {"role": "reviewer"}})
+        args = self.start_args(role="reviewer", task="T9")
+        args._live_agents = [{
+            "name": "reviewer-a", "agent_status": "idle",
+            "cwd": "/tmp/other-repo"}]
+        err = io.StringIO()
+        with redirect_stderr(err):
+            dispatch_mod._start_station_reuse_warn(args, self.root)
+        self.assertEqual("", err.getvalue())
 
 
 class ReuseAndInspectionTest(TaskClassBase):

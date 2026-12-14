@@ -473,7 +473,7 @@ def missing_kind_message(cfg: dict) -> str:
         f"同类单工位护栏：新建工位/新任务必须声明事项类别 task_kind"
         f"（{kinds}）。命令：dispatch.py start ... --task-kind <kind>；"
         f"已有任务补录：python3 scripts/crew-task.py kind <T-ID> <kind>"
-        "（配置 taskClassGuard.requireTaskKind=true，T237）。")
+        "（配置 taskClassGuard.requireTaskKind=true，T237；helm 启动豁免此门）。")
 
 
 def block_message(kind: str, entries: list[dict], cfg: dict,
