@@ -123,8 +123,15 @@ class PromptLayerTest(unittest.TestCase):
         self.assertIn("禁用交互式选择框", text)
         self.assertIn("请确认后继续", text)
 
-    def test_first_inject_prompt_has_hard_rule(self):
-        self.assertIn("{dialog_rule}", dispatch_mod.CLAUDE_FIRST_INJECT_TEMPLATE)
+    def test_first_inject_prompt_defers_hard_rule_to_role_files(self):
+        # 2.2.108/P0：首注入只留身份与入口，禁交互规则由角色文件承担。
+        self.assertNotIn("{dialog_rule}", dispatch_mod.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertNotIn(HARD_RULE, dispatch_mod.CLAUDE_FIRST_INJECT_TEMPLATE)
+        for role in ("builder", "runner", "reviewer", "scout", "planner",
+                     "firstmate"):
+            text = read(f"templates/agents/_shared/{role}.body.md")
+            self.assertIn(HARD_RULE, text, role)
+            self.assertIn("--missing", text, role)
         rule = dispatch_mod.CLAUDE_DIALOG_RULE
         self.assertIn(HARD_RULE, rule)
         self.assertIn("--missing", rule)
@@ -297,15 +304,24 @@ class DeliverClaudeToolFlagsTest(ProjectFixture):
         self.assertIn("--", argv)
         self.assertEqual(["--model", "glm-test"], argv[-2:], argv)
 
-    def test_builder_first_inject_carries_hard_rule(self):
-        text = self._prompt_text("builder")
-        self.assertIn(HARD_RULE, text)
-        self.assertIn("--missing", text)
+    def test_builder_first_inject_stays_slim(self):
+        # 2.2.108/P0：首注入不复述角色规则；规则在角色文件。
+        template = dispatch_mod.CLAUDE_FIRST_INJECT_TEMPLATE.format(
+            name="w-builder", role="builder")
+        self.assertNotIn(HARD_RULE, template)
+        self.assertNotIn("--missing", template)
+        self.assertNotIn("首报", template)
+        self.assertLessEqual(len(template.encode("utf-8")), 120)
+        role_text = read("templates/agents/_shared/builder.body.md")
+        self.assertIn(HARD_RULE, role_text)
+        self.assertIn("--missing", role_text)
 
-    def test_helm_first_inject_keeps_asking(self):
-        text = self._prompt_text("helm")
-        self.assertNotIn("交互式选择框", text)
-        self.assertIn("一次问清后按工单默认继续", text)
+    def test_helm_first_inject_stays_slim(self):
+        template = dispatch_mod.CLAUDE_FIRST_INJECT_TEMPLATE.format(
+            name="w-helm", role="helm")
+        self.assertNotIn("交互式选择框", template)
+        self.assertNotIn("一次问清后按工单默认继续", template)
+        self.assertLessEqual(len(template.encode("utf-8")), 120)
 
 
 if __name__ == "__main__":

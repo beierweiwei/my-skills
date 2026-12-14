@@ -33,7 +33,9 @@ import crew_util  # noqa: E402
 
 LEDGER_NAME = "dispatch-ledger.jsonl"
 LOCK_NAME = "dispatch-ledger.lock"
-ACTIVE_STATUSES = frozenset({"intent", "delivered"})
+# T238/P0-1：intent → queued（入队未消费）/ consumed（已注入）→ delivered
+# （兼容旧值）；queued 超过 queueGraceSeconds 允许同文重投（attempts 留痕）。
+ACTIVE_STATUSES = frozenset({"intent", "queued", "consumed", "delivered"})
 TERMINAL_STATUSES = frozenset({"failed", "superseded", "expired", "done", "blocked"})
 
 # 角色自动追加的装饰行（与 dispatch.py 常量同口径，避免反向 import 循环）。
@@ -57,6 +59,7 @@ DEFAULT_DEDUPE = {
     "taskWindowMinutes": 1440,
     "digestWindowMinutes": 60,
     "intentTtlMinutes": 10,
+    "queueGraceSeconds": 60,
     "requireDedupeKey": True,
     "requireTaskOwner": True,
     "maxSupersedesPerHour": 3,
@@ -201,6 +204,8 @@ def effective_rows(rows: list[dict], now: float,
             merged[ident] = dict(row)
         else:
             merged[ident]["status"] = row.get("status") or merged[ident].get("status")
+            # T238：时间戳随最新状态推进（queued 宽限从入队算，重投 intent 重置）
+            merged[ident]["ts"] = row.get("ts") or merged[ident].get("ts")
     out: list[dict] = []
     ttl = max(1.0, float(intent_ttl_minutes)) * 60
     for row in merged.values():
@@ -535,7 +540,8 @@ def _write_intent(ledger: Path, *, ident: str, current: float, project: str,
                   message_digest: str, reason: str, supersedes: str,
                   bypass: bool, force: bool, source_repo: str = "",
                   target_repo: str = "", target_cwd: str = "",
-                  target_workspace: str = "") -> None:
+                  target_workspace: str = "",
+                  attempts: int = 0) -> None:
     row = {
         "dispatch_id": ident, "ts": _iso(current), "project": project,
         "from": sender, "kind": kind, "target": target, "task": task,
@@ -549,6 +555,8 @@ def _write_intent(ledger: Path, *, ident: str, current: float, project: str,
         "sourceRepo": source_repo, "targetRepo": target_repo,
         "targetCwd": target_cwd, "targetWorkspace": target_workspace,
     }
+    if attempts > 0:  # T238：queued 超宽限重投的尝试次数（审计）
+        row["attempts"] = attempts
     if supersedes:
         _append_row(ledger, {"dispatch_id": supersedes,
                              "status": "superseded", "ts": _iso(current),
@@ -566,6 +574,33 @@ def _reservation_inputs(cfg: dict, message: str, dedupe_key: str | None,
     key = str(dedupe_key or "").strip() or _normalize_task(task)
     current = time.time() if now is None else now
     return mode, normalized, sha, key, current
+
+
+def _skip_or_retry(decision: Decision, skip_row: dict, *, ident: str,
+                   target: str, current: float, cfg: dict, rows: list[dict],
+                   force: bool, reason: str) -> tuple[bool, int]:
+    """queued 宽限判定：返回 (是否 skip, 重投 attempts)。"""
+    grace = float(cfg.get("queueGraceSeconds", 60))
+    age = current - float(skip_row.get("_epoch") or current)
+    queued_stale = (str(skip_row.get("status")) == "queued" and age > grace)
+    if not queued_stale and not (force and str(reason or "").strip()):
+        decision.action, decision.code = "skip", "idempotent"
+        decision.message = (
+            f"同一正文已投递给 {target}（dispatch "
+            f"{skip_row.get('dispatch_id')}，状态 "
+            f"{skip_row.get('status')}），幂等跳过。未消费可等 "
+            f"{int(grace)}s 宽限后同文重发，或显式 `--force --reason "
+            "<理由>` / `--replay` 放行。")
+        return True, 0
+    attempts = sum(
+        1 for row in rows
+        if row.get("dispatch_id") == ident
+        and str(row.get("status")) in ("queued", "intent"))
+    reason_text = ("queued 超宽限未消费，允许重投（T238/P0-1）"
+                   if queued_stale else "人工 --replay/--force 放行")
+    decision.warnings.append(
+        f"派单重投（{reason_text}；dispatch {ident}；attempts={attempts + 1}）")
+    return False, attempts
 
 
 def precheck_and_reserve(
@@ -595,7 +630,6 @@ def precheck_and_reserve(
             "派单已拦（multi-target-reason）：`--allow-multi-target` 必须同时带 "
             "`--reason <理由>`，台账会记录多目标放行依据。")
         return decision
-
     task_window = float(cfg.get("taskWindowMinutes", 1440)) * 60
     digest_window = float(cfg.get("digestWindowMinutes", 60)) * 60
     shingles = _shingles(normalized)
@@ -613,12 +647,14 @@ def precheck_and_reserve(
             rows, key=key, target=target, sha=sha, current=current,
             task_window=task_window, digest_window=digest_window,
             exact_block=bool(cfg.get("exactBlock", True)))
+        attempts = 0
         if skip_row is not None:
-            decision.action, decision.code = "skip", "idempotent"
-            decision.message = (
-                f"同一正文已投递给 {target}（dispatch "
-                f"{skip_row.get('dispatch_id')}），幂等跳过。")
-            return decision
+            skip, attempts = _skip_or_retry(
+                decision, skip_row, ident=ident, target=target,
+                current=current, cfg=cfg, rows=rows, force=force,
+                reason=reason)
+            if skip:
+                return decision
         if _identity_block(decision, holder, kind=kind, bypass=bypass,
                            force=force, reason=reason, target=target, key=key,
                            mode=mode):
@@ -642,7 +678,8 @@ def precheck_and_reserve(
                       message_digest=message_digest, reason=reason,
                       supersedes=supersedes, bypass=bypass, force=force,
                       source_repo=source_repo, target_repo=target_repo,
-                      target_cwd=target_cwd, target_workspace=target_workspace)
+                      target_cwd=target_cwd, target_workspace=target_workspace,
+                      attempts=attempts)
         return decision
     finally:
         lock.__exit__(None, None, None)

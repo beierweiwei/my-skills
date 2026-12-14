@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.108 — 2026-12-14
+
+CASE P0 收口（幂等队列 / worker 自关 / 首注入瘦身）：
+
+- **P0-1 幂等跳过误拦**：台账状态区分 `queued`（入队未消费）/ `consumed`（已注入，兼容 `delivered`）；只有实际注入才标 delivered/consumed，入队标 queued；queued 超过 `queueGraceSeconds`（默认 60s）允许同文重投，ledger 记 `attempts` 并审计告警；skip 文案给 `--force --reason` 与 `--replay` 恢复命令。
+- **P0-2 worker 自关工位**：`dispatch close` 只允许 helm/firstmate/手工 CLI；worker 需 `--by-owner --reason` 才可自关并留痕（agent-log `byOwner`/`senderRole`）。builder/runner/scout/planner/reviewer 角色模板改「工位处置建议：关/留至 HH:MM」，由总舵/大副执行关闭；preflight 增 `closecheck` 附项（近 24h 非 helm close → warn）。
+- **P0-3 首注入瘦身**：`CLAUDE_FIRST_INJECT_TEMPLATE` 只留「你是 {name}（{role}）。工单在本次注入消息中，按角色规则执行。」；删除 `{read_entry}`、首报、blocked、`CLAUDE_DIALOG_RULE` 复述，规则由角色文件承担。
+- 测试：新增 `test_t238_p0_worker_close_queue.py`；既有首注入/关闭断言同步。
+
 ## 2.2.107 — 2026-12-14
 
 T237 同类单工位护栏（工具简单 + lint/规则；全量 enforce，`requireTaskKind=true`）：

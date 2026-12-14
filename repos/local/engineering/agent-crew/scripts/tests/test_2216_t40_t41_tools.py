@@ -394,10 +394,11 @@ sys.exit(2)
         checks, data = self.checks(proc)
         self.assertEqual(
             ["wake", "ctxalert", "inbox", "agents", "helmtab", "board",
-             "guard", "capacity", "session", "claim", "plan_boundary",
-             "helmname", "repo", "taskclass"],
+             "guard", "capacity", "session", "claim", "closecheck",
+             "plan_boundary", "helmname", "repo", "taskclass"],
             # capacity=07B；session=T96；claim=T98；helmname=T102；
-            # ctxalert=T114；helmtab=T118；repo=T236；taskclass=T237
+            # ctxalert=T114；helmtab=T118；repo=T236；taskclass=T237；
+            # closecheck=T238
             [item["id"] for item in data["checks"]])
         for key in ("wake", "inbox", "agents", "board", "guard"):
             self.assertTrue(checks[key]["available"], checks[key])

@@ -109,6 +109,7 @@ TITLES = {
     "plan_boundary": "plan 写入边界（规则类段落，T201）",
     "repo": "跨仓工位（T236，附项）",
     "taskclass": "同类单工位/事项类别（T237，附项）",
+    "closecheck": "worker 自关工位（T238，附项）",
 }
 
 PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)
@@ -723,6 +724,57 @@ def check_repo(root: Path, herdr_bin: str = "herdr") -> dict:
     return _check("repo", available=True, ok=True,
                   value=f"{len(registry)} 个托管工位均与项目根同仓",
                   source=source)
+
+
+def check_close_safety(crew: Path | None, crew_error: str = "") -> dict:
+    """T238/P0-2：近 24h 非 helm/firstmate 的 close（且无 --by-owner）→ warn。
+
+    工位关闭应是编排动作；worker 只写建议。旧行无 senderRole 时按 sender 名推导。
+    """
+    if crew is None:
+        return _unavailable("closecheck", f"crew-dir 不可用：{crew_error}",
+                            "agent-log.jsonl")
+    path = crew / "agent-log.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()[-2000:]
+    except OSError as exc:
+        return _unavailable("closecheck", f"agent-log 不可读：{exc}", str(path))
+    now = time.time()
+    offenders: list[str] = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("action") != "close":
+            continue
+        if str(row.get("result") or "") not in ("ok", "done"):
+            continue
+        try:
+            stamp = datetime.fromisoformat(
+                str(row.get("ts") or "").replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            stamp = None
+        if stamp is not None and now - stamp > 24 * 3600:
+            continue
+        if row.get("byOwner"):
+            continue
+        sender = str(row.get("sender") or "")
+        role = str(row.get("senderRole") or "").strip().lower()
+        if not role and sender:
+            role = crew_identity.derive_role(sender)
+        if sender == "dispatch" or role in ("helm", "firstmate"):
+            continue
+        offenders.append(f"{row.get('agent') or '?'}（by {sender or '?'}）")
+    if not offenders:
+        return _check("closecheck", available=True, ok=True,
+                      value="近 24h 无 worker 自关工位", source=str(path))
+    return _check(
+        "closecheck", available=True, ok=False,
+        value=f"{len(offenders)} 次 worker 自关", source=str(path),
+        detail=_cap_lines(offenders)
+        + "\n处置：关闭由 helm/firstmate 执行；worker 回执只写"
+          "「工位处置建议：关/留至 HH:MM」（T238/P0-2）")
 
 
 def check_taskclass(root: Path, herdr_bin: str = "herdr") -> dict:
@@ -1809,7 +1861,8 @@ def collect_checks(root: Path, wake_ttl: int,
     session_check = check_session(root)
     # T98/O1：占用声明覆盖（warn 附项，与 doctor claim.coverage 同口径）
     claim_check = check_claim(root, crew, crew_error)
-    items = [*checks, capacity_check, session_check, claim_check]
+    items = [*checks, capacity_check, session_check, claim_check,
+             check_close_safety(crew, crew_error)]
     if ticket is not None:  # S3：⑪ 并行依赖分析；T170 B1：⑫ 任务范围；T207：⑬ 措辞
         items.append(check_parallel_analysis(ticket))
         items.append(check_task_scope(ticket, _task_scope_mode(root)))
@@ -1995,7 +2048,8 @@ def main(argv: list[str] | None = None) -> int:
     healthy = (all(item["available"] and item["ok"] for item in checks
                    if item.get("id") not in ("capacity", "session", "claim",
                                              "helmname", "task_scope",
-                                             "ticket_wording", "taskclass"))
+                                             "ticket_wording", "taskclass",
+                                             "closecheck"))
                and not scope_blocked)
     if args.summary:
         sys.stdout.write(render_summary(checks, crew_error))

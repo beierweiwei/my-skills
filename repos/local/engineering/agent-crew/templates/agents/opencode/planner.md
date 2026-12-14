@@ -40,4 +40,4 @@ permission:
 
 ## 上下文与工位
 - ctx 达 `.planning/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.55）完成当前切片即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
-- 收口回执写明「工位处置：关闭 / 保留至 HH:MM」（F4）；保留窗按 W4。
+- 收口回执写明「工位处置建议：关 / 留至 HH:MM（由总舵/大副执行，worker 不自行关闭）」（F4）；保留窗按 W4。

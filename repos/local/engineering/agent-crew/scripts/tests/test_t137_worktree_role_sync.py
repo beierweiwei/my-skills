@@ -120,7 +120,7 @@ class WorktreeRoleSyncTest(DispatchClaudeHarness):
         prompts = [call for call in self.herdr_calls()
                    if call[:2] == ["agent", "prompt"]]
         self.assertEqual(1, len(prompts))
-        self.assertIn("以工单与已注入内容为入口", prompts[0][3])
+        self.assertIn("工单在本次注入消息中", prompts[0][3])
 
     def test_sync_is_idempotent(self):
         proc = self.start()

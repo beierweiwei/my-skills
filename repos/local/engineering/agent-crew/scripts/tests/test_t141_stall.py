@@ -868,9 +868,12 @@ class TemplateWordingTest(unittest.TestCase):
                 self.assertNotIn("一次问清后按工单默认继续", text)
 
     def test_dispatch_first_inject_prompt_strengthened(self):
-        text = (SCRIPTS / "dispatch.py").read_text(encoding="utf-8")
-        self.assertIn("工单要素已明确则直接实施", text)
-        # 非 helm 首注入用新话术；旧「一次问清」只保留在 helm 常量（T154 P2-2）
+        # 2.2.108/P0：首注入只留身份与入口；执行纪律由角色文件承担。
+        template = d.CLAUDE_FIRST_INJECT_TEMPLATE
+        self.assertNotIn("工单要素已明确则直接实施", template)
+        role_text = (SCRIPTS.parent / "templates/agents/_shared/builder.body.md"
+                     ).read_text(encoding="utf-8")
+        self.assertIn("工单要素已明确则直接实施", role_text)
         self.assertIn("禁止使用交互式选择框、提问工具", d.CLAUDE_DIALOG_RULE)
         self.assertIn("--missing", d.CLAUDE_DIALOG_RULE)
         self.assertNotIn("一次问清后按工单默认继续", d.CLAUDE_DIALOG_RULE)

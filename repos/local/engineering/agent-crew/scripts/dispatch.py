@@ -2309,11 +2309,10 @@ CLAUDE_PERMISSION_MODE_ALIASES = {
 # 首注入消息（沿 helm-9 过渡验证路径；与 handover-helm9.md 实录同口径）
 # T111/FB-082：首报后必须执行已收工单——新工位派单会先入队，首报后由 guard
 # 或总舵 `prompt --flush` 重投；角色不得把「首报前不接新活」延伸成「首报后等确认」。
+# 2.2.108/P0：首注入只留身份与入口；首报/blocked/禁交互/读取纪律由角色文件
+# 承担，模板不再复述（≤120B）。
 CLAUDE_FIRST_INJECT_TEMPLATE = (
-    "你是 {name}（{role}）。工单在本次注入消息中，以工单与已注入内容为入口，"
-    "按角色规则。\n"
-    "{read_entry}首报只回「已收工单/无」；首报后必须执行已收工单，"
-    "工单要素已明确则直接实施，不等待二次确认。遇阻 blocked。{dialog_rule}"
+    "你是 {name}（{role}）。工单在本次注入消息中，按角色规则执行。"
 )
 # T187/T192：启动只注入脚本摘要（角色摘要 + 任务表），不注入完整角色/规则；
 # 摘要注入失败时只读角色摘要，不整读角色文件。
@@ -2899,18 +2898,11 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     if tail:
         argv.extend(["--"] + tail)
     run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
-    # 模板本体 ≤300B（需求9 D1）；角色差异规则按 dialog_rule 追加，
-    # 不把整段流程复述写回模板。
-    dialog_rule = (CLAUDE_DIALOG_RULE_HELM if outcome.role_id == "helm"
-                   else CLAUDE_DIALOG_RULE)
+    # 2.2.108/P0：模板只留身份与入口；首报/blocked/禁交互/读取纪律由角色文件
+    # 承担，避免首注入重复（≤120B）。
     summary = first_inject_summary(outcome.root, outcome.role_id)
-    injected = (bool(summary) and summary.lstrip().startswith("# ")
-                and "# 任务速览" in summary)
-    read_entry = (CLAUDE_READ_ENTRY_INJECTED if injected else CLAUDE_READ_ENTRY).format(
-        role=outcome.role_id, agent_rel=agent_rel.as_posix())
     first_message = CLAUDE_FIRST_INJECT_TEMPLATE.format(
-        name=name, role=outcome.role_id, agent_rel=agent_rel.as_posix(),
-        dialog_rule=dialog_rule, read_entry=read_entry)
+        name=name, role=outcome.role_id)
     if summary:
         first_message = f"【启动摘要（脚本生成，≤6KB）】\n{summary}\n\n{first_message}"
     try:
@@ -3684,6 +3676,9 @@ def _start_handle_first_message(args: argparse.Namespace, root: Path,
                        deadline=deadline,
                        meta={"dispatch_id": dispatch_id,
                              "kind": _resolve_dispatch_kind(args, getattr(args, "task", None))})
+        if dispatch_id:
+            # T238/P0-1：入队不等于消费；queued 超宽限才允许同文重投。
+            dispatch_dedupe.mark(crew_dir(root), dispatch_id, "queued")
     except DispatchError as exc:
         # P2-3：队列损坏先隔离再重投，避免 prompt 再次命中同一损坏队列。
         queue_path = prompt_queue_path(root, name)
@@ -4317,6 +4312,11 @@ def _precheck_dispatch(args: argparse.Namespace, root: Path, target: str,
             "必须带 `--task` 或 `--dedupe-key`；纯通报去掉回执要求或用 "
             "`--kind broadcast`。", 2)
     source = str(getattr(args, "_source_message", "") or message)
+    replay = bool(getattr(args, "replay", False))
+    force = bool(getattr(args, "force", False)) or replay
+    reason = str(getattr(args, "reason", "") or "")
+    if replay and not reason:
+        reason = f"replay {getattr(args, 'task', None) or ''}".strip()
     repo_info = getattr(args, "_repo_guard", None)
     repo_info = repo_info if isinstance(repo_info, dict) else {}
     source_identity = crew_gitops.repo_identity(root)
@@ -4335,9 +4335,9 @@ def _precheck_dispatch(args: argparse.Namespace, root: Path, target: str,
             root=root,
             files=getattr(args, "files", None) or [],
             allow_multi_target=bool(getattr(args, "allow_multi_target", False)),
-            reason=str(getattr(args, "reason", "") or ""),
+            reason=reason,
             supersedes=str(getattr(args, "supersedes", "") or ""),
-            force=bool(getattr(args, "force", False)),
+            force=force,
             # T236：台账补仓信息（判重键不变，仅审计字段）
             source_repo=(source_identity["common"] or str(root)),
             target_repo=str(repo_info.get("toRepo") or ""),
@@ -4378,6 +4378,7 @@ def _log_dispatch_skip(root: Path, target: str, task: str | None,
         "result": "dispatch-skip",
         "reason": decision.message or "同一源正文已投递给该目标",
     })
+    print(f"dispatch: 跳过投递：{decision.message}", file=sys.stderr)
 
 
 def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
@@ -4411,6 +4412,9 @@ def cmd_prompt(args: argparse.Namespace, root: Path) -> int:
         enqueue_prompt(root, args.agent, message, receipt_required, args.task,
                        compact=bool(getattr(args, "compact", False)),
                        meta=meta)
+        if decision is not None:
+            # T238/P0-1：入队未消费；queued 超宽限允许同文重投（attempts 留痕）。
+            dispatch_dedupe.mark(crew_dir(root), decision.dispatch_id, "queued")
         append_log(root, {
             "ts": utc_now(),
             "action": "prompt",
@@ -5457,6 +5461,23 @@ def _notify_finish(args: argparse.Namespace, root: Path, target: str,
     return 0 if result == "ok" else 2
 
 
+def _close_actor_guard(args: argparse.Namespace) -> tuple[str, str, bool]:
+    """T238/P0-2：关闭是编排动作；worker 需 --by-owner --reason 才可自关。"""
+    sender = sender_agent_name()
+    sender_role = crew_identity.derive_role(sender)
+    by_owner = bool(getattr(args, "by_owner", False))
+    close_reason = str(getattr(args, "reason", "") or "").strip()
+    worker_roles = {"builder", "runner", "reviewer", "scout", "planner"}
+    if (sender != "dispatch" and sender_role in worker_roles
+            and not (by_owner and close_reason)):
+        raise DispatchError(
+            f"close 已拦（worker-self-close）：{sender}"
+            f"（{sender_role or '未知角色'}）不得自行关闭工位；回执只写"
+            "「工位处置建议：关/留至 HH:MM」，由总舵/大副执行。确需自关请用 "
+            "`--by-owner --reason <理由>`（留痕，P0-2/T238）。", 2)
+    return sender, sender_role, by_owner
+
+
 def cmd_close(args: argparse.Namespace, root: Path) -> int:
     # 2.2.31 工单 07B B2：close 与 start 同一 registry.lock 临界区（registry
     # 读改写 + herdr close 上界 timeout），防并发丢条目。
@@ -5469,6 +5490,8 @@ def cmd_close(args: argparse.Namespace, root: Path) -> int:
         info = registry.get(args.agent)
         if not isinstance(info, dict):
             raise DispatchError(f"{args.agent} 不是 dispatch 托管的 agent；不能用 close 直关")
+        # T238/P0-2：worker 只写建议，确需自关须 --by-owner --reason 留痕。
+        sender, sender_role, by_owner = _close_actor_guard(args)
         pane = info.get("pane")
         if not pane:
             raise DispatchError(f"注册表缺 pane：{args.agent}；先核对 herdr agent list")
@@ -5492,8 +5515,7 @@ def cmd_close(args: argparse.Namespace, root: Path) -> int:
                 "role": info.get("role"), "runtime": info.get("runtime"),
                 "pane": pane, "delivery": "none", "status": agent_status,
                 "sender": sender_agent_name(), "result": "refused",
-                "reason": "awaiting_approval",
-            })
+                "reason": "awaiting_approval"})
             return 2
         if agent_status in ("working", "blocked") and not (
                 args.force and (args.reason or "").strip()):
@@ -5507,8 +5529,7 @@ def cmd_close(args: argparse.Namespace, root: Path) -> int:
                 "role": info.get("role"), "runtime": info.get("runtime"),
                 "pane": pane, "delivery": "none", "status": agent_status,
                 "sender": sender_agent_name(), "result": "refused",
-                "reason": agent_status,
-            })
+                "reason": agent_status})
             return 2
         warnings = _close_orphan_warnings(root, args.agent)
         run_herdr(["herdr", "pane", "close", str(pane)], timeout=HERDR_LOCKED_TIMEOUT)
@@ -5525,7 +5546,9 @@ def cmd_close(args: argparse.Namespace, root: Path) -> int:
             "pane": pane,
             "status": agent_status or "unknown",
             "sender": sender_agent_name(),
+            "senderRole": sender_role,
             "reason": (args.reason or "").strip() or None,
+            "byOwner": by_owner,
             "result": "ok",
             "released": released,
         })
@@ -6475,6 +6498,10 @@ def _add_dedupe_parser(parser, *, notify: bool = False) -> None:
         "--reason", default="",
         help="放行/改派/强制重发的原因（--force / --allow-multi-target / --supersedes 必填）")
     parser.add_argument(
+        "--replay", action="store_true",
+        help="T238：幂等跳过人工重投（等价 --force；自动留痕 reason=replay），"
+             "用于 queued 未消费或确认需同文重发")
+    parser.add_argument(
         "--supersedes", metavar="DISPATCH_ID",
         help="改派：把旧派单标 superseded 并向旧 owner 发 [stop]（每小时 ≤3 次）")
     parser.add_argument(
@@ -6614,6 +6641,10 @@ def _add_close_parser(sub) -> None:
                          help="目标 working/blocked 时人工确认关闭（必须同时给 --reason）")
     close_p.add_argument("--reason", default="",
                          help="--force 的关闭原因（留痕 agent-log；awaiting_approval 恒拒）")
+    close_p.add_argument(
+        "--by-owner", dest="by_owner", action="store_true",
+        help="T238：worker 自关工位必须显式声明并同时给 --reason（留痕）；"
+             "helm/firstmate/手工 CLI 不需要")
     close_p.add_argument("--json", action="store_true")
     close_p.set_defaults(func=cmd_close)
 

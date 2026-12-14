@@ -623,9 +623,13 @@ class RoleTemplateFirstReportRuleTest(unittest.TestCase):
                 self.assertIn("无回执", text)
                 self.assertIn("催", text)
 
-    def test_claude_first_inject_has_first_report_rule(self):
-        self.assertIn(FIRST_REPORT_RULE, d.CLAUDE_FIRST_INJECT_TEMPLATE)
-        self.assertIn(NO_CONFIRM_RULE, d.CLAUDE_FIRST_INJECT_TEMPLATE)
+    def test_claude_first_inject_defers_first_report_rule(self):
+        # 2.2.108/P0：首注入只留身份与入口；首报/明确即执行由角色文件承担。
+        self.assertNotIn(FIRST_REPORT_RULE, d.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertNotIn(NO_CONFIRM_RULE, d.CLAUDE_FIRST_INJECT_TEMPLATE)
+        role_text = (SKILL / "templates/agents/_shared/builder.body.md").read_text(
+            encoding="utf-8")
+        self.assertIn(FIRST_REPORT_RULE, role_text)
 
 
 if __name__ == "__main__":
