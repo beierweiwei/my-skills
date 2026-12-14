@@ -142,8 +142,11 @@ def build_big_repo(tmp: Path) -> Path:
 
 def run(root: Path, *args: str) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
+    argv = ["--root", str(root), *args]
+    if not args:
+        argv.append("--board")  # 裸命令已默认 --brief；本文件测看板渲染
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = ps.main(["--root", str(root), *args])
+        rc = ps.main(argv)
     return rc, out.getvalue(), err.getvalue()
 
 

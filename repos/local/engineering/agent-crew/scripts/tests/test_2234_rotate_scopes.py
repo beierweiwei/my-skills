@@ -286,7 +286,7 @@ class TaskPlanRotateTest(_TmpRepoTest):
         self.assertEqual(rc, 0, err)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(ps.main(["--root", str(repo)]), 0)
+            self.assertEqual(ps.main(["--root", str(repo), "--board"]), 0)
         # live 保留 10 条 → 看板展示 5 条 + 「另有 5 条」；归档指针行不得计入
         self.assertIn("另有 5 条", out.getvalue())
 

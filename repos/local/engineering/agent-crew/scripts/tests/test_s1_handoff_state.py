@@ -90,7 +90,8 @@ class SnapshotWriteTest(unittest.TestCase):
             self.assertIsNotNone(fields)
             for name in h.REQUIRED_FIELDS:
                 self.assertIn(name, fields)
-            self.assertIn("## Next Step", body_text)
+            self.assertNotIn("## Next Step", body_text)
+            self.assertIn("推进 F1", fields["next_step"])
             self.assertEqual(len(fields["timestamps"]), 3)
             self.assertEqual(h.validate_snapshot(fields), [])
 

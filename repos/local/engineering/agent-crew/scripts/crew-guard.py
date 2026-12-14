@@ -3257,7 +3257,7 @@ class Guard:
             line = f"- [{status}] {sender} | task={task} | {summary}"
             if ev_text:
                 line += f" | 证据={ev_text}"
-            line += f" | id={rid}\n"
+            line += "\n"
             if used + len(line.encode("utf-8")) > budget:
                 omitted = len(ordered) - index
                 break
@@ -3290,21 +3290,16 @@ class Guard:
             if len(ids_data) > WAKE_DIGEST_IDS_BYTES:
                 ids = (ids_data[:WAKE_DIGEST_IDS_BYTES]
                        .decode("utf-8", "ignore").rstrip(" ,") + "…")
-        header = (f"guard 叫醒：你名下有 {len(receipts)} 项未消费回执"
-                  " | worker=-")
+        header = f"guard 叫醒：你名下有 {len(receipts)} 项未消费回执"
         if include_ids:
             header += f" | receipt={ids}"
         header += "\n"
-        footer = ("请逐条 `crew-msg.py read --mark-read <id>` 核收并标读；"
-                  "被拒派单明细见 agent-log.jsonl 的 result=refused 行"
-                  "（重投：`dispatch.py prompt --message-file <文件>`）。"
-                  "inbox 仍真源，本摘要只作提醒。")
         if not self.wake_digest:
-            return header + footer
-        budget = WAKE_DIGEST_MAX_BYTES - len((header + footer).encode("utf-8"))
+            return header
+        budget = WAKE_DIGEST_MAX_BYTES - len(header.encode("utf-8"))
         if budget <= 0:
-            return header + footer
-        return header + self._helm_wake_digest(receipts, budget) + footer
+            return header
+        return header + self._helm_wake_digest(receipts, budget)
 
     @staticmethod
     def _wake_receipt_ids(text: str) -> set[str]:

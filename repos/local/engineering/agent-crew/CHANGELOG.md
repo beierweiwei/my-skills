@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.110 — 2026-12-14
+
+Token 审计 P1 清理（只清理，不扩功能）：
+
+- **角色 body 去重**：builder/planner/reviewer/runner/scout 的 T154/T164/T207/ops/首报后公共块收拢为一行编号指针，唯一正文落 `receipts.md`（worker 交付纪律 + R5）；每角色减 ~0.4–0.7KB。
+- **references 去重**：T134/T149/T180/T181/T192 各保留唯一正文（`orchestration-core.md` / `receipts.md` / `plan-discipline.md`），其余改「见 X」；`crew-rules.md` 增 T 编号路由表。
+- **D10 拆节**：`dispatch.md` 长条拆为 D10 主语（≤1KB）+ T175/T192/T201/T196/T237 子条，按 T 编号检索；`rule D10` 输出仍 ≤1KB。
+- **guard wake**：删 footer 与 `worker=-`，receipt id 只留 header 一处；仍 ≤2KB。
+- **handoff 快照**：body 只留进展/待回执/指针，next_step/证据/验收只放 frontmatter；过滤 `processed` 行。
+- **plan-status 默认 brief**：裸命令默认一屏摘要，全量看板用 `--board` / `--write`；`--json` 等逃生口保留。
+- 测试：角色模板/guard wake/快照/plan-status 回归同步；ADR-013 废弃段删除与 opencode 旧句未做（记后续）。
+
 ## 2.2.109 — 2026-12-14
 
 Token 审计 P0 清理 + 汇报规则同步：

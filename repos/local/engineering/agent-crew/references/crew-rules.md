@@ -41,6 +41,14 @@
 | A1–A5 | `crew-acceptance.md` | 验收/自验/完成声明/映射/汇报 |
 | VR1–VR6 | `verification-redlines.md` | 证据层级/真动作/口径同步/凭据/顶层验证/熔断 |
 
+## T 编号 → 唯一正文（去重路由）
+
+- T134 → `orchestration-core.md`「阶段唯一重点」（合并点/发布/验收）
+- T149 → `receipts.md`「切片长度检查」（函数 >80 行证据）
+- T180 → `plan-discipline.md` §1「派单前红线」（重复/低收益派单=P0）
+- T181 → `plan-discipline.md` §1「派单前红线」（成本上限与修复 3 轮上限）
+- T192 → `orchestration-core.md`「T192 worker 启动期读取预算」
+
 ## 版本与迁移
 
 - 技能版本见 `SKILL.md`/`CHANGELOG.md`；安装版本与配置 `skillVersion` 由 doctor 校验。

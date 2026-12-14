@@ -2,8 +2,9 @@
 """从 .planning/*/task_plan.md 派生进度看板（只读 .planning，标准库即可）。
 
 用法:
-    python3 scripts/plan-status.py            # 打印 Markdown 看板
-    python3 scripts/plan-status.py --write    # 同时写入看板文件（默认 docs/进度追踪.md，可配置）
+    python3 scripts/plan-status.py            # 默认一屏摘要（同 --brief）
+    python3 scripts/plan-status.py --board    # 打印 Markdown 全量看板
+    python3 scripts/plan-status.py --write    # 渲染并写入看板文件（默认 docs/进度追踪.md，可配置）
     python3 scripts/plan-status.py --check-fresh
                                               # 校验看板是否落后于 plan/配置（过期列明来源并非零退出）
     python3 scripts/plan-status.py --lint [--strict]
@@ -3805,9 +3806,14 @@ def _add_maint_args(parser: argparse.ArgumentParser) -> None:
 
 def _add_view_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
+        "--board",
+        action="store_true",
+        help="渲染全量看板到 stdout（裸命令已默认 --brief；写文件用 --write）",
+    )
+    parser.add_argument(
         "--brief",
         action="store_true",
-        help=f"一屏摘要（≤{BRIEF_MAX_LINES} 行）：活跃流表（流/阶段/阶段完成数+健康/下一步/待 Captain/依赖/预计结束）"
+        help=f"默认视图（裸命令同此，≤{BRIEF_MAX_LINES} 行）：活跃流表（流/阶段/阶段完成数+健康/下一步/待 Captain/依赖/预计结束）"
              "+ 待 Captain 摘要 + 今日变化（progress 今日条目 ≤3 行）；只读 .planning，不写文件",
     )
     parser.add_argument(
@@ -4041,6 +4047,9 @@ def main(argv: list[str] | None = None) -> int:
         # T176 B1：保守回填可派生字段后再重解析渲染看板。
         backfill_plans(plans, cfg, root)
         plans = load_plans(root)
+    if not (args.board or args.write or args.archive):
+        # 裸命令默认一屏摘要；全量看板用 --board / --write / --archive。
+        return brief(root, cfg, plans)
     board = render(plans, cfg, archive=args.archive)
     if args.write:
         target = root / cfg["board"]["path"]

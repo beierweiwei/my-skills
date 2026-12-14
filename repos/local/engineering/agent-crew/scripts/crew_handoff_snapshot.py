@@ -110,17 +110,17 @@ def validate_fields(fields: dict) -> None:
 
 
 def _body(fields: dict, recent: list[str], captain: list[str]) -> str:
+    """快照 body：只留进展与指针；next_step/证据/验收以 frontmatter 为准。"""
     lines = ["## 当前进展"]
     lines += [f"- {clip(line, 200)}" for line in recent[:2]] or ["- —"]
-    lines += ["## Next Step", f"- {fields['next_step']}"]
     lines.append("## 待回执与待 Captain")
-    for row in fields["pending_receipts"][:3]:
-        lines.append(f"- {row['status']} {row['id']}（required={row['required']}）")
+    pending = [row for row in fields["pending_receipts"]
+               if str(row.get("status") or "").lower() != "processed"]
+    lines += [f"- {row['status']} {row['id']}（required={row['required']}）"
+              for row in pending[:3]] or ["- 无"]
     lines += [f"- {clip(line, 200)}" for line in captain[:2]] or ["- 无"]
-    lines.append("## 证据入口")
-    lines += [f"- {item}" for item in fields["evidence"][:5]] or ["- 无"]
-    lines.append("## 验收断言")
-    lines += [f"- {item}" for item in fields["acceptance"][:5]] or ["- 无"]
+    lines.append("## 指针")
+    lines.append("- next_step / evidence / acceptance 见 frontmatter（body 不重复）。")
     return "\n".join(lines)
 
 

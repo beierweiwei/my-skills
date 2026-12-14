@@ -38,8 +38,7 @@ class WakeDigestTest(GuardHarness):
         ]
         message = guard._helm_wake_message(receipts)
         self.assertLessEqual(len(message.encode("utf-8")), 2048)
-        for needle in ("builder-a", "task=T-9", "done", "r-1", "证据=",
-                       "inbox 仍真源"):
+        for needle in ("builder-a", "task=T-9", "done", "r-1", "证据="):
             self.assertIn(needle, message)
         self.assertIn("…", message)  # 长 summary 已截断
         self.assertNotIn("细节" * 200, message)

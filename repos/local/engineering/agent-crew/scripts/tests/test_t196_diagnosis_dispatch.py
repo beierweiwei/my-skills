@@ -57,7 +57,7 @@ class HelmInvestigationBoundaryTest(unittest.TestCase):
     def test_d10_diagnosis_task_contract(self):
         text = read("references/dispatch.md")
         for phrase in (
-            "**诊断任务（T196/FB-128）**",
+            "**T196 诊断任务（FB-128，D10 子条）**",
             "≤2 条入口确认",
             "跨 ≥2 系统",
             "多数据源或多表取证",
