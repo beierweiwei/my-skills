@@ -395,9 +395,9 @@ sys.exit(2)
         self.assertEqual(
             ["wake", "ctxalert", "inbox", "agents", "helmtab", "board",
              "guard", "capacity", "session", "claim", "plan_boundary",
-             "helmname"],
+             "helmname", "repo"],
             # capacity=07B；session=T96；claim=T98；helmname=T102；
-            # ctxalert=T114；helmtab=T118
+            # ctxalert=T114；helmtab=T118；repo=T236
             [item["id"] for item in data["checks"]])
         for key in ("wake", "inbox", "agents", "board", "guard"):
             self.assertTrue(checks[key]["available"], checks[key])

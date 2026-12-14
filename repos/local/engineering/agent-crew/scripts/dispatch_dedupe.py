@@ -556,6 +556,18 @@ def _write_intent(ledger: Path, *, ident: str, current: float, project: str,
     _append_row(ledger, row)
 
 
+def _reservation_inputs(cfg: dict, message: str, dedupe_key: str | None,
+                        task: str | None, now: float | None,
+                        ) -> tuple[str, str, str, str, float]:
+    """查重输入归一化（T236 抽出，控制 precheck_and_reserve 函数长度）。"""
+    mode = str(cfg.get("mode") or "enforce").lower()
+    normalized = normalize_source(message)
+    sha = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    key = str(dedupe_key or "").strip() or _normalize_task(task)
+    current = time.time() if now is None else now
+    return mode, normalized, sha, key, current
+
+
 def precheck_and_reserve(
     crew_dir, *, project, sender, target, kind="task", task=None,
     dedupe_key=None, message="", message_digest="", config=None, root=None,
@@ -568,11 +580,8 @@ def precheck_and_reserve(
     命中 block 时不写台账；skip 不重复写；放行时先写 intent 再返回。
     """
     cfg = _cfg(config)
-    mode = str(cfg.get("mode") or "enforce").lower()
-    normalized = normalize_source(message)
-    sha = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-    key = str(dedupe_key or "").strip() or _normalize_task(task)
-    current = time.time() if now is None else now
+    mode, normalized, sha, key, current = _reservation_inputs(
+        cfg, message, dedupe_key, task, now)
     crew = Path(crew_dir)
     ledger = ledger_path(crew)
     ident = dispatch_id_for(project, sender, kind, key, sha, target)

@@ -118,6 +118,13 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         run = stack.enter_context(mock.patch.object(d, "run_herdr"))
         return stack, run
 
+    @staticmethod
+    def prompt_calls(run) -> list[list[str]]:
+        """T236：只统计实际 herdr agent prompt 投递（跨仓校验的 agent list 不算）。"""
+        return [call.args[0] for call in run.call_args_list
+                if call.args and isinstance(call.args[0], list)
+                and call.args[0][:3] == ["herdr", "agent", "prompt"]]
+
     def agent_log(self) -> list[dict]:
         path = self.crew / "agent-log.jsonl"
         return [json.loads(line) for line in
@@ -130,7 +137,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         stack, run = self.patches()
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         payload = json.loads(self.queue_file().read_text(encoding="utf-8"))
         self.assertEqual(1, len(payload["messages"]))
         message = payload["messages"][0]["message"]
@@ -145,8 +152,8 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
             self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
-        run.assert_called_once()
-        argv = run.call_args[0][0]
+        self.assertEqual(1, len(self.prompt_calls(run)))
+        argv = self.prompt_calls(run)[-1]
         self.assertEqual(["herdr", "agent", "prompt", "w-1"], argv[:4])
         self.assertIn("T111 工单正文", argv[4])
         self.assertFalse(self.queue_file().exists(), "重投成功后必须清空队列")
@@ -161,7 +168,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         stack, run = self.patches()
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
         self.assertFalse(self.queue_file().exists())
 
     def test_prompt_outside_first_report_window_injects_directly(self):
@@ -169,7 +176,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         stack, run = self.patches()
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
         self.assertFalse(self.queue_file().exists())
 
     def test_helm_is_never_queued(self):
@@ -180,7 +187,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         stack, run = self.patches()
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_called_once()
+        self.assertEqual(1, len(self.prompt_calls(run)))
         self.assertFalse(self.queue_file().exists())
 
     def test_repeated_prompt_does_not_duplicate_queue(self):
@@ -189,7 +196,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
             self.assertEqual(0, d.cmd_prompt(self.args(), self.root))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         payload = json.loads(self.queue_file().read_text(encoding="utf-8"))
         self.assertEqual(1, len(payload["messages"]))
 
@@ -197,7 +204,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         stack, run = self.patches()
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     # ---------- P1-1 并发 / 认领 ----------
 
@@ -255,7 +262,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
 
         with stack, mock.patch.object(d, "_prompt_deliver", side_effect=deliver):
             self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         payload = json.loads(self.queue_file().read_text(encoding="utf-8"))
         self.assertEqual(["B"], [item["message"] for item in payload["messages"]])
         self.assertEqual([], list(self.queue_file().parent.glob("*.inflight-*")))
@@ -273,7 +280,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         with stack, mock.patch.object(d, "_prompt_deliver", side_effect=deliver):
             with self.assertRaises(d.DispatchError):
                 d.cmd_prompt(self.args(flush=True), self.root)
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         payload = json.loads(self.queue_file().read_text(encoding="utf-8"))
         self.assertEqual(["B"], [item["message"] for item in payload["messages"]])
         self.assertEqual([], list(self.queue_file().parent.glob("*.inflight-*")))
@@ -288,7 +295,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
                 d.cmd_prompt(self.args(flush=True), self.root)
         self.assertEqual(2, ctx.exception.code)
         self.assertTrue(self.queue_file().exists(), "过期队列必须保留给人工处理")
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_flush_corrupt_queue_errors_and_keeps_file(self):
         path = self.queue_file()
@@ -300,7 +307,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
                 d.cmd_prompt(self.args(flush=True), self.root)
         self.assertEqual(1, ctx.exception.code)
         self.assertTrue(path.exists(), "损坏队列不得静默清空")
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_flush_empty_queue_unlinks(self):
         path = self.queue_file()
@@ -311,7 +318,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
         self.assertFalse(path.exists())
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     # ---------- round-3：inflight 孤儿恢复（guard 120s kill / herdr 无超时） ----------
 
@@ -334,7 +341,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         stack, run = self.patches()
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
         self.assertTrue(inflight.exists(), "在途 inflight 必须保留")
 
     def test_flush_recovers_inflight_orphan(self):
@@ -344,8 +351,8 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         stack, run = self.patches()
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
-        run.assert_called_once()
-        self.assertIn("A", run.call_args[0][0][4])
+        self.assertEqual(1, len(self.prompt_calls(run)))
+        self.assertIn("A", self.prompt_calls(run)[-1][4])
         self.assertFalse(inflight.exists())
         self.assertFalse(self.queue_file().exists())
 
@@ -355,7 +362,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         stack, run = self.patches()
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
-        sent = [call[0][0][4] for call in run.call_args_list]
+        sent = [argv[4] for argv in self.prompt_calls(run)]
         self.assertEqual(2, len(sent))
         self.assertTrue(any("A" in msg for msg in sent))
         self.assertTrue(any("B" in msg for msg in sent))
@@ -373,7 +380,7 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
                 d.cmd_prompt(self.args(flush=True), self.root)
         self.assertEqual(2, ctx.exception.code)
         self.assertTrue(inflight.exists(), "损坏 inflight 必须保留转人工")
-        run.assert_not_called()
+        self.assertEqual([], self.prompt_calls(run))
 
     def test_claim_interrupt_recovery_uses_journal(self):
         """journal 已收缩为剩余 B：恢复只投 B，不重复已投 A。"""
@@ -381,9 +388,9 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         stack, run = self.patches()
         with stack:
             self.assertEqual(0, d.cmd_prompt(self.args(flush=True), self.root))
-        run.assert_called_once()
-        self.assertIn("B", run.call_args[0][0][4])
-        self.assertNotIn("A", run.call_args[0][0][4])
+        self.assertEqual(1, len(self.prompt_calls(run)))
+        self.assertIn("B", self.prompt_calls(run)[-1][4])
+        self.assertNotIn("A", self.prompt_calls(run)[-1][4])
 
     def test_kill_after_delivery_leaves_journal_then_recovers(self):
         self.write_queue([("A", 0), ("B", 0)])

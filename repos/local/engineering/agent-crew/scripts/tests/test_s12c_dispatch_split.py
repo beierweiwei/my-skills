@@ -274,7 +274,11 @@ class PromptSplitTest(unittest.TestCase):
                 mock.patch.object(dm, "print", mock.Mock()) as out:
             dm._prompt_deliver(args, {"role": "builder"}, "ctx", True,
                                Path("/p"), "msg")
-        run.assert_called_once_with(["herdr", "agent", "prompt", "w", "msg"])
+        # T236：prompt 三处跨仓校验会 live 读 agent list；实际投递仍只有一次。
+        self.assertEqual(
+            [["herdr", "agent", "prompt", "w", "msg"]],
+            [call.args[0] for call in run.call_args_list
+             if call.args and call.args[0][:3] == ["herdr", "agent", "prompt"]])
         self.assertIn('"result": "ok"', out.call_args.args[0])
 
 

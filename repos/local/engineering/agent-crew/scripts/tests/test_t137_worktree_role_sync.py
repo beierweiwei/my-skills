@@ -60,9 +60,16 @@ else:
 class WorktreeRoleSyncTest(DispatchClaudeHarness):
     def setUp(self):
         super().setUp()
+        # T236：外部工位必须是「同仓 linked worktree」才允许启动（跨仓由
+        # 跨仓护栏 rc=2 拒绝）；这里按同仓 worktree 构造，保留 T137 同步语义。
         self.external = Path(self._tmp.name) / "external"
-        self.external.mkdir()
-        subprocess.run(["git", "init", "-q", str(self.external)], check=True)
+        subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.email=t@t",
+             "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"],
+            check=True)
+        subprocess.run(
+            ["git", "-C", str(self.root), "worktree", "add", "-q",
+             str(self.external)], check=True)
         self.marker = Path(self._tmp.name) / "agent-started"
         stub = self.bin / "herdr"
         stub.write_text(HERDR_STUB, encoding="utf-8")
@@ -106,7 +113,8 @@ class WorktreeRoleSyncTest(DispatchClaudeHarness):
         self.assertEqual(0, ignored.returncode,
                          "同步副本须被工位仓本地 exclude 忽略，避免污染 stage")
         row = self.log_rows()[-1]
-        self.assertEqual("synced", row["cwdMismatch"])
+        # T236：同仓 linked worktree 标 same-repo（与跨仓事故区分），同步语义不变。
+        self.assertEqual("same-repo", row["cwdMismatch"])
         self.assertEqual("synced", row["cwdSync"])
         self.assertEqual("ok", row["result"])
         prompts = [call for call in self.herdr_calls()
@@ -170,7 +178,7 @@ class WorktreeRoleSyncTest(DispatchClaudeHarness):
         self.assertTrue(self.synced_path().is_file(),
                         "启动后按 agent list cwd 兜底同步角色产物")
         row = self.log_rows()[-1]
-        self.assertEqual("synced", row["cwdMismatch"])
+        self.assertEqual("same-repo", row["cwdMismatch"])
         self.assertEqual("ok", row["result"])
 
     def run_dispatch_env(self, overrides: dict[str, str], *args: str):
