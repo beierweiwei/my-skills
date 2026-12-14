@@ -46,7 +46,7 @@ TASK_MAX_BYTES = 2048
 SECTION_MAX_BYTES = 8192
 TASK_MAX_ITEMS = 10
 TASK_LINE_CHARS = 40
-ROLE_LINE_CHARS = 180
+ROLE_LINE_CHARS = 120
 
 ROLE_POINTER = "〔已截断：`crew-read.py role <角色> --section <标题>` 取原文〕"
 RULE_POINTER = "〔已截断：`crew-read.py rule <编号|关键词>` 或按 path:line 取原文〕"
@@ -216,12 +216,10 @@ def _role_summary(lines: list[str]) -> list[str]:
     description = meta.get("description", "")
     if description:
         out.append(f"description: {_clip_chars(description, ROLE_LINE_CHARS)}")
-    index = [item for item in _heading_index(lines) if item["level"] == 2]
-    shown = " | ".join(f"L{item['line']} {item['title']}" for item in index[:12])
-    if len(index) > 12:
-        shown += " …"
-    out.append(f"[章节索引] {shown}")
-    for section in ROLE_SECTIONS:
+    # 2.2.109/P0：摘要只留 4 条动作 + 3 条职责（含首报/blocked/禁交互），
+    # 去掉章节索引与低价值章节；其余按 --section 取原文。
+    limits = {"动作清单": 4, "职责边界": 3}
+    for section in ("动作清单", "职责边界"):
         bounds = _section_bounds(lines, section)
         if bounds is None:
             continue
@@ -233,8 +231,9 @@ def _role_summary(lines: list[str]) -> list[str]:
             if stripped.startswith(("- ", "* ")) or re.match(r"^\d+\.\s", stripped):
                 out.append(_clip_chars(stripped, ROLE_LINE_CHARS))
                 count += 1
-                if count >= 8:
+                if count >= limits[section]:
                     break
+    out.append("〔其余规则见角色文件；按节取：`crew-read.py role <角色> --section <标题>`〕")
     return out
 
 

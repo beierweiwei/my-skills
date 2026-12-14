@@ -414,9 +414,10 @@ sys.exit(2)
         self.assertIn("存活", checks["guard"]["value"])
 
     def test_human_output_has_five_items_with_value_source_available(self):
+        # 2.2.109：默认 summary；逐项形态用 --full。
         self.write_wake(fresh_stamp())
         self.hold_lock(os.getpid())
-        proc = self.run_preflight(json_out=False)
+        proc = self.run_preflight("--full", json_out=False)
         self.assertEqual(0, proc.returncode, proc.stderr)
         for mark in ("①", "②", "③", "④", "⑤"):
             self.assertIn(mark, proc.stdout)

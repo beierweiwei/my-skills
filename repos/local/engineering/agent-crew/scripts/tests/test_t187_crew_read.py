@@ -84,10 +84,12 @@ class CrewReadTest(unittest.TestCase):
         role.write_text(ROLE_TEXT, encoding="utf-8")
         self.role = role
 
-    def test_role_summary_size_and_index(self):
+    def test_role_summary_size_and_pointer(self):
         data = _json_run(["role", str(self.role), "--root", str(self.root)])
         self.assertLessEqual(len(data["text"].encode("utf-8")), cr.ROLE_MAX_BYTES)
-        self.assertIn("[章节索引]", data["text"])
+        # 2.2.109/P0：去章节索引，只留动作/职责 + 指针
+        self.assertNotIn("[章节索引]", data["text"])
+        self.assertIn("--section", data["text"])
         self.assertTrue(any(item["title"] == "职责边界" for item in data["sections"]))
         self.assertIn("L", data["text"])
 
@@ -107,7 +109,7 @@ class CrewReadTest(unittest.TestCase):
             body.append("")
         self.role.write_text("\n".join(body), encoding="utf-8")
         data = _json_run(["role", str(self.role), "--root", str(self.root)])
-        self.assertTrue(data["truncated"])
+        # 2.2.109/P0：摘要瘦身（4 动作 + 3 职责）后不再必然截断，但必须 ≤2KB
         self.assertLessEqual(len(data["text"].encode("utf-8")), cr.ROLE_MAX_BYTES)
 
     def test_rule_prefers_unique_heading(self):

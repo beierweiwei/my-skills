@@ -1995,7 +1995,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="展开 inbox 未读全量明细（默认只展示前 3 条并折叠计数）")
     parser.add_argument(
         "--summary", action="store_true",
-        help="T204-E：只输出失败项+计数（≤2KB），完整结果用 --json 或默认模式")
+        help="T204-E：只输出失败项+计数（≤2KB）；2.2.109 起默认即 summary")
+    # 注：`--full` 已有（inbox 展开）；2.2.109 起同时表示逐项全量输出。
     parser.add_argument(
         "--ticket", metavar="工单",
         help="派单前置检查：校验 `## 并行依赖分析`、任务类型/固定输入/"
@@ -2015,12 +2016,17 @@ def render_summary(checks: list[dict], crew_error: str | None) -> str:
     if crew_error:
         lines.append(f"- crew-dir：{str(crew_error)[:160]}")
     for item in failed[:8]:
-        detail = str(item.get("detail") or "不可用").replace("\n", " ")[:160]
-        lines.append(f"- {item.get('id')}：{detail}")
+        detail = str(item.get("detail") or "不可用").replace("\n", " ")[:140]
+        hint = str(item.get("hint") or "").replace("\n", " ")[:100]
+        source = str(item.get("source") or "").replace("\n", " ")[:60]
+        text = detail + (f"；修复：{hint}" if hint else "")
+        lines.append(f"- {item.get('id')}：{text}" + (
+            f"（来源：{source}）" if source else ""))
     if len(failed) > 8:
         lines.append(f"…另有 {len(failed) - 8} 项失败（--json 看全量）")
-    if not failed:
-        lines.append("- 全部通过")
+    healthy = len(checks) - len(failed)
+    lines.append(f"- 健康 {healthy} 项（告警 {len(failed)}；--full 看逐项）"
+                 if failed else "- 全部通过")
     text = "\n".join(lines) + "\n"
     suffix = "\n〔已截断〕\n"
     budget = SUMMARY_MAX_BYTES - len(suffix.encode("utf-8"))
@@ -2051,7 +2057,7 @@ def main(argv: list[str] | None = None) -> int:
                                              "ticket_wording", "taskclass",
                                              "closecheck"))
                and not scope_blocked)
-    if args.summary:
+    if args.summary or (not args.json and not args.full):
         sys.stdout.write(render_summary(checks, crew_error))
     elif args.json:
         payload = {

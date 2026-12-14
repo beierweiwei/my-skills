@@ -178,7 +178,8 @@ class AcceptanceWiringTest(unittest.TestCase):
         self.assertIn("| 验收项（需求/流程图节点/验收用例） | 项目验收口径（项目自定） |",
                       a4, "A4 项目验收口径映射表被改动")
         self.assertIn("A5.6 模板", acceptance, "A5 模板条目丢失")
-        self.assertIn("证据：<一个入口或路径>", a5, "A5 模板内容被改动")
+        self.assertIn("细节：", a5, "A5 模板内容被改动")
+        self.assertIn("一个入口或路径", a5, "A5 证据入口被改动")
 
 
 class RulesWiringTest(unittest.TestCase):

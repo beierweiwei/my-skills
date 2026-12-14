@@ -84,7 +84,7 @@ class A54TermsTest(unittest.TestCase):
 
     def test_technical_detail_and_evidence_section(self):
         block = a54_block()
-        for phrase in ("技术明细", "证据", "默认不贴", "按需给", "一个入口或路径"):
+        for phrase in ("技术明细", "证据", "可选", "省略", "一个入口或路径"):
             self.assertIn(phrase, block, f"A5.4 技术明细段缺少：{phrase}")
 
     def test_positive_and_negative_examples(self):

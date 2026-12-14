@@ -1387,9 +1387,8 @@ def herdr_agent_names() -> list[str]:
 # `--require-receipt` / `--with-read-budget` 时追加，且不回执行不超过 60B。
 RECEIPT_LINE = "完成后按角色规则回执（R2）。"
 # T98/FB-076：已启动工位重载/派单时随发 O1 占用提示（写前 claim、写完 release）。
-CLAIM_LINE = ("写项目文件前先 `python3 scripts/crew-ticket.py claim --owner <工位> "
-              "<仓库相对路径...>` 声明占用、完成后 `release`（O1/O3，见 "
-              "references/receipts.md）。")
+CLAIM_LINE = ("写前 `crew-ticket.py claim --owner <工位> <路径>`，写完 `release`；"
+              "见 receipts.md O1/O3。")
 CLAIM_REMINDER_SKIP_ROLES = frozenset({"helm", "firstmate", "reviewer", "scout"})
 # T192/FB-124：worker 派单默认附读取预算（≤300B）；编排角色不附。
 READ_BUDGET_LINE = (

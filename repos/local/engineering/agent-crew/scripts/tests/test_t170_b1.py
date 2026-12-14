@@ -185,7 +185,9 @@ class T170B1CliTest(unittest.TestCase):
 
     def test_default_text_command_shows_hint(self):
         """P2-1：不带 --json 的默认命令也能看到修复提示。"""
-        proc = self.run_ticket(EXEC_MISSING_INPUT, json_out=False)
+        # 2.2.109：默认 summary；修复提示逐项形态用 --full
+        proc = self.run_ticket(EXEC_MISSING_INPUT, json_out=False,
+                               extra_args=["--full"])
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertIn("修复", proc.stdout)
         self.assertIn("固定输入", proc.stdout)
