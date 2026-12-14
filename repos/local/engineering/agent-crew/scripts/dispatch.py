@@ -3022,6 +3022,9 @@ def _start_capacity_guard(args: argparse.Namespace, root: Path,
         args._live_agent_names = {
             str(agent.get("name") or "") for agent in live_agents
             if isinstance(agent, dict)}
+        # T239：同角色复用提示复用本次 agent list，避免二次调用 herdr。
+        args._live_agents = [agent for agent in live_agents
+                             if isinstance(agent, dict)]
         is_helm_role = str(args.role).strip().lower() == "helm"
         if capacity_before >= capacity_cfg["hard"] and not is_helm_role:
             if not args.force:
@@ -3109,16 +3112,28 @@ def _task_class_force_check(root: Path, cfg: dict, kind: str,
 
 
 def _task_class_allow_parallel(cfg: dict, kind: str) -> bool:
-    """taskClassGuard.allowParallel 命中（taskKind 一致且未过期）。"""
+    """taskClassGuard.allowParallel 命中（taskKind 一致且未过期）。
+
+    T237：必须显式 `expiresAt`（ISO8601）；缺失/非法/已过期一律不生效，
+    防止一次性放行被当成长期许可（不再默认永久有效）。
+    """
     now = time.time()
+    invalid = False
     for item in cfg.get("allowParallel") or []:
         if not isinstance(item, dict):
             continue
         if str(item.get("taskKind") or "").strip().lower() != kind:
             continue
         expires = parse_iso_ts(item.get("expiresAt"))
-        if expires is None or expires > now:
+        if expires is None:
+            invalid = True
+            continue
+        if expires > now:
             return True
+    if invalid:
+        print("dispatch: 警告：taskClassGuard.allowParallel 存在缺/非法 "
+              "expiresAt 的条目，已忽略（须写 ISO8601 到期时间，T237）。",
+              file=sys.stderr)
     return False
 
 
@@ -3200,6 +3215,46 @@ def _start_task_class_guard(args: argparse.Namespace, root: Path,
     raise DispatchError(
         crew_taskclass.block_message(
             kind, entries, cfg, capacity_warn=at_warn and not entries), 2)
+
+
+def _start_station_reuse_warn(args: argparse.Namespace, root: Path) -> None:
+    """T239：新建同角色工位前提示同仓 idle 同角色工位（只提示，不阻断）。"""
+    role = str(getattr(args, "role", "") or "").strip().lower()
+    if not role or role == "helm":
+        return
+    try:
+        agents = getattr(args, "_live_agents", None)
+        if agents is None:
+            agents = herdr_agents()
+        registry = load_registry(root)
+    except Exception:  # noqa: BLE001 - 提示项，查询失败不阻断启动
+        return
+    idle: list[str] = []
+    for agent in agents:
+        name = str(agent.get("name") or "").strip()
+        if not name:
+            continue
+        status = str(agent.get("agent_status")
+                     or agent.get("status") or "").strip().lower()
+        if status != "idle":
+            continue
+        info = registry.get(name) if isinstance(registry, dict) else None
+        info = info if isinstance(info, dict) else {}
+        agent_role = (str(info.get("role") or "").strip().lower()
+                      or crew_identity.derive_role(name))
+        if agent_role != role:
+            continue
+        cwd = str(agent.get("cwd") or agent.get("foreground_cwd") or "").strip()
+        if not cwd or crew_gitops.same_repo(cwd, root) is not True:
+            continue
+        idle.append(name)
+    if not idle:
+        return
+    task = str(getattr(args, "task", "") or "").strip()
+    flow_arg = f" --flow {task}" if task else ""
+    print(f"dispatch: 提示：同仓已有 idle 同角色工位 {'、'.join(idle[:5])}；"
+          f"新建前先复用 `python3 scripts/dispatch.py reuse --role {role}"
+          f"{flow_arg}`（只提示，不阻断，T239）。", file=sys.stderr)
 
 
 def _start_compose_and_role_check(
@@ -3729,6 +3784,8 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
         return code
     # T237：同类单工位硬门（在组合/投递之前拒启；容量计数已由上一门取得）。
     _start_task_class_guard(args, root, config)
+    # T239：同角色工位复用提示（只提示，不阻断）。
+    _start_station_reuse_warn(args, root)
     outcome, runtime, code = _start_compose_and_role_check(args, root, config)
     if code is not None:
         return code
@@ -6287,6 +6344,34 @@ def _reuse_latest_receipt(receipts: list[dict], agent: str,
     return latest
 
 
+def _reuse_latest_any_receipt(receipts: list[dict], agent: str) -> dict | None:
+    """T239：同角色复用不受 task 限制时，取最近一条完成回执。"""
+    latest = None
+    for receipt in receipts:
+        if str(receipt.get("from") or "") != agent:
+            continue
+        if str(receipt.get("status") or "") != "done":
+            continue
+        if latest is None or str(receipt.get("ts") or "") > str(latest.get("ts") or ""):
+            latest = receipt
+    return latest
+
+
+def _reuse_flow_of(task: object) -> str:
+    text = str(task or "").strip()
+    match = re.match(r"^flow:([^/]+)/", text)
+    if match:
+        return match.group(1).strip().lower()
+    return crew_taskstate.normalize_task(text)
+
+
+def _reuse_flow_matches(task: object, flow: str) -> bool:
+    if not flow:
+        return True
+    return (_reuse_flow_of(task) == flow
+            or crew_taskstate.task_matches(task, flow))
+
+
 def _reuse_ctx(crew: Path, pane: str) -> float | None:
     try:
         state = json.loads((crew / "guard.state.json").read_text(encoding="utf-8"))
@@ -6340,8 +6425,90 @@ def _reuse_kind_filter(info: dict, tasks: dict,
     return candidate_kind, None
 
 
-def _reuse_candidates(root: Path, task: str, role: str | None,
-                      task_kind: str | None = None) -> dict:
+def _reuse_agent_candidate(agent: dict, *, root: Path, crew: Path,
+                           receipts: list[dict], registry: dict, tasks: dict,
+                           busy: set[str], wanted: str, wanted_task: str,
+                           wanted_kind: str, wanted_flow: str,
+                           warn: float) -> tuple[dict | None, dict | None]:
+    """T239：评估单个工位；返回 (candidate, excluded)，二者至多一个非空。"""
+    name = str(agent.get("name") or "").strip()
+    if not name:
+        return None, None
+    status = str(agent.get("agent_status")
+                 or agent.get("status") or "").strip().lower()
+    if status not in ("idle", "done"):
+        return None, None
+    info = registry.get(name) if isinstance(registry, dict) else None
+    info = info if isinstance(info, dict) else {}
+    agent_role = (str(info.get("role") or "").strip().lower()
+                  or crew_identity.derive_role(name))
+    if wanted and agent_role != wanted:
+        return None, None
+    # T237：--task-kind 只列同 kind；缺声明排除并给补录提示。
+    candidate_kind, kind_reason = _reuse_kind_filter(info, tasks, wanted_kind)
+    if kind_reason:
+        return None, {"agent": name, "reason": kind_reason}
+    # T236：候选只列同仓（common dir 相等）；缺 cwd/非 git 排除并给原因，
+    # 不再沿用「缺 cwd 视为包含」的容量口径（复用必须证明同仓）。
+    cwd = str(agent.get("cwd") or agent.get("foreground_cwd") or "").strip()
+    repo_match = crew_gitops.same_repo(cwd, root) if cwd else None
+    if repo_match is not True:
+        if not cwd:
+            reason = "缺 cwd（无法确认同仓）"
+        elif repo_match is None:
+            reason = f"cwd 非 git 或不可判定（{cwd}）"
+        else:
+            reason = f"跨仓（{cwd}）"
+        return None, {"agent": name, "reason": reason}
+    if name in busy:
+        return None, {"agent": name, "reason": "在途或有占用"}
+    # T239：同 task 优先；给了 --role 时再列同角色 idle（不同 task），
+    # 只提示、不自动发送。
+    receipt = (_reuse_latest_receipt(receipts, name, wanted_task)
+               if wanted_task else None)
+    cross_task = False
+    if receipt is None:
+        if not wanted:
+            return None, None
+        receipt = _reuse_latest_any_receipt(receipts, name)
+        if receipt is None:
+            return None, None
+        cross_task = not wanted_task or not crew_taskstate.task_matches(
+            receipt.get("task"), wanted_task)
+    candidate_task = str(receipt.get("task") or "").strip()
+    if wanted_flow and not _reuse_flow_matches(candidate_task, wanted_flow):
+        return None, {
+            "agent": name,
+            "reason": f"flow 不符（{_reuse_flow_of(candidate_task) or '-'}）"}
+    pane = str(agent.get("pane_id") or info.get("pane") or "")
+    ratio = _reuse_ctx(crew, pane) if pane else None
+    if ratio is not None and ratio >= warn:
+        return None, {"agent": name,
+                      "reason": f"ctx {ratio:.0%} ≥ {warn:.0%}"}
+    task_arg = f" --task {wanted_task}" if wanted_task else ""
+    return {
+        "agent": name,
+        "pane": pane,
+        "role": agent_role,
+        "task_kind": candidate_kind or "-",
+        "repo": crew_gitops.repo_identity(cwd)["root"],
+        "workspace": str(agent.get("workspace_id") or ""),
+        "last_receipt": str(receipt.get("ts") or ""),
+        "receipt_task": candidate_task,
+        "flow": _reuse_flow_of(candidate_task),
+        "cross_task": cross_task,
+        "ctx": "未知" if ratio is None else f"{ratio:.0%}",
+        # T203/T223：ctx 未知不排除，prompt 门默认放行并审计
+        # ctx_unknown_allowed=1，无需再带 --allow-unknown-ctx。
+        "ctx_unknown": ratio is None,
+        "suggestion": (f"python3 scripts/dispatch.py prompt --agent {name} "
+                       f"--message-file <工单文件>{task_arg} --force"),
+    }, None
+
+
+def _reuse_candidates(root: Path, task: str | None, role: str | None,
+                      task_kind: str | None = None,
+                      flow: str | None = None) -> dict:
     cfg = load_config(root)
     warn = float((cfg.get("helm") or {}).get("ctxWarn", crew_config.CTX_WARN))
     crew = crew_dir(root)
@@ -6349,87 +6516,45 @@ def _reuse_candidates(root: Path, task: str, role: str | None,
     receipts = crew_taskstate.receipts(crew)
     tasks = crew_taskclass.read_tasks(root)
     busy = _reuse_busy(crew) | _reuse_occupancy(crew)
+    wanted_task = str(task or "").strip()
     wanted = (role or "").strip().lower()
     wanted_kind = crew_taskclass.normalize_kind(task_kind)
+    wanted_flow = str(flow or "").strip().lower()
     candidates: list[dict] = []
     excluded: list[dict] = []
     for agent in herdr_agents():
-        name = str(agent.get("name") or "").strip()
-        if not name:
-            continue
-        status = str(agent.get("agent_status") or agent.get("status") or "").strip().lower()
-        if status not in ("idle", "done"):
-            continue
-        info = registry.get(name) if isinstance(registry, dict) else None
-        info = info if isinstance(info, dict) else {}
-        agent_role = (str(info.get("role") or "").strip().lower()
-                      or crew_identity.derive_role(name))
-        if wanted and agent_role != wanted:
-            continue
-        # T237：--task-kind 只列同 kind；缺声明排除并给补录提示。
-        candidate_kind, kind_reason = _reuse_kind_filter(
-            info, tasks, wanted_kind)
-        if kind_reason:
-            excluded.append({"agent": name, "reason": kind_reason})
-            continue
-        # T236：候选只列同仓（common dir 相等）；缺 cwd/非 git 排除并给原因，
-        # 不再沿用「缺 cwd 视为包含」的容量口径（复用必须证明同仓）。
-        cwd = str(agent.get("cwd") or agent.get("foreground_cwd") or "").strip()
-        repo_match = crew_gitops.same_repo(cwd, root) if cwd else None
-        if repo_match is not True:
-            if not cwd:
-                reason = "缺 cwd（无法确认同仓）"
-            elif repo_match is None:
-                reason = f"cwd 非 git 或不可判定（{cwd}）"
-            else:
-                reason = f"跨仓（{cwd}）"
-            excluded.append({"agent": name, "reason": reason})
-            continue
-        if name in busy:
-            excluded.append({"agent": name, "reason": "在途或有占用"})
-            continue
-        receipt = _reuse_latest_receipt(receipts, name, task)
-        if receipt is None:
-            continue
-        pane = str(agent.get("pane_id") or info.get("pane") or "")
-        ratio = _reuse_ctx(crew, pane) if pane else None
-        if ratio is not None and ratio >= warn:
-            excluded.append({"agent": name,
-                             "reason": f"ctx {ratio:.0%} ≥ {warn:.0%}"})
-            continue
-        candidates.append({
-            "agent": name,
-            "pane": pane,
-            "role": agent_role,
-            "task_kind": candidate_kind or "-",
-            "repo": crew_gitops.repo_identity(cwd)["root"],
-            "workspace": str(agent.get("workspace_id") or ""),
-            "last_receipt": str(receipt.get("ts") or ""),
-            "receipt_task": str(receipt.get("task") or ""),
-            "ctx": "未知" if ratio is None else f"{ratio:.0%}",
-            # T203/T223：ctx 未知不排除，prompt 门默认放行并审计
-            # ctx_unknown_allowed=1，无需再带 --allow-unknown-ctx。
-            "ctx_unknown": ratio is None,
-            "suggestion": (f"python3 scripts/dispatch.py prompt --agent {name} "
-                           f"--message-file <工单文件> --task {task} --force"),
-        })
+        candidate, excluded_row = _reuse_agent_candidate(
+            agent, root=root, crew=crew, receipts=receipts,
+            registry=registry, tasks=tasks, busy=busy, wanted=wanted,
+            wanted_task=wanted_task, wanted_kind=wanted_kind,
+            wanted_flow=wanted_flow, warn=warn)
+        if excluded_row:
+            excluded.append(excluded_row)
+        if candidate:
+            candidates.append(candidate)
     candidates.sort(key=lambda item: item["last_receipt"], reverse=True)
-    return {"task": task, "normalized": crew_taskstate.normalize_task(task),
-            "role": wanted or None, "task_kind": wanted_kind or None,
+    # 同 task 候选优先展示；组内仍按最近回执倒序（稳定排序）。
+    candidates.sort(key=lambda item: item["cross_task"])
+    return {"task": wanted_task, "normalized": crew_taskstate.normalize_task(
+                wanted_task), "role": wanted or None,
+            "task_kind": wanted_kind or None, "flow": wanted_flow or None,
             "candidates": candidates, "excluded": excluded}
 
 
 def _reuse_text(data: dict) -> str:
     candidates = data["candidates"]
-    lines = [f"可复用工位（task={data['task']}，归一={data['normalized']}，"
-             f"role={data['role'] or '不限'}，task_kind={data.get('task_kind') or '不限'}）："
-             f"{len(candidates)}"]
+    task_label = data["task"] or "不限（同角色）"
+    flow_label = f"，flow={data['flow']}" if data.get("flow") else ""
+    lines = [f"可复用工位（task={task_label}，归一={data['normalized'] or '-'}，"
+             f"role={data['role'] or '不限'}，task_kind={data.get('task_kind') or '不限'}"
+             f"{flow_label}）：{len(candidates)}"]
     if not candidates:
         lines.append("- 无候选：先 `dispatch.py start` 新建，或确认目标 idle/done、"
-                     "无在途/占用、ctx 未超阈；可放宽 --role 重查")
+                     "无在途/占用、ctx 未超阈；可只给 --role 重查同角色工位")
     for item in candidates[:6]:
+        label = "（可复用，不同 task）" if item.get("cross_task") else ""
         lines.append(
-            f"- agent={item['agent']} role={item['role']} "
+            f"- agent={item['agent']}{label} role={item['role']} "
             f"task_kind={item.get('task_kind') or '-'} pane={item['pane']} "
             f"repo={item.get('repo') or '?'} ws={item.get('workspace') or '?'} "
             f"最近回执={item['last_receipt']} ctx={item['ctx']}")
@@ -6455,8 +6580,16 @@ def _reuse_text(data: dict) -> str:
 
 
 def cmd_reuse(args: argparse.Namespace, root: Path) -> int:
-    data = _reuse_candidates(root, args.task, args.role,
-                             getattr(args, "task_kind", None))
+    task = str(getattr(args, "task", "") or "").strip()
+    role = str(getattr(args, "role", "") or "").strip()
+    flow = str(getattr(args, "flow", "") or "").strip()
+    if not task and not role:
+        print("dispatch: reuse 需要 --task 或 --role；查同角色工位用 "
+              "`reuse --role <role> [--flow <flow>]`（T239）。",
+              file=sys.stderr)
+        return 2
+    data = _reuse_candidates(root, task or None, role or None,
+                             getattr(args, "task_kind", None), flow or None)
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
@@ -6730,8 +6863,11 @@ def _add_pane_parser(sub) -> None:
 def _add_reuse_parser(sub) -> None:
     reuse_p = sub.add_parser(
         "reuse", help="查询可复用的已完成工位（只提示，不自动发送，T202）")
-    reuse_p.add_argument("--task", required=True)
+    reuse_p.add_argument(
+        "--task", help="任务 ID；省略时须给 --role（查同角色 idle 工位，T239）")
     reuse_p.add_argument("--role")
+    reuse_p.add_argument(
+        "--flow", help="T239：只列该 flow 的工位（flow:<name>/ 前缀或归一后同名）")
     reuse_p.add_argument(
         "--task-kind",
         help="T237：只列同类事项工位（cleanup/ops/docs/feature/bugfix/"

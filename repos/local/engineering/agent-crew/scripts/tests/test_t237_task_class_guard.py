@@ -245,6 +245,22 @@ class StartGuardTest(TaskClassBase):
         self.make_task("T1", "cleanup", "builder-a", "清理旧栈")
         self.run_guard(task_kind="cleanup", task="T2")
 
+    def test_allow_parallel_missing_expires_rejected(self):
+        self.write_config(allowParallel=[{
+            "taskKind": "cleanup", "scope": "模块A/B", "reason": "Captain 批"}])
+        self.make_task("T1", "cleanup", "builder-a", "清理旧栈")
+        with self.assertRaises(dispatch_mod.DispatchError) as ctx:
+            self.run_guard(task_kind="cleanup", task="T2")
+        self.assertIn("同类单工位", str(ctx.exception))
+
+    def test_allow_parallel_expired_rejected(self):
+        self.write_config(allowParallel=[{
+            "taskKind": "cleanup", "expiresAt": "2020-01-01T00:00:00Z"}])
+        self.make_task("T1", "cleanup", "builder-a", "清理旧栈")
+        with self.assertRaises(dispatch_mod.DispatchError) as ctx:
+            self.run_guard(task_kind="cleanup", task="T2")
+        self.assertIn("同类单工位", str(ctx.exception))
+
 
 class ReuseAndInspectionTest(TaskClassBase):
     def test_reuse_filters_by_task_kind(self):
@@ -297,6 +313,25 @@ class ReuseAndInspectionTest(TaskClassBase):
             item = crew_preflight.check_taskclass(self.root)
         self.assertFalse(item["ok"])
         self.assertIn("同类多工位", item["value"])
+
+    def test_lint_flags_same_role_stations_in_flow(self):
+        self.write_registry({
+            "rev-a": {"role": "reviewer", "task": "flow:rel/review-r1",
+                      "taskKind": "review"},
+            "rev-b": {"role": "reviewer", "task": "flow:rel/review-r2",
+                      "taskKind": "review"},
+            "rev-other": {"role": "reviewer", "task": "flow:other/review-r1",
+                          "taskKind": "review"},
+        })
+        findings = crew_taskclass.lint_work_items(
+            self.root, live_names={"rev-a", "rev-b", "rev-other"})
+        self.assertEqual(1, len(findings["station_reuse"]))
+        item = findings["station_reuse"][0]
+        self.assertEqual("rel", item["flow"])
+        self.assertEqual("reviewer", item["role"])
+        self.assertIn("同角色多工位 1", crew_taskclass.summary(findings))
+        self.assertTrue(any("同 flow 同角色" in line
+                            for line in crew_taskclass.lint_lines(findings)))
 
     def test_lint_categories_and_crew_lint_runtime(self):
         self.make_task("T1", "cleanup", "builder-a", "清理旧栈")

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.111 — 2026-12-14
+
+评审工位复用 + 2.2.110 评审 P2 收口（不改 T235/T236/T237 语义）：
+
+- **reuse --role/--flow（T239）**：`dispatch.py reuse` 的 `--task` 改为可选；给 `--role` 时同 task 候选优先，再列本仓同角色 idle 工位并标「可复用（不同 task）」；`--flow` 过滤 flow；仍只提示、不自动发送。
+- **同角色工位护栏（T239）**：`dispatch start` 发现同仓 idle 同角色工位时 stderr 提示（不阻断）；lint/preflight 增「同 flow 同角色多工位」只读清单（warn）。
+- **allowParallel 到期**：缺/非法 `expiresAt` 或已过期一律不生效（不再永久放行），附 stderr 告警。
+- **2.2.110 评审 P2**：`plan-discipline.md` §1 补 T180/T181 判例指针；D10 补回「时间上限才写新字段」；`herdr-cheatsheet.md` 补 guard 拒绝/重投排障；发布证据注明 skip 43/45 环境差异。
+- **opencode 模板对齐**：firstmate「需要你：无」改 A5.6 可选段（无内容省略本行）；核验各角色 one-shot 仅写工位处置建议、close 由 helm/firstmate（无自关旧句）。
+- **ADR-013**：废弃段保留并注明「历史见 git」，不删除 formal ADR 历史。
+- 边界：不改 T235/T236/T237 语义，不删红线，不删测试凑绿。
+
 ## 2.2.110 — 2026-12-14
 
 Token 审计 P1 清理（只清理，不扩功能）：

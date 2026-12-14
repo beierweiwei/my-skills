@@ -41,7 +41,8 @@
 
 - 定义：一次评审任务 = 同一 artefact 的连续 rounds；r2/r3 复用同一 reviewer 工位到 PASS，仅在①换评审对象、②ctx 超限、③需独立对抗评审时新开。reviewer 元数据 `lifecycle: review-loop`。
 - 同一评审对象 ≤3 轮内 reviewer 工位保留不关；复审用 `dispatch.py prompt --agent <reviewer> --message-file <复审单>` 同一工位，PASS 或轮次到顶后关闭。
-- **结构检查（T237）**：评审时核对同一 flow 是否多个同类 active 工位、R2/R3 是否新开工位而非复用、清理目标是否被当成独立根（应建 children）、标题/scope 高度相似的重复根；命中直接 `REVISE`，只列「工位/任务/父任务/建议动作」，不扩大审查范围。
+- **开新工位前先查复用（T239）**：helm/firstmate 开新评审或同角色工位前先 `dispatch.py reuse --role <role> [--flow <flow>]`（列出本仓同角色 idle 工位，标「可复用（不同 task）」，只提示不自动发送）；同一 flow 的 R2/下一版复用同一工位，不提前关；确需换工位时显式 `dispatch.py close --agent <name>`，不靠自然过期。
+- **结构检查（T237）**：评审时核对同一 flow 是否多个同类 active 工位、同 flow 是否多个同角色工位、R2/R3 是否新开工位而非复用、清理目标是否被当成独立根（应建 children）、标题/scope 高度相似的重复根；命中直接 `REVISE`，只列「工位/任务/父任务/建议动作」，不扩大审查范围。
 - 容量告警时先回收 one-shot builder/runner；评审循环中的 reviewer 工位不动。guard/dispatch/preflight 容量提示按此口径。
 
 ## 分级（只有三档）

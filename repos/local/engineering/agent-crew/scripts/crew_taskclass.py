@@ -291,6 +291,28 @@ def _same_class_groups(open_tasks: dict, stations: list[dict]) -> list[dict]:
     return findings
 
 
+def _station_reuse_findings(stations: list[dict]) -> list[dict]:
+    """T239：同一 flow 多个同角色工位（helm 除外，只读列出）。"""
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for station in stations:
+        role = str(station.get("role") or "").strip().lower()
+        if not role or role == "helm":
+            continue
+        flow = _flow_of(station.get("task") or station["agent"])
+        groups.setdefault((flow, role), []).append(station)
+    findings: list[dict] = []
+    for (flow, role), members in sorted(groups.items()):
+        if len({member["agent"] for member in members}) < 2:
+            continue
+        findings.append({
+            "flow": flow, "role": role, "members": members,
+            "suggestion": "同一 flow 同角色保留一个工位；复审/下一版用 "
+                          "dispatch prompt --agent <同一工位> 复用，新开前先 "
+                          "dispatch reuse --role <role> --flow <flow>",
+        })
+    return findings
+
+
 def _review_round_findings(open_tasks: dict) -> list[dict]:
     findings: list[dict] = []
     for ident, rec in sorted(open_tasks.items()):
@@ -370,7 +392,7 @@ def lint_work_items(root: Path, *, live_names: set[str] | None = None,
     stations = station_records(root, live_names=live_names, tasks=tasks)
     findings = {
         "unrecorded": [], "same_class": [], "review_round": [],
-        "cleanup_root": [], "similar_roots": [],
+        "station_reuse": [], "cleanup_root": [], "similar_roots": [],
     }
     for ident, rec in sorted(open_tasks.items()):
         if normalize_kind(rec.get("task_kind")):
@@ -389,6 +411,7 @@ def lint_work_items(root: Path, *, live_names: set[str] | None = None,
             "suggestion": "dispatch start --task-kind <kind> 重建工位或补录 registry",
         })
     findings["same_class"] = _same_class_groups(open_tasks, stations)
+    findings["station_reuse"] = _station_reuse_findings(stations)
     findings["review_round"] = _review_round_findings(open_tasks)
     cleanup, similar = _similar_root_findings(open_tasks, cfg["simpleKinds"])
     findings["cleanup_root"] = cleanup
@@ -403,6 +426,7 @@ def has_findings(findings: dict) -> bool:
 def summary(findings: dict) -> str:
     return (f"待补录 {len(findings['unrecorded'])}；"
             f"同类多工位 {len(findings['same_class'])}；"
+            f"同角色多工位 {len(findings['station_reuse'])}；"
             f"轮次新开 {len(findings['review_round'])}；"
             f"清理独立根 {len(findings['cleanup_root'])}；"
             f"相似重复根 {len(findings['similar_roots'])}")
@@ -421,6 +445,13 @@ def lint_lines(findings: dict) -> list[str]:
         lines.append(
             f"- [同 flow 同类] flow={item['flow']} kind={item['kind']} "
             f"工位/任务={members}；建议：{item['suggestion']}")
+    for item in findings["station_reuse"]:
+        members = "、".join(
+            f"{member['agent']}（{member['task'] or '-'}）"
+            for member in item["members"])
+        lines.append(
+            f"- [同 flow 同角色] flow={item['flow']} role={item['role']} "
+            f"工位={members}；建议：{item['suggestion']}")
     for item in findings["review_round"]:
         lines.append(
             f"- [轮次新开] {item['task']} R{item['round']} "

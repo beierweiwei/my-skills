@@ -48,6 +48,8 @@
 - T180 → `plan-discipline.md` §1「派单前红线」（重复/低收益派单=P0）
 - T181 → `plan-discipline.md` §1「派单前红线」（成本上限与修复 3 轮上限）
 - T192 → `orchestration-core.md`「T192 worker 启动期读取预算」
+- T237 → `dispatch.md` D10「T237 同类单工位」（task_kind/单 owner/allowParallel 到期）
+- T239 → `review.md`「评审循环工位复用」（`reuse --role` 与同 flow 同角色单工位）
 
 ## 版本与迁移
 

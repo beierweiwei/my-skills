@@ -60,11 +60,12 @@ class ReuseFixture(unittest.TestCase):
             "receipt_id": rid, "from": agent, "to": "helm", "status": status,
             "task": task, "ts": ts}), encoding="utf-8")
 
-    def query(self, task: str = "T202", role: str | None = None) -> dict:
+    def query(self, task: str | None = "T202", role: str | None = None,
+              flow: str | None = None) -> dict:
         (self.crew / "dispatch-agents.json").write_text(
             json.dumps(self.registry), encoding="utf-8")
         with mock.patch.object(d, "herdr_agents", lambda: self.agents):
-            return d._reuse_candidates(self.root, task, role)
+            return d._reuse_candidates(self.root, task, role, flow=flow)
 
 
 class ReuseCandidateTest(ReuseFixture):
@@ -176,6 +177,49 @@ class ReuseCandidateTest(ReuseFixture):
         self.assertIn("在途查询失败", stderr.getvalue())
         self.assertIn("boom", stderr.getvalue())
         self.assertEqual(1, len(data["candidates"]))
+
+
+class ReuseRoleTest(ReuseFixture):
+    """T239：--role 无 task 时列同角色 idle 工位；--flow 过滤。"""
+
+    def test_role_only_lists_cross_task_idle_station(self):
+        self.agent("reviewer-a", "reviewer", "p1")
+        self.receipt("r1", "reviewer-a", "flow:rel/review-r1")
+        data = self.query(None, "reviewer")
+        self.assertEqual(["reviewer-a"],
+                         [item["agent"] for item in data["candidates"]])
+        self.assertTrue(data["candidates"][0]["cross_task"])
+        self.assertIn("可复用", d._reuse_text(data))
+        self.assertIn("不同 task", d._reuse_text(data))
+        self.assertNotIn("--task None", data["candidates"][0]["suggestion"])
+
+    def test_role_with_task_prefers_same_task_then_cross_task(self):
+        self.agent("reviewer-a", "reviewer", "p1")
+        self.agent("reviewer-b", "reviewer", "p2")
+        self.agent("reviewer-c", "reviewer", "p3")
+        self.receipt("r1", "reviewer-a", "T300", "2026-12-07T10:00:00Z")
+        self.receipt("r2", "reviewer-b", "T300", "2026-12-07T11:00:00Z")
+        self.receipt("r3", "reviewer-c", "T999", "2026-12-07T12:00:00Z")
+        data = self.query("T300", "reviewer")
+        self.assertEqual(["reviewer-b", "reviewer-a", "reviewer-c"],
+                         [item["agent"] for item in data["candidates"]])
+        self.assertFalse(data["candidates"][0]["cross_task"])
+        self.assertTrue(data["candidates"][2]["cross_task"])
+
+    def test_flow_filter_keeps_only_matching_flow(self):
+        self.agent("reviewer-a", "reviewer", "p1")
+        self.agent("reviewer-b", "reviewer", "p2")
+        self.receipt("r1", "reviewer-a", "flow:rel/review-r1")
+        self.receipt("r2", "reviewer-b", "flow:other/review-r1")
+        data = self.query(None, "reviewer", flow="rel")
+        self.assertEqual(["reviewer-a"],
+                         [item["agent"] for item in data["candidates"]])
+        reasons = {item["agent"]: item["reason"] for item in data["excluded"]}
+        self.assertIn("flow 不符", reasons["reviewer-b"])
+
+    def test_no_task_no_role_rejected(self):
+        code = d.main(["--root", str(self.root), "reuse"])
+        self.assertEqual(2, code)
 
 
 if __name__ == "__main__":

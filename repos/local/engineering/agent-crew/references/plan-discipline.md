@@ -6,7 +6,7 @@
 ## 1. plan-with-files 使用纪律
 
 - **使用范围**：≥3 步或 ≥5 次工具调用的任务；简单问答、单文件小修不建 plan。
-- **派单前红线（T180）**：重复/无意义/低收益派单=P0 级 bug；命中不派或撤单；禁止无意义等待/安全闸门/审批（红线除外），工作流最简、先达成目标再完善。**成本与轮次上限（T181）**：每个任务必须设成本上限（轮次 ≤3 / 时长 / 工位数 / token 可观测时）并写进工单，超限即停并回执，禁止无上限投入；同一问题修复超过 3 轮直接放弃、不得第 4 轮，放弃给回退方案与已知限制记录。
+- **派单前红线（T180）**：重复/无意义/低收益派单=P0 级 bug；命中不派或撤单；禁止无意义等待/安全闸门/审批（红线除外），工作流最简、先达成目标再完善。**成本与轮次上限（T181）**：每个任务必须设成本上限（轮次 ≤3 / 时长 / 工位数 / token 可观测时）并写进工单，超限即停并回执，禁止无上限投入；同一问题修复超过 3 轮直接放弃、不得第 4 轮，放弃给回退方案与已知限制记录。**判例指针**：T181 键盘免提 Round 3 为最后一轮（上限 30 分钟/1 builder）；T180 重复派单判例原文见技能源 git 历史（2.2.110 去重前的 `review.md`/`receipts.md`）。
 - **三文件**：`task_plan.md`（真源）、`findings.md`、`progress.md`——队列、进度、决策、错误的唯一记录（原生三文件，ASCII 命名）；并行任务各自一个命名 plan。
 - **建/恢复/校验**：用上游技能 planning-with-files 的脚本 `init-session.sh`（ASCII 名）建命名 plan（`.planning/YYYY-MM-DD-<slug>/`），填完跑 `check-complete.sh --validate` 校验；用 `grep -n '<关键词>'` 定位相关段后 Read offset+limit，单次 ≤2KB，无命中记 `未命中` + `git diff --stat`；有 `.planning/` 时不回退根 plan；多 plan 无 `PLAN_ID` 先纠偏。新建 plan 可从技能源 `templates/plans/` 骨架起步。
 - **写者**：一 plan 一 owner；worker 只写自己的报告/ledger，**作为本流 plan owner 时**写本流 `task_plan.md`，不改 portfolio（多写者会静默覆盖）。**写者矩阵（唯一正文）**：portfolio=helm/firstmate；本流 plan=owner worker/firstmate；看板=仅 `plan-status.py --write`；派生表禁手改。
