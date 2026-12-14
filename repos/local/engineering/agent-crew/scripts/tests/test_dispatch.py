@@ -230,6 +230,8 @@ class DispatchTest(unittest.TestCase):
         return env
 
     def run_dispatch(self, *args: str) -> subprocess.CompletedProcess:
+        if args and args[0] == "start" and "--task-kind" not in args:
+            args = (*args, "--task-kind", "feature")  # T237
         return subprocess.run(
             [sys.executable, str(DISPATCH), "--root", str(self.root), *args],
             capture_output=True, text=True, env=self.env(), cwd=str(self.root),
@@ -1027,6 +1029,8 @@ class NotifyCommandTest(unittest.TestCase):
         return ""
 
     def dispatch_main(self, *args: str) -> tuple[int, str]:
+        if args and args[0] == "start" and "--task-kind" not in args:
+            args = (*args, "--task-kind", "feature")  # T237
         out = io.StringIO()
         with mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr), \
                 mock.patch.object(dispatch_mod.herdr_cli, "run",

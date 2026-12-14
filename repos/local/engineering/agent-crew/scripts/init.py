@@ -63,7 +63,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.106"
+SKILL_VERSION_FALLBACK = "2.2.107"
 
 CONFIG_REL = Path(".planning/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
@@ -123,6 +123,7 @@ SCRIPT_MANIFEST = [
     "plan_checks.py",  # 2.2.34/S12a：plan 结构 lint / 内容卫生唯一实现
     "crew_config.py",  # 2.2.34/S10：配置默认值/重复常量
     "crew_protocol.py",  # 2.2.95/W2：任务协议（状态机/回填/对账）唯一实现
+    "crew_taskclass.py",  # T237：同类单工位护栏（dispatch/doctor/preflight/lint 依赖）
     "guard_core.py",  # 2.2.34/S11a：guard 检测规则唯一实现
     "guard_wake_digest.py",  # T176 A1：叫醒聚合缓冲（crew-guard 依赖）
     "crew_wake.py",  # T233：唤醒引擎门面
@@ -250,6 +251,22 @@ DEFAULT_CONFIG: dict = {
         "mode": "enforce", "unknownRepo": "warn", "forceActors": [],
         "forceLimitPerHour": 3, "doctor": "warn", "guardAlert": True,
         "allow": [],
+    },
+    # T237：同类单工位护栏（热读）。默认 enforce；requireTaskKind=true，
+    # 新任务/新建工位未声明即 rc=2；mode=warn|off 仅故障回滚。
+    "taskClassGuard": {
+        "mode": "enforce",
+        "kinds": ["cleanup", "ops", "docs", "feature", "bugfix",
+                  "investigation", "review"],
+        "simpleKinds": ["cleanup", "ops", "docs"],
+        "warnKeywords": ["清理", "清扫", "cleanup", "one-off", "temp",
+                         "scratch"],
+        "requireTaskKind": True,
+        "forceActors": [],
+        "forceLimitPerHour": 3,
+        "doctor": "warn",
+        "guardAlert": True,
+        "allowParallel": [],
     },
     "roles": DEFAULT_ROLES,
     "agents": DEFAULT_AGENTS,

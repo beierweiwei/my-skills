@@ -85,7 +85,7 @@ class HelmInvestigationBoundaryTest(unittest.TestCase):
 
     def test_preflight_analysis_hint_routes_diagnosis(self):
         text = ("# 工单\n## 目标\n诊断跨系统问题。\n## 边界\n"
-                "任务类型：分析；改动类型：bugfix\n## 验收断言\n通过。\n")
+                "任务类型：分析；事项类别：feature；改动类型：bugfix\n## 验收断言\n通过。\n")
         errors, _values, hints = preflight.validate_task_scope(text)
         self.assertEqual([], errors)
         joined = " ".join(hints)

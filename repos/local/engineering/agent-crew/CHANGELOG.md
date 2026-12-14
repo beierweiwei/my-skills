@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.107 — 2026-12-14
+
+T237 同类单工位护栏（工具简单 + lint/规则；全量 enforce，`requireTaskKind=true`）：
+
+- **task_kind**：任务协议/事件/registry/agent-log 增 `task_kind`；`crew-task.py create --task-kind`、`crew-task.py kind <id> <kind>`（存量补录）、`crew-state.py transition --task-kind`、`dispatch start --task-kind`；取值 cleanup/ops/docs/feature/bugfix/investigation/review（可配）。
+- **同类硬门**：`cleanup/ops/docs`（simpleKinds）且本仓已有同类 active owner/工位 → `dispatch start` rc=2，给 `reuse --task-kind` 与 `prompt --agent <owner>`；容量计数 ≥ warn 时同类新建一律先复用（复用容量门计数，不二次统计）。
+- **逃生口**：`--force --reason <≥10 字>`（helm/firstmate/手工 CLI 或 `taskClassGuard.forceActors`；3 次/小时；agent-log `taskClassGuard=override` / `taskClassOverride`）；`allowParallel` 配置登记长期并行。
+- **复用**：`dispatch reuse --task-kind` 只列同 kind，缺失/不符进 excluded 并给原因。
+- **巡检/规则**：新增 `crew_taskclass.py`（判定/lint 单一实现）；doctor `runtime.task_class`、preflight `taskclass`、`crew-lint.py --runtime <项目根>` 只读列出「待补录/同 flow 同类多工位/轮次新开/清理独立根/相似重复根」，不自动 close；工单模板增「事项类别」并由 `check_task_scope` enforce 校验；helm/firstmate/reviewer 角色与 dispatch/review 规则补「一个意图一个 work item、轮次建 children、派单前先 reuse、重复 REVISE」。
+- **配置**：`taskClassGuard {mode, kinds, simpleKinds, warnKeywords, requireTaskKind, forceActors, forceLimitPerHour, doctor, guardAlert, allowParallel}` 热读；`mode=warn|off` 仅故障回滚。
+- 测试：新增 `test_t237_task_class_guard.py`；任务 CLI/工单预检既有用例同步。
+
 ## 2.2.106 — 2026-12-14
 
 T236 跨仓工位护栏（直接 enforce，`unknownRepo=warn`）：

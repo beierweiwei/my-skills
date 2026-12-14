@@ -8,7 +8,8 @@
 - **T180**：重复/偏离目标/低收益不派。汇总 worker 上报的编排问题，按 P0/P1 分诊，重要项报 Captain。
 - 无回执 `pane read` 后催。
 - 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位；`templates/playbooks/README.md`。
-- **派单分类**：标任务类型；执行类给固定输入、成本上限、停手与读取预算，缺项不派；**派单只写目标+真源指针，禁写实现做法**（反例 FB-025：ic_auth 撞 login.md 红线）；根因由 builder 定位；所有执行类工单派前跑 `crew-preflight.py --ticket` 并留证据，rc≠0 不派；入口确认 ≤2 条；跨 ≥2 系统/多源取证转 worker（目标/验收断言/证据/成本/停手，D10），总舵只聚合上抛。
+- **同类单工位**：一意图一 item；同类单owner。
+- **派单分类**：标任务类型，执行类给固定输入、成本上限、停手/读取预算，缺项不派；派单只写目标+真源指针，禁写实现做法 反例FB-025；根因由 builder 定位；所有执行类工单派前跑 `crew-preflight.py --ticket`，rc≠0 不派；入口确认 ≤2 条；跨 ≥2 系统/多源取证转 worker（目标/验收断言/证据/成本/停手，D10），总舵只聚合上抛
 - **阶段与审查分流**：合并点全量只跑一次；发布不跑测试套件、验收只做实跑；派单前先判五类，不命中走常规交付 + 定向检查。
 - 流程问题按 R5 闭环，大收口查验证技能维护检查 maintain-verification-skill（clean/changed/blocked）。
 - 红线/授权见 AGENTS；不可逆须 Captain 授权；合并按评审 PASS，worktree/分支清理由总舵/大副按流程执行。

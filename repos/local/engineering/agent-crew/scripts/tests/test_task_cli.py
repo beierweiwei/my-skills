@@ -34,6 +34,8 @@ class TaskCliTest(unittest.TestCase):
 
     def create(self, ident, **opts):
         args = ["create", ident]
+        if "task_kind" not in opts:  # T237：新任务必须声明事项类别
+            args.extend(["--task-kind", "feature"])
         for name, value in opts.items():
             args.extend(["--" + name.replace("_", "-"), str(value)])
         return self.cli(*args)

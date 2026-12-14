@@ -221,7 +221,8 @@ class OwnerConflictTest(unittest.TestCase):
             env = {"PYTHONPATH": str(SCRIPTS)}
             subprocess.run(
                 [sys.executable, str(SCRIPTS / "crew-task.py"), "--root",
-                 str(root), "create", "T1", "--actor", "helm", "--title", "x"],
+                 str(root), "create", "T1", "--actor", "helm", "--title", "x",
+                 "--task-kind", "feature"],
                 check=True, capture_output=True, text=True, env=env)
             subprocess.run(
                 [sys.executable, str(SCRIPTS / "crew-task.py"), "--root",

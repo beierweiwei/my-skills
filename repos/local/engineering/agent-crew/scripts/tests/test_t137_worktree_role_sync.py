@@ -182,6 +182,8 @@ class WorktreeRoleSyncTest(DispatchClaudeHarness):
         self.assertEqual("ok", row["result"])
 
     def run_dispatch_env(self, overrides: dict[str, str], *args: str):
+        if args and args[0] == "start" and "--task-kind" not in args:
+            args = (*args, "--task-kind", "feature")  # T237
         env = self.env()
         env.update(overrides)
         return subprocess.run(

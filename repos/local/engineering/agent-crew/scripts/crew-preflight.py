@@ -68,6 +68,7 @@ import crew_config  # noqa: E402  # helm.ctxWarn 默认值唯一来源
 import plan_checks  # noqa: E402  # plan 写入边界扫描（T201）
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_identity  # noqa: E402  # T102/P2：registry 最新 helm 选主唯一实现
+import crew_taskclass  # noqa: E402  # T237：同类单工位结构清单
 import crew_util  # noqa: E402  # ctx 解析 / flock 探测唯一实现
 import helm_agent_name  # noqa: E402  # T102：总舵 agent 名派生唯一实现
 import receipt_gate  # noqa: E402  # T179：change_type 枚举真源（不复制）
@@ -107,6 +108,7 @@ TITLES = {
     "ticket_wording": "工单措辞（执行类，T207）",
     "plan_boundary": "plan 写入边界（规则类段落，T201）",
     "repo": "跨仓工位（T236，附项）",
+    "taskclass": "同类单工位/事项类别（T237，附项）",
 }
 
 PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)
@@ -121,6 +123,10 @@ PLACEHOLDER_RE = re.compile(r"^(?:tbd|todo|待填|x+)$", re.IGNORECASE)
 SLICE_HEADING_RE = re.compile(r"^##\s+切片\b.*$", re.MULTILINE)
 TASK_SCOPE_HEADING_RE = re.compile(r"^##\s+边界\b.*$", re.MULTILINE)
 TASK_TYPES = ("决策", "分析", "执行", "复核", "其他")
+# T237：事项类别（task_kind）取值；与 crew_taskclass.DEFAULT_KINDS 同源。
+TASK_KINDS = ("cleanup", "ops", "docs", "feature", "bugfix", "investigation",
+              "review")
+TASK_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 TASK_SCOPE_MODES = ("warn", "enforce")
 # T207：执行类工单实现式措辞（warn 附项，可配关键词/关闭）
 TICKET_WORDING_MODES = ("warn", "off")
@@ -717,6 +723,37 @@ def check_repo(root: Path, herdr_bin: str = "herdr") -> dict:
     return _check("repo", available=True, ok=True,
                   value=f"{len(registry)} 个托管工位均与项目根同仓",
                   source=source)
+
+
+def check_taskclass(root: Path, herdr_bin: str = "herdr") -> dict:
+    """T237：task_kind 待补录 + 同类多工位/轮次新开/清理独立根（warn 附项）。
+
+    与 doctor `runtime.task_class`、`crew-lint.py --runtime` 共用同一只读判定；
+    只列清单与建议，不自动修、不自动 close。
+    """
+    source = f"{herdr_bin} agent list + 任务协议 + dispatch registry"
+    agents = _herdr_agents(herdr_bin)
+    live_names = None
+    if agents is not None:
+        live_names = {str(item.get("name") or "")
+                      for item in agents if isinstance(item, dict)}
+    try:
+        findings = crew_taskclass.lint_work_items(
+            root, live_names=live_names)
+    except Exception as exc:  # noqa: BLE001 - 清单失败不影响其余检查项
+        return _unavailable("taskclass", f"结构清单不可用："
+                            f"{type(exc).__name__}: {exc}", source)
+    if not crew_taskclass.has_findings(findings):
+        return _check("taskclass", available=True, ok=True,
+                      value="无待补录/同类多工位/轮次新开/清理独立根",
+                      source=source)
+    lines = crew_taskclass.lint_lines(findings)
+    return _check(
+        "taskclass", available=True, ok=False,
+        value=crew_taskclass.summary(findings), source=source,
+        detail=_cap_lines(lines)
+        + "\n处置：先 `dispatch.py reuse --task <id> --task-kind <kind>` 复用；"
+          "存量补录 `crew-task.py kind <T-ID> <kind>`（不自动 close）")
 
 
 def check_board(root: Path, plan_status: Path = PLAN_STATUS) -> dict:
@@ -1457,23 +1494,31 @@ def _process_index_issue(text: str, task_type: str) -> tuple[str, str]:
     return "", ""
 
 
-def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
-    """校验任务类型/固定输入/停手；返回 (错误清单, 解析结果, 修复提示)。
+def _task_kind_issues(raw_kind: str) -> tuple[list[str], list[str], bool, str]:
+    """T237：事项类别必填/合法性；返回 (errors, hints, enforce_block, kind)。"""
+    cleaned = _clean_verdict(raw_kind).lower()
+    task_kind = cleaned if TASK_KIND_RE.match(cleaned) else ""
+    if _is_placeholder(cleaned):
+        return (
+            ["缺「事项类别」（T237：cleanup/ops/docs/feature/bugfix/"
+             "investigation/review；旧工单迁移同此）"],
+            ["在 ## 边界 补「事项类别：<kind>」；新建工位/新任务未声明 "
+             "dispatch start 直接 rc=2"],
+            True, "",
+        )
+    if not task_kind:
+        return (
+            ["「事项类别」非法（须为小写英文 ID：" + "/".join(TASK_KINDS) + "）"],
+            [], True, "",
+        )
+    return [], [], False, task_kind
 
-    只做机械判定，不判断派给谁，也不回显固定输入原值（数据安全）。
-    `enforce_block` 区分拒派项与迁移告警：缺失任务类型（旧工单）只告警，
-    非法类型/执行类缺项/复核缺 commit 才在 enforce 下拒派。
-    """
-    section = _task_scope_section(text)
-    raw_type = _field_value(section, "任务类型")
-    task_type = _clean_task_type(raw_type)
-    fixed = _field_value(section, "固定输入")
-    stop = _stop_value(section)
-    cost = _cost_value(section)
-    change_type = _change_type_value(text)
+
+def _change_type_issues(change_type: str,
+                        text: str) -> tuple[list[str], list[str], bool]:
+    """改动类型缺失/非法/feature 误标（T179）；返回 (errors, hints, block)。"""
     errors: list[str] = []
     hints: list[str] = []
-    enforce_block = False
     if not change_type:
         errors.append(
             "缺「改动类型」（旧工单迁移：验收断言/边界补 feature/bugfix/...；"
@@ -1490,6 +1535,30 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
         hints.append(
             "新增对外能力/接口/数据模型/跨模块流程必须按 feature 走四项设计；"
             "误标按 F5 阻断")
+    return errors, hints, False
+
+
+def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
+    """校验任务类型/固定输入/停手；返回 (错误清单, 解析结果, 修复提示)。
+
+    只做机械判定，不判断派给谁，也不回显固定输入原值（数据安全）。
+    `enforce_block` 区分拒派项与迁移告警：缺失任务类型（旧工单）只告警，
+    非法类型/执行类缺项/复核缺 commit 才在 enforce 下拒派。
+    """
+    section = _task_scope_section(text)
+    raw_type = _field_value(section, "任务类型")
+    task_type = _clean_task_type(raw_type)
+    fixed = _field_value(section, "固定输入")
+    stop = _stop_value(section)
+    cost = _cost_value(section)
+    change_type = _change_type_value(text)
+    kind_errors, kind_hints, kind_block, task_kind = _task_kind_issues(
+        _field_value(section, "事项类别"))
+    change_errors, change_hints, change_block = _change_type_issues(
+        change_type, text)
+    errors: list[str] = [*kind_errors, *change_errors]
+    hints: list[str] = [*kind_hints, *change_hints]
+    enforce_block = kind_block or change_block
     if not raw_type.strip():
         errors.append(
             "缺「任务类型」（旧工单迁移：按 D10 补 决策/分析/执行/复核/其他；"
@@ -1528,6 +1597,7 @@ def validate_task_scope(text: str) -> tuple[list[str], dict, list[str]]:
     enforce_block = enforce_block or read_block
     values = {
         "task_type": task_type,
+        "task_kind": task_kind,
         "change_type": change_type,
         "applicable": bool(task_type),
         "has_fixed_input": not _is_placeholder(fixed),
@@ -1750,6 +1820,8 @@ def collect_checks(root: Path, wake_ttl: int,
     items.append(check_helm_name(root, crew, crew_error))
     # T236：跨仓工位（warn 附项；不改变退出码语义）
     items.append(check_repo(root))
+    # T237：同类单工位/事项类别（warn 附项；只列清单不自动修）
+    items.append(check_taskclass(root))
     return items, crew, crew_error
 
 
@@ -1923,7 +1995,7 @@ def main(argv: list[str] | None = None) -> int:
     healthy = (all(item["available"] and item["ok"] for item in checks
                    if item.get("id") not in ("capacity", "session", "claim",
                                              "helmname", "task_scope",
-                                             "ticket_wording"))
+                                             "ticket_wording", "taskclass"))
                and not scope_blocked)
     if args.summary:
         sys.stdout.write(render_summary(checks, crew_error))
@@ -1938,7 +2010,8 @@ def main(argv: list[str] | None = None) -> int:
             "checks": checks,
             "task_scope": ({key: scope_item.get(key) for key in (
                 "mode", "ok", "applicable", "enforce_block", "errors",
-                "hint", "task_type", "change_type", "has_read_budget")}
+                "hint", "task_type", "task_kind", "change_type",
+                "has_read_budget")}
                 if scope_item is not None else None),
             "ticket_wording": ({
                 key: next((item for item in checks

@@ -34,6 +34,7 @@ import dispatch as dispatch_lib  # noqa: E402
 import crew_capacity  # noqa: E402  # 工单 08 建议 2：运行时容量检查同口径计数
 import crew_config  # noqa: E402  # T118：总舵 tab 标签/识别唯一实现
 import crew_gitops  # noqa: E402  # T118：linked worktree 归属
+import crew_taskclass  # noqa: E402  # T237：同类单工位结构清单
 import receipt_gate  # noqa: E402  # 证据文件结论头唯一实现（W3 起与闸门同口径）
 import herdr_cli  # noqa: E402  # T92：ctx 可观测检查（herdr 调用唯一实现）
 import helm_agent_name  # noqa: E402  # T92：总舵 agent 名派生唯一实现
@@ -134,7 +135,7 @@ CORE_TOP_KEYS = {
     "receiptGate", "roles",
     "agents", "hooks", "schemaVersion",
     "taskProtocol", "taskLeaseMinutes", "preflight", "history",
-    "dispatchDedupe", "repoGuard",
+    "dispatchDedupe", "repoGuard", "taskClassGuard",
 }
 RUNTIME_DIRECT_PATTERNS = (
     re.compile(r"herdr\s+agent\s+(?:start|prompt|close)\b"),
@@ -2368,6 +2369,53 @@ class Doctor:
                 f"（{detail.get('reason') or '无理由'}）")
         return rows[-5:]
 
+    def check_runtime_task_class(self) -> Result:
+        """T237：task_kind 待补录 + 同类多 active 工位/任务清单（只读）。
+
+        结构判定与 preflight/crew-lint 共用 `crew_taskclass.lint_work_items`；
+        输出「工位/任务/父任务/建议动作」，不自动 close。`taskClassGuard.doctor`
+        可把 warn 升级为 fail。
+        """
+        live_names = None
+        note = ""
+        try:
+            agents = herdr_cli.agents()
+            live_names = {str(agent.get("name") or "")
+                          for agent in agents if isinstance(agent, dict)}
+        except herdr_cli.HerdrError as exc:
+            note = f"herdr 不可用（按 registry 判定）：{exc}"
+        try:
+            findings = crew_taskclass.lint_work_items(
+                self.root, live_names=live_names)
+        except Exception as exc:  # noqa: BLE001 - 清单异常不阻断体检
+            return Result("runtime.task_class", "env",
+                          f"结构清单不可用：{type(exc).__name__}: {exc}")
+        mode = "warn"
+        try:
+            section = (self.config() or {}).get("taskClassGuard")
+            if (isinstance(section, dict)
+                    and str(section.get("doctor") or "").strip().lower()
+                    == "fail"):
+                mode = "fail"
+        except Exception:  # noqa: BLE001 - 配置不可读不阻断巡检
+            pass
+        evidence = dict(findings)
+        if note:
+            evidence["note"] = note
+        if not crew_taskclass.has_findings(findings):
+            detail = "无待补录/同类多工位/轮次新开/清理独立根" + (
+                f"；{note}" if note else "")
+            return Result("runtime.task_class", "pass", detail,
+                          evidence=evidence)
+        lines = crew_taskclass.lint_lines(findings)
+        return Result(
+            "runtime.task_class", mode,
+            detail=crew_taskclass.summary(findings) + "\n" + "\n".join(lines[:10]),
+            evidence=evidence,
+            next="先 `dispatch.py reuse --task <id> --task-kind <kind>` 复用同一"
+                 "工位；存量任务补录 `crew-task.py kind <T-ID> <kind>`；"
+                 "不自动 close（T237）")
+
     def check_runtime_helm_name(self) -> Result:
         """T102：配置 helm.agentName 与活 helm（registry 最新 role=helm）一致。
 
@@ -3308,6 +3356,7 @@ METHODS = {
     "runtime.names": "check_runtime_names",
     "runtime.helm_tab": "check_runtime_helm_tab",
     "runtime.repo_guard": "check_runtime_repo_guard",
+    "runtime.task_class": "check_runtime_task_class",
     "runtime.lock": "check_runtime_lock",
     "runtime.guard": "check_runtime_guard",
     "handoff.registry": "check_handoff_registry",

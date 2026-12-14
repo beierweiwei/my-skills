@@ -207,7 +207,8 @@ class StartModelRecordTest(unittest.TestCase):
         # 2.2.32/T76/C2：模型不再手传——由 agents.roles.<role> 解析并记 modelSource
         args = argparse.Namespace(
             role="builder", runtime="qoder", pane="wX:p1", name="proj-builder",
-            instance=None, permission_mode=None, model="", json=True)
+            instance=None, permission_mode=None, model="", json=True,
+            task=None, task_kind="feature")  # T237：新工位必须声明事项类别
         patches = {
             "load_config": mock.Mock(return_value={
                 "skillVersion": "2.1.0",

@@ -136,7 +136,8 @@ class RepoGuardTest(unittest.TestCase):
                                   return_value=("bypassPermissions", "default",
                                                 "builder-17")):
             code, _out, err = self.dispatch_main(
-                "start", "--role", "builder", "--pane", "w13:pW")
+                "start", "--role", "builder", "--pane", "w13:pW",
+                "--task-kind", "feature")
         self.assertEqual(2, code, err)
         self.assertIn("跨仓护栏", err)
         self.assertIn("tab create", err)

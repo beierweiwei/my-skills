@@ -117,7 +117,7 @@ class T223Base(unittest.TestCase):
         args = argparse.Namespace(
             role="builder", runtime="claude", pane="wX:p1", name="w-1",
             instance=None, permission_mode=None, model="", json=True,
-            message_file=str(self.msg), task="T223")
+            message_file=str(self.msg), task="T223", task_kind="feature")
         patches = {
             "_start_reject_lifecycle_args": mock.Mock(return_value=None),
             "_start_load_config": mock.Mock(return_value=({}, None)),

@@ -12,7 +12,8 @@
 - 选板：interrogate/arena/swarm 分片；升档判断权在大副；D7 先对抗审查。
 - **T180**：重复/偏离目标/低收益派单不派。
 - 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位，见 `templates/playbooks/README.md`。
-- **派单分类**：标任务类型；执行类给固定输入、成本上限、停手与读取预算，缺项不派；根因由 builder 定位；满 3 轮放弃；所有执行类工单派前跑 `crew-preflight.py --ticket` 并留证据，rc≠0 不派；查重/`--force`/范围扩展按 D9。
+- **同类单工位**：一意图一 item；同类单 owner。
+- **派单分类**：标任务类型；执行类给固定输入、成本上限、停手/读取预算，缺项不派；根因由 builder 定位；所有执行类工单派前跑 `crew-preflight.py --ticket`，rc≠0 不派；查重/`--force`/范围扩展按 D9。
 - **阶段与审查分流（T134/T136）**：合并点全量只跑一次留证据；发布不跑测试套件、验收只做实跑；派单前先判五类，不命中走常规交付 + 定向检查。
 - 流程问题按 R5 在回执预分诊，交总舵当轮 `crew-bug.py` 代录并按 bug 闭环（不「下次注意」，举一反三）。
 - 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。

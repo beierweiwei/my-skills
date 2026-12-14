@@ -57,6 +57,7 @@ import crew_capacity  # noqa: E402  # 2.2.31 工单 07B：容量计数/配置共
 import crew_config  # noqa: E402  # T169：helm ctx 阈值默认/校验口径
 import crew_gitops  # noqa: E402  # T236：仓库身份判定（repo_identity/same_repo）
 import crew_taskstate  # noqa: E402  # T185：派单前任务状态查重
+import crew_taskclass  # noqa: E402  # T237：同类单工位护栏（task_kind）
 import crew_identity  # noqa: E402  # T202：复用候选角色推导
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 from template_include import IncludeError, expand_includes  # noqa: E402  # include 唯一实现（R4）
@@ -3024,6 +3025,12 @@ def _start_capacity_guard(args: argparse.Namespace, root: Path,
         cap = crew_capacity.count_crew_agents(live_agents, root, helm_name)
         capacity_cfg = crew_capacity.load_capacity_config(root)
         capacity_before = cap["total"]
+        # T237：同类门复用本次计数，避免二次统计（不改返回结构，测试口径不变）
+        args._capacity_before = capacity_before
+        args._capacity_warn = capacity_cfg["warn"]
+        args._live_agent_names = {
+            str(agent.get("name") or "") for agent in live_agents
+            if isinstance(agent, dict)}
         is_helm_role = str(args.role).strip().lower() == "helm"
         if capacity_before >= capacity_cfg["hard"] and not is_helm_role:
             if not args.force:
@@ -3050,6 +3057,158 @@ def _start_capacity_guard(args: argparse.Namespace, root: Path,
                             "capacityBefore": capacity_before,
                             "capacityHard": capacity_cfg["hard"]}
     return capacity_row, None
+
+
+TASK_CLASS_OVERRIDE_WINDOW_SECONDS = 3600
+
+
+def _task_class_override_count(root: Path, sender: str, kind: str) -> int:
+    """近 1 小时同发送方/同 kind 的 override 次数（读 start 行）。"""
+    path = crew_dir(root) / "agent-log.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()[-2000:]
+    except OSError:
+        return 0
+    now = time.time()
+    count = 0
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("taskClassGuard") != "override":
+            continue
+        detail = row.get("taskClassOverride")
+        if not isinstance(detail, dict):
+            continue
+        if (str(detail.get("sender") or "") != sender
+                or str(detail.get("taskKind") or "") != kind):
+            continue
+        stamp = parse_iso_ts(row.get("ts"))
+        if stamp is not None and now - stamp <= TASK_CLASS_OVERRIDE_WINDOW_SECONDS:
+            count += 1
+    return count
+
+
+def _task_class_force_check(root: Path, cfg: dict, kind: str,
+                            args: argparse.Namespace) -> tuple[bool, str]:
+    """同类门逃生口：资格 / 理由 / 3 次每小时（只对本次调用生效）。"""
+    sender = sender_agent_name()
+    role = crew_identity.derive_role(sender)
+    reason = str(getattr(args, "reason", "") or "").strip()
+    if len(reason) < 10:
+        return False, (
+            "同类单工位放行已拦（force-reason）：`--force` 必须同时带 "
+            "`--reason <≥10 字理由>`。")
+    actors = {str(item) for item in cfg.get("forceActors") or []}
+    if not (sender == "dispatch" or role in ("helm", "firstmate")
+            or sender in actors or (role and role in actors)):
+        return False, (
+            f"同类单工位放行已拦（force-actor）：{sender}（{role or '未知角色'}）"
+            "无权使用 `--force`；仅 helm/firstmate/手工 CLI 或 "
+            "taskClassGuard.forceActors 显式列名的工位可用。")
+    limit = int(cfg.get("forceLimitPerHour", 3))
+    used = _task_class_override_count(root, sender, kind)
+    if used >= limit:
+        return False, (
+            f"同类单工位放行已拦（force-rate）：{sender} 近 1 小时对 "
+            f"task_kind={kind} 已放行 {used} 次（上限 {limit}）；请收敛后转 "
+            "Captain 决策，或在配置 taskClassGuard.allowParallel 登记长期允许。")
+    return True, ""
+
+
+def _task_class_allow_parallel(cfg: dict, kind: str) -> bool:
+    """taskClassGuard.allowParallel 命中（taskKind 一致且未过期）。"""
+    now = time.time()
+    for item in cfg.get("allowParallel") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("taskKind") or "").strip().lower() != kind:
+            continue
+        expires = parse_iso_ts(item.get("expiresAt"))
+        if expires is None or expires > now:
+            return True
+    return False
+
+
+def _start_task_class_guard(args: argparse.Namespace, root: Path,
+                            config: dict) -> None:
+    """T237：task_kind 声明 + simple kind 单 owner 硬门 + 容量联动。
+
+    `mode=off` 完全不拦；`mode=warn` 只告警放行；`mode=enforce`（默认）
+    未声明/同类多工位 rc=2，`--force --reason` 人工兜底并留痕。
+    """
+    cfg = crew_taskclass.load_config(root)
+    tasks = crew_taskclass.read_tasks(root)
+    kind, source = crew_taskclass.resolve_task_kind(
+        root, explicit=getattr(args, "task_kind", None),
+        task=getattr(args, "task", None), tasks=tasks)
+    args._task_kind = kind
+    args._task_kind_source = source
+    if cfg["mode"] == "off":
+        return
+    message_file = getattr(args, "message_file", None)
+    text = ""
+    if message_file:
+        try:
+            text = Path(str(message_file)).read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+    hits = crew_taskclass.keyword_hits(text or str(getattr(args, "task", "") or ""),
+                                       cfg)
+    args._task_class_keywords = hits
+    if hits:
+        print(f"dispatch: 警告：消息命中简单事项关键词 {hits}；"
+              "task_kind 声明仍是硬要求（关键词不能替代声明，T237）。",
+              file=sys.stderr)
+    role = str(args.role).strip().lower()
+    enforce = cfg["mode"] == "enforce"
+    if not kind and cfg.get("requireTaskKind") and enforce and role != "helm":
+        raise DispatchError(crew_taskclass.missing_kind_message(cfg), 2)
+    if kind and not crew_taskclass.valid_kind(kind, cfg):
+        if enforce:
+            raise DispatchError(
+                f"task_kind 非法：{kind!r}；可选 "
+                + "/".join(cfg.get("kinds") or []) + "（T237）。", 2)
+        print(f"dispatch: 警告：task_kind={kind!r} 不在配置枚举内。",
+              file=sys.stderr)
+    if not kind or not crew_taskclass.is_simple(kind, cfg):
+        return
+    live_names = getattr(args, "_live_agent_names", None)
+    entries = crew_taskclass.active_same_class(
+        root, kind, exclude_task=getattr(args, "task", None),
+        exclude_agent=args.name, live_names=live_names)
+    capacity_before = getattr(args, "_capacity_before", None)
+    capacity_warn = getattr(args, "_capacity_warn", None)
+    at_warn = (capacity_before is not None and capacity_warn is not None
+               and capacity_before >= capacity_warn)
+    if not entries and not at_warn:
+        return
+    if _task_class_allow_parallel(cfg, kind):
+        print(f"dispatch: task_kind={kind} 命中 allowParallel，跳过同类硬门。",
+              file=sys.stderr)
+        return
+    if cfg["mode"] == "warn":
+        print(crew_taskclass.block_message(
+            kind, entries, cfg, capacity_warn=at_warn and not entries),
+            file=sys.stderr)
+        args._task_class_warn = True
+        return
+    if args.force:
+        ok, why = _task_class_force_check(root, cfg, kind, args)
+        if not ok:
+            raise DispatchError(why, 2)
+        args._task_class_override = {
+            "sender": sender_agent_name(), "taskKind": kind,
+            "existing": [
+                {"task": item["task"], "owner": item["owner"],
+                 "agent": item["agent"]} for item in entries[:8]],
+            "reason": str(getattr(args, "reason", "") or "").strip(),
+        }
+        return
+    raise DispatchError(
+        crew_taskclass.block_message(
+            kind, entries, cfg, capacity_warn=at_warn and not entries), 2)
 
 
 def _start_compose_and_role_check(
@@ -3135,6 +3294,9 @@ def _start_save_registry(root: Path, args: argparse.Namespace,
         "modelSource": model_source,
         "permissionMode": permission_mode,
         "permissionModeSource": permission_source,
+        "task": getattr(args, "task", None) or "",
+        "taskKind": getattr(args, "_task_kind", "") or "",
+        "owner": name,
         "startedAt": utc_now(),
     }
     save_registry(root, registry)
@@ -3178,6 +3340,21 @@ def _start_log_row(args: argparse.Namespace, outcome: ComposeOutcome,
     row.update(capacity_row)  # 2.2.31 工单 07B：helm 豁免/--force 覆盖留痕
     # T236：跨仓护栏审计（workspace/repoRoot/repoCommon/repoMatch/repoGuard）
     row.update(_repo_guard_start_fields(args))
+    # T237：事项类别与同类门审计（task/taskKind/taskClassGuard/override）
+    row["task"] = getattr(args, "task", None) or ""
+    row["taskKind"] = getattr(args, "_task_kind", "") or ""
+    task_class_override = getattr(args, "_task_class_override", None)
+    if task_class_override:
+        row["taskClassGuard"] = "override"
+        row["taskClassOverride"] = task_class_override
+    elif getattr(args, "_task_class_warn", False):
+        row["taskClassGuard"] = "warn"
+    elif row["taskKind"]:
+        row["taskClassGuard"] = "ok"
+    else:
+        row["taskClassGuard"] = "unknown"
+    if getattr(args, "_task_class_keywords", None):
+        row["taskClassKeywords"] = args._task_class_keywords
     override = getattr(args, "_helm_tab_override", None)
     # T118/P1：每行显式标注守卫结论（clean/blocked/unknown），异常放行不得与正常行无差别
     row["helmTabGuard"] = getattr(args, "_helm_tab_guard", "clean")
@@ -3556,6 +3733,8 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     capacity_row, code = _start_capacity_guard(args, root, config)
     if code is not None:
         return code
+    # T237：同类单工位硬门（在组合/投递之前拒启；容量计数已由上一门取得）。
+    _start_task_class_guard(args, root, config)
     outcome, runtime, code = _start_compose_and_role_check(args, root, config)
     if code is not None:
         return code
@@ -6123,14 +6302,33 @@ def _reuse_busy(crew: Path) -> set[str]:
     return {str(row.get("agent") or "") for row in rows if row.get("agent")}
 
 
-def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
+def _reuse_kind_filter(info: dict, tasks: dict,
+                       wanted_kind: str) -> tuple[str, str | None]:
+    """T237：解析候选 task_kind；不匹配时返回排除原因。"""
+    candidate_kind = crew_taskclass.normalize_kind(info.get("taskKind"))
+    if not candidate_kind:
+        info_task = str(info.get("task") or "").strip()
+        if info_task:
+            candidate_kind = crew_taskclass.normalize_kind(
+                (tasks.get(info_task) or {}).get("task_kind"))
+    if wanted_kind and candidate_kind != wanted_kind:
+        reason = (f"task_kind={candidate_kind}，与 {wanted_kind} 不符"
+                  if candidate_kind else "task_kind 未知（先补录或新建时声明）")
+        return candidate_kind, reason
+    return candidate_kind, None
+
+
+def _reuse_candidates(root: Path, task: str, role: str | None,
+                      task_kind: str | None = None) -> dict:
     cfg = load_config(root)
     warn = float((cfg.get("helm") or {}).get("ctxWarn", crew_config.CTX_WARN))
     crew = crew_dir(root)
     registry = load_registry(root)
     receipts = crew_taskstate.receipts(crew)
+    tasks = crew_taskclass.read_tasks(root)
     busy = _reuse_busy(crew) | _reuse_occupancy(crew)
     wanted = (role or "").strip().lower()
+    wanted_kind = crew_taskclass.normalize_kind(task_kind)
     candidates: list[dict] = []
     excluded: list[dict] = []
     for agent in herdr_agents():
@@ -6145,6 +6343,12 @@ def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
         agent_role = (str(info.get("role") or "").strip().lower()
                       or crew_identity.derive_role(name))
         if wanted and agent_role != wanted:
+            continue
+        # T237：--task-kind 只列同 kind；缺声明排除并给补录提示。
+        candidate_kind, kind_reason = _reuse_kind_filter(
+            info, tasks, wanted_kind)
+        if kind_reason:
+            excluded.append({"agent": name, "reason": kind_reason})
             continue
         # T236：候选只列同仓（common dir 相等）；缺 cwd/非 git 排除并给原因，
         # 不再沿用「缺 cwd 视为包含」的容量口径（复用必须证明同仓）。
@@ -6175,6 +6379,7 @@ def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
             "agent": name,
             "pane": pane,
             "role": agent_role,
+            "task_kind": candidate_kind or "-",
             "repo": crew_gitops.repo_identity(cwd)["root"],
             "workspace": str(agent.get("workspace_id") or ""),
             "last_receipt": str(receipt.get("ts") or ""),
@@ -6188,19 +6393,22 @@ def _reuse_candidates(root: Path, task: str, role: str | None) -> dict:
         })
     candidates.sort(key=lambda item: item["last_receipt"], reverse=True)
     return {"task": task, "normalized": crew_taskstate.normalize_task(task),
-            "role": wanted or None, "candidates": candidates, "excluded": excluded}
+            "role": wanted or None, "task_kind": wanted_kind or None,
+            "candidates": candidates, "excluded": excluded}
 
 
 def _reuse_text(data: dict) -> str:
     candidates = data["candidates"]
     lines = [f"可复用工位（task={data['task']}，归一={data['normalized']}，"
-             f"role={data['role'] or '不限'}）：{len(candidates)}"]
+             f"role={data['role'] or '不限'}，task_kind={data.get('task_kind') or '不限'}）："
+             f"{len(candidates)}"]
     if not candidates:
         lines.append("- 无候选：先 `dispatch.py start` 新建，或确认目标 idle/done、"
                      "无在途/占用、ctx 未超阈；可放宽 --role 重查")
     for item in candidates[:6]:
         lines.append(
-            f"- agent={item['agent']} role={item['role']} pane={item['pane']} "
+            f"- agent={item['agent']} role={item['role']} "
+            f"task_kind={item.get('task_kind') or '-'} pane={item['pane']} "
             f"repo={item.get('repo') or '?'} ws={item.get('workspace') or '?'} "
             f"最近回执={item['last_receipt']} ctx={item['ctx']}")
         lines.append(f"  建议：{item['suggestion']}")
@@ -6225,7 +6433,8 @@ def _reuse_text(data: dict) -> str:
 
 
 def cmd_reuse(args: argparse.Namespace, root: Path) -> int:
-    data = _reuse_candidates(root, args.task, args.role)
+    data = _reuse_candidates(root, args.task, args.role,
+                             getattr(args, "task_kind", None))
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
@@ -6308,6 +6517,11 @@ def _add_start_parser(sub) -> None:
         help="启动成功后原子排队首条工单（文件路径；首报窗口入队，首报后自动重投）")
     start_p.add_argument("--task", default=None,
                          help="配合 --message-file 的任务标识（查重/日志）")
+    start_p.add_argument(
+        "--task-kind",
+        help="T237：事项类别（cleanup/ops/docs/feature/bugfix/investigation/"
+             "review）；新工位/新任务未声明 rc=2（helm 启动豁免）。有 --task "
+             "时可从任务协议读取，显式参数优先")
     start_p.add_argument("--require-receipt", action="store_true",
                          help="配合 --message-file：显式追加 ≤60B 回执提醒")
     start_p.add_argument("--no-require-receipt", action="store_true",
@@ -6488,6 +6702,10 @@ def _add_reuse_parser(sub) -> None:
         "reuse", help="查询可复用的已完成工位（只提示，不自动发送，T202）")
     reuse_p.add_argument("--task", required=True)
     reuse_p.add_argument("--role")
+    reuse_p.add_argument(
+        "--task-kind",
+        help="T237：只列同类事项工位（cleanup/ops/docs/feature/bugfix/"
+             "investigation/review；缺声明工位排除并给补录提示）")
     reuse_p.add_argument("--json", action="store_true")
     reuse_p.set_defaults(func=cmd_reuse)
 

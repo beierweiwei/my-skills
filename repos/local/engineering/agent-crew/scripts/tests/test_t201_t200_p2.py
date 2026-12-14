@@ -108,7 +108,7 @@ RESEARCH_TICKET = """# 工单：调研发版流程
 ## 目标
 调研现有发版流程。
 ## 边界
-任务类型：分析；固定输入：不适用；成本上限：1 轮；停手：超时 blocked
+任务类型：分析；事项类别：feature；固定输入：不适用；成本上限：1 轮；停手：超时 blocked
 ## 验收断言
 - 给出结论；改动类型：docs-rules
 """
@@ -129,8 +129,8 @@ class PreflightProcessIndexTest(unittest.TestCase):
 
     def test_research_ticket_with_field_passes(self):
         text = RESEARCH_TICKET.replace(
-            "任务类型：分析；",
-            "任务类型：分析；已查既有流程：`.planning/portfolio/process-index.md` "
+            "任务类型：分析；事项类别：feature；",
+            "任务类型：分析；事项类别：feature；已查既有流程：`.planning/portfolio/process-index.md` "
             "命中发版；")
         errors, _values, _hints = pf.validate_task_scope(text)
         self.assertFalse(any("已查既有流程" in item for item in errors), errors)

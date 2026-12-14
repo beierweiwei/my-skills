@@ -110,6 +110,7 @@ from crew_lint_roles import (
     check_worker_status_weave,
 )
 from template_include import expand_includes  # noqa: F401  # 测试断言同实现
+import crew_taskclass  # noqa: E402  # T237：运行时结构 lint（--runtime）
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -128,6 +129,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--strict-links",
         action="store_true",
         help="references 相对链接缺失即失败（S3 终检；默认记 pending warn）",
+    )
+    parser.add_argument(
+        "--runtime",
+        metavar="项目根",
+        help="T237：只跑运行时结构清单（task_kind 待补录/同类多工位/轮次新开/"
+             "清理独立根），有发现 rc=1；不改任务/工位",
     )
     return parser
 
@@ -148,6 +155,18 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(f"crew-lint: purity ok ({len(purity_files(root))} files)")
             return 0
+        if args.runtime:
+            project_root = Path(args.runtime).expanduser().resolve()
+            findings = crew_taskclass.lint_work_items(project_root)
+            lines = crew_taskclass.lint_lines(findings)
+            if not lines:
+                print("crew-lint: runtime ok（无待补录/同类多工位/轮次新开/"
+                      "清理独立根）")
+                return 0
+            for line in lines:
+                print(line)
+            print(f"crew-lint: runtime {crew_taskclass.summary(findings)}")
+            return 1
         rules, acceptance, redlines = parse_defined_ids(root)
         index_map, entries, index_problems = parse_index(root)
         receipt_fields = _code_receipt_fields(root)

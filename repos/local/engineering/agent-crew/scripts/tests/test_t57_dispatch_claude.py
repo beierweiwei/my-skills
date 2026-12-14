@@ -196,6 +196,8 @@ class DispatchClaudeHarness(unittest.TestCase):
         return env
 
     def run_dispatch(self, *args: str) -> subprocess.CompletedProcess:
+        if args and args[0] == "start" and "--task-kind" not in args:
+            args = (*args, "--task-kind", "feature")  # T237
         return subprocess.run(
             [sys.executable, str(DISPATCH), "--root", str(self.root), *args],
             capture_output=True, text=True, env=self.env(), cwd=str(self.root),

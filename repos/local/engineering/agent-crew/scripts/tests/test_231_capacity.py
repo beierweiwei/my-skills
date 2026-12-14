@@ -184,7 +184,8 @@ class DispatchCapacityGateTest(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(DISPATCH), "--root", str(self.root),
              "start", "--role", role, "--pane", "w1:pNEW",
-             "--runtime", "qoder", "--name", name, *args],
+             "--runtime", "qoder", "--name", name,
+             "--task-kind", "feature", *args],
             capture_output=True, text=True, env=env, timeout=60)
 
     def test_over_hard_denies_with_listing(self):

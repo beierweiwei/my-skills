@@ -17,6 +17,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crew_protocol as protocol  # noqa: E402
+import crew_taskclass as taskclass  # noqa: E402
 
 STATE = Path(__file__).resolve().parent / "crew-state.py"
 
@@ -76,6 +77,7 @@ def _owner(tasks: dict, ident: str, fallback: str = "") -> str:
 
 def _rows(tasks: dict, ids) -> list[list[str]]:
     return [[ident, str(tasks[ident].get("state") or ""),
+             str(tasks[ident].get("task_kind") or "-"),
              str(tasks[ident].get("priority", "")),
              str(tasks[ident].get("owner") or ""),
              str(tasks[ident].get("title") or ""),
@@ -106,10 +108,30 @@ def _filter(tasks: dict, args) -> list[str]:
     return ids
 
 
+def _taskclass_config(root: Path) -> dict:
+    return taskclass.load_config(root)
+
+
+def _require_kind(root: Path, kind: str) -> str:
+    """T237：`requireTaskKind=true` 时新建任务必须声明合法 task_kind。"""
+    cfg = _taskclass_config(root)
+    cleaned = taskclass.normalize_kind(kind)
+    if not cleaned and cfg.get("requireTaskKind"):
+        sys.stderr.write(taskclass.missing_kind_message(cfg) + "\n")
+        raise SystemExit(2)
+    if cleaned and not taskclass.valid_kind(cleaned, cfg):
+        sys.stderr.write(
+            f"task_kind 非法：{cleaned!r}；可选 "
+            + "/".join(cfg.get("kinds") or []) + "\n")
+        raise SystemExit(2)
+    return cleaned
+
+
 def cmd_create(args, root):
+    kind = _require_kind(root, args.task_kind)
     _run(root, args.id, "ready", actor=args.actor, revision="create",
          title=args.title, priority=args.priority, depends_on=args.depends_on,
-         type=args.type, owner=args.owner)
+         type=args.type, task_kind=kind, owner=args.owner)
 
 
 def cmd_list(args, root):
@@ -117,11 +139,12 @@ def cmd_list(args, root):
     ids = _filter(tasks, args)
     if args.json:
         print(json.dumps([{"id": i, **{k: tasks[i].get(k) for k in
-                         ("state", "owner", "priority", "title", "depends_on",
-                          "verdict", "reason")}} for i in ids],
+                         ("state", "task_kind", "owner", "priority", "title",
+                          "depends_on", "verdict", "reason")}} for i in ids],
                          ensure_ascii=False, indent=2))
         return
-    _table(["ID", "STATE", "PRI", "OWNER", "TITLE", "DEPENDS"], _rows(tasks, ids))
+    _table(["ID", "STATE", "KIND", "PRI", "OWNER", "TITLE", "DEPENDS"],
+           _rows(tasks, ids))
 
 
 def cmd_show(args, root):
@@ -132,8 +155,9 @@ def cmd_show(args, root):
     if args.json:
         print(json.dumps({"id": args.id, **rec}, ensure_ascii=False, indent=2))
         return
-    for key in ("state", "owner", "priority", "title", "type", "depends_on",
-                "evidence", "verdict", "reason", "created", "updated"):
+    for key in ("state", "owner", "priority", "title", "type", "task_kind",
+                "depends_on", "evidence", "verdict", "reason", "created",
+                "updated"):
         print(f"{key}\t{rec.get(key)}")
 
 
@@ -205,6 +229,17 @@ def cmd_cancel(args, root):
          note=args.reason)
 
 
+def cmd_kind(args, root):
+    """T237：给存量任务补录事项类别（不改变状态）。"""
+    tasks = _tasks(root)
+    rec = tasks.get(args.id)
+    if rec is None:
+        raise SystemExit(f"task not found: {args.id}")
+    kind = _require_kind(root, args.kind)
+    _run(root, args.id, rec.get("state") or "ready", actor=args.actor,
+         revision=_next_rev(rec), task_kind=kind)
+
+
 def cmd_dep(args, root):
     tasks = _tasks(root)
     if args.action == "graph":
@@ -265,6 +300,9 @@ def _add_task_parsers(sub) -> None:
     create.add_argument("--priority", default="")
     create.add_argument("--depends-on", action="append", default=[])
     create.add_argument("--type", default="")
+    create.add_argument("--task-kind", dest="task_kind", default="",
+                        help="事项类别（T237）：cleanup/ops/docs/feature/"
+                             "bugfix/investigation/review")
     create.add_argument("--owner", default="")
     create.add_argument("--actor", default="helm-1")
     create.set_defaults(func=cmd_create)
@@ -323,6 +361,12 @@ def _add_task_parsers(sub) -> None:
     cancel.add_argument("--reason", default="")
     cancel.add_argument("--actor", default="helm-1")
     cancel.set_defaults(func=cmd_cancel)
+
+    kind = sub.add_parser("kind", help="补录事项类别（T237，不改状态）")
+    kind.add_argument("id")
+    kind.add_argument("kind")
+    kind.add_argument("--actor", default="helm-1")
+    kind.set_defaults(func=cmd_kind)
 
 
 def _add_admin_parsers(sub) -> None:

@@ -4,7 +4,7 @@
 ## 现状
 <路径/线索；根因由 builder 定位并落盘，未知写「待 builder 定位」，未找到不得改代码>；执行类：当前状态是否已实现、开关或配置是否生效（自查命令→回读值）；不依赖开关写「不适用+理由」；未生效不得开跑。
 ## 边界
-真源指针：<references/... 或项目 AGENTS｜不适用+理由>；禁写实现方式，反例 ic_auth。任务类型：<决策/分析/执行/复核>；已查既有流程：<命中|无>；能改：<…>；不能改：<…>。成本上限：<轮次 ≤3/时长/工位数/ctx>；停手：<超限即 blocked>。固定输入：<名单/ID/路径/字段/命令/期望值 + 生效自查：命令→回读值；敏感值用路径>。无人值守禁 shell `rm`/`mv`；用 os.remove/shutil.rmtree/os.rename/shutil.move。推送/删数据须授权。派单自检：五类命中→对抗审查（依据）。
+真源指针：<references/... 或项目 AGENTS｜不适用+理由>；禁写实现方式，反例 ic_auth。任务类型：<决策/分析/执行/复核>；事项类别：<cleanup/ops/docs/feature/bugfix/investigation/review>；已查既有流程：<命中|无>；能改：<…>；不能改：<…>。成本上限：<轮次 ≤3/时长/工位数/ctx>；停手：<超限即 blocked>。固定输入：<名单/ID/路径/字段/命令/期望值 + 生效自查：命令→回读值；敏感值用路径>。无人值守禁 shell `rm`/`mv`；用 os.remove/shutil.rmtree/os.rename/shutil.move。推送/删数据须授权。派单自检：五类命中→对抗审查（依据）。
 ## 验收断言
 - <可复现通过条件>；改动类型：<feature 新功能/bugfix/data-migration/other>；证据类型：<unit/integration/e2e>；证据层级：<模拟/单点/全量>；待验断言：无｜backlog:<ID>；不得用推迟措辞。
 ## 证据落点

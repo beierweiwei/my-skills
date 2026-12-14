@@ -408,7 +408,8 @@ def _event_fields(args) -> dict:
     fields: dict = {}
     if (args.level or "").strip():
         fields["level"] = args.level.strip()
-    for name in ("title", "type", "priority", "verdict", "reason", "archived_at"):
+    for name in ("title", "type", "task_kind", "priority", "verdict", "reason",
+                 "archived_at"):
         value = getattr(args, name, None)
         if value is not None and str(value).strip():
             fields[name] = str(value).strip()
@@ -763,6 +764,9 @@ def _add_transition_args(transition) -> None:
                             help="blocked 原因：dependency:<id> 或 need:<missing>")
     transition.add_argument("--title", default="")
     transition.add_argument("--type", default="", help="work|verification（自由元数据）")
+    transition.add_argument(
+        "--task-kind", dest="task_kind", default="",
+        help="事项类别（T237）：cleanup/ops/docs/feature/bugfix/investigation/review")
     transition.add_argument("--priority", default="", help="0-9（0 最高）或项目级别")
     transition.add_argument("--depends-on", action="append", default=[],
                             help="依赖任务 ID（可重复/逗号分隔；创建与变更都检环）")

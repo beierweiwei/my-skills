@@ -70,8 +70,8 @@ EVIDENCE_SCHEMES = ("file", "report", "commit", "cmd", "url")
 EVENT_KEYS = ("seq", "ts", "kind", "id", "action", "from", "to", "key", "rev")
 HEARTBEAT_KINDS = ("heartbeat", "meta")
 # 实体字段（事件可选携带，derive 累积）。
-TASK_FIELDS = ("title", "type", "priority", "depends_on", "reason", "verdict",
-               "archived_at")
+TASK_FIELDS = ("title", "type", "task_kind", "priority", "depends_on",
+               "reason", "verdict", "archived_at")
 
 WORK_KINDS = {"work", "investigation", "design"}
 REVIEW_KINDS = {"review", "ops"}
@@ -352,7 +352,7 @@ def _rev_value(value) -> int:
 
 def _task_record() -> dict:
     return {
-        "title": "", "type": "", "status": None, "state": None,
+        "title": "", "type": "", "task_kind": "", "status": None, "state": None,
         "owner": None, "priority": 5, "depends_on": [], "evidence": [],
         "reason": "", "verdict": None, "archived_at": None,
         "created": None, "updated": None, "last_key": None, "rev": None,
@@ -404,7 +404,7 @@ def derive_state(events: list[dict]) -> dict:
                     rec["evidence"].append(item)
         if ev["kind"] != "task":
             continue
-        for field in ("title", "type", "archived_at"):
+        for field in ("title", "type", "task_kind", "archived_at"):
             if str(ev.get(field) or "").strip():
                 rec[field] = str(ev[field]).strip()
         if ev.get("priority") is not None:
