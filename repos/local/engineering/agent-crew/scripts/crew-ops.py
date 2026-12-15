@@ -4,11 +4,17 @@
 用法：
   python3 scripts/crew-ops.py                       # L0 地图（≤1KB）
   python3 scripts/crew-ops.py agent list [--all] [--cross-repo]
-  python3 scripts/crew-ops.py agent show <name>
+  python3 scripts/crew-ops.py agent show <name> [--json] [--full]
   python3 scripts/crew-ops.py task running|open|ready [--all] [--cross-repo]
   python3 scripts/crew-ops.py task show <id> [--file]
   python3 scripts/crew-ops.py receipt pending [--all] [--cross-repo]
-  python3 scripts/crew-ops.py receipt show <id> [--file]
+      [--json] [--limit N] [--fields a,b]
+  python3 scripts/crew-ops.py receipt show <id> [--file] [--json]
+      [--fields a,b] [--verify]
+  python3 scripts/crew-ops.py wait --for <unread-receipt|agent-idle|
+      agent-done|task-change> [--target X] [--timeout N] [--interval S] [--json]
+  python3 scripts/crew-ops.py plan show --flow F [--query KW] [--section H2] [--full]
+  python3 scripts/crew-ops.py progress tail --flow F [--lines N]
   python3 scripts/crew-ops.py handoff read [--flow F] [--all] [--file]
   python3 scripts/crew-ops.py handoff write --flow F [--file PATH]  # stdin 亦可
 
@@ -31,10 +37,13 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crew_config  # noqa: E402
+import crew_ops_ext  # noqa: E402  # T243：扩展子命令（wait/plan/progress/receipt verify）
 import crew_paths  # noqa: E402
 import crew_protocol  # noqa: E402
 import crew_util  # noqa: E402
 import crew_workers  # noqa: E402
+
+crew_ops_ext.bind_ops(sys.modules[__name__])
 
 CAP_L0 = 1024
 CAP_L1 = 2048
@@ -147,14 +156,16 @@ def _emit(text: str, cap: int, name: str, root: Path, *, full: bool = False) -> 
 def _l0_map() -> str:
     return (
         "crew-ops：公共操作（默认本仓+active+字节帽）\n"
-        "agent   list|show          在跑/占用/待回执工位\n"
+        "agent   list|show          在跑/占用/待回执/ctx/compact 工位\n"
         "task    running|open|ready|show  任务\n"
-        "receipt pending|show       未消费回执\n"
+        "receipt pending|show       未消费回执（--json/--fields/--verify）\n"
         "handoff read|write         整份交接 .planning/<flow>/handoff.md\n"
+        "wait    --for unread-receipt|agent-idle|agent-done|task-change\n"
+        "plan show / progress tail  --flow F 计划/进度摘录（≤2KB）\n"
         "分层：L0 地图 ≤1KB｜L1/L2 ≤2KB｜L3 只回 path\n"
-        "参数：--all 全状态｜--cross-repo 跨仓｜--full 解帽\n"
+        "参数：--all 全状态｜--cross-repo 跨仓｜--full 解帽｜--json\n"
         "下一跳：crew-ops task running｜crew-ops receipt pending｜"
-        "crew-ops handoff read\n")
+        "crew-ops wait --help\n")
 
 
 def _agent_rows(root: Path, *, include_all: bool,
@@ -211,14 +222,7 @@ def _cmd_agent(name: str, args, root: Path) -> int:
                    if str(w.get("name")) == args.target), None)
     if worker is None:
         raise OpsError(f"agent 不存在: {args.target}；下一跳 crew-ops agent list --all")
-    lines = [f"name={worker['name']}", f"pane={worker['pane'] or '?'}",
-             f"role={worker['role']}", f"status={worker['agent_status']}",
-             f"active={int(bool(worker['active']))}",
-             f"reasons={','.join(worker['reasons']) or 'idle'}",
-             f"receipt_pending={len(worker['receipt_pending'])}",
-             f"in_flight={worker['in_flight']}",
-             f"background={worker['background_shells']}"]
-    return _emit("\n".join(lines), CAP_L2, "agent-show", root, full=args.full)
+    return crew_ops_ext.cmd_agent_show(worker, args, root)
 
 
 def _evidence_path(root: Path, text: str) -> Path | None:
@@ -360,53 +364,7 @@ def _fmt_receipt(receipt: dict, *, summary_limit: int = 80) -> str:
 
 
 def _cmd_receipt(name: str, args, root: Path) -> int:
-    crew = _crew_dir(root)
-    if name == "show":
-        path = crew / "inbox" / f"{args.target}.json"
-        if not path.is_file():
-            raise OpsError(f"receipt 不存在: {args.target}；下一跳 crew-ops receipt pending")
-        if args.file:
-            sys.stdout.write(f"path: {path}\n")
-            return 0
-        try:
-            receipt = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise OpsError(f"receipt 不可读: {path}: {exc}") from exc
-        lines = [f"path={path}"]
-        for key in ("receipt_id", "status", "kind", "from", "to", "task_id",
-                    "task", "ts", "summary", "evidence", "missing"):
-            if key in receipt:
-                lines.append(f"{key}={receipt.get(key)}")
-        return _emit("\n".join(lines), CAP_L2, "receipt-show", root,
-                     full=args.full)
-    rows = _receipt_rows(root, include_all=args.all,
-                         cross_repo=args.cross_repo)
-    total = len(rows)
-    header = (f"receipt pending（{'全量' if args.all else '未消费'}"
-              f"{'+跨仓' if args.cross_repo else ''}）{total}")
-    if not rows:
-        return _emit(header + "\n无；下一跳 crew-msg.py ls --all", CAP_L1,
-                     "receipt-pending", root, full=args.full)
-    # P2-3：默认前 N 条 + 总数 + 全文指针，不把 46KB 直接甩给 agent。
-    if not args.full and total > PENDING_PREVIEW:
-        full_text = "\n".join([header] + [_fmt_receipt(r) for r in rows]) + "\n"
-        path = _scratch_write(root, "receipt-pending", full_text)
-        lines = [f"{header}（显示前 {PENDING_PREVIEW}）"]
-        lines.extend(_fmt_receipt(r, summary_limit=40)
-                     for r in rows[:PENDING_PREVIEW])
-        pointer = f"... 其余 {total - PENDING_PREVIEW} 条；全文: {path}"
-        lines.append(pointer)
-        text = "\n".join(lines)
-        while len((text + "\n").encode("utf-8")) > CAP_L1 and len(lines) > 2:
-            lines.pop(-2)
-            lines[-1] = pointer
-            text = "\n".join(lines)
-        sys.stdout.write(text + "\n")
-        return 0
-    lines = [header] + [_fmt_receipt(r, summary_limit=40) for r in rows]
-    return _emit("\n".join(lines), CAP_L1, "receipt-pending", root,
-                 full=args.full)
-
+    return crew_ops_ext.cmd_receipt(name, args, root)
 
 def _flow_dirs(root: Path) -> list[Path]:
     """候选流目录：认 task_plan.md / handoff-state.md / handoff.md，兼容 plan.md。"""
@@ -601,6 +559,7 @@ def build_parser() -> argparse.ArgumentParser:
     agent_show = agent_sub.add_parser("show")
     agent_show.add_argument("target")
     _add_flags(agent_show)
+    agent_show.add_argument("--json", action="store_true", help="全字段 JSON")
 
     task = groups.add_parser("task", help="任务查询")
     task_sub = task.add_subparsers(dest="action", required=True)
@@ -615,9 +574,16 @@ def build_parser() -> argparse.ArgumentParser:
     receipt_sub = receipt.add_subparsers(dest="action", required=True)
     receipt_pending = receipt_sub.add_parser("pending")
     _add_flags(receipt_pending)
+    receipt_pending.add_argument("--json", action="store_true", help="JSON 输出")
+    receipt_pending.add_argument("--limit", type=int, help="显示前 N 条")
+    receipt_pending.add_argument("--fields", help="字段过滤 a,b")
     receipt_show = receipt_sub.add_parser("show")
     receipt_show.add_argument("target")
     _add_flags(receipt_show, file_ok=True)
+    receipt_show.add_argument("--json", action="store_true", help="全字段 JSON")
+    receipt_show.add_argument("--fields", help="字段过滤 a,b")
+    receipt_show.add_argument("--verify", action="store_true",
+                              help="校验文件名/JSON/体积/必填字段")
 
     handoff = groups.add_parser("handoff", help="交接整份读写")
     handoff_sub = handoff.add_subparsers(dest="action", required=True)
@@ -627,10 +593,35 @@ def build_parser() -> argparse.ArgumentParser:
     handoff_write = handoff_sub.add_parser("write")
     handoff_write.add_argument("--flow", required=True)
     handoff_write.add_argument("--file", help="从文件读入（默认 stdin）")
+    _add_ext_parsers(groups)
     return parser
 
 
+def _add_ext_parsers(groups) -> None:
+    wait = groups.add_parser("wait", help="阻塞等待状态变化（超时 rc=124）")
+    wait.add_argument("--for", dest="for_", required=True,
+                      choices=crew_ops_ext.WAIT_TARGETS)
+    wait.add_argument("--target", help="agent 名或任务 ID")
+    wait.add_argument("--timeout", type=float, default=crew_ops_ext.WAIT_DEFAULT_TIMEOUT)
+    wait.add_argument("--interval", type=float, default=crew_ops_ext.WAIT_DEFAULT_INTERVAL)
+    wait.add_argument("--json", action="store_true", help="JSON 输出")
+    plan = groups.add_parser("plan", help="计划摘录")
+    plan_sub = plan.add_subparsers(dest="action", required=True)
+    plan_show = plan_sub.add_parser("show")
+    plan_show.add_argument("--flow", required=True)
+    plan_show.add_argument("--query", help="关键词（不区分大小写）")
+    plan_show.add_argument("--section", help="H2 标题（可带 ##）")
+    plan_show.add_argument("--full", action="store_true", help="解除摘录帽")
+    progress = groups.add_parser("progress", help="进度摘录")
+    progress_sub = progress.add_subparsers(dest="action", required=True)
+    progress_tail = progress_sub.add_parser("tail")
+    progress_tail.add_argument("--flow", required=True)
+    progress_tail.add_argument("--lines", type=int,
+                               default=crew_ops_ext.PROGRESS_DEFAULT_LINES)
+
+
 def main(argv: list[str] | None = None) -> int:
+    crew_ops_ext.bind_ops(sys.modules[__name__])
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     started = time.monotonic()
     args = build_parser().parse_args(argv)
@@ -642,10 +633,11 @@ def main(argv: list[str] | None = None) -> int:
             rc = _emit(_l0_map(), CAP_L0, "map", root)
         else:
             # P2-1：单条详情/整份读取不接受 --all/--cross-repo（无作用，拒绝误用）。
-            if ((args.group, args.action) in {
+            if ((args.group, getattr(args, "action", None)) in {
                     ("agent", "show"), ("task", "show"),
                     ("receipt", "show"), ("handoff", "read")}
-                    and (args.all or args.cross_repo)):
+                    and (getattr(args, "all", False)
+                         or getattr(args, "cross_repo", False))):
                 raise OpsError(
                     f"{args.group} {args.action} 不接受 --all/--cross-repo；"
                     "列表查询才使用这两个参数")
@@ -655,8 +647,14 @@ def main(argv: list[str] | None = None) -> int:
                 rc = _cmd_task(args.action, args, root)
             elif args.group == "receipt":
                 rc = _cmd_receipt(args.action, args, root)
-            else:
+            elif args.group == "handoff":
                 rc = _cmd_handoff(args.action, args, root)
+            elif args.group == "wait":
+                rc = crew_ops_ext.cmd_wait(args, root)
+            elif args.group == "plan":
+                rc = crew_ops_ext.cmd_plan_show(args, root)
+            else:
+                rc = crew_ops_ext.cmd_progress_tail(args, root)
     except (OpsError, crew_paths.CrewPathsError) as exc:
         print(f"crew-ops: {exc}", file=sys.stderr)
         rc = 1

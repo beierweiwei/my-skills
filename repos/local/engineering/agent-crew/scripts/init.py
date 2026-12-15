@@ -158,6 +158,7 @@ SCRIPT_MANIFEST = [
     "crew-guard-watchdog.sh",  # T227：外部 watchdog（self-check 失败拉起 guard）
     "crew-workers.py",  # T130：单一口径命令（默认 active，--all 全量）
     "crew-ops.py",  # 需求9：公共操作工具（只读查询 + handoff 整份读写）
+    "crew_ops_ext.py",  # T243：crew-ops 扩展（agent show 详情/wait/receipt verify/plan/progress）
     "crew-ticket.py",
     "crew-bug.py",  # T83/T97：一键 FB→T 立项（feedback + Backlog 原子追加）
     "crew-msg.py", "crew_evidence.py", "crew_taskstate.py", "crew-read.py",  # T186/T185/T187：证据校验/任务状态/统一读入口

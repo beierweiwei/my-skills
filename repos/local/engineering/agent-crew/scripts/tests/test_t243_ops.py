@@ -14,7 +14,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -70,7 +70,7 @@ class AgentShowExtTest(unittest.TestCase):
             root = Path(tmp)
             crew = root / ".crew"
             (crew / "ctx").mkdir(parents=True)
-            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             (crew / "ctx" / "s1.json").write_text(json.dumps({
                 "session_id": "s1", "pane": "w1:p1", "used_percentage": 50,
                 "ts": now,
@@ -105,7 +105,7 @@ class AgentShowExtTest(unittest.TestCase):
                 encoding="utf-8")
             crew = root / ".crew"
             (crew / "ctx").mkdir(parents=True)
-            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             (crew / "ctx" / "s1.json").write_text(json.dumps({
                 "pane": "w1:p1", "used_percentage": 65, "ts": now,
             }), encoding="utf-8")
@@ -161,6 +161,26 @@ class AgentShowExtTest(unittest.TestCase):
                                        "crew-builder-x", "--full")
             self.assertEqual(0, code)
             self.assertGreaterEqual(out.count("action=prompt"), 4)
+
+    def test_summary_over_cap_writes_pointer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crew = root / ".crew"
+            crew.mkdir()
+            rows = [{"ts": "2026-12-15T09:00:00Z", "agent": "crew-builder-x",
+                     "action": "prompt", "sender": "s" * 3000,
+                     "task": "T243"}]
+            (crew / "agent-log.jsonl").write_text(
+                json.dumps(rows[0]) + "\n", encoding="utf-8")
+            with mock.patch.object(ops, "_crew_dir", return_value=crew), \
+                    mock.patch.object(ops.crew_workers, "collect",
+                                      return_value={"workers": [worker()]}):
+                code, out, _ = run_ops(root, "agent", "show", "crew-builder-x")
+            self.assertEqual(0, code)
+            self.assertLessEqual(len(out.encode("utf-8")), 2048)
+            self.assertIn("超帽", out)
+            files = list((root / ".scratch" / "crew-ops").glob("agent-show-*.txt"))
+            self.assertEqual(1, len(files))
 
     def test_missing_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -240,18 +260,15 @@ class WaitTest(unittest.TestCase):
     def test_agent_done_via_unread_done_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with mock.patch.object(ops.crew_workers, "collect",
-                                   return_value={"workers": [worker()]}) as coll, \
-                    mock.patch.object(
-                        ops, "_receipt_rows", return_value=[
-                            receipt("r3", from_="crew-builder-x",
-                                    status="done")]):
+            with mock.patch.object(
+                    ops, "_receipt_rows", return_value=[
+                        receipt("r3", **{"from": "crew-builder-x",
+                                         "status": "done"})]):
                 code, out, _ = run_ops(
                     root, "wait", "--for", "agent-done",
                     "--target", "crew-builder-x")
             self.assertEqual(0, code)
             self.assertIn("id=r3", out)
-            self.assertTrue(coll.called)
 
     def test_task_change_detects_transition(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -364,6 +381,19 @@ class ReceiptExtTest(unittest.TestCase):
             self.assertEqual(1, code)
             self.assertIn("json", out)
 
+    def test_show_missing_and_bad_pending_args(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".crew" / "inbox").mkdir(parents=True)
+            with mock.patch.object(ops, "_crew_dir", return_value=root / ".crew"):
+                code, _, err = run_ops(root, "receipt", "show", "missing")
+            self.assertEqual(1, code)
+            self.assertIn("不存在", err)
+            code_b, _, err_b = run_ops(root, "receipt", "pending",
+                                       "--limit", "-1")
+            self.assertEqual(1, code_b)
+            self.assertIn("--limit", err_b)
+
     def test_show_fields_and_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -464,7 +494,7 @@ class PlanProgressTest(unittest.TestCase):
                                    "--flow", "demo-flow", "--lines", "5")
             self.assertEqual(0, code)
             self.assertIn("L30: entry 30", out)
-            self.assertIn("L26: entry 1".replace("entry 1", "entry 26"), out)
+            self.assertIn("L26: entry 26", out)
             self.assertNotIn("L25:", out)
             (flow / "progress.md").write_text(
                 "\n".join("long " + "y" * 300 for _ in range(30)) + "\n",
