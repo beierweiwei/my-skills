@@ -68,7 +68,7 @@ class Batch190194Test(unittest.TestCase):
         self.assertIn("先回收 one-shot builder/runner", text)
         adv = read("templates/playbooks/adversarial-review.md")
         self.assertIn("reviewer 工位保留", adv)
-        guard = read("scripts/crew-guard.py")
+        guard = "\n".join(p.read_text(encoding="utf-8") for p in sorted((SKILL / "crew_cli" / "guard").glob("*.py")))
         self.assertIn("评审循环中的 reviewer 工位保留", guard)
 
     def test_start_message_file_atomic_option(self):

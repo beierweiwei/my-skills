@@ -1,35 +1,87 @@
 #!/usr/bin/env python3
-"""crew_wake.py — T233 统一唤醒投递决策引擎入口（M0，不接线）。
-
-纯决策见 `crew_wake_core.py`，状态仓见 `crew_wake_store.py`；本模块只做稳定导出。
-`verdict` 接口：真实 `crew_prompt_box` 输出键为 `verdict`（兼容旧 `state`）；
-第二趟清空复核由适配器传 `rechecked=True`（或 `clear_attempted=True`）标记。
-"""
+"""crew_wake.py — 兼容薄委托：实现已迁至 crew_cli.guard.wake_engine（T268 P2）；参数/输出/退出码不变。"""
 
 from __future__ import annotations
 
 import sys
+import types
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crew_wake_core import (  # noqa: E402,F401
-    ACTION_ESCALATE, ACTION_FORCE, ACTION_INBOX, ACTION_INJECT, ACTION_RECHECK,
-    ACTION_WAIT, ACTIVE_PHASES, BUSY_STATUSES, CHANNEL_ALIASES,
-    CHANNEL_POLICIES, DEFAULT_POLICY, STATE_VERSION, TERMINAL_PHASES,
-    TRANSPORT_POLICY, VERDICT_STATES, ChannelPolicy, EdgeRef, PendingView,
-    WakeConfig, WakeDecision, decide_wake, normalize_channel, policy_for,
-    state_key, verdict_state,
-)
-from crew_wake_store import Lease, WakeItem, WakeStore  # noqa: E402,F401
 
-__all__ = [
-    "ACTION_ESCALATE", "ACTION_FORCE", "ACTION_INBOX", "ACTION_INJECT",
-    "ACTION_RECHECK", "ACTION_WAIT", "ACTIVE_PHASES", "BUSY_STATUSES",
-    "CHANNEL_ALIASES", "CHANNEL_POLICIES", "DEFAULT_POLICY", "STATE_VERSION",
-    "TERMINAL_PHASES", "TRANSPORT_POLICY", "VERDICT_STATES", "ChannelPolicy",
-    "EdgeRef", "PendingView", "WakeConfig", "WakeDecision", "decide_wake",
-    "normalize_channel", "policy_for", "state_key",
-    "verdict_state", "Lease", "WakeItem", "WakeStore",
-]
+def _locate_pkg_root() -> Path | None:
+    """定位 crew_cli 包根：技能源布局、cwd 向上、项目配置 skillRoot。"""
+    import json
+
+    def _ok(cand: Path | None) -> Path | None:
+        if cand is not None and (cand / "crew_cli" / "guard" / "__init__.py").is_file():
+            return cand.resolve()
+        return None
+
+    here = Path(__file__).resolve()
+    found = _ok(here.parent.parent)
+    if found is not None:
+        return found
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        found = _ok(cand)
+        if found is not None:
+            return found
+    for base in (cwd, *cwd.parents):
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            cfg_path = base / rel
+            if not cfg_path.is_file():
+                continue
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            skill_root = cfg.get("skillRoot") if isinstance(cfg, dict) else None
+            if isinstance(skill_root, str) and skill_root.strip():
+                found = _ok(Path(skill_root).expanduser())
+                if found is not None:
+                    return found
+    return None
+
+
+_ROOT = _locate_pkg_root()
+if _ROOT is not None and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from crew_cli.guard import wake_engine as _impl
+
+
+def __getattr__(name):
+    """未注册模块（spec 加载）同样转发属性读取。"""
+    return getattr(_impl, name)
+
+
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))
+
+
+class _CompatModule(types.ModuleType):
+    """按旧单模块语义转发属性读写与打桩（T268 过渡薄壳，P4/P5 删除）。"""
+
+    def __getattr__(self, name):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("__") and name.endswith("__"):
+            super().__setattr__(name, value)
+            return
+        setattr(_impl, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+            return
+        delattr(_impl, name)
+
+
+if __name__ != "__main__":
+    _self = sys.modules.get(__name__)
+    if (_self is not None and type(_self) is types.ModuleType
+            and Path(getattr(_self, "__file__", "")).resolve() == Path(__file__).resolve()):
+        _self.__class__ = _CompatModule

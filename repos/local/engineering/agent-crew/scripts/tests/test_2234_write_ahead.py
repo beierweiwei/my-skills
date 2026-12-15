@@ -75,7 +75,7 @@ class SingleWriterClauseTest(unittest.TestCase):
 
 class HelmThresholdTest(unittest.TestCase):
     def test_guard_defaults_and_help_are_55_60(self):
-        text = read("scripts/crew-guard.py")
+        text = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "crew_cli" / "guard").glob("*.py")))
         self.assertIn("DEFAULT_CTX_WARN = 0.55", text)
         self.assertIn("DEFAULT_CTX_HANDOFF = 0.60", text)
         self.assertIn("ctxWarn（默认 55%）", text)

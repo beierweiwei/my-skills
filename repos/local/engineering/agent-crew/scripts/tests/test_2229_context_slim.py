@@ -236,7 +236,7 @@ class S6HandoffReadBytesTest(CrewDirTestBase):
             self.assertIn("首报须带 `handoff_read_bytes=<n>`", helm,
                           f"{runtime} helm 首报格式")
             self.assertIn("--handoff-read-bytes", helm, f"{runtime} helm 写入命令")
-        guard = (_SCRIPTS / "crew-guard.py").read_text(encoding="utf-8")
+        guard = "\n".join(p.read_text(encoding="utf-8") for p in sorted((_SKILL_ROOT / "crew_cli" / "guard").glob("*.py")))
         self.assertIn("只回「已收工单/无」+ handoff_read_bytes=<n>", guard,
                       "guard 继任 prompt 提醒")
 

@@ -27,7 +27,7 @@ gitops = importlib.util.module_from_spec(_spec)
 sys.modules["crew_gitops"] = gitops
 _spec.loader.exec_module(gitops)
 
-GUARD = _SCRIPTS / "crew-guard.py"
+GUARD = _SCRIPTS.parent / "crew_cli" / "guard"
 
 
 def assistant_line(command: str, cwd: str, tool_id: str,
@@ -419,10 +419,11 @@ class GuardHookContractTest(unittest.TestCase):
     """guard 挂载契约（静态）：独立 try/except、import 静默降级、改动 ≤15 行、不 wake。"""
 
     def test_guard_hook_block_within_budget(self):
-        text = GUARD.read_text(encoding="utf-8")
+        text = "\n".join(p.read_text(encoding="utf-8")
+                         for p in sorted(GUARD.glob("*.py")))
         match = re.search(
             r"# 2\.2\.33/A4/FB-063[^\n]*\n(?:\s+#[^\n]*\n)*"
-            r"(\s+try:\n\s+import crew_gitops\n"
+            r"(\s+try:\n(?:\s+[^\n]*\n)*?"
             r"\s+crew_gitops\.observe_once\(self\)\n"
             r"\s+except Exception[^\n]*\n"
             r"\s+self\.log\(f\"gitops 观测异常[^\n]*\n)",

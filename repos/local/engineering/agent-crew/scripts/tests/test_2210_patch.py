@@ -133,7 +133,9 @@ class Fb008CtxThresholdRegressionTest(unittest.TestCase):
                 self.assertIn("达 `helm.ctxHandoff`（默认 0.6）强制换舵", text)
 
     def test_guard_default_thresholds_and_help(self):
-        text = read(CREW_GUARD)
+        pkg = REPO_ROOT / "crew_cli" / "guard"
+        text = "\n".join(p.read_text(encoding="utf-8")
+                         for p in sorted(pkg.glob("*.py")))
         self.assertIn("DEFAULT_CTX_WARN = 0.55", text)
         self.assertIn("DEFAULT_CTX_HANDOFF = 0.60", text)
         self.assertNotIn("DEFAULT_CTX_HANDOFF = 0.50", text)

@@ -1,110 +1,87 @@
 #!/usr/bin/env python3
-"""crew_wake_dispatch.py — T233 M2 第五片：dispatch notify 通道引擎接线。
-
-统一唤醒引擎恒接管 `dispatch.py:_notify_deliver` 的注入判定：
-- 事件键 `notify:<notification_id>`（内容寻址，同通知幂等、新 id 新建）；
-- 硬门（working/blocked/awaiting_approval）、approval、content/unknown/degraded、
-  force（60m 或显式 `--force-inject`）统一走 `decide_wake`；
-- 通知合并 / ack 跟踪 / herdr 横幅（`_notify_result`、`_notify_throttled`）仍由
-  dispatch 原逻辑负责，本模块不做。
-"""
+"""crew_wake_dispatch.py — 兼容薄委托：实现已迁至 crew_cli.core.notify（T268 P2）；参数/输出/退出码不变。"""
 
 from __future__ import annotations
 
-import os
 import sys
-from dataclasses import replace
+import types
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from crew_wake import PendingView, WakeConfig, WakeStore, decide_wake, \
-    state_key  # noqa: E402
-
-FORCE_AFTER = 3600.0
 
 
-from crew_wake_store import audit_event  # noqa: E402,F401
+def _locate_pkg_root() -> Path | None:
+    """定位 crew_cli 包根：技能源布局、cwd 向上、项目配置 skillRoot。"""
+    import json
+
+    def _ok(cand: Path | None) -> Path | None:
+        if cand is not None and (cand / "crew_cli" / "guard" / "__init__.py").is_file():
+            return cand.resolve()
+        return None
+
+    here = Path(__file__).resolve()
+    found = _ok(here.parent.parent)
+    if found is not None:
+        return found
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        found = _ok(cand)
+        if found is not None:
+            return found
+    for base in (cwd, *cwd.parents):
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            cfg_path = base / rel
+            if not cfg_path.is_file():
+                continue
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            skill_root = cfg.get("skillRoot") if isinstance(cfg, dict) else None
+            if isinstance(skill_root, str) and skill_root.strip():
+                found = _ok(Path(skill_root).expanduser())
+                if found is not None:
+                    return found
+    return None
 
 
-def _audit(crew_path: Path, decision, event_id: str) -> None:
-    record = decision.audit_record()
-    record.update({"engine_owned": True, "event_id": event_id})
-    audit_event(crew_path, record)
+_ROOT = _locate_pkg_root()
+if _ROOT is not None and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from crew_cli.core import notify as _impl
 
 
-def process(crew_path: str | Path, *, target: str, notification_id: str,
-            status: str, approval_open: bool, verdict: dict | None,
-            focused, force_inject: bool, now: float,
-            rechecked: bool = False) -> dict:
-    """acquire → decide → 落状态；投递与 settle 由调用方完成。"""
-    crew_path = Path(crew_path)
-    crew_path.mkdir(parents=True, exist_ok=True)
-    event_id = f"notify:{notification_id}"
-    key = state_key(target, event_id)
-    store = WakeStore(crew_path / "wake-state.json")
-    owner = f"dispatch-notify:{os.getpid()}"
-    lease = store.acquire(key, owner, target=target, event_id=event_id,
-                          scope="notify", now=now)
-    if lease is None:
-        item = store.get_item(key)
-        reason = ("already-delivered"
-                  if item is not None and item.phase in ("resolved", "superseded")
-                  else "lease-held")
-        audit_event(crew_path, {
-            "ts": now, "kind": "wake-decision", "channel": "dispatch-notify",
-            "engine_owned": True, "event_id": event_id,
-            "action": "wait-retry", "reason_code": reason})
-        return {"action": "wait-retry", "decision": None, "event_id": event_id,
-                "reason_code": reason}
-    # P2（notify 复审）：退避窗内直接等待，避免高频重发立即重试/提前升级；
-    # 60m force 与显式 force 优先（force 不因退避被挡）。
-    item = store.get_item(key)
-    next_at = float(getattr(item, "next_attempt_at", 0) or 0) if item else 0
-    force_due = False
-    if force_inject:
-        force_due = True
-    elif item is not None and item.first_blocked_at:
-        force_due = now - float(item.first_blocked_at) >= FORCE_AFTER
-    if next_at > now and not force_due:
-        store.settle(key, lease, "not_delivered",
-                     channel="dispatch-notify", now=now)
-        audit_event(crew_path, {
-            "ts": now, "kind": "wake-decision", "channel": "dispatch-notify",
-            "engine_owned": True, "event_id": event_id,
-            "action": "wait-retry", "reason_code": "backoff-window",
-            "next_at": next_at})
-        return {"action": "wait-retry", "decision": None, "event_id": event_id,
-                "reason_code": "backoff-window", "settled": True}
-    if rechecked and verdict is not None:
-        verdict = dict(verdict)
-        verdict["rechecked"] = True
-    view = store.pending_view(key) or PendingView(phase="pending")
-    if force_inject and view.first_blocked_at is None:
-        view = replace(view, first_blocked_at=now)
-    cfg = WakeConfig(force_after=0.0 if force_inject else FORCE_AFTER,
-                     helm_targets=(target,))
-    decision = decide_wake(
-        target, "dispatch-notify", channel="dispatch-notify",
-        event_id=event_id, agent_status=status, approval_open=approval_open,
-        pending=view, verdict=verdict, focused=focused, now=now, cfg=cfg)
-    _audit(crew_path, decision, event_id)
-    store.apply_patch(key, decision.item_patch, now=now)
-    return {"action": decision.action, "decision": decision,
-            "event_id": event_id, "reason_code": decision.reason_code,
-            "store": store, "key": key, "lease": lease}
+def __getattr__(name):
+    """未注册模块（spec 加载）同样转发属性读取。"""
+    return getattr(_impl, name)
 
 
-def settle(result: dict, outcome: str, now: float) -> None:
-    """按 lease 落 delivered/not_delivered；失败由调用方审计。"""
-    if result.get("store") and result.get("lease"):
-        result["store"].settle(result["key"], result["lease"], outcome,
-                               channel="dispatch-notify", now=now)
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))
 
 
-def audit_error(crew_path: str | Path, event_id: str, exc: Exception,
-                now: float) -> None:
-    audit_event(crew_path, {
-        "ts": now, "kind": "wake-engine-error",
-        "channel": "dispatch-notify", "event_id": event_id,
-        "error": type(exc).__name__})
+class _CompatModule(types.ModuleType):
+    """按旧单模块语义转发属性读写与打桩（T268 过渡薄壳，P4/P5 删除）。"""
+
+    def __getattr__(self, name):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("__") and name.endswith("__"):
+            super().__setattr__(name, value)
+            return
+        setattr(_impl, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+            return
+        delattr(_impl, name)
+
+
+if __name__ != "__main__":
+    _self = sys.modules.get(__name__)
+    if (_self is not None and type(_self) is types.ModuleType
+            and Path(getattr(_self, "__file__", "")).resolve() == Path(__file__).resolve()):
+        _self.__class__ = _CompatModule

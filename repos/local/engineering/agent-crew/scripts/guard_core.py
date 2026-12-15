@@ -1,36 +1,87 @@
 #!/usr/bin/env python3
-"""guard 检测规则（纯函数，唯一实现）：叫醒条件、handoff 相位、reclaim 窗口。
-
-不依赖 herdr/文件，仅供 crew-guard 入口与单测使用；行为与原内联判断一致。
-"""
+"""guard_core.py — 兼容薄委托：实现已迁至 crew_cli.guard.rules（T268 P2）；参数/输出/退出码不变。"""
 
 from __future__ import annotations
 
-HANDOFF_WINDOW_PHASES = ("warn", "started")
-RECLAIM_ALLOWED_STATUSES = ("", "idle", "done", "unknown")
+import sys
+import types
+from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 
-def wake_condition(has_pending: bool, running: list, claude_runs: list,
-                   active_workers: list | None = None) -> bool:
-    """有待办且无在跑 worker（含 claude run / 在途工位）才进入两轮 debounce。
+def _locate_pkg_root() -> Path | None:
+    """定位 crew_cli 包根：技能源布局、cwd 向上、项目配置 skillRoot。"""
+    import json
 
-    T130：`active_workers` 是 crew_workers 三源判定的非 working 在途工位
-    （done+后台 shell / 未消费回执 / 排队任务 / unknown）；非空同样不算空闲。
-    """
-    return (bool(has_pending) and not running and not claude_runs
-            and not active_workers)
+    def _ok(cand: Path | None) -> Path | None:
+        if cand is not None and (cand / "crew_cli" / "guard" / "__init__.py").is_file():
+            return cand.resolve()
+        return None
+
+    here = Path(__file__).resolve()
+    found = _ok(here.parent.parent)
+    if found is not None:
+        return found
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        found = _ok(cand)
+        if found is not None:
+            return found
+    for base in (cwd, *cwd.parents):
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            cfg_path = base / rel
+            if not cfg_path.is_file():
+                continue
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            skill_root = cfg.get("skillRoot") if isinstance(cfg, dict) else None
+            if isinstance(skill_root, str) and skill_root.strip():
+                found = _ok(Path(skill_root).expanduser())
+                if found is not None:
+                    return found
+    return None
 
 
-def next_consecutive(previous: int, condition: bool) -> int:
-    """连续满足轮数：满足 +1，否则清零。"""
-    return previous + 1 if condition else 0
+_ROOT = _locate_pkg_root()
+if _ROOT is not None and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from crew_cli.guard import rules as _impl
 
 
-def is_handoff_window(phase: str | None) -> bool:
-    """换舵窗口：phase=warn/started 时不累计退出/缺失。"""
-    return str(phase or "") in HANDOFF_WINDOW_PHASES
+def __getattr__(name):
+    """未注册模块（spec 加载）同样转发属性读取。"""
+    return getattr(_impl, name)
 
 
-def reclaim_status_allowed(status: str | None) -> bool:
-    """旧 helm 可回收的状态：空/idle/done/unknown（working/blocked 永不回收）。"""
-    return str(status or "") in RECLAIM_ALLOWED_STATUSES
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))
+
+
+class _CompatModule(types.ModuleType):
+    """按旧单模块语义转发属性读写与打桩（T268 过渡薄壳，P4/P5 删除）。"""
+
+    def __getattr__(self, name):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("__") and name.endswith("__"):
+            super().__setattr__(name, value)
+            return
+        setattr(_impl, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+            return
+        delattr(_impl, name)
+
+
+if __name__ != "__main__":
+    _self = sys.modules.get(__name__)
+    if (_self is not None and type(_self) is types.ModuleType
+            and Path(getattr(_self, "__file__", "")).resolve() == Path(__file__).resolve()):
+        _self.__class__ = _CompatModule

@@ -2885,24 +2885,41 @@ class PlanStatusArgsTest(GuardTestBase):
     """工单 02 断言 8：生产 run_plan_status 按 argv 列表传 rotate 多参数。"""
 
     def test_rotate_argv_passed_as_separate_elements(self):
-        completed = mock.Mock(returncode=0, stdout="ok", stderr="")
-        with mock.patch.object(cg.subprocess, "run", return_value=completed) as run:
+        calls: list[list[str]] = []
+
+        class FakePlanStatus:
+            def main(self, argv):
+                calls.append(list(argv))
+                print("ok")
+                return 0
+
+        from crew_cli.guard import legacy as guard_legacy
+        with mock.patch.object(guard_legacy, "load_scripts_module",
+                               return_value=FakePlanStatus()):
             code, output = cg.run_plan_status_args(
                 self.root, ["--rotate", "--apply", "--keep", "10"])
         self.assertEqual((0, "ok"), (code, output))
-        argv = run.call_args[0][0]
-        self.assertEqual(["--rotate", "--apply", "--keep", "10"], argv[2:6])
-        self.assertEqual("--root", argv[6])
-        self.assertEqual(str(self.root), argv[7])
+        argv = calls[0]
+        self.assertEqual(["--rotate", "--apply", "--keep", "10"], argv[:4])
+        self.assertEqual("--root", argv[4])
+        self.assertEqual(str(self.root), argv[5])
         self.assertNotIn("--rotate --apply --keep 10", argv)
 
     def test_single_flag_helper_still_passes_one_arg(self):
-        completed = mock.Mock(returncode=0, stdout="", stderr="")
-        with mock.patch.object(cg.subprocess, "run", return_value=completed) as run:
+        calls: list[list[str]] = []
+
+        class FakePlanStatus:
+            def main(self, argv):
+                calls.append(list(argv))
+                return 0
+
+        from crew_cli.guard import legacy as guard_legacy
+        with mock.patch.object(guard_legacy, "load_scripts_module",
+                               return_value=FakePlanStatus()):
             cg.run_plan_status(self.root, "--write")
-        argv = run.call_args[0][0]
-        self.assertEqual(["--write"], argv[2:3])
-        self.assertEqual("--root", argv[3])
+        argv = calls[0]
+        self.assertEqual(["--write"], argv[:1])
+        self.assertEqual("--root", argv[1])
 
 
 class ReworkReminderTest(GuardTestBase):

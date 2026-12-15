@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -423,3 +424,179 @@ def derive_state(events: list[dict]) -> dict:  # noqa: C901, PLR0912
     return {"tasks": tasks, "slots": slots}
 
 
+def append_event(crew_dir: Path, event: dict) -> bool:
+    """加锁读-判重-追加；同 key 已存在返回 False（no-op）。"""
+    crew_dir.mkdir(parents=True, exist_ok=True)
+    with crew_util.file_lock(crew_dir / "lock", exclusive=True):
+        events = read_events(crew_dir)
+        if any(ev.get("key") == event.get("key") for ev in events):
+            return False
+        event = dict(event)
+        event["seq"] = max((ev.get("seq", 0) for ev in events), default=0) + 1
+        if "ts" not in event:
+            event["ts"] = now_ts()
+        line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+        with open(events_path(crew_dir), "a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
+    return True
+
+
+def _task_receipts(receipts: list[dict], task_id: str) -> list[dict]:
+    matched = []
+    for receipt in receipts:
+        rid, _ = normalize_task(str(receipt.get("task") or ""))
+        if rid == task_id:
+            matched.append(receipt)
+    return matched
+
+
+def _last_signal_ts(state: dict, receipts: list[dict], signals: list[float],
+                    dispatched_ts: float | None) -> tuple[float | None, bool]:
+    """返回 (最后信号时间, 是否存在 dispatcher 之外的心跳信号)。"""
+    values = [parse_ts(state.get("updated"))]
+    values += [parse_ts(r.get("ts")) for r in receipts]
+    values += list(signals)
+    values = [value for value in values if value is not None]
+    if dispatched_ts is not None:
+        values = [value for value in values if value >= dispatched_ts]
+    external = [value for value in values
+                if dispatched_ts is None or value > dispatched_ts + 0.5]
+    return (max(values) if values else dispatched_ts), bool(external)
+
+
+def _protocol_event(ident: str, action: str, frm: str, to: str, rev: int, *,  # noqa: PLR0913
+                    now: float, actor: str = "", evidence: str = "", note: str = "",
+                    source: str = "guard", **extra) -> dict:
+    event = {
+        "ts": iso_from_epoch(now), "kind": "task", "id": ident, "action": action,
+        "from": frm, "to": to, "key": f"task:{ident}:{to}:{rev}", "rev": rev,
+        "actor": actor, "source": source, "evidence": evidence, "note": note,
+    }
+    event.update(extra)
+    return event
+
+
+def _failed_deps(ident: str, tasks: dict) -> list[str]:
+    """返回 ident 的失败依赖 ID（依赖 cancelled 或 verdict=FAIL）。"""
+    failed = []
+    for dep in norm_deps((tasks.get(ident) or {}).get("depends_on")):
+        rec = tasks.get(dep) or {}
+        if (rec.get("state") == "cancelled"
+                or str(rec.get("verdict") or "").upper() == "FAIL"):
+            failed.append(dep)
+    return failed
+
+
+def _pending_dep(ident: str, tasks: dict) -> str:
+    """返回 ident 的首个未完成依赖 ID（空表示无；FAIL 由 _failed_deps 处理）。"""
+    for dep in norm_deps((tasks.get(ident) or {}).get("depends_on")):
+        rec = tasks.get(dep)
+        if rec is None or rec.get("state") != "done":
+            return dep
+    return ""
+
+
+def _stall_notices(ident, state, now, lease_seconds, guard_state, notify):  # noqa: PLR0913
+    """blocked(need:stalled) 的限次叫醒/升级；返回 notices。"""
+    notices: list[dict] = []
+    entry = guard_state.setdefault(ident, {
+        "blocked_at": state.get("updated") or iso_from_epoch(now),
+        "wakes": 0, "escalated": False})
+    stalled_at = (parse_ts(entry.get("blocked_at"))
+                  or parse_ts(state.get("updated")) or now)
+    age = now - stalled_at
+    if notify and age > 2 * lease_seconds and int(entry.get("wakes", 0)) < 2:
+        entry["wakes"] = int(entry.get("wakes", 0)) + 1
+        notices.append({"target": state.get("owner") or "helm", "kind": "wake",
+                        "message": f"任务 {ident} stalled 超过 2×lease"})
+    if notify and age > 3 * lease_seconds and not entry.get("escalated"):
+        entry["escalated"] = True
+        notices.append({"target": "helm", "kind": "escalate",
+                        "message": f"任务 {ident} stalled 超过 3×lease"})
+    return notices
+
+
+def reconcile(events: list[dict], receipts: list[dict], *, now: float,  # noqa: C901, PLR0912, PLR0913
+              lease_seconds: float, signals: dict[str, list[float]] | None = None,
+              guard_state: dict | None = None,
+              notify: bool = False) -> dict:
+    """统一模型 guard 对账（纯函数，不落盘）。
+
+    - 依赖 pending：ready → blocked(dependency:<id>)，不叫醒；
+    - 依赖 failed：ready/running/blocked → blocked(need:dependency-failed) 且叫醒；
+    - 依赖 satisfied：blocked(dependency) → ready；
+    - running lease 超时 → blocked(need:stalled)；
+    - 永不写 done（完成必须由 owner 带证据发起）。
+    """
+    signals = signals or {}
+    guard_state = dict(guard_state or {})
+    tasks = derive_state(events)["tasks"]
+    out_events: list[dict] = []
+    notices: list[dict] = []
+    for ident, state in sorted(tasks.items()):
+        current = state.get("state")
+        if current not in ("ready", "running", "blocked"):
+            continue
+        rev = _rev_value(state.get("rev")) + 1
+        deps = norm_deps(state.get("depends_on"))
+        if deps:
+            failed = _failed_deps(ident, tasks)
+            if failed:
+                if not (current == "blocked"
+                        and str(state.get("reason") or "").startswith("need:dependency-failed")):
+                    event = _protocol_event(
+                        ident, "blocked", current, "blocked", rev, now=now,
+                        actor="system", evidence="dependency-failed",
+                        note=f"dependency failed: {', '.join(failed)}",
+                        source="system", reason="need:dependency-failed")
+                    out_events.append(event)
+                if notify:
+                    notices.append({
+                        "target": "helm", "kind": "wake",
+                        "message": f"任务 {ident} 依赖失败，需决定返工/改依赖/取消"})
+                continue
+            pending = _pending_dep(ident, tasks)
+            if pending:
+                if current == "ready":
+                    event = _protocol_event(
+                        ident, "blocked", current, "blocked", rev, now=now,
+                        actor="system", evidence=f"dependency:{pending}",
+                        note=f"waiting dependency {pending}",
+                        source="system", reason=f"dependency:{pending}")
+                    out_events.append(event)
+                continue
+            if current == "blocked" and str(state.get("reason") or "").startswith("dependency"):
+                event = _protocol_event(
+                    ident, "ready", current, "ready", rev, now=now,
+                    actor="system", evidence="dependency-satisfied",
+                    note="dependencies satisfied", source="system")
+                out_events.append(event)
+                guard_state.pop(ident, None)
+                continue
+        if current == "blocked":
+            reason = str(state.get("reason") or "")
+            if reason == "need:stalled":
+                notices.extend(_stall_notices(
+                    ident, state, now, lease_seconds, guard_state, notify))
+            # 其他 blocked 由 owner/helm 显式恢复，guard 不动。
+            continue
+        if current == "running":
+            last, external = _last_signal_ts(
+                state, _task_receipts(receipts, ident), signals.get(ident, []), None)
+            threshold = lease_seconds if external else 2 * lease_seconds
+            base = last if last is not None else now
+            if now - base > threshold:
+                event = _protocol_event(
+                    ident, "blocked", "running", "blocked", rev, now=now,
+                    actor=state.get("owner") or "", evidence="lease-expired",
+                    note=f"lease {int(lease_seconds)}s exceeded",
+                    reason="need:stalled")
+                out_events.append(event)
+                guard_state[ident] = {"blocked_at": iso_from_epoch(now),
+                                      "wakes": 0, "escalated": False}
+    return {"events": out_events, "notify": notices, "state": guard_state}
+
+
+# ---- 影子一致性（7 天窗口）--------------------------------------------

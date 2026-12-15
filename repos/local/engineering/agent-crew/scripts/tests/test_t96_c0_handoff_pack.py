@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-GUARD = ROOT / "scripts" / "crew-guard.py"
+GUARD = ROOT / "crew_cli" / "guard" / "handoff.py"
 START = ROOT / "scripts" / "start-helm.sh"
 PICKUP = ROOT / "templates" / "playbooks" / "session-pickup.md"
 

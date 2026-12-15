@@ -186,13 +186,19 @@ class CliTest(unittest.TestCase):
         self.assertIn("usage: crew", out)
 
     def test_placeholder_returns_env_code(self) -> None:
-        # T267：dispatch 域与 claude/model 已接线；其余域/命令仍为占位
+        # T268：dispatch/guard/handoff 已接线；其余域/命令仍为占位
         rc, out, _ = self._capture(["dispatch", "--help"])
         self.assertEqual(rc, 0)
         self.assertIn("compose", out)
-        rc, _, err = self._capture(["guard"])
+        rc, out, _ = self._capture(["guard", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("--self-check", out)
+        rc, out, _ = self._capture(["handoff", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("write", out)
+        rc, _, err = self._capture(["plan"])
         self.assertEqual(rc, cli.EXIT_ENV)
-        self.assertIn("crew guard", err)
+        self.assertIn("crew plan", err)
         rc, _, err = self._capture(["doctor", "--json"])
         self.assertEqual(rc, cli.EXIT_ENV)
         self.assertIn("crew doctor", err)
@@ -200,8 +206,8 @@ class CliTest(unittest.TestCase):
     def test_group_help(self) -> None:
         rc, out, _ = self._capture(["guard", "--help"])
         self.assertEqual(rc, 0)
-        for sub in ("night", "watch", "events", "watchdog"):
-            self.assertIn(sub, out)
+        self.assertIn("--root", out)
+        self.assertIn("--once", out)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from unittest import mock
 _SPEC_PATH = Path(__file__).resolve().parent.parent / "agent-watch.py"
 _spec = importlib.util.spec_from_file_location("agent_watch_edges", _SPEC_PATH)
 aw = importlib.util.module_from_spec(_spec)
+sys.modules["agent_watch_edges"] = aw
 _spec.loader.exec_module(aw)
 
 

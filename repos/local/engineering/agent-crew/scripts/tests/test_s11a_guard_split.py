@@ -62,11 +62,13 @@ class GuardCoreTest(unittest.TestCase):
 
 class GuardSplitStructureTest(unittest.TestCase):
     def test_functions_within_budget(self):
-        tree = ast.parse(GUARD.read_text(encoding="utf-8"))
         seen = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name in SPLIT_FUNCS:
-                seen[node.name] = node.end_lineno - node.lineno + 1
+        pkg = REPO_ROOT / "crew_cli" / "guard"
+        for path in sorted(pkg.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name in SPLIT_FUNCS:
+                    seen.setdefault(node.name, node.end_lineno - node.lineno + 1)
         self.assertEqual(set(SPLIT_FUNCS), set(seen))
         for name, lines in seen.items():
             self.assertLessEqual(lines, 80, f"{name} {lines} 行 >80")

@@ -471,8 +471,10 @@ class CtxGateTest(unittest.TestCase):
 
 class GuardWiringTest(unittest.TestCase):
     def test_guard_generates_snapshot_and_records_degraded(self):
-        source = (SCRIPTS / "crew-guard.py").read_text(encoding="utf-8")
-        self.assertIn("import crew_handoff", source)
+        source = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((REPO_ROOT / "crew_cli" / "guard").glob("*.py")))
+        self.assertIn("handoff_model as crew_handoff", source)
         self.assertIn("crew_handoff.write_all(self.root)", source)
         self.assertIn("crew_handoff.record_degraded_for_current_state(self.root)",
                       source)
