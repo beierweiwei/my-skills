@@ -1791,7 +1791,8 @@ class Doctor:
         overlays: list[tuple[str, str, int, int]] = []
         for entry in entries:
             rel = entry["path"].relative_to(self.root).as_posix()
-            runtime = str(entry["runtime"])
+            # T252：单份角色源 runtime 为 None，标签按 runtime 无关显示 any。
+            runtime = entry.get("runtime") or "any"
             role = str(entry["id"])
             limit = (ROLE_OVERLAY_HELM_FIRSTMATE_MAX
                      if role in ("helm", "firstmate") else ROLE_OVERLAY_OTHER_MAX)

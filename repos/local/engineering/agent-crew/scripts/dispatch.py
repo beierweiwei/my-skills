@@ -5963,7 +5963,10 @@ def cmd_list(args: argparse.Namespace, root: Path) -> int:
     else:
         for entry in entries:
             problems = f"  [{'; '.join(entry['errors'])}]" if entry["errors"] else ""
-            print(f"{entry['runtime']:8} {str(entry['id'] or '?'):24} "
+            # T252：`.crew/agents` 单份角色源与 runtime 无关，文本列显示 `-`；
+            # `--json` 仍保留 runtime: null 结构不变。
+            runtime = entry["runtime"] or "-"
+            print(f"{runtime:8} {str(entry['id'] or '?'):24} "
                   f"{entry['path']}{problems}")
     return 0
 

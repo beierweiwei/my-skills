@@ -298,6 +298,49 @@ class ProgressAppendTest(unittest.TestCase):
             self.assertFalse(list(flow.glob("progress.md.*.tmp")))
 
 
+class ListCommandTest(unittest.TestCase):
+    """T252：单份角色源 runtime=None 时 `dispatch list` 文本/JSON 均不崩。"""
+
+    @staticmethod
+    def _args(as_json: bool):
+        return type("Args", (), {"json": as_json, "queues": False, "stale": False})()
+
+    def _make_root(self, root: Path) -> None:
+        make_project(root)
+        for role in dispatch.CORE_ROLES:
+            write_role(root, role)
+
+    def test_list_text_tolerates_null_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_root(root)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = dispatch.cmd_list(self._args(False), root)
+            self.assertEqual(0, rc)
+            lines = out.getvalue().splitlines()
+            self.assertEqual(len(dispatch.CORE_ROLES), len(lines))
+            self.assertTrue(all(line.startswith("-       ") for line in lines))
+            self.assertEqual(set(dispatch.CORE_ROLES), {line.split()[1] for line in lines})
+
+    def test_list_json_keeps_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_root(root)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = dispatch.cmd_list(self._args(True), root)
+            self.assertEqual(0, rc)
+            payload = json.loads(out.getvalue())
+            roles = payload["roles"]
+            self.assertEqual(len(dispatch.CORE_ROLES), len(roles))
+            self.assertEqual({None}, {role["runtime"] for role in roles})
+            self.assertEqual(
+                {"path", "runtime", "core", "id", "extends", "enabled", "errors"},
+                set(roles[0]))
+            self.assertEqual(set(dispatch.CORE_ROLES), {role["id"] for role in roles})
+
+
 class DoctorLayoutTest(unittest.TestCase):
     def _run_doctor(self, root: Path) -> dict:
         fx = doctor_mod.Doctor(root, strict=False, profile="dev")
@@ -331,6 +374,18 @@ class DoctorLayoutTest(unittest.TestCase):
             results = self._run_doctor(root)
             self.assertEqual("pass", results["role.legacy_layout"][0])
             self.assertEqual("pass", results["role.progress_guard"][0])
+
+    def test_overlay_label_uses_any_for_null_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_project(root)
+            role = write_role(root)
+            role.write_text(role.read_text(encoding="utf-8") + "\n" + "x" * 1200 + "\n",
+                            encoding="utf-8")
+            result = doctor_mod.Doctor(root, strict=False, profile="dev") \
+                .check_role_overlay_budget()
+            self.assertNotIn("None/", result.detail)
+            self.assertIn("any/builder", result.detail)
 
 
 if __name__ == "__main__":
