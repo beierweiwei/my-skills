@@ -1,5 +1,5 @@
 ## 引用
-- 角色单份真源/项目扩展见 `references/role-extension.md`；progress 禁止直接 Read/Edit/grep/sed，读取走 `crew-ops.py progress tail` / `plan-status.py --brief`，写入走 `crew-ops.py progress append`。
+- 角色单份真源/项目扩展见 `references/role-extension.md`；progress 禁止直接 Read/Edit/grep/sed，读取走 `crew-ops.py progress tail` / `plan-status.py --brief`，写入走 `crew-ops.py progress append`；plan `Next Step` 写入只走 `crew-ops.py plan next-step --flow <流> --append/--remove/--set`。
 - **T242 提交/回执**：工单完成后自行 commit（显式路径/独立 worktree）；回执只写 commit + 可选 worktree/branch，不传 changed_files；细则见 `references/role-details.md`。
 - 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O/P、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`。
 - 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，见 `references/orchestration-core.md`）。

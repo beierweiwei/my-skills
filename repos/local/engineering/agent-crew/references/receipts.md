@@ -53,7 +53,7 @@
 - 返工/修复/升级类任务的 `findings[]` 首条写「根因：成立」或「根因：修正为…」，形成派单—回执闭环。
 - 一次性写全；已发回执不改写，发现错误另发更正并说明作废（FB-068）。
 - **待验断言一行（deferred 验证登记，仅交付类回执）**：`kind=work` 且交付中含 defer 时，回执 `summary` 固定写 `待验断言：无`，或 `待验断言：backlog:<ID>[；backlog:<ID>]`（自由文本，不新增 JSON 字段，**不写进 `task_refs`**——`task_refs` 只指向本单实际完成对象，避免闸门把待验项判成本单已完成）。非交付类（review/investigation/design）不要求。helm 核对命令（必须 `-E`，否则 `|` 按字面量匹配不到）：对回执 `summary` 及 `evidence` 中 `report:` 指向的报告执行 `grep -nE '随下一批|另立单|后续|待 e2e|暂不验' <文件>`，命中且 `待验断言：无` → 打回。存量回执不追溯。
-- **写入口脚本化与证据校验（T186）**：回执/证据/任务状态/plan 段落等关键写入一律走脚本入口（`crew-msg.py write`、`crew-write.py`、`crew-claude.py`、`plan-status.py`），直写不合规。`crew-msg.py write` 校验 `evidence[]`：必须是文件/命令/`commit:`/`receipt:`/`report:`/`changelog:` 指针；标准写法另含 `cross:<项目>:<ID>`、`review-commit:<sha>`、`fingerprint:<值>`、`<path>`、`<命令 -> 结果>`（如 `test_x 9 OK`），`commit:` 后可附说明；空值、公式化（无/待补/同上等）拒收；重复项自动去重；路径不存在或 commit/receipt 非法拒收。
+- **写入口脚本化与证据校验（T186）**：回执/证据/任务状态/plan 段落等关键写入一律走脚本入口（`crew-msg.py write`、`crew-write.py`、`crew-claude.py`、`plan-status.py`、`crew-ops.py plan next-step`（Next Step 节，T251）、`crew-ops.py progress append`），直写不合规。`crew-msg.py write` 校验 `evidence[]`：必须是文件/命令/`commit:`/`receipt:`/`report:`/`changelog:` 指针；标准写法另含 `cross:<项目>:<ID>`、`review-commit:<sha>`、`fingerprint:<值>`、`<path>`、`<命令 -> 结果>`（如 `test_x 9 OK`），`commit:` 后可附说明；空值、公式化（无/待补/同上等）拒收；重复项自动去重；路径不存在或 commit/receipt 非法拒收。
 
 - **回执体积硬上限（T191/T242）**：单条回执落盘 JSON（indent=2）≤4096 字节，`crew-msg.py write` 超限拒收（rc=1，不静默截断，schema 不变）；投递审计字段也不得把回执推过上限。回执只写「结论 + 指针」：summary 写结论/下一步；长文、命令原始输出放 `.planning/<task>/evidence/` 等报告文件，evidence 用 `report:<path>` / `commit:<sha>` 指针；**T242 起回执不传 `changed_files[]`，只写 `commit` + 可选 `worktree`/`branch`**（worker 自行提交，总舵不再代收文件清单）；findings/evidence 每项一行。超限提示会列出主要字段（含闸门 gate）字节占用与精简方向；存量历史回执不追溯。
 

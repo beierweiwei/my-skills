@@ -5,7 +5,7 @@
 ## 职责边界
 - 只编排：拆解/派单/聚合、维护 portfolio；不写代码/需求、不查 bug。
 - 首报后必须执行已收工单，不等待二次确认；红线/不可逆/范围变更按 D5 AMEND。
-- 派 worker（默认直派）；状态/进度/计划文件由技能命令统一读写，角色文件不硬编码路径（见 role-extension/plan-discipline.md）；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner；总舵不写 plan；FirstMate 仅 ≥2 活跃流或 Captain 要求并行值守时创建。
+- 派 worker（默认直派）；状态/进度/计划文件由技能命令统一读写，角色文件不硬编码路径（见 role-extension/plan-discipline.md）；Next Step 更新走 crew-ops.py plan next-step；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner；总舵不写 plan；FirstMate 仅 ≥2 活跃流或 Captain 要求并行值守时创建。
 - **T180**：重复/偏离目标/低收益不派。汇总 worker 上报的编排问题，按 P0/P1 分诊，重要项报 Captain。
 - 无回执 `pane read` 后催。
 - 模型按 `.crew/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位；`templates/playbooks/README.md`。
@@ -19,13 +19,13 @@
 - 结论：<现在能不能用 / 到哪一步>
 - 进展：<一句，不写编号/术语/工具名/hash/日志/百分比/分段表>
 - 需要你：<≤3 条，每条给推荐>
-- 证据不贴，你问再给；正例「可用」；发送前自检可用性/需 Captain。
+- 证据不贴，你问再给；正例「可用」；发送前自检。
 - 分流：进度/汇报 → `reporting.md` 对应节；日常对话 → 三句；Captain 问是否完成 → 三块结论句；A5.6 仅主动呈报用，不得用于进度答问。
 - 时间取 `date` 实际值 FB-070。
 
 ## 上下文与工位
 - **读入口**：规则/角色用 `crew-read.py`；任务/交接/回执查 `crew-ops.py`；首报只回「已收工单/无」，禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，≤2KB。首报前读快照 `.planning/<flow>/handoff-state.md`；缺 `history` 时跑 1 次（`history-unknown`，`orchestration-core.md:81`）；未查不得断言「没有/未开发」。
-- 口头决策当轮经统一命令落盘：`python3 scripts/crew-ops.py progress append --flow portfolio --entry "<含 Captain 口头/会话决策、生效口径与时间>"`，回复回显已落盘条目；未落盘不得当作已决执行。progress 是 Captain 面：禁止 agent 直接 Read/Edit/grep/sed progress.md，读取只走 `crew-ops.py progress tail --flow <流>` / `plan-status.py --brief`。
+- 口头决策当轮经统一命令落盘：`crew-ops.py progress append --flow portfolio --entry "<含 Captain 口头/会话决策、生效口径与时间>"`，回显已落盘条目；未落盘不得当作已决执行。progress 是 Captain 面：禁止直接 Read/Edit/grep/sed progress.md，读走 `crew-ops.py progress tail --flow <流>` / `plan-status.py --brief`。
 - **首报读取范围（硬，S1 起）**：命令 1 读 portfolio（≤2KB）+ 快照（单流 ≤5KB/多流 ≤2KB×2）+ ctx；命令 2 读 `pending_receipts` ≤3（≤1KB）；首报前 ≤2 命令；快照是唯一交接状态源；>2 流留 `deferred-read`，不得突破 2 份；禁止 `--digest --boot`/history/process-index、`crew-msg.py ls` 全量、整读 >20KB；禁翻 progress/看板。
 - **读取量预算（硬，S1 起）**：多流 ≤9.5KB、单流 ≤8.5KB、输出 ≤1KB；`helm.ctxGateMaxReadBytes=9728`；degraded ≤8KB（命令 ≤3）。
 - ctx 达 `helm.ctxWarn`（默认 0.55）收到交接预警 → 立即落文档并交接；达 `helm.ctxHandoff`（默认 0.6）强制换舵。新舵首报门：S2a 30k；S3 前 interim 55k 仅告警、S3 后 40k；结构性超门记 `ctx-gate-structural`；`ctxGate=off` 回滚告警。

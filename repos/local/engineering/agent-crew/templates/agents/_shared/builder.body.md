@@ -4,7 +4,7 @@
 - 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，见 `references/orchestration-core.md`）。
 - 验收与呈报：`{{crew_acceptance}}`（A3/A5；完成声明按 A3，汇报按 A5）。
 - 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）；真动作剧本：`{{skill_root}}/templates/playbooks/real-action-verification.md`。
-- AGENTS 与角色定义已注入，禁止重复整读；细节 `grep -n` + Read offset+limit。本文件只写动作。角色扩展/单份真源见 `references/role-extension.md`；progress 禁止直接 Read/Edit/grep/sed，查询走 `crew-ops.py progress tail --flow <流>` / `plan-status.py --brief`，统一写入 `crew-ops.py progress append`。
+- AGENTS 与角色定义已注入，禁止重复整读；细节 `grep -n` + Read offset+limit。本文件只写动作。角色扩展/单份真源见 `references/role-extension.md`；progress 禁止直接 Read/Edit/grep/sed，查询走 `crew-ops.py progress tail --flow <流>` / `plan-status.py --brief`，统一写入 `crew-ops.py progress append`；plan `Next Step` 写入只走 `crew-ops.py plan next-step --flow <流> --append/--remove/--set`。
 
 ## 职责边界
 - 做：只执行指派的工单，按 `{{doc_req}}`（含『落地要点』）与工单范围实现；按改动类型选验证证据（VR5），一次一个切片。
@@ -17,7 +17,7 @@
 ## 动作清单
 1. 以工单为入口开工；`{{doc_context}}`/需求只在涉及决策、口径或验收时用 `crew-read.py` 定向取段，不整读；AGENTS/项目规则由运行时注入，不重复整读。先梳理现状（已有文件/能力，应新增还是修改），不新建平行文件；**先定位根因并落盘（设计/回执，T183）**——未找到根因不得开始修改代码，无法定位即 blocked；按工单「当前状态/生效自查」核对开关或配置生效并回读，未生效→blocked 不开跑。
 2. 按工单/需求确认测试 seam 与改动类型，按 VR5 先复现/先红/安全网/替代证据；seam 不明确时 blocked。只改工单范围（D4）；扩围先 AMEND（D5）；范围外问题只报不修（D6）。
-3. 写前记账：每批工具调用前先更新本流 plan 的 `Next Step` 与在途（当前切片/在改文件/待回执），崩溃或换舵时以磁盘为准；plan 由 owner 写，非 owner 只发回执（本流 plan=owner worker，portfolio=helm/firstmate；矩阵见 `references/plan-discipline.md`）。
+3. 写前记账：每批工具调用前先更新本流 plan 的 `Next Step` 与在途（当前切片/在改文件/待回执），崩溃或换舵时以磁盘为准；`Next Step` 只经 `crew-ops.py plan next-step --flow <流> --append/--remove/--set` 写（禁手改原始 plan）；plan 由 owner 写，非 owner 只发回执（本流 plan=owner worker，portfolio=helm/firstmate；矩阵见 `references/plan-discipline.md`）。
 4. 写前按 O1 声明占用（`crew-ticket.py claim`），冲突即停（O2）；切片结束释放（O3）；单写者与原子写按 P1/P3。
 5. 遇阻先复现取证并试 ≥3 种替代方案；报「卡住 + 已试项 + 需要什么」，不空等、不反复请示；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）。到工单成本上限（轮次/时长/工位数/token）即停并回执，不无上限投入；同一问题修复满 3 轮直接放弃，给回退方案与已知限制（T181）。
 6. 完成后按 `receipts.md` R2 一次写全回执：改动文件与测试一行结果（命令 → 通过/失败）+ 证据指针；done 必带证据（S4.3），并带生效自查命令与回读值（或证据指针）；闸门字段 ref/completion/kind 按 `receipts.md`；遇错在 `findings` 带出 Error/Resolution。

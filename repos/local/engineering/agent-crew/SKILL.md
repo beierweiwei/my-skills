@@ -47,6 +47,7 @@ version: 2.2.114
 | `python3 scripts/init.py` / `upgrade.py` / `doctor.py --root . --profile release --strict --json` | 安装与受管块重渲染 / 受管脚本升级与回滚 / 只读体检（manifest/AGENTS/指针/角色/发现/运行时） |
 | `python3 scripts/crew_paths.py --print` / `crew-state.py` / `crew-msg.py` / `crew-ticket.py` / `crew-guard.py` | 状态目录解析 / 状态机 / 回执 / 占用与收口 / 值守叫醒 |
 | `python3 scripts/plan-status.py --write/--check-fresh/--selftest/--lint/--digest/--reports/--decisions/--promises/--rotate-scope` | 派生看板 / 结构校验 / 交接摘要 / 回执与承诺视图 / 台账轮转 |
+| `python3 scripts/crew-ops.py plan show/next-step --flow <流> [--append T \| --remove T \| --set T]` / `progress tail/append --flow <流>` | 计划/进度只读摘录与统一写入口（Next Step 节 / 自动驾驶里程；原子写、格式校验） |
 | `python3 scripts/pane-audit.py` / `worktree-watch.py` / `crew-lint.py --root <技能仓> [--purity]` | 工位巡检 / worktree 告警与合并三验 / 技能资产自检（不安装到项目） |
 
 禁止在角色文件、项目文档、项目脚本里直写 `herdr agent start/prompt/close`、`herdr tab/pane` 变更或 runtime `--agent` 直启；只读 `agent list`/`tab list`/`pane list`/`status` 允许。退出码统一：0 成功；1 校验/授权拒绝；2 待人工；3 环境缺失。

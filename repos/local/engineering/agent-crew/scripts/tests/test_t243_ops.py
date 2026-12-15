@@ -516,7 +516,8 @@ class PlanProgressTest(unittest.TestCase):
     def test_l0_map_lists_new_commands(self):
         text = ops._l0_map()
         self.assertLessEqual(len(text.encode("utf-8")), 1024)
-        for marker in ("wait", "plan show", "progress tail", "--verify"):
+        for marker in ("wait", "plan show", "plan next-step", "progress tail",
+                       "--verify"):
             self.assertIn(marker, text)
 
 

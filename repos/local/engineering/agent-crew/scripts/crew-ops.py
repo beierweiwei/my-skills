@@ -14,6 +14,8 @@
   python3 scripts/crew-ops.py wait --for <unread-receipt|agent-idle|
       agent-done|task-change> [--target X] [--timeout N] [--interval S] [--json]
   python3 scripts/crew-ops.py plan show --flow F [--query KW] [--section H2] [--full]
+  python3 scripts/crew-ops.py plan next-step --flow F (--append ENTRY |
+      --remove MATCH | --set ENTRY [--set ENTRY ...])
   python3 scripts/crew-ops.py progress tail --flow F [--lines N]
   python3 scripts/crew-ops.py handoff read [--flow F] [--all] [--file]
   python3 scripts/crew-ops.py handoff write --flow F [--file PATH]  # stdin 亦可
@@ -162,6 +164,7 @@ def _l0_map() -> str:
         "handoff read|write         整份交接 .planning/<flow>/handoff.md\n"
         "wait    --for unread-receipt|agent-idle|agent-done|task-change\n"
         "plan show / progress tail  --flow F 计划/进度摘录（≤2KB）\n"
+        "plan next-step --append/--remove/--set  写 Next Step 条目\n"
         "分层：L0 地图 ≤1KB｜L1/L2 ≤2KB｜L3 只回 path\n"
         "参数：--all 全状态｜--cross-repo 跨仓｜--full 解帽｜--json\n"
         "下一跳：crew-ops task running｜crew-ops receipt pending｜"
@@ -605,13 +608,23 @@ def _add_ext_parsers(groups) -> None:
     wait.add_argument("--timeout", type=float, default=crew_ops_ext.WAIT_DEFAULT_TIMEOUT)
     wait.add_argument("--interval", type=float, default=crew_ops_ext.WAIT_DEFAULT_INTERVAL)
     wait.add_argument("--json", action="store_true", help="JSON 输出")
-    plan = groups.add_parser("plan", help="计划摘录")
+    plan = groups.add_parser("plan", help="计划摘录/写入")
     plan_sub = plan.add_subparsers(dest="action", required=True)
     plan_show = plan_sub.add_parser("show")
     plan_show.add_argument("--flow", required=True)
     plan_show.add_argument("--query", help="关键词（不区分大小写）")
     plan_show.add_argument("--section", help="H2 标题（可带 ##）")
     plan_show.add_argument("--full", action="store_true", help="解除摘录帽")
+    plan_next = plan_sub.add_parser(
+        "next-step", help="写 `## Next Step`（追加/移除/整体设置，原子写）")
+    plan_next.add_argument("--flow", required=True)
+    next_grp = plan_next.add_mutually_exclusive_group(required=True)
+    next_grp.add_argument("--append", metavar="ENTRY",
+                          help="追加一条单行 Next Step 条目")
+    next_grp.add_argument("--remove", metavar="MATCH",
+                          help="移除/勾销匹配的一条（整条或唯一子串）")
+    next_grp.add_argument("--set", metavar="ENTRY", action="append",
+                          help="整体替换 Next Step（可重复传多次）")
     progress = groups.add_parser("progress", help="进度摘录")
     progress_sub = progress.add_subparsers(dest="action", required=True)
     progress_tail = progress_sub.add_parser("tail")
@@ -658,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.group == "wait":
                 rc = crew_ops_ext.cmd_wait(args, root)
             elif args.group == "plan":
-                rc = crew_ops_ext.cmd_plan_show(args, root)
+                rc = crew_ops_ext.cmd_plan(args, root)
             elif args.group == "progress" and getattr(args, "action", None) == "append":
                 rc = crew_ops_ext.cmd_progress_append(args, root)
             else:

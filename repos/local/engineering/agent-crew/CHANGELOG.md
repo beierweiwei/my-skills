@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布 — T251 plan Next Step 专用写命令（crew-ops）+ 暴露面同步
+
+- `crew-ops.py plan next-step --flow <流> (--append "<单行>" | --remove "<整条或唯一子串>" | --set "<单行>" [--set ...])`：只改 `## Next Step` 节并原子写（保留其余章节与文件格式），写后回显条目；复用 `plan show` 的 flow/文件解析（`task_plan.md`/`plan.md`）。校验单行、≤10 条、≤200 字、禁止 ✅/[x]；超限/非法/匹配不到/多条歧义 rc≠0 且不写盘；文件或章节缺失报错附可执行下一步。
+- 文档/暴露面同步（脚本能力↔说明）：`references/plan-discipline.md`、`references/role-extension.md`（删「暂无专用 Next Step 命令」缺口，写用法与口径）、`references/receipts.md`（T186 写入口补 `plan next-step`/`progress append`）、`references/role-details.md`、`SKILL.md`、CHANGELOG；`templates/agents/_shared/*.body.md`（helm/firstmate/builder/planner/reviewer/runner/scout）与 `templates/agents/opencode/firstmate.md` 写明何时调用。
+- 回归：新增 `scripts/tests/test_t251_plan_next_step.py`（追加/移除/整体设置、flow 路径、非法输入 rc≠0 不写盘、原子写、其余章节保留、`plan show`/`plan-status --brief` 回读一致）；更新 `test_t243_ops.py` L0 地图命令暴露断言。
+
 ## 未发布 — T254 registry 损坏/并列 fail-closed（不回落 default qoder）
 
 - `dispatch.py::locate_role`：未显式 `--runtime` 且配置未指定 backend 时，registry 损坏/不可读/顶层非 JSON 对象/最新记录并列歧义 → 直接报错（compose/start rc=1，不回落 default qoder）；错误文案区分「损坏」与「并列/歧义」，附文件路径、异常摘要与修复命令（`doctor.py --only registry.runtime` / 重建注册表 / 显式 `--runtime`）。无现役记录仍按既有默认 qoder 回落；显式 `--runtime` 优先且不读 registry。

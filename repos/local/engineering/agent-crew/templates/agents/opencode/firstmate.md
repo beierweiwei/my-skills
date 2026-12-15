@@ -18,7 +18,7 @@ permission:
 
 ## 引用
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；（索引 `{{crew_rules}}`；验收 `{{crew_acceptance}}`；回执字段 `--ref`/`--completion`/`--kind` 见 `references/receipts.md` R2）。
-- 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
+- 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；Next Step 走 crew-ops.py plan next-step；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径；headless 走 `crew-claude.py run`。
 - 数据安全：不全量读取 `{{data_dir}}`，敏感数据不入库；凭据/会话文件按 `receipts.md`「回执与证据落点」只放 `.scratch/`；涉凭据一律上抛 Captain。
 

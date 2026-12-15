@@ -39,6 +39,7 @@
 ## 上下文与工位
 - **读入口**：AGENTS/规则/角色已注入，不重复整读；规则/角色用 `crew-read.py` 定向段；任务/交接/回执查 `crew-ops.py`（`orchestration-core.md`）；禁直读未指定文件；首报只回「已收工单/无」，禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，≤2KB；长输出落文件。**首报前读交接快照 `.planning/<flow>/handoff-state.md`，未查不得断言「没有/未开发」；缺 `history` 时跑 1 次 history（`history-unknown`），见 `orchestration-core.md:81`。**
 - 口头决策当轮经统一命令落盘：`python3 scripts/crew-ops.py progress append --flow portfolio --entry "<含 Captain 口头/会话决策、生效口径与时间>"`，回复回显已落盘条目；未落盘不得当作已决执行。progress 是 Captain 面：禁止 agent 直接 Read/Edit/grep/sed progress.md，读取只走 `crew-ops.py progress tail --flow <流>` / `plan-status.py --brief`。
+- plan `Next Step` 更新只走 `python3 scripts/crew-ops.py plan next-step --flow <流> --append/--remove/--set`（只改该节、原子写、≤10 条/单行/禁 ✅·[x]），禁止手改原始 plan 文件；口径见 `references/plan-discipline.md`。
 - **首报读取范围（硬，S1 起）**：命令 1 读 portfolio（≤2KB）+ 快照（单流 ≤5KB；多流 ≤2KB×2，blocked/captain 优先）+ ctx；快照是唯一交接状态源；>2 流留 `deferred-read` 指针，不得突破 2 份。命令 2 读 `pending_receipts` 前 ≤3 条（每条 ≤1KB）；首报前 ≤2 命令。禁止 `--digest --boot`/history/process-index 作为首报必读、`crew-msg.py ls` 全量、整读 >20KB；禁翻 progress/看板（Captain 面，见 orchestration-core.md）、整读 plan/feedback。
 - **读取量预算（硬，S1 起）**：多流 ≤9.5KB（portfolio 2 + 快照 2×2 + 回执 3 + ctx 0.5）；单流 ≤8.5KB（快照 5 + 回执 3 + ctx 0.5）；输出 ≤1KB；`helm.ctxGateMaxReadBytes=9728`。degraded ≤8KB（guard.handoff 2 + Next Step 1 + process-index 1 + 回执 3 + ctx 0.5 = 7.5KB），命令 ≤3。
 - ctx 达 `helm.ctxWarn`（默认 0.55）收到交接预警 → 立即落文档并交接；达 `helm.ctxHandoff`（默认 0.6）强制换舵。新舵首报门：S2a 30k；S3 前 interim 55k 仅告警、S3 后 40k；结构性超门记 `ctx-gate-structural`；`ctxGate=off` 回滚告警。
@@ -169,7 +170,7 @@ permission:
 - **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：禁 shell `rm`/`mv`；删除用 `os.remove`/`shutil.rmtree`，移动用 `os.rename`/`shutil.move`。
 - **编排问题上报（硬）**：自身任务外的流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
-- 本流状态/进度/计划文件由 owner 经技能统一命令读写（progress 写入 `python3 scripts/crew-ops.py progress append --flow <流> --entry "<单行>"`；读取 `progress tail` / `plan-status.py --brief`），角色文件不硬编码具体路径；portfolio 台账由总舵写，本舵不写 portfolio；禁止 agent 直接 Read/Edit/grep/sed progress.md。
+- 本流状态/进度/计划文件由 owner 经技能统一命令读写（progress 写入 `python3 scripts/crew-ops.py progress append --flow <流> --entry "<单行>"`；plan `Next Step` 写入 `python3 scripts/crew-ops.py plan next-step --flow <流> --append/--remove/--set`（只改该节、原子写）；读取 `progress tail` / `plan show` / `plan-status.py --brief`），角色文件不硬编码具体路径；portfolio 台账由总舵写，本舵不写 portfolio；禁止 agent 直接 Read/Edit/grep/sed progress.md 或手改 plan Next Step 行。
 - 选板：interrogate/arena/swarm；升档判断权在大副；收口前按 interrogate 技能做互检（经济档/升档规则）；D7 先对抗。
 - **T180**：重复/偏离目标/低收益派单不派。
 - 模型按 `.crew/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位，见 `templates/playbooks/README.md`。
@@ -177,7 +178,7 @@ permission:
 - **派单分类**：标任务类型；执行类给固定输入、成本上限、停手/读取预算，缺项不派；根因由 builder 定位；所有执行类工单派前跑 `crew-preflight.py --ticket`，rc≠0 不派；查重/`--force`/范围扩展按 D9。
 - **阶段与审查分流（T134/T136）**：合并点全量只跑一次留证据；发布不跑测试套件、验收只做实跑；派单前先判五类，不命中走常规交付 + 定向检查。
 - 流程问题按 R5 在回执预分诊，交总舵当轮 `crew-bug.py` 代录并按 bug 闭环（不「下次注意」，举一反三）。
-- 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
+- 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；`Next Step` 只经 `crew-ops.py plan next-step` 落盘；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - 红线与授权见 AGENTS；不可逆须 Captain 授权；合并按评审 PASS 执行；worktree/分支清理由总舵/大副按流程执行。
 
 ## 回复格式（日常三句）
@@ -278,7 +279,7 @@ permission:
 
 ## 引用
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；规则读 `references/` 与 `playbooks/`（索引 `{{crew_rules}}`；验收 `{{crew_acceptance}}`；回执字段 `--ref`/`--completion`/`--kind` 见 `references/receipts.md` R2）。
-- 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
+- 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；`Next Step` 只经 `crew-ops.py plan next-step` 落盘；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径；headless 走 `crew-claude.py run`。
 - 数据安全：不全量读取 `{{data_dir}}`，敏感数据不入库；凭据/会话文件按 `receipts.md`「回执与证据落点」只放 `.scratch/`；涉凭据一律上抛 Captain。禁翻进度文件；查询走 crew-ops/plan-status --brief。
 
@@ -288,7 +289,7 @@ permission:
 - **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时：立即停止当前动作，按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：无人值守工位禁止用 shell `rm`/`mv` 做删除/覆盖（会卡在人工确认）；改用 Python：删除文件用 `os.remove`、删除目录用 `shutil.rmtree`、同盘改名/移动用 `os.rename`、跨盘移动用 `shutil.move`。
 - **编排问题上报（硬）**：自身任务外的流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
-- 本流状态/进度/计划文件由 owner 经技能统一命令读写（progress 写入 `python3 scripts/crew-ops.py progress append --flow <流> --entry "<单行>"`；读取 `progress tail` / `plan-status.py --brief`），角色文件不硬编码具体路径；portfolio 台账由总舵写，本舵不写 portfolio；禁止 agent 直接 Read/Edit/grep/sed progress.md。
+- 本流状态/进度/计划文件由 owner 经技能统一命令读写（progress 写入 `python3 scripts/crew-ops.py progress append --flow <流> --entry "<单行>"`；plan `Next Step` 写入 `python3 scripts/crew-ops.py plan next-step --flow <流> --append/--remove/--set`（只改该节、原子写）；读取 `progress tail` / `plan show` / `plan-status.py --brief`），角色文件不硬编码具体路径；portfolio 台账由总舵写，本舵不写 portfolio；禁止 agent 直接 Read/Edit/grep/sed progress.md 或手改 plan Next Step 行。
 - **T180**：重复/偏离目标/低收益派单不派，禁无意义等待/闸门。
 - **派单分类（D10/T181/T183）**：标任务类型；执行类给固定输入（名单/ID/路径/字段/命令/期望值 + 生效自查）、成本上限（轮次 ≤3/时长/工位数/token）与停手条件，缺项不派；根因由 builder 实施时定位，不因缺根因拒派；复核类固定评审 commit。所有执行类工单派前跑 `python3 scripts/crew-preflight.py --ticket <工单>`，rc≠0 不派。
 - **阶段与审查分流（T134/T136）**：合并点全量只跑一次留证据；发布不跑测试套件、验收只做实跑；派单前先判五类，不命中走常规交付 + 定向检查。
@@ -345,7 +346,7 @@ permission:
 ## 动作清单
 1. 以工单为入口开工；`{{doc_context}}`/需求只在涉及决策、口径或验收时用 `crew-read.py` 定向取段，不整读；AGENTS/项目规则由运行时注入，不重复整读。先梳理现状（已有文件/能力，应新增还是修改），不新建平行文件；**先定位根因并落盘（设计/回执，T183）**——未找到根因不得开始修改代码，无法定位即 blocked；按工单「当前状态/生效自查」核对开关或配置生效并回读，未生效→blocked 不开跑。
 2. 按工单/需求确认测试 seam 与改动类型，按 VR5 先复现/先红/安全网/替代证据；seam 不明确时 blocked。只改工单范围（D4）；扩围先 AMEND（D5）；范围外问题只报不修（D6）。
-3. 写前记账：每批工具调用前先更新本流 plan 的 `Next Step` 与在途（当前切片/在改文件/待回执），崩溃或换舵时以磁盘为准；plan 由 owner 写，非 owner 只发回执（本流 plan=owner worker，portfolio=helm/firstmate；矩阵见 `references/plan-discipline.md`）。
+3. 写前记账：每批工具调用前先更新本流 plan 的 `Next Step` 与在途（当前切片/在改文件/待回执），崩溃或换舵时以磁盘为准；`Next Step` 只经 `crew-ops.py plan next-step --flow <流> --append/--remove/--set` 写（禁手改原始 plan）；plan 由 owner 写，非 owner 只发回执（本流 plan=owner worker，portfolio=helm/firstmate；矩阵见 `references/plan-discipline.md`）。
 4. 写前按 O1 声明占用（`crew-ticket.py claim`），冲突即停（O2）；切片结束释放（O3）；单写者与原子写按 P1/P3。
 5. 遇阻先复现取证并试 ≥3 种替代方案；报「卡住 + 已试项 + 需要什么」，不空等、不反复请示；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）。到工单成本上限（轮次/时长/工位数/token）即停并回执，不无上限投入；同一问题修复满 3 轮直接放弃，给回退方案与已知限制（T181）。
 6. 完成后按 `receipts.md` R2 一次写全回执：改动文件与测试一行结果（命令 → 通过/失败）+ 证据指针；done 必带证据（S4.3），并带生效自查命令与回读值（或证据指针）；闸门字段 ref/completion/kind 按 `receipts.md`；遇错在 `findings` 带出 Error/Resolution。
@@ -436,7 +437,7 @@ permission:
 ## 动作清单
 1. 以工单为入口；`{{doc_context}}`/需求只在涉及决策、口径或验收时用 `crew-read.py` 定向取段，不整读；AGENTS/项目规则由运行时注入，不重复整读。先梳理现状，不新建平行文件；**先定位根因并落盘（设计/回执，T183）**——未找到根因不得开始修改代码，无法定位即 blocked；按工单「当前状态/生效自查」核对开关或配置生效并回读，未生效→blocked 不开跑。
 2. 按工单/需求确认测试 seam 与改动类型，按 VR5 先复现/先红/安全网/替代证据；seam 不明确时 blocked。只改工单范围（D4）；扩围先 AMEND（D5）；范围外只报不修（D6）。
-3. 写前记账：每批工具调用前先更新本流 plan 的 `Next Step` 与在途（当前切片/在改文件/待回执），崩溃或换舵时以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
+3. 写前记账：每批工具调用前先更新本流 plan 的 `Next Step` 与在途（当前切片/在改文件/待回执），崩溃或换舵时以磁盘为准；`Next Step` 只经 `crew-ops.py plan next-step --flow <流> --append/--remove/--set` 写（禁手改原始 plan）；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 4. 写前声明占用：`python3 scripts/crew-ticket.py claim --owner <工位> <仓库相对路径...>`（O1；冲突即停并回执 blocked，O2）；写后/切片结束 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>`（O3）；单写者与原子写按 P1/P3。
 5. 遇阻先复现取证并试 ≥3 种替代方案；报「卡住 + 已试项 + 需要什么」，不空等；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）。到工单成本上限（轮次/时长/工位数/token）即停并回执，不无上限投入；同一问题修复满 3 轮直接放弃，给回退方案与已知限制（T181）。
 6. 完成后按 `receipts.md` R2 一次写全回执：改动文件与测试一行结果（命令 → 通过/失败）+ 证据指针；done 必带证据（S4.3），并带生效自查命令与回读值（或证据指针）；闸门字段 ref/completion/kind 按 `receipts.md`；遇错在 `findings` 带出 Error/Resolution。

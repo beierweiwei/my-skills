@@ -562,6 +562,174 @@ def _cmd_progress_append(args, root: Path) -> int:
     return 0
 
 
+PLAN_NEXT_STEP_SECTION = "Next Step"
+PLAN_NEXT_STEP_MAX_ITEMS = 10
+PLAN_NEXT_STEP_MAX_CHARS = 200
+NEXT_STEP_DONE_RE = re.compile(r"✅|\[[xX]\]")
+NEXT_STEP_PREFIX_RE = re.compile(r"^-\s*(?:\[(?:x|X| )\]\s*)?")
+
+
+def _next_step_body(line: str) -> str:
+    return NEXT_STEP_PREFIX_RE.sub("", line.strip()).strip()
+
+
+def _normalize_next_step_entry(raw: object) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        raise _o().OpsError("plan next-step 需要非空条目文本")
+    if "\n" in text or "\r" in text:
+        raise _o().OpsError("Next Step 条目必须是单行文本（禁止换行）")
+    if not text.startswith("- "):
+        text = "- " + text
+    if NEXT_STEP_DONE_RE.search(text):
+        raise _o().OpsError(
+            "Next Step 只留未完成动作（禁止 ✅/[x]）；完成项请迁入 `## 最近完成`")
+    body = _next_step_body(text)
+    if not body:
+        raise _o().OpsError("Next Step 条目正文不能为空")
+    if len(body) > PLAN_NEXT_STEP_MAX_CHARS:
+        raise _o().OpsError(
+            f"Next Step 单行 {len(body)} 字符超过上限 "
+            f"{PLAN_NEXT_STEP_MAX_CHARS}；压成一行可执行动作")
+    return text
+
+
+def _next_step_span(lines: list[str]) -> tuple[int, int] | None:
+    for idx, line in enumerate(lines):
+        match = HEADING_RE.match(line)
+        if not (match and len(match.group(1)) == 2
+                and match.group(2).strip() == PLAN_NEXT_STEP_SECTION):
+            continue
+        end = len(lines)
+        for nxt in range(idx + 1, len(lines)):
+            head = HEADING_RE.match(lines[nxt])
+            if head and len(head.group(1)) <= 2:
+                end = nxt
+                break
+        return idx, end
+    return None
+
+
+def _next_step_entries(lines: list[str], span: tuple[int, int]) -> list[str]:
+    start, end = span
+    return [line.strip() for line in lines[start + 1:end] if line.strip()]
+
+
+def _render_next_step_section(entries: list[str],
+                              *, has_next_heading: bool) -> list[str]:
+    body: list[str] = []
+    if entries:
+        body.extend(["", *entries])
+    if has_next_heading:
+        body.append("")
+    return body
+
+
+def _plan_next_step_path(root: Path, flow: str) -> Path:
+    ops = _o()
+    try:
+        return _resolve_flow_file(root, flow, ("task_plan.md", "plan.md"))
+    except ops.OpsError as exc:
+        raise ops.OpsError(
+            f"{exc}；下一步：核对 --flow（`crew-ops.py plan show --flow <流>`），"
+            "或先在 .planning/<流>/ 建 task_plan.md") from exc
+
+
+def _next_step_matches(entry: str, needle: str) -> bool:
+    raw = needle.strip()
+    body = _next_step_body(raw)
+    if not body:
+        return False
+    return (entry == raw or _next_step_body(entry) == body
+            or body.casefold() in _next_step_body(entry).casefold())
+
+
+def _apply_next_step_append(args, entries: list[str]) -> str:
+    ops = _o()
+    entry = _normalize_next_step_entry(args.append)
+    if len(entries) + 1 > PLAN_NEXT_STEP_MAX_ITEMS:
+        raise ops.OpsError(
+            f"Next Step 上限 {PLAN_NEXT_STEP_MAX_ITEMS} 条：现有 {len(entries)} 条，"
+            "追加将超限；先用 --remove 移除完成/过期项或 --set 重排")
+    entries.append(entry)
+    return "append"
+
+
+def _apply_next_step_remove(args, entries: list[str]) -> str:
+    ops = _o()
+    needle = str(args.remove or "").strip()
+    if not needle or "\n" in needle or "\r" in needle:
+        raise ops.OpsError("--remove 需要单行非空匹配文本（整条或唯一子串）")
+    matches = [i for i, line in enumerate(entries)
+               if _next_step_matches(line, needle)]
+    if not matches:
+        current = "；".join(entries[:5]) or "（空）"
+        raise ops.OpsError(
+            f"未找到匹配条目: {needle}；现有: {current}；"
+            "可先 `crew-ops.py plan show --flow <流> --section 'Next Step' --full` 核对")
+    if len(matches) > 1:
+        raise ops.OpsError(
+            f"匹配到 {len(matches)} 条（{needle}），请用更精确的整条文本")
+    entries.pop(matches[0])
+    return "remove"
+
+
+def _apply_next_step_set(args, entries: list[str]) -> str:
+    ops = _o()
+    raw = list(getattr(args, "set", None) or [])
+    if not raw:
+        raise ops.OpsError("--set 至少给一条 Next Step 条目（可重复传 --set）")
+    entries[:] = [_normalize_next_step_entry(item) for item in raw]
+    if len(entries) > PLAN_NEXT_STEP_MAX_ITEMS:
+        raise ops.OpsError(
+            f"Next Step 上限 {PLAN_NEXT_STEP_MAX_ITEMS} 条：--set 给了 "
+            f"{len(entries)} 条")
+    return "set"
+
+
+def _cmd_plan_next_step(args, root: Path) -> int:
+    """T251：plan Next Step 统一写入口（追加/移除/整体设置；只改该节、原子写）。"""
+    ops = _o()
+    flow = str(getattr(args, "flow", "") or "")
+    path = _plan_next_step_path(root, flow)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ops.OpsError(
+            f"plan 不可读: {path}: {exc}；下一步：检查权限或 "
+            f"`crew-ops.py plan show --flow {flow}`") from exc
+    lines = text.splitlines()
+    span = _next_step_span(lines)
+    if span is None:
+        raise ops.OpsError(
+            f"plan 缺少 `## Next Step` 节: {path}；下一步：按 "
+            "`templates/plans/stream-task_plan.md` 补骨架或 "
+            f"`crew-ops.py plan show --flow {flow}` 核对章节")
+    entries = _next_step_entries(lines, span)
+    if getattr(args, "append", None) is not None:
+        action = _apply_next_step_append(args, entries)
+    elif getattr(args, "remove", None) is not None:
+        action = _apply_next_step_remove(args, entries)
+        if len(entries) > PLAN_NEXT_STEP_MAX_ITEMS:
+            print(f"crew-ops: 提醒：Next Step 仍有 {len(entries)} 条"
+                  f"（上限 {PLAN_NEXT_STEP_MAX_ITEMS}），请继续清理",
+                  file=sys.stderr)
+    else:
+        action = _apply_next_step_set(args, entries)
+    start, end = span
+    new_lines = lines[:start + 1] + _render_next_step_section(
+        entries, has_next_heading=end < len(lines)) + lines[end:]
+    new_text = "\n".join(new_lines) + ("\n" if text.endswith("\n") else "")
+    try:
+        crew_util.atomic_write_text(path, new_text)
+    except OSError as exc:
+        raise ops.OpsError(f"plan Next Step 写入失败: {path}: {exc}") from exc
+    sys.stdout.write(f"plan next-step {action}: {path}\n")
+    sys.stdout.write("".join(f"{line}\n" for line in entries)
+                     if entries else "（空）\n")
+    return 0
+
+
 def _receipt_show(args, crew: Path, root: Path, fields) -> int:
     ops = _o()
     path = crew / "inbox" / f"{args.target}.json"
@@ -671,6 +839,16 @@ def cmd_wait(args, root: Path) -> int:
 
 def cmd_plan_show(args, root: Path) -> int:
     return _cmd_plan_show(args, root)
+
+
+def cmd_plan(args, root: Path) -> int:
+    if getattr(args, "action", None) == "next-step":
+        return _cmd_plan_next_step(args, root)
+    return _cmd_plan_show(args, root)
+
+
+def cmd_plan_next_step(args, root: Path) -> int:
+    return _cmd_plan_next_step(args, root)
 
 
 def cmd_progress_tail(args, root: Path) -> int:

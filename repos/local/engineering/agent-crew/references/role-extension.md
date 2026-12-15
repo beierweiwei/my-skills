@@ -61,7 +61,7 @@
 - 状态/进度/计划文件由技能命令/脚本统一读写（`crew-ops.py`、`plan-status.py`、`crew-write.py`、`crew-report.py`、`crew-msg.py` 等）；写者矩阵与落盘口径见 `references/plan-discipline.md`、`references/receipts.md`。
 - 统一写入口：`python3 scripts/crew-ops.py progress append --flow <流> --entry "<单行文本>" [--section 自动驾驶里程]`（默认/flow 通用；格式校验单行/非空/≤4096B、自动补 `- `、插到章节顶部保持「最新在顶部」rotation 约定、原子写）；读取统一走 `python3 scripts/crew-ops.py progress tail --flow <流>` / `python3 scripts/plan-status.py --brief`。
 - 其他：`crew-ops.py handoff write --flow <流>` 写交接快照；`crew-write.py` / `crew-report.py` 仅作脚本化落盘工具。**禁止 agent 用 Read/Edit/grep/sed 直接读写 progress.md（portfolio 与流均禁止）**。
-- `plan` 写入入口口径：由 owner 通过技能脚本/命令落盘（当前暂无专用 Next Step 命令，缺口已登记需求；不得把「手改原始状态文件」写成角色职责）。
+- `plan` Next Step 写入入口（T251）：由 owner 走 `python3 scripts/crew-ops.py plan next-step --flow <流> --append "<单行动作>"`（移除/勾销 `--remove "<整条或唯一子串>"`；整体替换 `--set "<条目>"` 可重复传）落盘；只改 `## Next Step` 节并原子写（保留其余章节），校验单行/≤10 条/≤200 字/禁 ✅·[x]，超限或非法 rc≠0 不写盘；读取走 `python3 scripts/crew-ops.py plan show --flow <流> --section "Next Step"` / `python3 scripts/plan-status.py --brief`。不得把「手改原始状态文件」写成角色职责。
 
 ## 4. `.crew/` 布局与迁移（旧项目升级路径）
 

@@ -11,6 +11,7 @@
 - **建/恢复/校验**：用上游技能 planning-with-files 的脚本 `init-session.sh`（ASCII 名）建命名 plan（`.planning/YYYY-MM-DD-<slug>/`），填完跑 `check-complete.sh --validate` 校验；用 `grep -n '<关键词>'` 定位相关段后 Read offset+limit，单次 ≤2KB，无命中记 `未命中` + `git diff --stat`；有 `.planning/` 时不回退根 plan；多 plan 无 `PLAN_ID` 先纠偏。新建 plan 可从技能源 `templates/plans/` 骨架起步。
 - **写者**：一 plan 一 owner；worker 只写自己的报告/ledger，**作为本流 plan owner 时**写本流 `task_plan.md`，不改 portfolio（多写者会静默覆盖）。**写者矩阵（唯一正文）**：portfolio=helm/firstmate；本流 plan=owner worker/firstmate；看板=仅 `plan-status.py --write`；派生表禁手改。
 - **阶段纪律**：阶段完成改该 Phase 下**唯一**的 `**Status:**` 行（pending → in_progress → complete）并刷新 `## Next Step`（单一动作）；错误**当轮**记录到 `## Errors Encountered`（Error/Resolution），不攒到收口；收口时空表写「无」，**不得留「待记录」**；决策进 `## Decisions Made`（Decision/Rationale，代决标注「代决（可覆盖）」）。
+- **Next Step 写入口（T251）**：`## Next Step` 只走统一命令读写——追加 `python3 scripts/crew-ops.py plan next-step --flow <流> --append "<单行动作>"`；移除/勾销一条 `--remove "<整条或唯一子串>"`；整体替换 `--set "<条目>"`（可重复传）；读取走 `python3 scripts/crew-ops.py plan show --flow <流> --section "Next Step"` / `python3 scripts/plan-status.py --brief`。命令只改 `## Next Step` 节并原子写（保留其余章节与文件格式）；校验单行、≤10 条、≤200 字、禁止 ✅/[x] 完成标记（完成项迁 `## 最近完成`），超限/非法 rc≠0 不写盘；文件/章节缺失报错附可执行下一步。禁止手改原始 plan 文件的 Next Step 行。
 - **Current Phase 自动推导**：`## Current Phase` 由 `plan-status.py` 自动推导（首个非 complete 的 Phase），勿手工维护；所有 Phase 都 complete 时，可在该节写收口说明文字，作为看板兜底显示。
 - **Deviation 解决标记**：Deviation 条目解决后在行内（建议「待决策」列）追加「已解决（YYYY-MM-DD）」标记，看板按「活跃 N 条 / 已解决 M 条（折叠）」计数呈现，不再僵尸堆积；未带标记的计入活跃条数，明细留在 plan（看板不导出明细）。
 - **待验断言登记与勾销**：worker 发现本次交付把验证推迟到后续批次（措辞含「随下一批/另立单/后续/待 e2e/暂不验」）时，只在回执 `summary` 写 `待验断言：backlog:<ID>[；…]`（声明意图），**不直接改 portfolio plan**；由 helm/firstmate（plan owner）当轮在 portfolio `## Backlog` 登记 T 行：目标以 `[待验]` 开头并注明来源（例：`[待验] S1 watch 三项真机断言（源自 <流> 部署单）`）。开单前先拉清单：`grep -n '\[待验\]' <portfolio>/task_plan.md`；验证完成后由 helm 在该行末列写 `已验收（YYYY-MM-DD）`（终态词，看板自动折叠）。无推迟写「待验断言：无」。流程缺陷/反馈走 `crew-bug.py add`；交付待验断言由 helm/firstmate 在此行登记 `[待验]`，两入口不混用。不改表列、不新增字段。
@@ -26,7 +27,7 @@
 | 字段 | 说明 |
 |---|---|
 | `## Goal` | 一句话目标 |
-| `## Next Step` | 单一动作（含执行者）；每次阶段变化后刷新 |
+| `## Next Step` | 单一动作（含执行者）；每次阶段变化后刷新；写入只走 `crew-ops.py plan next-step`（§1，≤10 条、每条单行） |
 | `## Current Phase` | 当前阶段名 |
 | `## Phases` | 每 Phase = `### Phase N: <名>` 标题 + `- owner:` 行 + checklist + **恰好一行** `**Status:** pending\|in_progress\|complete`；portfolio 内的流 plan 另有 `- plan: \`.planning/<路径>\`` 引用行（看板解析流引用的锚点） |
 | `## 业务链`（可选） | 业务主线节点视图；表列/状态/说明写法见 §4；看板不逐节点渲染，只把 ⏸ 节点汇入待 Captain（明细 grep plan） |
