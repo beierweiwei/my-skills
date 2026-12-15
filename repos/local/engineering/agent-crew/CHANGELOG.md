@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.112 — 2026-12-15
+
+热修 T240：guard 交接 brief 过 T235 分类门禁 + 自愈同步 helm.agentName（不改 T235/T236 语义）：
+
+- **交接 brief 带 key（T240）**：`crew-guard.py::_handoff_send_brief` 的 dispatch prompt 加稳定唯一 `--dedupe-key handoff:<old>-><successor>` 与 `--replay`，过 T235 分类门禁且重试/自愈重发同文不被幂等 skip 吞掉。
+- **start-helm 同修（T240）**：`scripts/start-helm.sh` 接手指令 prompt 补 `--dedupe-key start-helm:<agent>` 与 `--replay`；`--flush`/`--compact` 路径不走 unclassified 门禁（测试固化）。
+- **自愈同步 helm.agentName（T240）**：`_recover_failed_handoff_via_registry` / `_recover_failed_handoff` 调 `_sync_helm_agent_name(successor)` 并留痕（口径同 `_handoff_finish`）。
+- 回归测试：`test_t240_handoff_brief_dedupe.py`（prompt args / 真实 `_precheck_dispatch` 放行与重发 / 两条自愈路径配置同步 / 内部入口扫描）。
+- 边界：不改 T235/T236/T237 语义，不删红线/测试。
+
 ## 2.2.111 — 2026-12-14
 
 评审工位复用 + 2.2.110 评审 P2 收口（不改 T235/T236/T237 语义）：

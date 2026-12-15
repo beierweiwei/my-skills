@@ -113,7 +113,9 @@ degraded：快照缺失/过期按白名单 guard.handoff 2 + Next Step 1 + proce
 ctx 门限：首报 50k 仅告警；helm.ctxWarn 0.4 停新活、ctxHandoff 0.6 交接。
 HANDOFF_EOF
 
-"${DISPATCH[@]}" prompt --agent "$AGENT_NAME" --message-file "$HANDOFF_MSG" >/dev/null \
+# T240：T235 分类门禁要求执行派单带 key；--replay 保证同名重启/重发同文必达。
+"${DISPATCH[@]}" prompt --agent "$AGENT_NAME" --message-file "$HANDOFF_MSG" \
+  --dedupe-key "start-helm:${AGENT_NAME}" --replay >/dev/null \
   || die "接手指令发送失败（dispatch.py prompt）。到 tab「$TAB_LABEL」手动输入。"
 rm -f "$HANDOFF_MSG"
 

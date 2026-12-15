@@ -4341,9 +4341,14 @@ class Guard:
                 "handoff message file", f"写入失败：{exc}", base)
         # T230：brief 路径写回 handoff，交接证据可直接读取。
         base["briefFile"] = str(message_file)
+        # T240：T235 派单分类要求执行派单带 key；dedupe-key 按本次换舵稳定唯一，
+        # --replay 保证重试/自愈重发同文不被幂等 skip 静默吞掉（brief 必须送达）。
+        old = str(base.get("old") or self.helm)
+        dedupe_key = f"handoff:{old}->{ctx['successor']}"
         code, output, error = self.dispatch(
             self.root, ["prompt", "--agent", ctx["successor"],
-                        "--message-file", str(message_file)]
+                        "--message-file", str(message_file),
+                        "--dedupe-key", dedupe_key, "--replay"]
         )
         if code != 0:
             return self._handoff_fail("dispatch prompt", error or output, base)
@@ -4656,6 +4661,7 @@ class Guard:
             recoveredFrom="failed", error="", reclaim="", reset="",
         )
         self.helm = name
+        name_note = self._sync_helm_agent_name(name)
         self.handoff_failed_noted = False
         self.handoff_attempted = False
         self.handoff_wait_rounds = 0
@@ -4666,11 +4672,11 @@ class Guard:
         self._notify_handoff(
             "guard 交接",
             f"交接失败已按 registry 唯一现役自愈：{name}"
-            f"（pane {pane}，tab {tab}）；请 Captain 知悉。",
+            f"（pane {pane}，tab {tab}）；请 Captain 知悉{name_note}。",
         )
         self.log(
             f"交接失败自愈（registry 唯一现役）：{fields.get('new') or '(空)'}"
-            f" → {name}（pane {pane}，tab {tab}）")
+            f" → {name}（pane {pane}，tab {tab}）{name_note}")
         return True
 
     def _recover_failed_handoff(self, fields: dict[str, str],
@@ -4707,6 +4713,7 @@ class Guard:
             reset="",
         )
         self.helm = successor
+        name_note = self._sync_helm_agent_name(successor)
         self.handoff_failed_noted = False
         # P1-2：与 _continue_handoff_finish 同口径复位，同进程内可再次交接。
         self.handoff_attempted = False
@@ -4718,9 +4725,10 @@ class Guard:
         self._notify_handoff(
             "guard 交接",
             f"交接失败已恢复：继任 {successor} 已有首报回执，按实际接手处理；"
-            "请 Captain 知悉。",
+            f"请 Captain 知悉{name_note}。",
         )
-        self.log(f"交接失败已恢复：继任 {successor} 已有首报回执（FB-104）")
+        self.log(
+            f"交接失败已恢复：继任 {successor} 已有首报回执（FB-104）{name_note}")
         return True
 
     def _continue_handoff_prepare(self, ctx: dict, fields: dict[str, str],
