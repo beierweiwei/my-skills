@@ -1728,6 +1728,9 @@ class Guard:
     last_write_at: float | None = field(default=None, init=False)
     blocked_since: dict[str, float] = field(default_factory=dict, init=False)
     blocked_last_wake: dict[str, float] = field(default_factory=dict, init=False)
+    # T264/FB-155：blocked episode 重复 epoch——同一 blocked 状态每成功送达一次
+    # 递增一代，供 wake 引擎生成新事件键，避免重复叫醒撞上已 resolved 的 episode。
+    blocked_wake_epoch: dict[str, int] = field(default_factory=dict, init=False)
     approval_last_wake: dict[str, float] = field(default_factory=dict, init=False)
     approval_max_logged: set[str] = field(default_factory=set, init=False)
     approval_logged: set[str] = field(default_factory=set, init=False)
@@ -5763,8 +5766,26 @@ class Guard:
             if key not in active:
                 del self.blocked_since[key]
                 self.blocked_last_wake.pop(key, None)
+                self.blocked_wake_epoch.pop(key, None)
         self.blocked_since.update(active)
         return active
+
+    def _blocked_epochs(self, blocked: list[dict],
+                        since_map: dict[str, float]) -> dict[str, str]:
+        """T264：blocked episode 重复 epoch（首次观察时间 + 已送达代数）。
+
+        同一次 blocked 期间首次叫醒与每次成功送达后各成一代；guard 重启后
+        blocked_since 为新值，同样自然形成新代，不与历史 resolved episode 冲突。
+        """
+        epochs: dict[str, str] = {}
+        for agent in blocked:
+            key = self._blocked_key(agent)
+            if not key:
+                continue
+            since = float(since_map.get(key, 0.0) or 0.0)
+            count = int(self.blocked_wake_epoch.get(key, 0) or 0)
+            epochs[key] = f"{since:.3f}:{count}"
+        return epochs
 
     def _blocked_minutes(self, now: float, agent: dict,
                          since_map: dict[str, float]) -> int:
@@ -7193,6 +7214,7 @@ class Guard:
         return {
             "workers": workers, "running": running, "blocked": blocked,
             "claude_runs": claude_runs, "blocked_since": blocked_since,
+            "blocked_wake_epochs": self._blocked_epochs(blocked, blocked_since),
             "stuck": stuck, "approval_due": approval_due,
             "approval_repeat_due": approval_repeat_due,
             "pending": pending, "residual": residual, "paused": paused,
@@ -7847,6 +7869,11 @@ class Guard:
                 key = self._blocked_key(agent)
                 if key:
                     self.blocked_last_wake[key] = now
+            for agent in blocked:
+                key = self._blocked_key(agent)
+                if key:
+                    self.blocked_wake_epoch[key] = (
+                        int(self.blocked_wake_epoch.get(key, 0) or 0) + 1)
             for entry in ctx["approval_due"]:
                 self.approval_last_wake[self._approval_key(entry)] = now
             if not blocked and not ctx["approval_due"]:

@@ -11,6 +11,12 @@
 - 角色文件减法：删除 `references/role-details.md` 过时旧模板摘录（117KB→889B，仅留真源指针）；合并 T242 提交/回执、progress/Next Step 写入、F4 工位处置、角色扩展等重复段落；去掉脚本已默认校验/阈值细节（回执证据拒收、默认值复述等）；三栈 21 个角色组合产物体量全部不增（前后对比见 `.planning/evidence/t256/slim-audit.md`）。
 - 回归：新增 `scripts/tests/test_t256_role_priority_slim.py`（三栈全角色引用首条、旧措辞生产目录清零、规则正文口径、体量不增、脚本默认校验不复述）；更新 `test_s1_consistency.py` A4.1 断言。
 
+### T264 blocked 重复叫醒第三轮修复（FB-155）
+
+- `crew-guard.py` 新增 blocked episode repeat epoch（按 agent 记录首次观察时间与已送达代数），`crew_wake_content._episode_facts` 将 `blocked:<name>@<epoch>` 纳入 episode 键；blocked 重复叫醒到期后生成新 episode，不再因首轮 episode 已 `resolved` 被 `WakeStore.acquire` 拒绝而静默落成 `wake-file`。其它 wake 事实键与无 epoch 的 legacy 调用口径不变。
+- 新增真实 wake 引擎集成回归 `scripts/tests/test_t264_blocked_repeat_engine.py`：blocked 三轮时间线 first=true / second=false / third=true（含 blocked 处置口径与 33 分钟年龄）、store 两个 resolved episode 及 `delivered_at` 断言。
+- 项目 verify-crew `guard-wake` feature 更新为期望第三轮 `woke=true`，`guard_probe.py` blocked 场景输出 `promptCalls` 供文案断言。
+
 ### T249 角色单一真源与 `.crew` 统一布局 + progress 统一写入
 
 - 项目角色单一真源 `.crew/agents/<role>.md`（技能基类 + 项目增量，`extends: skill:<role>`、`managed:false`、runtime 无关）；配置 `.crew/orchestration.json`；运行状态 `.crew/runtime/`（原 `.git/crew/`，默认 gitignore）。

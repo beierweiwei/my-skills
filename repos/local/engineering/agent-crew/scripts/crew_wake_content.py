@@ -64,7 +64,7 @@ def _episode_id(receipt_keys: set[str], reason: str,
 
 def _episode_facts(ctx: dict, approval: bool) -> tuple[set[str], set[str],
                                                       set[str]]:
-    """当轮事实键：到期边沿 / blocked worker / 审批（排序后进 episode 键）。"""
+    """当轮事实键：到期边沿 / blocked worker（带 repeat epoch）/ 审批（排序后进 episode 键）。"""
     facts = ctx.get("edge_facts") or {}
     edges = {f"edge:{worker}|{seq}"
              for worker, seq in (facts.get("finished_seqs") or {}).items()
@@ -77,9 +77,16 @@ def _episode_facts(ctx: dict, approval: bool) -> tuple[set[str], set[str],
             key = item.get("key")
         if key:
             edges.add(str(key))
-    blocked = {f"blocked:{agent.get('name')}"
-               for agent in ctx.get("blocked") or []
-               if agent.get("name")}
+    epochs = ctx.get("blocked_wake_epochs") or {}
+    blocked = set()
+    for agent in ctx.get("blocked") or []:
+        name = str(agent.get("name") or agent.get("pane_id")
+                   or agent.get("pane") or "").strip()
+        if not name:
+            continue
+        epoch = epochs.get(name)
+        suffix = f"@{epoch}" if epoch not in (None, "") else ""
+        blocked.add(f"blocked:{name}{suffix}")
     approval_keys = {"approval:helm"} if approval else set()
     return edges, blocked, approval_keys
 
