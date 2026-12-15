@@ -4,7 +4,7 @@
 
 ## 适用与退出条件
 
-- 适用：项目启动 ctx 过大（角色组合产物 >10KB、CONTEXT >3KB、独立编排文件 >6KB、BOOT >4KB），需要把规则正文移回技能源/项目 docs，只留动作、判据与指针。
+- 适用：项目启动 ctx 过大（角色组合产物 >10KB，helm/firstmate 另留 100B 余量即 >10140B；CONTEXT >3KB、独立编排文件 >6KB、BOOT >4KB），需要把规则正文移回技能源/项目 docs，只留动作、判据与指针。
 - 不适用：技能源模板本体（`templates/agents/**`）的瘦身（走技能维护流）；单条路径/措辞修正。
 - 退出：覆盖层只留项目增量；doctor `role.overlay_budget`/`context.baseline` 不再 warn；交接读量回到预算内。
 
@@ -39,7 +39,7 @@
 ### Phase 5: 验证与证据
 - owner: builder
 - [ ] `python3 scripts/doctor.py --only role.overlay_budget`、`--only context.baseline` 均 pass（无 warn 触发项）
-- [ ] 复算前后字节表与 `--digest --boot` 首屏字节；BOOT ≤4KB、组合 ≤10KB、CONTEXT ≤3KB、独立编排文件 ≤6KB
+- [ ] 复算前后字节表与 `--digest --boot` 首屏字节；BOOT ≤4KB、组合 ≤10KB（helm/firstmate ≤10140B）、CONTEXT ≤3KB、独立编排文件 ≤6KB
 - [ ] 证据落盘：命令 → 通过/失败 + 前后体积表
 - **Status:** pending
 

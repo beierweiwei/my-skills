@@ -68,10 +68,12 @@ AGENTS_BUDGET_NEXT = (
 )
 # H2/H3 上下文预算（非阻断 warn；T182 收紧）：
 #   覆盖层只写增量（helm/firstmate ≤1.5KB，其他 ≤1KB）；
-#   组合产物 >10KB → 提示覆盖层/基类瘦身；
+#   组合产物 >10KB → 提示覆盖层/基类瘦身；helm/firstmate 留 ≥100B 余量（T265 与 test_t182 同口径）；
 #   CONTEXT >3KB 或 AGENTS 受管块 >6KB → 提示正文移 docs；
 #   角色组合 + AGENTS + CONTEXT + 交接必读估算 >60KB → 提示先摘要/清理交接必读。
 ROLE_COMPOSED_MAX_BYTES = 10 * 1024
+ROLE_COMPOSED_HEADROOM_BYTES = 100
+ROLE_COMPOSED_HELM_FIRSTMATE_MAX = ROLE_COMPOSED_MAX_BYTES - ROLE_COMPOSED_HEADROOM_BYTES
 # T195：接手首报历史感知检查（只看 72h 内最新首报，避免回溯旧回执噪声）
 HISTORY_REF_RE = re.compile(
     r"(?:crew-read(?:\.py)?\s+history|crew-history(?:\.py)?|history[:：])")
@@ -1780,9 +1782,10 @@ class Doctor:
         return sizes, errors
 
     def check_role_overlay_budget(self) -> Result:
-        """H2（S8/S9/T182）：覆盖层超限或组合产物 >10KB → warn，提示瘦身。
+        """H2（S8/S9/T182/T265）：覆盖层超限或组合产物超线 → warn，提示瘦身。
 
-        阈值：helm/firstmate 覆盖层 1.5KB、其他 1KB；组合产物 10KB；三栈同规则。
+        阈值：helm/firstmate 覆盖层 1.5KB、其他 1KB；组合产物 10KB（helm/firstmate
+        另留 100B 余量 → 10140B）；三栈同规则。
         覆盖层只写增量，规则正文留技能源 `references/`。
         """
         entries = self.role_entries()
@@ -1798,16 +1801,24 @@ class Doctor:
                      if role in ("helm", "firstmate") else ROLE_OVERLAY_OTHER_MAX)
             overlays.append((rel, f"{runtime}/{role}", entry["path"].stat().st_size, limit))
         composed, compose_errors = self._composed_role_sizes(entries)
+
+        def composed_limit(role: str) -> int:
+            if role in ("helm", "firstmate"):
+                return ROLE_COMPOSED_HELM_FIRSTMATE_MAX
+            return ROLE_COMPOSED_MAX_BYTES
+
         triggers = [f"{rel} {size}B > {limit}B（{label}）"
                     for rel, label, size, limit in overlays if size > limit]
-        triggers += [f"组合产物 {role} {size}B > {ROLE_COMPOSED_MAX_BYTES}B"
-                     for role, size in composed if size > ROLE_COMPOSED_MAX_BYTES]
+        triggers += [f"组合产物 {role} {size}B > {composed_limit(role)}B"
+                     for role, size in composed if size > composed_limit(role)]
         detail = (
             "覆盖层：" + "、".join(f"{rel} {size}B" for rel, _, size, _ in overlays)
             + "；组合产物：" + ("、".join(f"{role} {size}B" for role, size in composed)
                                 or "不可用")
             + f"；阈值：helm/firstmate {ROLE_OVERLAY_HELM_FIRSTMATE_MAX}B、"
               f"其他 {ROLE_OVERLAY_OTHER_MAX}B、组合产物 {ROLE_COMPOSED_MAX_BYTES}B"
+              f"（helm/firstmate ≤{ROLE_COMPOSED_HELM_FIRSTMATE_MAX}B，"
+              f"留 {ROLE_COMPOSED_HEADROOM_BYTES}B 余量）"
               f"（口径＝组合正文，不含 frontmatter）"
         )
         if compose_errors:

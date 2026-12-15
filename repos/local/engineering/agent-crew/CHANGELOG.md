@@ -17,6 +17,12 @@
 - 新增真实 wake 引擎集成回归 `scripts/tests/test_t264_blocked_repeat_engine.py`：blocked 三轮时间线 first=true / second=false / third=true（含 blocked 处置口径与 33 分钟年龄）、store 两个 resolved episode 及 `delivered_at` 断言。
 - 项目 verify-crew `guard-wake` feature 更新为期望第三轮 `woke=true`，`guard_probe.py` blocked 场景输出 `promptCalls` 供文案断言。
 
+### T265 修复组合产物体量门禁缺口（FB-156，T261 验收发现）
+
+- 真实项目装配口径下 helm/firstmate 组合产物压缩至 ≤10140B：`_shared/firstmate.body.md` 4897→4800B，`_shared/helm.body.md` 去重轮换措辞并把回执字段（--ref/--completion/--kind）收敛到 helm 引用行（体积持平 4768B），三栈 runtime 模板去重/精简（helm/firstmate 共 6 份）；项目覆盖层 `.crew/agents/helm.md` 677→410B、`.crew/agents/firstmate.md` 1002→557B（去元说明，保留项目增量指针）。
+- 统一门禁口径：`doctor role.overlay_budget` 对 helm/firstmate 启用 10140B（10KB 含 100B 余量），其他角色 10240B；`test_t182_context_slim` 使用本项目真实覆盖层断言三栈 ≤10140B，并补经 doctor 的 10140B 通过 / 10141B warn 边界回归（防最小夹具掩盖超线）。
+- 证据与回归：真实项目装配三栈 helm 最大 9941B（dev 源路径 9993B）、firstmate 最大 10025B（dev 源路径 10077B）；`doctor role.overlay_budget` pass；证据见 `.planning/evidence/t265/slim-audit.md`。
+
 ### T249 角色单一真源与 `.crew` 统一布局 + progress 统一写入
 
 - 项目角色单一真源 `.crew/agents/<role>.md`（技能基类 + 项目增量，`extends: skill:<role>`、`managed:false`、runtime 无关）；配置 `.crew/orchestration.json`；运行状态 `.crew/runtime/`（原 `.git/crew/`，默认 gitignore）。

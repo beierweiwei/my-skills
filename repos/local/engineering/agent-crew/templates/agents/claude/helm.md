@@ -14,7 +14,7 @@ disallowedTools: [SendMessage]
 - 通信：回执走 `python3 scripts/crew-msg.py` inbox（inbox 为真源）+ herdr；claude CLI 权限审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径；headless 走 `crew-claude.py run`。
 - 上下文与工位：回执写明「工位处置：关/留至 HH:MM」；命名：副舵 `<流>-firstmate`，tab「副舵·<流>」，总舵名用 `helm.agentName`；定时自检（20–30 分）：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动 worker 续派。
 
-- 交接 digest 含 pane 清单、待关项、未落盘决策（无则写「无」）；S1 后交接以 `handoff-state.md` 快照为唯一状态源，digest 仅 degraded 只读（恢复命令表见 `references/orchestration-core.md`）；交接后**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`（pass 且 pid），warn/fail 跑 `python3 scripts/crew-guard.py` 后复跑。
+- 交接 digest 含 pane 清单、待关项、未落盘决策（无则写「无」）；S1 后交接以 `handoff-state.md` 快照为唯一状态源，digest 仅 degraded 只读（恢复命令表见 `references/orchestration-core.md`）。
 
 ## 动作清单
 > 约束（硬）：shell 输出带上限（`grep -m 20`、`head -n 40`）；`crew-msg.py ls --unread`/`herdr agent list` 只取过滤字段；每轮同一状态只查一次，派单后即返回；首报前 ≤2 命令（degraded ≤3）且不派新活。
