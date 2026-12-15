@@ -1,67 +1,86 @@
 #!/usr/bin/env python3
-"""crew-reaper 执行层：只经 dispatch.py 关闭 pane/tab（T167 拆分）。
-
-单条 dispatch 失败只记录并继续其余安全项；禁止裸 herdr 生命周期。
-"""
+"""crew-reaper 执行层薄委托：实现位于 crew_cli.reaper.execute（T269 P2）。"""
 
 from __future__ import annotations
 
-import subprocess
+import json
 import sys
+import types
 from pathlib import Path
 
-sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from crew_reaper_reconcile import Report  # noqa: E402
-
-DISPATCH_PATH = Path(__file__).resolve().with_name("dispatch.py")
+sys.dont_write_bytecode = True
 
 
-def run_dispatch(root: Path, argv: list[str]) -> tuple[int, str, str]:
-    cmd = [sys.executable, str(DISPATCH_PATH), "--root", str(root), *argv]
-    try:
-        proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
-    except OSError as exc:
-        return 1, "", f"无法执行 dispatch.py：{exc}"
-    return proc.returncode, proc.stdout, proc.stderr
+def _locate_pkg_root() -> Path | None:
+    """定位 crew_cli 包根：技能源布局、cwd 向上、项目配置 skillRoot。"""
+    def _ok(cand: Path | None) -> Path | None:
+        if cand is not None and (cand / "crew_cli" / "__init__.py").is_file():
+            return cand.resolve()
+        return None
+
+    here = Path(__file__).resolve()
+    found = _ok(here.parent.parent)
+    if found is not None:
+        return found
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        found = _ok(cand)
+        if found is not None:
+            return found
+    for base in (cwd, *cwd.parents):
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            cfg_path = base / rel
+            if not cfg_path.is_file():
+                continue
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            skill_root = cfg.get("skillRoot") if isinstance(cfg, dict) else None
+            if isinstance(skill_root, str) and skill_root.strip():
+                found = _ok(Path(skill_root).expanduser())
+                if found is not None:
+                    return found
+    return None
 
 
-def _safe_dispatch(dispatch, argv: list[str]) -> tuple[int, str, str]:
-    try:
-        return dispatch(argv)
-    except Exception as exc:  # noqa: BLE001 - 单条失败不中断其余安全项
-        return 1, "", f"{type(exc).__name__}: {exc}"
+_ROOT = _locate_pkg_root()
+if _ROOT is not None and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from crew_cli.reaper import execute as _impl
 
 
-def execute_actions(report: Report, dispatch) -> None:
-    failed_tabs: set[str] = set()
-    for action in report.actions:
-        if action.action == "pane close":
-            code, output, error = _safe_dispatch(
-                dispatch, ["pane", "close", "--pane", action.target,
-                "--caller", "crew-reaper"],
-            )
-            if code == 0:
-                action.status = "closed"
-            else:
-                action.status = "failed"
-                detail = (error or output).strip() or f"退出码 {code}"
-                action.reason += f"；dispatch 失败：{detail}"
-                if action.tab:
-                    failed_tabs.add(action.tab)
-            continue
-        if action.target in failed_tabs:
-            action.status = "skipped"
-            action.reason += "；同 tab pane 关闭失败，跳过 tab 关闭"
-            continue
-        code, output, error = _safe_dispatch(
-            dispatch, ["tab", "close", "--tab", action.target,
-                "--caller", "crew-reaper"],
-        )
-        if code == 0:
-            action.status = "closed"
-        else:
-            action.status = "failed"
-            detail = (error or output).strip() or f"退出码 {code}"
-            action.reason += f"；dispatch 失败：{detail}"
+def __getattr__(name):
+    """未注册模块（spec 加载）同样转发属性读取。"""
+    return getattr(_impl, name)
+
+
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))
+
+
+class _CompatModule(types.ModuleType):
+    """旧单模块语义转发属性读写与打桩（P2 过渡薄壳，P4/P5 删除）。"""
+
+    def __getattr__(self, name):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("__") and name.endswith("__"):
+            super().__setattr__(name, value)
+            return
+        setattr(_impl, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+            return
+        delattr(_impl, name)
+
+
+if __name__ != "__main__":
+    _self = sys.modules.get(__name__)
+    if (_self is not None and type(_self) is types.ModuleType
+            and Path(getattr(_self, "__file__", "")).resolve() == Path(__file__).resolve()):
+        _self.__class__ = _CompatModule

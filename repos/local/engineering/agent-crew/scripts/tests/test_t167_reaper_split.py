@@ -71,37 +71,64 @@ class FileLengthTest(unittest.TestCase):
                 self.assertLessEqual(lines, MAX_LINES, filename)
 
 
+REAPER_PKG = SKILL_ROOT / "crew_cli" / "reaper"
+
+
+def _module_names(path: Path) -> set[str]:
+    """模块顶层 import 的完整模块名（含相对导入解析为 crew_cli 全名）。"""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    pkg_rel = path.relative_to(SKILL_ROOT).with_suffix("").parts[:-1]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = pkg_rel[: len(pkg_rel) - (node.level - 1)]
+                parts = (*base, *((node.module,) if node.module else ()))
+                module = ".".join(parts)
+            else:
+                module = node.module or ""
+            if module:
+                names.add(module)
+            for alias in node.names:
+                cand = f"{module}.{alias.name}" if module else alias.name
+                names.add(cand)
+    return names
+
+
 class DependencyDirectionTest(unittest.TestCase):
+    """T269：依赖方向断言迁移到 crew_cli/reaper 包内模块。"""
+
     def test_common_depends_on_no_split_module(self):
-        imported = _imported_modules(SCRIPTS / "crew_reaper_common.py")
+        imported = _module_names(REAPER_PKG / "common.py")
         self.assertFalse(
-            {name for name in imported if name.startswith("crew_reaper_")},
+            {name for name in imported
+             if name.startswith("crew_cli.reaper.")
+             and not name.startswith("crew_cli.reaper.pane_audit")},
             imported,
         )
 
     def test_sources_and_helm_do_not_depend_upward(self):
-        for filename in ("crew_reaper_sources.py", "crew_reaper_helm.py"):
+        for filename in ("sources.py", "helm.py"):
             with self.subTest(filename=filename):
-                imported = _imported_modules(SCRIPTS / filename)
-                self.assertNotIn("crew_reaper_reconcile", imported)
-                self.assertNotIn("crew_reaper_report", imported)
-                self.assertNotIn("crew_reaper_execute", imported)
+                imported = _module_names(REAPER_PKG / filename)
+                for forbidden in ("reconcile", "report", "execute"):
+                    self.assertNotIn(f"crew_cli.reaper.{forbidden}", imported)
 
     def test_reconcile_does_not_depend_on_outer_layers(self):
-        imported = _imported_modules(SCRIPTS / "crew_reaper_reconcile.py")
-        self.assertIn("crew_reaper_helm", imported)
-        for outer in ("crew_reaper_sources", "crew_reaper_report",
-                      "crew_reaper_execute"):
-            self.assertNotIn(outer, imported)
+        imported = _module_names(REAPER_PKG / "reconcile.py")
+        self.assertIn("crew_cli.reaper.helm", imported)
+        for outer in ("sources", "report", "execute"):
+            self.assertNotIn(f"crew_cli.reaper.{outer}", imported)
 
     def test_report_and_execute_only_depend_on_reconcile(self):
-        for filename in ("crew_reaper_report.py", "crew_reaper_execute.py"):
+        for filename in ("report.py", "execute.py"):
             with self.subTest(filename=filename):
-                imported = _imported_modules(SCRIPTS / filename)
-                self.assertIn("crew_reaper_reconcile", imported)
-                for other in ("crew_reaper_sources", "crew_reaper_helm",
-                              "crew_reaper_common"):
-                    self.assertNotIn(other, imported)
+                imported = _module_names(REAPER_PKG / filename)
+                self.assertIn("crew_cli.reaper.reconcile", imported)
+                for other in ("sources", "helm", "common"):
+                    self.assertNotIn(f"crew_cli.reaper.{other}", imported)
 
 
 class ImportCompatibilityTest(unittest.TestCase):

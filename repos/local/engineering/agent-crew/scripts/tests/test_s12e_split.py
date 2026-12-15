@@ -13,11 +13,17 @@ from pathlib import Path
 
 _SCRIPTS = Path(__file__).resolve().parent.parent
 TARGETS = ("pane-audit.py", "crew-msg.py", "crew-reaper.py")
+# T269：pane-audit / crew-reaper 实现已迁 crew_cli/reaper；包内模块同受 80 行约束。
+_PKG_TARGETS = (
+    sorted((_SCRIPTS.parent / "crew_cli" / "reaper").rglob("*.py"))
+)
 MAX_LINES = 80
 
 
-def long_functions(filename: str) -> list[tuple[str, int]]:
-    tree = ast.parse((_SCRIPTS / filename).read_text(encoding="utf-8"))
+def long_functions(path_or_name) -> list[tuple[str, int]]:
+    path = (Path(path_or_name) if isinstance(path_or_name, Path)
+            else _SCRIPTS / path_or_name)
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     return [
         (node.name, node.end_lineno - node.lineno + 1)
         for node in ast.walk(tree)
@@ -35,6 +41,13 @@ class FunctionLengthTest(unittest.TestCase):
                     [], offenders,
                     f"{filename} 存在 >{MAX_LINES} 行函数：{offenders}",
                 )
+
+    def test_package_no_function_exceeds_80_lines(self):
+        for path in _PKG_TARGETS:
+            with self.subTest(module=str(path.relative_to(_SCRIPTS.parent))):
+                offenders = long_functions(path)
+                self.assertEqual([], offenders,
+                                 f"{path.name} 存在 >{MAX_LINES} 行函数：{offenders}")
 
 
 if __name__ == "__main__":

@@ -1,134 +1,94 @@
 #!/usr/bin/env python3
-"""只读监控 Git worktree，并提供 WT 规则的检查命令。
-
-默认：监控未合并/未提交状态，状态变化时通过 Herdr 发通知；不执行合并、不删除。
-检查：
-  --whereami [--expect-path P] [--expect-branch B]   当前 cwd 归属校验（WT2）
-  --check-scope                                       linked worktree 越界写 `.planning/` 检测（T93）
-  --check-merge <source> [--base <target>]           合并后三验（WT4）
-  --env-diff                                         主仓有、worktree 缺的本地配置/依赖 + 类型建议（WT3/T93）
-  --status                                            git + 登记 sidecar 并集（只读）
-  --pre-merge [--base <target>]                       未合并分支清单（非空 rc=1）
-  --abandon <branch>                                  核销未合并分支（只改状态，不删除）
-  --squash <commit>                                   核销已 squash 的 commit（只改状态）
-  --cleanup --dry-run                                 列出将清理项与动作（不删除）
-  --cleanup --apply                                   执行清理（T157：先关空闲 herdr 工作区，再删已合入 worktree/分支，非 force）
-
-真源：git worktree list + git branch --no-merged；登记 sidecar
-`<crew-dir>/worktrees.json` 可选，缺失只告警。跨仓（repo_key 不符）一律拒绝。
-
-sidecar 结构（可手写，也可由 --abandon/--squash 递增）：
-  {"repo_key": "<git-common-dir 真实路径>",
-   "worktrees": [{"path": "...", "branch": "...", "owner": "...", "workspace": "..."}],
-   "abandoned": ["task/old"], "squashed": ["<full-sha>"]}
-
-用法：
-  python3 scripts/worktree-watch.py --once
-  python3 scripts/worktree-watch.py --interval 60
-  python3 scripts/worktree-watch.py --whereami --expect-branch task/foo --json
-  python3 scripts/worktree-watch.py --check-scope --json
-  python3 scripts/worktree-watch.py --check-merge task/foo --base master
-  python3 scripts/worktree-watch.py --env-diff
-  python3 scripts/worktree-watch.py --status --json
-  python3 scripts/worktree-watch.py --pre-merge --base master
-  python3 scripts/worktree-watch.py --abandon task/old
-  python3 scripts/worktree-watch.py --cleanup --dry-run
-  python3 scripts/worktree-watch.py --cleanup --apply
-"""
+"""worktree-watch 薄委托：实现位于 crew_cli.reaper.worktree（T269 P2）；参数/输出/退出码不变。"""
 
 from __future__ import annotations
 
-import argparse
+import json
 import sys
+import types
 from pathlib import Path
 
-sys.dont_write_bytecode = True  # 不在技能 scripts/ 留 __pycache__
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-# T158：CLI 薄壳。兼容再导出——dispatch.py 与测试按路径加载本模块后直接调用
-# 这些 sidecar 符号（与拆分前同一模块属性语义），不要删。
-from worktree_common import (  # noqa: F401
-    branch_name,
-    cross_repo_error,
-    load_sidecar,
-    parse_worktrees,
-    prune_sidecar_entries,
-    repo_key_of,
-    save_sidecar,
-    sidecar_entries,
-    sidecar_path,
-)
-from worktree_status import (  # noqa: E402
-    check_merge,
-    check_scope,
-    env_diff,
-    pre_merge,
-    status,
-    watch,
-    whereami,
-)
-from worktree_cleanup import abandon, cleanup, squash  # noqa: E402
+sys.dont_write_bytecode = True
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--interval", type=int, default=0, help="0=只跑一次；>0 循环秒数")
-    parser.add_argument("--once", action="store_true", help="只跑一次（默认即一次）")
-    parser.add_argument(
-        "--base",
-        help="合并目标分支（cleanup 缺省：配置 worktree.baseBranch > crew-v2 > master；"
-             "其他命令缺省 master）")
-    parser.add_argument("--no-notify", action="store_true")
-    parser.add_argument("--state-file", help="通知去重状态文件")
-    parser.add_argument("--whereami", action="store_true", help="校验当前 cwd 归属（WT2）")
-    parser.add_argument(
-        "--check-scope", action="store_true",
-        help="linked worktree 越界写 .planning/ 检测（非空 rc=1，T93）")
-    parser.add_argument("--expect-path", help="期望的 worktree 路径")
-    parser.add_argument("--expect-branch", help="期望的当前分支")
-    parser.add_argument("--check-merge", metavar="SOURCE", help="合并后三验（WT4）")
-    parser.add_argument("--env-diff", action="store_true", help="本地配置/依赖差异（WT3）")
-    parser.add_argument("--status", action="store_true", help="worktree 状态并集（只读）")
-    parser.add_argument(
-        "--pre-merge", action="store_true", help="未合并分支清单（非空 rc=1）"
-    )
-    parser.add_argument("--abandon", metavar="BRANCH", help="核销未合并分支（只改状态）")
-    parser.add_argument("--squash", metavar="COMMIT", help="核销已 squash 的 commit")
-    parser.add_argument("--cleanup", action="store_true", help="清理（配 --dry-run 或 --apply）")
-    parser.add_argument("--dry-run", action="store_true", help="cleanup 只列将执行的动作")
-    parser.add_argument(
-        "--apply", action="store_true",
-        help="执行清理：先关空闲 herdr 工作区，再删已合入 worktree/分支（非 force）")
-    parser.add_argument(
-        "--assume-no-herdr", action="store_true",
-        help="确认无 herdr 工作区占用（herdr 未安装时允许继续删树；默认保守跳过）")
-    parser.add_argument("--json", action="store_true", help="检查命令输出 JSON")
-    args = parser.parse_args()
+def _locate_pkg_root() -> Path | None:
+    """定位 crew_cli 包根：技能源布局、cwd 向上、项目配置 skillRoot。"""
+    def _ok(cand: Path | None) -> Path | None:
+        if cand is not None and (cand / "crew_cli" / "__init__.py").is_file():
+            return cand.resolve()
+        return None
 
-    if args.whereami:
-        return whereami(args)
-    if args.check_scope:
-        return check_scope(args)
-    if args.check_merge:
-        return check_merge(args)
-    if args.env_diff:
-        return env_diff(args)
-    if args.status:
-        return status(args)
-    if args.pre_merge:
-        return pre_merge(args)
-    if args.abandon:
-        return abandon(args)
-    if args.squash:
-        return squash(args)
-    if args.cleanup:
-        return cleanup(args)
-    return watch(args)
+    here = Path(__file__).resolve()
+    found = _ok(here.parent.parent)
+    if found is not None:
+        return found
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        found = _ok(cand)
+        if found is not None:
+            return found
+    for base in (cwd, *cwd.parents):
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            cfg_path = base / rel
+            if not cfg_path.is_file():
+                continue
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            skill_root = cfg.get("skillRoot") if isinstance(cfg, dict) else None
+            if isinstance(skill_root, str) and skill_root.strip():
+                found = _ok(Path(skill_root).expanduser())
+                if found is not None:
+                    return found
+    return None
+
+
+_ROOT = _locate_pkg_root()
+if _ROOT is not None and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from crew_cli.reaper import worktree as _impl
+
+
+def __getattr__(name):
+    """未注册模块（spec 加载）同样转发属性读取。"""
+    return getattr(_impl, name)
+
+
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))
+
+
+class _CompatModule(types.ModuleType):
+    """旧单模块语义转发属性读写与打桩（P2 过渡薄壳，P4/P5 删除）。"""
+
+    def __getattr__(self, name):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("__") and name.endswith("__"):
+            super().__setattr__(name, value)
+            return
+        setattr(_impl, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+            return
+        delattr(_impl, name)
+
+
+if __name__ != "__main__":
+    _self = sys.modules.get(__name__)
+    if (_self is not None and type(_self) is types.ModuleType
+            and Path(getattr(_self, "__file__", "")).resolve() == Path(__file__).resolve()):
+        _self.__class__ = _CompatModule
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        raise SystemExit(_impl.cli.main())
     except KeyboardInterrupt:
         raise SystemExit(0)
     except Exception as exc:  # noqa: BLE001

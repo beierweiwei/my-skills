@@ -16,7 +16,7 @@ dependencies = []
 crew = "crew_cli.cli:main"
 
 [tool.setuptools]
-packages = ["crew_cli", "crew_cli.core", "crew_cli.docmodel", "crew_cli.dispatch", "crew_cli.guard", "crew_cli.resources"]
+packages = ["crew_cli", "crew_cli.core", "crew_cli.docmodel", "crew_cli.dispatch", "crew_cli.guard", "crew_cli.reaper", "crew_cli.reaper.pane_audit", "crew_cli.reaper.worktree", "crew_cli.resources"]
 
 [tool.setuptools.package-data]
 "crew_cli.resources" = ["README.md", "SKILL.md", "references/*", "references/**/*", "templates/*", "templates/**/*"]

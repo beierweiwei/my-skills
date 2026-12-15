@@ -112,11 +112,17 @@ class InstallSimulationTest(unittest.TestCase):
                               capture_output=True, text=True, env=env)
 
     def _install_missing_new_modules(self) -> Path:
-        target = Path(self._tmp.name) / "install-missing"
+        """T269：worktree 实现已迁 crew_cli.reaper.worktree；构造缺该子包的安装夹具。"""
+        import shutil
+        base = Path(self._tmp.name) / "missing-base"
+        target = base / "install"
+        base.mkdir(parents=True, exist_ok=True)
         target.mkdir()
+        shutil.copytree(
+            SCRIPTS.parent / "crew_cli", base / "crew_cli",
+            ignore=shutil.ignore_patterns(
+                "__pycache__", "worktree"))
         for name in manifest():
-            if name in NEW_MODULES:
-                continue
             source = SCRIPTS / name
             if source.is_file():
                 (target / name).write_bytes(source.read_bytes())
@@ -130,8 +136,8 @@ class InstallSimulationTest(unittest.TestCase):
                 proc = self._run([str(target / "worktree-watch.py"), "--help"],
                                  extra_env=extra_env)
                 self.assertNotEqual(0, proc.returncode, proc.stdout)
-                self.assertIn("ModuleNotFoundError", proc.stderr)
-                self.assertIn("worktree_common", proc.stderr)
+                self.assertRegex(proc.stderr, r"ModuleNotFoundError|ImportError")
+                self.assertIn("worktree", proc.stderr)
 
     def test_installed_help(self):
         proc = self._run([str(self.install / "worktree-watch.py"), "--help"])

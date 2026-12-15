@@ -1,94 +1,86 @@
-"""worktree-watch 的 herdr 现场感知（T157 拆出，T158 归位）。
-
-只负责读取 herdr 工作区/窗格/agent 状态并定位占用某棵树的 workspace；
-不 import status/cleanup，避免循环依赖。
-"""
+#!/usr/bin/env python3
+"""worktree herdr 薄委托：实现位于 crew_cli.reaper.worktree.herdr（T269 P2）。"""
 
 from __future__ import annotations
 
-import shutil
+import json
+import sys
+import types
 from pathlib import Path
 
-import herdr_cli  # herdr 调用唯一封装
+sys.dont_write_bytecode = True
 
 
-def _is_within(path: Path, root: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-    except (OSError, ValueError):
-        return False
-    return True
-
-
-def herdr_state(warnings: list[str],
-                assume_no_herdr: bool = False) -> tuple[list, list, list] | None:
-    """读取 herdr 工作区/窗格/agent；读取失败返回 None（未知），由调用方保守跳过。
-
-    herdr 未安装默认也返回 None（无法确认工作区占用）；仅在显式
-    `--assume-no-herdr`（确认无 herdr 工作区）时按空状态继续。
-    """
-    if shutil.which("herdr") is None:
-        if assume_no_herdr:
-            warnings.append("herdr 未安装（--assume-no-herdr）：按无工作区占用处理")
-            return [], [], []
-        warnings.append("herdr 未安装：保守跳过所有删树动作"
-                        "（确认无 herdr 工作区时显式 --assume-no-herdr）")
-        return None
-    try:
-        return (
-            herdr_cli.list_items("workspaces", ["workspace", "list"]),
-            herdr_cli.panes(),
-            herdr_cli.agents(),
-        )
-    except herdr_cli.HerdrError as exc:
-        warnings.append(f"herdr 状态读取失败：{exc}（--apply 保守跳过候选）")
+def _locate_pkg_root() -> Path | None:
+    """定位 crew_cli 包根：技能源布局、cwd 向上、项目配置 skillRoot。"""
+    def _ok(cand: Path | None) -> Path | None:
+        if cand is not None and (cand / "crew_cli" / "__init__.py").is_file():
+            return cand.resolve()
         return None
 
-
-def workspace_for_path(path: Path, workspaces: list[dict],
-                       panes: list[dict]) -> tuple[dict | None, str, dict | None]:
-    """定位占用该 worktree 的工作区，返回 (workspace, match, source)。
-
-    match ∈ bound / ambiguous / none：
-    - bound：worktree.checkout_path 落在该树（工作区专属绑定，正常处置）；
-    - ambiguous：仅 pane cwd 命中、无 checkout_path 专属绑定（共享工作区或
-      未绑定），占用未知，调用方必须按 unknown 跳过，不得整区关闭
-      （T159/FB-101）；source={"pane": <命中 pane>, "path": <命中的 cwd>}；
-    - none：无命中。
-    """
-    for workspace in workspaces:
-        tree = workspace.get("worktree")
-        checkout = tree.get("checkout_path") if isinstance(tree, dict) else None
-        if isinstance(checkout, str) and checkout and _is_within(Path(checkout), path):
-            return workspace, "bound", None
-    by_id = {str(item.get("workspace_id")): item for item in workspaces}
-    for pane in panes:
-        for key in ("cwd", "foreground_cwd"):
-            raw = pane.get(key)
-            if isinstance(raw, str) and raw and _is_within(Path(raw), path):
-                workspace = by_id.get(str(pane.get("workspace_id") or ""))
-                return workspace, "ambiguous", {"pane": pane, "path": raw}
-    return None, "none", None
-
-
-def close_workspace(ws_id: str) -> str | None:
-    """关闭 herdr 工作区；成功返回 None，失败返回错误文本（由调用方保留树）。"""
-    try:
-        herdr_cli.run(["workspace", "close", str(ws_id)])
-    except herdr_cli.HerdrError as exc:
-        return str(exc)
+    here = Path(__file__).resolve()
+    found = _ok(here.parent.parent)
+    if found is not None:
+        return found
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        found = _ok(cand)
+        if found is not None:
+            return found
+    for base in (cwd, *cwd.parents):
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            cfg_path = base / rel
+            if not cfg_path.is_file():
+                continue
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            skill_root = cfg.get("skillRoot") if isinstance(cfg, dict) else None
+            if isinstance(skill_root, str) and skill_root.strip():
+                found = _ok(Path(skill_root).expanduser())
+                if found is not None:
+                    return found
     return None
 
 
-def workspace_statuses(workspace: dict, agents: list[dict]) -> list[str]:
-    """工作区内 agent 状态（含 workspace 聚合状态）；空表示无 agent。"""
-    ws_id = str(workspace.get("workspace_id") or "")
-    statuses = [
-        str(agent.get("agent_status") or "").strip()
-        for agent in agents
-        if str(agent.get("workspace_id") or "") == ws_id
-    ]
-    aggregate = str(workspace.get("agent_status") or "").strip()
-    if aggregate:
-        statuses.append(aggregate)
-    return [status for status in statuses if status]
+_ROOT = _locate_pkg_root()
+if _ROOT is not None and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from crew_cli.reaper.worktree import herdr as _impl
+
+
+def __getattr__(name):
+    """未注册模块（spec 加载）同样转发属性读取。"""
+    return getattr(_impl, name)
+
+
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))
+
+
+class _CompatModule(types.ModuleType):
+    """旧单模块语义转发属性读写与打桩（P2 过渡薄壳，P4/P5 删除）。"""
+
+    def __getattr__(self, name):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("__") and name.endswith("__"):
+            super().__setattr__(name, value)
+            return
+        setattr(_impl, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+            return
+        delattr(_impl, name)
+
+
+if __name__ != "__main__":
+    _self = sys.modules.get(__name__)
+    if (_self is not None and type(_self) is types.ModuleType
+            and Path(getattr(_self, "__file__", "")).resolve() == Path(__file__).resolve()):
+        _self.__class__ = _CompatModule

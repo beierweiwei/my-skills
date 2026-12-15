@@ -1,9 +1,10 @@
-"""crew CLI 顶层入口：域注册、统一错误与退出码框架（P2：dispatch/guard/handoff 已接线）。
+"""crew CLI 顶层入口：域注册、统一错误与退出码框架（P2：dispatch/guard/reaper 已接线）。
 
 命令映射依据 `.planning/cli-refactor/proposal.md` §4：旧 33 CLI + 3 壳脚本 →
 `crew <域> <命令>`，参数/输出/退出码在 P2/P3 接线时原样保留。已接线：
 `crew dispatch <旧 dispatch.py 全部参数/子命令>`、`crew claude`、`crew model`、
-`crew guard [...]`、`crew handoff <子命令>`；其余命令返回 rc=3「尚未接线」。
+`crew guard [...]`、`crew handoff <子命令>`、`crew reaper`、`crew pane-audit`、
+`crew worktree-watch`；其余命令返回 rc=3「尚未接线」。
 """
 
 from __future__ import annotations
@@ -36,7 +37,10 @@ GROUPS: dict[str, tuple[str, ...]] = {
 }
 
 # 已接线命令：原始参数直接透传到域实现（参数/输出/退出码与旧入口等价）
-WIRED_DISPATCH_COMMANDS = ("dispatch", "claude", "model")
+WIRED_SIMPLE_COMMANDS = (
+    "dispatch", "claude", "model", "reaper", "pane-audit", "worktree-watch",
+)
+WIRED_DISPATCH_COMMANDS = WIRED_SIMPLE_COMMANDS
 WIRED_GROUPS = ("dispatch", "guard", "handoff")
 
 # 单命令映射（新命令 → 旧入口脚本），未接线占位
@@ -81,8 +85,8 @@ def build_parser() -> argparse.ArgumentParser:
     """构建顶层 `crew` 解析器（域分组 + 占位命令）。"""
     parser = argparse.ArgumentParser(
         prog="crew",
-        description=("agent-crew 单 CLI（P2：dispatch/guard/handoff 域与 "
-                     "claude/model 已接线，其余待 P2/P3）"),
+        description=("agent-crew 单 CLI（P2：dispatch/guard/reaper 域与 "
+                     "claude/model/pane-audit 已接线，其余待 P2/P3）"),
         epilog="旧入口映射见技能 references/ 与 docs/architecture/cli-mapping.md（P4 落盘）。",
     )
     parser.add_argument("--version", action="version",
@@ -103,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     simple_sub = subparsers
     for command, legacy in SIMPLE_COMMANDS.items():
-        wired = command in WIRED_DISPATCH_COMMANDS
+        wired = command in WIRED_SIMPLE_COMMANDS
         suffix = "已接线" if wired else "待接线"
         leaf = simple_sub.add_parser(
             command,
@@ -142,14 +146,23 @@ def _run_wired(command: str, rest: list[str]) -> int:
     if command == "claude":
         from .dispatch import claude as claude_cli
         return int(claude_cli.main(rest))
-    from .dispatch import model as model_cli
-    return int(model_cli.main(rest))
+    if command == "model":
+        from .dispatch import model as model_cli
+        return int(model_cli.main(rest))
+    if command == "reaper":
+        from .reaper import cli as reaper_cli
+        return int(reaper_cli.main(rest))
+    if command == "pane-audit":
+        from .reaper.pane_audit import cli as pane_audit_cli
+        return int(pane_audit_cli.main(rest))
+    from .reaper.worktree import cli as worktree_cli
+    return int(worktree_cli.main(rest))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI 主函数：已接线命令透传；其余顶层解析 → 分发 handler（未接线 rc=3）。"""
     raw = list(sys.argv[1:] if argv is None else argv)
-    if raw and raw[0] in (*WIRED_DISPATCH_COMMANDS, "guard", "handoff"):
+    if raw and raw[0] in (*WIRED_SIMPLE_COMMANDS, "guard", "handoff"):
         return _run_wired(raw[0], raw[1:])
     parser = build_parser()
     args, unknown = parser.parse_known_args(raw)

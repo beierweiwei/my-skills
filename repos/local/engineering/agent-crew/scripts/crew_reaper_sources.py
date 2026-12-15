@@ -1,87 +1,86 @@
 #!/usr/bin/env python3
-"""crew-reaper 采集层：只读取得 herdr 快照、dispatch 注册表与 guard.handoff（T167）。
-
-不写盘、不做判定；数据形状与拆分前一致，供对账层消费。
-"""
+"""crew-reaper 采集层薄委托：实现位于 crew_cli.reaper.sources（T269 P2）。"""
 
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
+import types
 from pathlib import Path
 
-sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import herdr_cli  # noqa: E402  # herdr 解析唯一实现
-import plan_doc  # noqa: E402  # plan 文档解析唯一实现
-from crew_reaper_common import ReaperError, pa  # noqa: E402
+sys.dont_write_bytecode = True
 
 
-def herdr_json(args: list[str]) -> dict:
-    try:
-        proc = subprocess.run(
-            ["herdr", *args], text=True, capture_output=True, check=False, timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ReaperError(f"无法执行 herdr {' '.join(args)}：{exc}") from exc
-    if proc.returncode != 0:
-        detail = (proc.stderr or "").strip() or f"退出码 {proc.returncode}"
-        raise ReaperError(f"herdr {' '.join(args)} 失败：{detail}")
-    try:
-        payload = json.loads(proc.stdout)
-    except ValueError as exc:
-        raise ReaperError(f"herdr {' '.join(args)} JSON 解析失败：{exc}") from exc
-    if not isinstance(payload, dict):
-        raise ReaperError(f"herdr {' '.join(args)} 返回非对象 JSON")
-    return payload
+def _locate_pkg_root() -> Path | None:
+    """定位 crew_cli 包根：技能源布局、cwd 向上、项目配置 skillRoot。"""
+    def _ok(cand: Path | None) -> Path | None:
+        if cand is not None and (cand / "crew_cli" / "__init__.py").is_file():
+            return cand.resolve()
+        return None
+
+    here = Path(__file__).resolve()
+    found = _ok(here.parent.parent)
+    if found is not None:
+        return found
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        found = _ok(cand)
+        if found is not None:
+            return found
+    for base in (cwd, *cwd.parents):
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            cfg_path = base / rel
+            if not cfg_path.is_file():
+                continue
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            skill_root = cfg.get("skillRoot") if isinstance(cfg, dict) else None
+            if isinstance(skill_root, str) and skill_root.strip():
+                found = _ok(Path(skill_root).expanduser())
+                if found is not None:
+                    return found
+    return None
 
 
-def _result_entries(payload: dict, key: str) -> list[dict]:
-    items = herdr_cli.entries(payload, key)
-    if not items:
-        raise ReaperError(f"herdr 返回缺少 result.{key}（{key} 应为数组）")
-    return items
+_ROOT = _locate_pkg_root()
+if _ROOT is not None and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from crew_cli.reaper import sources as _impl
 
 
-def load_live_snapshot() -> dict:
-    tabs = _result_entries(herdr_json(["tab", "list"]), "tabs")
-    panes = _result_entries(herdr_json(["pane", "list"]), "panes")
-    agents = _result_entries(herdr_json(["agent", "list"]), "agents")
-    try:
-        return pa.normalize_snapshot({"tabs": tabs, "panes": panes, "agents": agents})
-    except pa.AuditError as exc:
-        raise ReaperError(f"herdr 数据格式非法：{exc}") from exc
+def __getattr__(name):
+    """未注册模块（spec 加载）同样转发属性读取。"""
+    return getattr(_impl, name)
 
 
-def load_snapshot(path: str) -> dict:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise ReaperError(f"无法读取 snapshot 文件 {path}：{exc}") from exc
-    except ValueError as exc:
-        raise ReaperError(f"snapshot JSON 解析失败 {path}：{exc}") from exc
-    try:
-        return pa.normalize_snapshot(data)
-    except pa.AuditError as exc:
-        raise ReaperError(f"snapshot 格式非法：{exc}") from exc
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))
 
 
-def read_handoff(crew_dir: Path) -> dict[str, str]:
-    return plan_doc.parse_handoff(crew_dir / "guard.handoff")
+class _CompatModule(types.ModuleType):
+    """旧单模块语义转发属性读写与打桩（P2 过渡薄壳，P4/P5 删除）。"""
+
+    def __getattr__(self, name):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("__") and name.endswith("__"):
+            super().__setattr__(name, value)
+            return
+        setattr(_impl, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+            return
+        delattr(_impl, name)
 
 
-def load_registry(crew_dir: Path) -> dict:
-    path = crew_dir / "dispatch-agents.json"
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ReaperError(f"dispatch 注册表读取/解析失败 {path}：{exc}") from exc
-    if not isinstance(data, dict):
-        raise ReaperError(f"dispatch 注册表格式非法（应为对象）：{path}")
-    return {
-        str(name): info for name, info in data.items() if isinstance(info, dict)
-    }
+if __name__ != "__main__":
+    _self = sys.modules.get(__name__)
+    if (_self is not None and type(_self) is types.ModuleType
+            and Path(getattr(_self, "__file__", "")).resolve() == Path(__file__).resolve()):
+        _self.__class__ = _CompatModule
