@@ -94,9 +94,9 @@ class DispatchCliWiringTest(unittest.TestCase):
         self.assertIn("panes", out)
 
     def test_unwired_command_still_rc3(self) -> None:
-        rc, _, err = self._capture(["plan"])
+        rc, _, err = self._capture(["msg"])
         self.assertEqual(rc, cli.EXIT_ENV)
-        self.assertIn("crew plan", err)
+        self.assertIn("crew msg", err)
 
 
 if __name__ == "__main__":

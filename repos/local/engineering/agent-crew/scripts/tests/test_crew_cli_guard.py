@@ -123,7 +123,8 @@ class GuardCliWiringTest(unittest.TestCase):
     def test_top_help_marks_guard_and_handoff_wired(self) -> None:
         rc, out, _ = self._capture(["--help"])
         self.assertEqual(rc, 0)
-        guard_line = next(line for line in out.splitlines() if "guard" in line)
+        guard_line = next(line for line in out.splitlines()
+                          if "guard" in line and "域命令" in line)
         self.assertIn("已接线", guard_line)
         self.assertIn("guard", out)
 

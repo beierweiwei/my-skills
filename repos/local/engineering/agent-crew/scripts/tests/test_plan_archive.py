@@ -148,6 +148,7 @@ class PlanArchiveTest(unittest.TestCase):
         self.write_plans(progress=make_progress(30))
         spec = importlib.util.spec_from_file_location("plan_archive_mod", SCRIPT)
         mod = importlib.util.module_from_spec(spec)
+        sys.modules["plan_archive_mod"] = mod  # 薄委托壳需注册模块以转发属性打桩
         spec.loader.exec_module(mod)
         path = self.task_dir / "progress.md"
         orig = mod.read_bytes

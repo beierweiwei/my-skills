@@ -4,7 +4,7 @@
 `crew <域> <命令>`，参数/输出/退出码在 P2/P3 接线时原样保留。已接线：
 `crew dispatch <旧 dispatch.py 全部参数/子命令>`、`crew claude`、`crew model`、
 `crew guard [...]`、`crew handoff <子命令>`、`crew reaper`、`crew pane-audit`、
-`crew worktree-watch`；其余命令返回 rc=3「尚未接线」。
+`crew worktree-watch`、`crew plan status|archive`；其余命令返回 rc=3「尚未接线」。
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ WIRED_SIMPLE_COMMANDS = (
     "dispatch", "claude", "model", "reaper", "pane-audit", "worktree-watch",
 )
 WIRED_DISPATCH_COMMANDS = WIRED_SIMPLE_COMMANDS
-WIRED_GROUPS = ("dispatch", "guard", "handoff")
+WIRED_GROUPS = ("dispatch", "guard", "handoff", "plan")
 
 # 单命令映射（新命令 → 旧入口脚本），未接线占位
 SIMPLE_COMMANDS: dict[str, str] = {
@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     """构建顶层 `crew` 解析器（域分组 + 占位命令）。"""
     parser = argparse.ArgumentParser(
         prog="crew",
-        description=("agent-crew 单 CLI（P2：dispatch/guard/reaper 域与 "
+        description=("agent-crew 单 CLI（P2：dispatch/guard/reaper/plan 域与 "
                      "claude/model/pane-audit 已接线，其余待 P2/P3）"),
         epilog="旧入口映射见技能 references/ 与 docs/architecture/cli-mapping.md（P4 落盘）。",
     )
@@ -140,6 +140,9 @@ def _run_wired(command: str, rest: list[str]) -> int:
     if command == "handoff":
         from .guard import handoff_cli
         return int(handoff_cli.main(rest))
+    if command == "plan":
+        from .plan import cli as plan_cli
+        return int(plan_cli.main(rest))
     if command == "dispatch":
         from .dispatch import cli as dispatch_cli
         return int(dispatch_cli.main(rest))
@@ -162,7 +165,7 @@ def _run_wired(command: str, rest: list[str]) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI 主函数：已接线命令透传；其余顶层解析 → 分发 handler（未接线 rc=3）。"""
     raw = list(sys.argv[1:] if argv is None else argv)
-    if raw and raw[0] in (*WIRED_SIMPLE_COMMANDS, "guard", "handoff"):
+    if raw and raw[0] in (*WIRED_SIMPLE_COMMANDS, "guard", "handoff", "plan"):
         return _run_wired(raw[0], raw[1:])
     parser = build_parser()
     args, unknown = parser.parse_known_args(raw)

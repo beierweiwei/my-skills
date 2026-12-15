@@ -17,6 +17,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
+PLAN = REPO_ROOT / "crew_cli" / "plan"
 sys.path.insert(0, str(SCRIPTS))
 
 import plan_checks  # noqa: E402
@@ -24,7 +25,7 @@ import plan_doc  # noqa: E402
 
 
 def line_counts(filename: str) -> dict[str, int]:
-    tree = ast.parse((SCRIPTS / filename).read_text(encoding="utf-8"))
+    tree = ast.parse((PLAN / filename).read_text(encoding="utf-8"))
     return {node.name: node.end_lineno - node.lineno + 1
             for node in ast.walk(tree)
             if isinstance(node, ast.FunctionDef)}
@@ -46,10 +47,12 @@ def write(path: Path, text: str) -> None:
 class SplitBudgetTest(unittest.TestCase):
     def test_target_functions_within_budget(self):
         targets = {
-            "plan-status.py": ("derive_promises", "_handover_budget",
-                               "_task_plan_rotate_plan", "_lint_file", "_hygiene_file"),
-            "plan_checks.py": ("lint_file", "hygiene_file",
-                               "_lint_scan", "_hygiene_scan"),
+            "promises.py": ("derive_promises",),
+            "handover.py": ("_handover_budget",),
+            "rotate.py": ("_task_plan_rotate_plan",),
+            "lint.py": ("_lint_file", "_hygiene_file"),
+            "checks.py": ("lint_file", "hygiene_file",
+                          "_lint_scan", "_hygiene_scan"),
         }
         for filename, names in targets.items():
             counts = line_counts(filename)
@@ -60,6 +63,7 @@ class SplitBudgetTest(unittest.TestCase):
                                          f"{filename}:{name} {counts[name]} 行 >80")
 
     def test_plan_checks_registered_in_manifest(self):
+        self.assertTrue((PLAN / "checks.py").is_file())
         self.assertTrue((SCRIPTS / "plan_checks.py").is_file())
         text = (SCRIPTS / "init.py").read_text(encoding="utf-8")
         self.assertIn('"plan_checks.py"', text)

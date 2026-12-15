@@ -20,6 +20,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "plan-status.py"
+_PLAN_STATUS_SRC = (Path(__file__).resolve().parents[2] / "crew_cli" / "plan"
+                    / "status.py")
 _SPEC = importlib.util.spec_from_file_location("plan_status_board", _SCRIPT)
 ps = importlib.util.module_from_spec(_SPEC)
 sys.modules["plan_status_board"] = ps
@@ -225,7 +227,7 @@ class BoardSelftestTest(unittest.TestCase):
     """同源断言：selftest 里「流表须与 --brief 同表头」继续成立。"""
 
     def test_module_selftest_board_header_assert_present(self):
-        src = _SCRIPT.read_text(encoding="utf-8")
+        src = _PLAN_STATUS_SRC.read_text(encoding="utf-8")
         self.assertIn('assert BRIEF_TABLE_HEADER in board', src)
         self.assertEqual(7, len(ps.BRIEF_TABLE_HEADER.strip("|").split("|")))
 
