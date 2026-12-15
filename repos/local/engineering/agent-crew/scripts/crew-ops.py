@@ -30,6 +30,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import crew_config  # noqa: E402
 import crew_paths  # noqa: E402
 import crew_protocol  # noqa: E402
 import crew_util  # noqa: E402
@@ -630,30 +631,39 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    started = time.monotonic()
     args = build_parser().parse_args(argv)
     root = _resolve_root(args.root)
-    _cleanup_scratch(root)
-    if not args.group:
-        return _emit(_l0_map(), CAP_L0, "map", root)
+    rc = 0
     try:
-        # P2-1：单条详情/整份读取不接受 --all/--cross-repo（无作用，拒绝误用）。
-        if ((args.group, args.action) in {
-                ("agent", "show"), ("task", "show"),
-                ("receipt", "show"), ("handoff", "read")}
-                and (args.all or args.cross_repo)):
-            raise OpsError(
-                f"{args.group} {args.action} 不接受 --all/--cross-repo；"
-                "列表查询才使用这两个参数")
-        if args.group == "agent":
-            return _cmd_agent(args.action, args, root)
-        if args.group == "task":
-            return _cmd_task(args.action, args, root)
-        if args.group == "receipt":
-            return _cmd_receipt(args.action, args, root)
-        return _cmd_handoff(args.action, args, root)
+        _cleanup_scratch(root)
+        if not args.group:
+            rc = _emit(_l0_map(), CAP_L0, "map", root)
+        else:
+            # P2-1：单条详情/整份读取不接受 --all/--cross-repo（无作用，拒绝误用）。
+            if ((args.group, args.action) in {
+                    ("agent", "show"), ("task", "show"),
+                    ("receipt", "show"), ("handoff", "read")}
+                    and (args.all or args.cross_repo)):
+                raise OpsError(
+                    f"{args.group} {args.action} 不接受 --all/--cross-repo；"
+                    "列表查询才使用这两个参数")
+            if args.group == "agent":
+                rc = _cmd_agent(args.action, args, root)
+            elif args.group == "task":
+                rc = _cmd_task(args.action, args, root)
+            elif args.group == "receipt":
+                rc = _cmd_receipt(args.action, args, root)
+            else:
+                rc = _cmd_handoff(args.action, args, root)
     except (OpsError, crew_paths.CrewPathsError) as exc:
         print(f"crew-ops: {exc}", file=sys.stderr)
-        return 1
+        rc = 1
+    finally:
+        crew_config.debug_event(root, "crew-ops.py", raw_argv, rc=rc,
+                                started=started)
+    return rc
 
 
 if __name__ == "__main__":

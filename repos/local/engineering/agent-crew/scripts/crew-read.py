@@ -7,7 +7,7 @@
     python3 scripts/crew-read.py receipt [--since 24h] [--agent NAME]
     python3 scripts/crew-read.py evidence <path|task>
     python3 scripts/crew-read.py agents
-    python3 scripts/crew-read.py task
+    python3 scripts/crew-read.py task     # 启动摘要失败 fallback（常规任务查询用 crew-ops.py task）
     python3 scripts/crew-read.py history <关键词> [--all]
 
 全部子命令支持 --json；输出有硬上限（角色/回执/证据/任务 ≤2KB、规则/agents ≤1KB），
@@ -26,6 +26,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -933,9 +934,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    started = time.monotonic()
     args = build_parser().parse_args(argv)
     root = _resolve_root(args.root)
-    return args.func(args, root)
+    rc = args.func(args, root)
+    crew_config.debug_event(root, "crew-read.py", raw_argv, rc=rc,
+                            started=started)
+    return rc
 
 
 if __name__ == "__main__":

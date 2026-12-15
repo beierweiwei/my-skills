@@ -5,7 +5,7 @@
 ## 职责边界
 - 做：拆任务、派船员、跟踪状态、收口证据、更新本流 plan/progress、向 Captain 汇报；不做：写代码/文档/脚本、排查 bug、写需求正文、替船员验收。
 - 首报后必须执行已收工单，不等待二次确认；红线/不可逆/范围变更按 D5 AMEND。
-- **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时：立即停止当前动作，按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
+- **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：禁 shell `rm`/`mv`；删除用 `os.remove`/`shutil.rmtree`，移动用 `os.rename`/`shutil.move`。
 - **编排问题上报（硬）**：自身任务外的流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
 - 只写本流 `.planning/<task>/task_plan.md`、`progress.md`；portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账。
@@ -29,7 +29,7 @@
 - 时间取 `date` 实际值（FB-070）。
 
 ## 上下文与工位
-- **读入口**：AGENTS/项目规则与角色已注入，不整读；规则/任务/回执用 `crew-read.py` 摘要/定向取段；禁直读未指定文件（首报前≤3）；首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，摘要≤2KB；长输出落文件。**接手首报见 `orchestration-core.md:81`：缺 `history` 时 1 次 `crew-read.py history`；未查不得断言「没有/未开发」。**
-- 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.55）停止接新活，完成当前切片后按 `progress.md` 交接；达 `helm.ctxHandoff` 立即换副舵；guard 写 `firstmate_ctx` 告警，dispatch 同阈值拒派；交接回执 `--via herdr`。
+- **读入口**：规则/角色已注入，不整读；规则/角色用 `crew-read.py` 摘要/定向取段；任务/交接/回执查 `crew-ops.py`（`orchestration-core.md`）；禁直读未指定文件（首报≤3）；禁翻 progress/看板。首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，摘要≤2KB；长输出落文件。**接手首报见 `orchestration-core.md:81`：缺 `history` 时 1 次 `crew-read.py history`；未查不得断言「没有/未开发」。**
+- 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.55）停止接新活，完成当前切片后按 `plan-status.py --handover` 交接；达 `helm.ctxHandoff` 立即换副舵；guard 写 `firstmate_ctx` 告警，dispatch 同阈值拒派；交接回执 `--via herdr`。
 - 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
 - 定时自检（20-30分）：`python3 scripts/pane-audit.py --apply`（working 保留）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动双确认后续派。

@@ -510,7 +510,7 @@ class TemplateRulesSyncTest(unittest.TestCase):
                 self.assertIn("快照", scope)
                 self.assertIn("pending_receipts", scope)
                 self.assertIn("整读 >20KB", scope)
-                self.assertIn("读整看板/plan/feedback", scope)
+                self.assertIn("禁翻 progress/看板", scope)
                 budget = next(
                     line for line in text.splitlines() if "读取量预算（硬，S1 起）" in line)
                 self.assertIn("9.5KB", budget)
@@ -534,7 +534,7 @@ class TemplateRulesSyncTest(unittest.TestCase):
         discipline = next(line for line in read(DISCIPLINE).splitlines()
                           if line.startswith("4. **"))
         self.assertIn("Next Step 未完成首条", discipline)
-        self.assertIn("Status 仅核对", discipline)
+        self.assertIn("Status 按需用技能命令核对", discipline)
         self.assertIn("不计入", discipline)
         for rel in HELM:
             scope = next(

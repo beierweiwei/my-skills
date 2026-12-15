@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import json
+import os
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 CONFIG_REL = ".planning/orchestration.json"
@@ -89,6 +92,8 @@ DEFAULT_CONFIG: dict = {
     # T195：接手/新会话首报前历史感知检查（warn 不阻断，可关）。
     "history": {"pickupWarn": True},
     "agents": {},
+    # T241：可开关 debug 调用日志（默认关；开启后落 <crew-dir>/debug.jsonl）。
+    "debug": {"enabled": False, "logPath": ""},
 }
 
 
@@ -114,6 +119,57 @@ def load_config(root: Path, *, defaults: dict | None = None,
     if not isinstance(data, dict):
         return base
     return deep_merge(base, data)
+
+
+# --- T241 debugger 调用日志（默认关，fail-soft，不污染输出） ---
+
+def debug_enabled(config: dict) -> bool:
+    """debug.enabled 为严格 true 才开启；缺省/非法按关闭处理。"""
+    section = config.get("debug") if isinstance(config, dict) else None
+    return isinstance(section, dict) and section.get("enabled") is True
+
+
+def debug_log_path(root: Path, config: dict) -> Path:
+    """日志路径：debug.logPath（相对仓根）缺省 <crew-dir>/debug.jsonl。"""
+    section = config.get("debug") if isinstance(config, dict) else None
+    raw = section.get("logPath") if isinstance(section, dict) else None
+    if isinstance(raw, str) and raw.strip():
+        path = Path(raw.strip()).expanduser()
+        return path if path.is_absolute() else Path(root) / path
+    try:
+        from crew_paths import crew_dir  # 延迟导入避免循环依赖
+        return crew_dir(Path(root)) / "debug.jsonl"
+    except Exception:  # noqa: BLE001 - 日志降级不得影响主流程
+        return Path(root) / ".git" / "crew" / "debug.jsonl"
+
+
+def debug_event(root: Path, script: str, argv: list[str], *, rc: int = 0,
+                started: float | None = None, extra: dict | None = None) -> None:
+    """debug.enabled=true 时追加一条 JSONL 调用记录；关闭/失败静默不写。"""
+    try:
+        config = load_config(Path(root))
+        if not debug_enabled(config):
+            return
+        event = {
+            "ts": datetime.now(timezone.utc).replace(microsecond=0)
+            .isoformat().replace("+00:00", "Z"),
+            "script": script,
+            "argv": [str(item) for item in argv],
+            "rc": int(rc),
+            "cwd": os.getcwd(),
+            "pid": os.getpid(),
+            "duration_ms": round((time.monotonic() - started) * 1000, 1)
+            if started is not None else 0,
+        }
+        if extra:
+            event.update(extra)
+        path = debug_log_path(Path(root), config)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line)
+    except OSError:
+        return
 
 
 # --- O1 占用覆盖检测豁免（T98） ---

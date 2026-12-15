@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2.113 — 2026-12-15
+
+token 优化采纳面修复（T241）：把 `crew-ops.py` 接入单一真源指令入口，不新增命令、不改命令行为：
+
+- **三栈角色模板/动作清单**：helm/firstmate（qoder/opencode/claude）动作清单暴露 `crew-ops.py task running|open|ready`（`task show <id>`）、`crew-ops.py handoff read|write`、`crew-ops.py receipt pending`；helm 交接/开工补 `plan-status.py --brief` 指针；共享 body 读入口改指 `crew-ops.py`。
+- **工单/派单指引**：`templates/_templates/ticket.md`、`references/dispatch.md`、`templates/playbooks/dispatch-preflight.md` 补 `crew-ops.py task show <id> --file` 查询指针。
+- **preflight 指针**：`render_summary`/`render_text` 输出 `crew-ops.py` 查询入口指针（摘要仍 ≤2KB）。
+- **旧入口收敛**：`references/orchestration-core.md` 增「公共操作单一入口（crew-ops，T241）」；`crew-read.py task` 保留 fallback（`dispatch.py` 回退文案标注 fallback），不宣传为常规入口。
+- **体量控制**：保真清单/D7 五类说明收为 references 指针，helm/firstmate 组合产物仍 ≤10KB（含 100B 余量）。
+- 回归测试：`test_t241_ops_exposure.py`（三栈暴露面、工单/派单指针、preflight ≤2KB、核心单一入口）。
+- **禁翻进度文件（Captain 2026-12-15 硬）**：`progress.md`/派生看板等进度文件给 Captain 看，agent 禁翻；三栈角色模板/共享 body 写明硬规则，状态查询走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，交接改 `--handover`，guard 交接与 `firstmate-dispatch`/`babysit` 读引导同步收敛。
+- **debug 调用日志开关**：`orchestration.json` `debug.enabled`（默认 false，严格布尔）开启后 `crew-ops.py`/`crew-preflight.py`/`crew-read.py`/`dispatch.py` 追加 JSONL 到 `debug.logPath` 或 `<crew-dir>/debug.jsonl`（ts/script/argv/rc/duration_ms/cwd/pid），不改 stdout/rc、fail-soft；验收实例 crew-orchestrator 已开启。
+- 回归测试：`test_t241_ops_exposure.py`、`test_t241_debug_log.py`；verify-crew 增 `crew-ops-entry`/`debug-log` feature，README 适用版本 2.2.113。
+
 ## 2.2.112 — 2026-12-15
 
 热修 T240：guard 交接 brief 过 T235 分类门禁 + 自愈同步 helm.agentName（不改 T235/T236 语义）：

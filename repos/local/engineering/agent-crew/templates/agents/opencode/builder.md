@@ -21,7 +21,7 @@ permission:
 - 验收与呈报：`{{crew_acceptance}}`（A3/A5；完成声明按 A3，汇报按 A5）。
 - 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）；真动作剧本：`{{skill_root}}/templates/playbooks/real-action-verification.md`。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
-- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。
+- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。禁翻进度文件/看板（Captain 面，见 orchestration-core.md）；查询只走 crew-ops/preflight/plan-status --brief。
 
 ## 职责边界
 - 做：只执行指派的工单，按 `{{doc_req}}`（含『落地要点』）与工单范围实现；按改动类型选验证证据（VR5），一次一个切片。

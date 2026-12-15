@@ -114,7 +114,7 @@ class TemplateRulesTest(unittest.TestCase):
                 self.assertIn("pending_receipts", scope)
                 self.assertIn("不得突破 2 份", scope)
                 self.assertIn("整读 >20KB", scope)
-                self.assertIn("读整看板/plan/feedback", scope)
+                self.assertIn("禁翻 progress/看板", scope)
                 budget = next(
                     line for line in text.splitlines()
                     if "读取量预算（硬，S1 起）" in line)
@@ -128,14 +128,14 @@ class TemplateRulesTest(unittest.TestCase):
             line for line in text.splitlines() if line.startswith("4. **"))
         self.assertNotIn("交接看板优先", line)
         self.assertIn("python3 scripts/plan-status.py --brief", line)
-        self.assertIn("看板仅按关键词 grep", line)
+        self.assertIn("禁翻 progress/看板", line)
         for keyword in ("白名单", "32KB", "Decisions", "Deviation", "Backlog", "不整读"):
             self.assertIn(keyword, line, f"§5.1 第 4 条缺少：{keyword}")
 
     def test_core_f11_synced(self):
         line = rule_text("F11")
         self.assertIn("plan-status.py --brief", line)
-        self.assertIn("看板仅按关键词 grep", line)
+        self.assertIn("禁翻 progress/看板", line)
         for keyword in ("上下文预算", "32KB", "Decisions", "Deviation", "Backlog", "不整读"):
             self.assertIn(keyword, line, f"F11 缺少：{keyword}")
 

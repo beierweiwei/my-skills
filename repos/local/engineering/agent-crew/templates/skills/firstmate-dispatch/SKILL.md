@@ -16,7 +16,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 ## 1. 开工检查
 
 1. 确认在仓库根目录：`pwd`。
-2. 读 `{{portfolio_dir}}/task_plan.md`、各流 `task_plan.md` 与 `{{doc_context}}`；派生看板只读。
+2. 用 `plan-status.py --brief` / `--handover` 与 `crew-ops.py task running|open|ready` 取状态；禁翻 progress/看板（Captain 面，见 `references/orchestration-core.md`）；需要细节按技能命令取段。
 3. 判断当前阶段与红线/授权：按本项目 `AGENTS.md` 定义执行。
 4. 当前阶段交付依据未齐，不派下一阶段的活；只汇报阻塞项、责任方与最晚答复日。
 5. `herdr agent list` / `herdr tab list`：优先复用现有船员与 tab。
@@ -168,7 +168,7 @@ python3 scripts/agent-watch.py --interval 15
 - 一个 ticket 一个会话；换 ticket 在下一轮开始前 `/compact`、`/clear` 或重建 tab。
 - worker `ctx` 达 `helm.ctxWarn`（默认 0.55）不再接新切片（先 `/compact`，compact 前按保真清单写全 plan/progress/findings），完成当前切片后停止；达 `helm.ctxHandoff`（默认 0.6）立即停止（关闭重建）。
 - 主控 `ctx` 达 `helm.ctxHandoff`（默认 0.6）停止接新任务；运行中不压缩。
-- 恢复顺序：见 `references/plan-discipline.md:114` 交接白名单（`--brief` 一屏 → `--handover` 摘要 → 活跃流 Next Step/Status grep → 工单/需求章节）；`{{doc_context}}`/AGENTS.md 已注入禁整读，需细节 `grep -n` + Read offset+limit（单次 ≤2KB）；禁整读 看板/progress/task_plan/feedback/历史流 plan/共识；单文件 >20KB 不整读。
+- 恢复顺序：见 `references/plan-discipline.md:114` 交接白名单（`--brief` 一屏 → `--handover` 摘要 → 活跃流 Next Step/Status 用技能命令 → 工单/需求章节）；`{{doc_context}}`/AGENTS.md 已注入禁整读，需细节 `grep -n` + Read offset+limit（单次 ≤2KB）；禁翻 progress/看板（Captain 面）；禁整读 task_plan/feedback/历史流 plan/共识；单文件 >20KB 不整读。
 - opencode 的配置、agent、skill 不热重载；改完必须重启会话。
 - 不另建台账文件；每轮回复前更新 `{{portfolio_dir}}/progress.md`（各流由对应 owner 更新自己的 `progress.md`），记四项：①近三轮待决策；②当前待决策（来源/选项/推荐）；③将来事项与已派 worker；④本切片完成摘要 + commit / 测试结果。
 - 汇报前先读 portfolio plan 的 Backlog/Deviation 与各流 Next Step；交接白名单与预算见 `references/plan-discipline.md:114`（技能特有命令：`--playbooks`、`--check-fresh`）；只给路径，不复述正文。

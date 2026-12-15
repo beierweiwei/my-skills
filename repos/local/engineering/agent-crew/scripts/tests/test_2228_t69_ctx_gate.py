@@ -1062,7 +1062,11 @@ class CtxGateTextTest(unittest.TestCase):
                                      f"{stack}/{role} 仍有旧 30% worker 口径")
 
     def test_firstmate_helm_dispatch_clauses_updated(self):
-        """firstmate/helm 监控 worker 的派前查 ctx 条款 → 40/60 + 保真清单全文。"""
+        """firstmate/helm 监控 worker 的派前查 ctx 条款 → 40/60 + 保真清单指针。
+
+        T241：保真清单全文收为单一正文（dispatch-preflight.md），角色模板只留指针；
+        全文要素由 test_dispatch_preflight_playbook_has_ctx_check 校验。
+        """
         targets = [
             "templates/agents/qoder/firstmate.md",
             "templates/agents/claude/firstmate.md",
@@ -1074,8 +1078,9 @@ class CtxGateTextTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 text = self.read(rel)
                 self.assertIn("helm.ctxWarn", text, f"{rel} 缺 ctxWarn 口径")
-                for key in self.CHECKLIST_KEYS:
-                    self.assertIn(key, text, f"{rel} 保真清单缺要素：{key}")
+                self.assertIn("保真清单", text, f"{rel} 缺保真清单指针")
+                self.assertIn("dispatch-preflight.md", text,
+                              f"{rel} 保真清单指针缺正文位置")
 
     def test_self_clauses_of_helm_firstmate_unchanged(self):
         """helm 与副舵自身交接阈值均为 `helm.ctxWarn/ctxHandoff`（默认 0.55/0.6）。"""

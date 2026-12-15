@@ -1,5 +1,6 @@
 ## 引用
 - 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O1–O3、P1–P3、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`。
+- 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，见 `references/orchestration-core.md`）。
 - 验收与呈报：`{{crew_acceptance}}`（A3/A5；完成声明按 A3，汇报按 A5）。
 - 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）；真动作剧本：`{{skill_root}}/templates/playbooks/real-action-verification.md`。
 - AGENTS 与角色定义已注入，禁止重复整读；细节 `grep -n` + Read offset+limit。本文件只写动作。

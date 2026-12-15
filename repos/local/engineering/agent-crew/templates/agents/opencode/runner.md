@@ -22,7 +22,7 @@ permission:
 - 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）；真动作剧本：`{{skill_root}}/templates/playbooks/real-action-verification.md`。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
 - 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。同项目 herdr 目标回执默认直推收件方 pane（聚焦守卫；聚焦/不可判定落 inbox+通知），跨项目/不可达只通知。
-- 聚焦守卫：注入前已查目标 pane `focused`；聚焦/无法判定时不注入（含 `--via herdr`；回执落 inbox + 通知，`delivery=inbox_fallback`），不反复重试或手工注入，等 Captain 切走焦点。
+- 聚焦守卫：注入前已查目标 pane `focused`；聚焦/无法判定时不注入（含 `--via herdr`；回执落 inbox + 通知，`delivery=inbox_fallback`），不反复重试或手工注入，等 Captain 切走焦点。禁翻进度文件/看板（Captain 面，见 orchestration-core.md）；查询只走 crew-ops/preflight/plan-status --brief。
 
 ## 职责边界
 - 做：执行指派的临时小任务（小改动、脚本、检查、盘点）；只改工单列出的文件。

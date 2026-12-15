@@ -34,7 +34,7 @@ FIRSTMATE_TEMPLATES = (
 PORTFOLIO_OWNER_CLAUSE = (
     "portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账"
 )
-FLOW_HANDOVER = "按本流 `.planning/<task>/progress.md` 尾部交接"
+FLOW_HANDOVER = "按 `plan-status.py --handover` 交接"
 FLOW_MILEAGE = "里程逐条记本流 `.planning/<task>/progress.md`「自动驾驶里程」节"
 
 FORBIDDEN_WRITES = (

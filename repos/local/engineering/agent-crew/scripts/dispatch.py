@@ -2317,8 +2317,10 @@ CLAUDE_FIRST_INJECT_TEMPLATE = (
 # 摘要注入失败时只读角色摘要，不整读角色文件。
 CLAUDE_READ_ENTRY = (
     "启动摘要注入失败时，跑 `python3 scripts/crew-read.py role {role} --json` 只读角色摘要"
-    "（≤2KB），再跑 `python3 scripts/crew-read.py task` 读任务三视图；不整读角色文件，"
-    "摘要不足用 `crew-read.py rule <编号|关键词>` 或定向读文件片段。"
+    "（≤2KB），再跑 `python3 scripts/crew-read.py task`（fallback）读任务三视图；"
+    "常规任务查询用 `python3 scripts/crew-ops.py task running|open|ready`（详情 "
+    "`task show <id>`）；不整读角色文件，摘要不足用 `crew-read.py rule <编号|关键词>` "
+    "或定向读文件片段。"
 )
 CLAUDE_READ_ENTRY_INJECTED = "摘要不足用 crew-read.py 取段。\n"
 FIRST_INJECT_SUMMARY_TIMEOUT = 10.0
@@ -6936,6 +6938,8 @@ def _warn_legacy_read_budget(root: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    started = time.monotonic()
     args = build_parser().parse_args(argv)
     root = Path(args.root).expanduser().resolve()
     if not root.is_dir():
@@ -6943,15 +6947,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     _warn_legacy_read_budget(root)
     try:
-        return args.func(args, root)
+        rc = args.func(args, root)
     except DispatchError as exc:
         print(f"dispatch: {exc}", file=sys.stderr)
-        return exc.code
+        rc = exc.code
     except CrewPathsError as exc:
         print(f"dispatch: {exc}", file=sys.stderr)
-        return 3
+        rc = 3
     except KeyboardInterrupt:
-        return 130
+        rc = 130
+    crew_config.debug_event(root, "dispatch.py", raw_argv, rc=rc,
+                            started=started)
+    return rc
 
 
 if __name__ == "__main__":

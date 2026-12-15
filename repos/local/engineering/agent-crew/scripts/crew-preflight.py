@@ -1970,6 +1970,8 @@ def render_text(root: Path, crew: Path | None, crew_error: str,
             for alert in item.get("detail", "").splitlines()[:3]:
                 if alert.strip():
                     lines.append(f"   告警：{alert.strip()}")
+    lines.append("查询入口：crew-ops.py task running|open|ready|show｜"
+                 "crew-ops.py handoff read|write｜crew-ops.py receipt pending")
     return "\n".join(lines) + "\n"
 
 
@@ -2013,6 +2015,10 @@ def render_summary(checks: list[dict], crew_error: str | None) -> str:
     failed = [item for item in checks
               if not item.get("available") or not item.get("ok")]
     lines = [f"# preflight 摘要：{len(checks)} 项，失败 {len(failed)}"]
+    lines.append(
+        "- 查询入口：crew-ops.py task running|open|ready|show｜"
+        "crew-ops.py handoff read|write｜crew-ops.py receipt pending"
+        "（见 references/orchestration-core.md）")
     if crew_error:
         lines.append(f"- crew-dir：{str(crew_error)[:160]}")
     for item in failed[:8]:
@@ -2037,6 +2043,8 @@ def render_summary(checks: list[dict], crew_error: str | None) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    started = time.monotonic()
     args = build_parser().parse_args(argv)
     root = Path(args.root).expanduser().resolve() if args.root else SCRIPT_ROOT
     ticket = Path(args.ticket).expanduser().resolve() if args.ticket else None
@@ -2082,16 +2090,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         sys.stdout.write(render_text(root, crew, crew_error, checks))
+    rc = 0
     if args.strict and not healthy:
-        return 1
+        rc = 1
     if ticket is not None:
         parallel = next(item for item in checks if item.get("id") == "parallel")
         if not parallel["ok"]:
-            return 1
+            rc = 1
         scope = next(item for item in checks if item.get("id") == "task_scope")
         if scope.get("mode") == "enforce" and scope.get("enforce_block"):
-            return 1
-    return 0
+            rc = 1
+    crew_config.debug_event(root, "crew-preflight.py", raw_argv, rc=rc,
+                            started=started)
+    return rc
 
 
 if __name__ == "__main__":

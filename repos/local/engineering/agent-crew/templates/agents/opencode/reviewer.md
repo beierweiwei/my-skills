@@ -22,7 +22,7 @@ permission:
 - 验收与呈报：`{{crew_acceptance}}`（A1–A5；按项目 AGENTS 的交付依据核对 A1–A4，汇报按 A5）。
 - 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
-- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。
+- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。禁翻进度文件/看板（Captain 面，见 orchestration-core.md）；查询只走 crew-ops/preflight/plan-status --brief。
 
 ## 职责边界
 - 做：只读 diff 与工单，做 Standards / Spec 两轴评审（有 `{{doc_req}}`/设计文档时核一致性，非流程小改无文档时只核工单与 diff），发现逐条标 P0/P1/P2 并给证据。

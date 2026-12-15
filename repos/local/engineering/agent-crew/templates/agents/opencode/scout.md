@@ -20,7 +20,7 @@ permission:
 - 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`。
 - 验收与呈报：`{{crew_acceptance}}`（A3/A5；完成声明按 A3，汇报按 A5）。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
-- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。
+- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。禁翻进度文件/看板（Captain 面，见 orchestration-core.md）；查询只走 crew-ops/preflight/plan-status --brief。
 
 ## 职责边界
 - 做：公开资料调研、字段/材料盘点，产出带来源的调研报告（文件路径 + 行号/链接）。
