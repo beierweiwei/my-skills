@@ -135,7 +135,7 @@ CORE_TOP_KEYS = {
     "receiptGate", "roles",
     "agents", "hooks", "schemaVersion",
     "taskProtocol", "taskLeaseMinutes", "preflight", "history",
-    "dispatchDedupe", "repoGuard", "taskClassGuard",
+    "dispatchDedupe", "repoGuard", "taskClassGuard", "debug",
 }
 RUNTIME_DIRECT_PATTERNS = (
     re.compile(r"herdr\s+agent\s+(?:start|prompt|close)\b"),
@@ -396,6 +396,20 @@ class Result:
             "evidence": self.evidence,
             "next": self.next,
         }
+
+
+def _schema_debug_problems(debug: object) -> list[str]:
+    """T241：debug 配置段校验（enabled 布尔、logPath 字符串）。"""
+    if not isinstance(debug, dict):
+        return ["debug 必须是对象"]
+    problems: list[str] = []
+    enabled = debug.get("enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        problems.append("debug.enabled 必须是布尔值")
+    log_path = debug.get("logPath")
+    if log_path is not None and not isinstance(log_path, str):
+        problems.append("debug.logPath 必须是字符串")
+    return problems
 
 
 class Doctor:
@@ -1208,6 +1222,9 @@ class Doctor:
         retro = config.get("retro")
         if retro is not None:
             problems.extend(_schema_retro_problems(retro))
+        debug = config.get("debug")
+        if debug is not None:
+            problems.extend(_schema_debug_problems(debug))
         guard = config.get("guard")
         if guard is not None:
             problems.extend(_schema_guard_problems(guard))
