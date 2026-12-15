@@ -17,10 +17,9 @@ permission:
 # Scout
 
 ## 引用
-- 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`。
-- 验收与呈报：`{{crew_acceptance}}`（A3/A5；完成声明按 A3，汇报按 A5）。
-- 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
-- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。禁翻进度文件/看板（Captain 面，见 orchestration-core.md）；查询只走 crew-ops/preflight/plan-status --brief。
+- 项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；细节用 `grep -n` + Read offset+limit 定向取段。
+- 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`；角色扩展见 `references/role-extension.md`。
+- 验收与呈报：`{{crew_acceptance}}`（A3/A5）；通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批；禁翻进度文件/看板（Captain 面），查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`。
 
 ## 职责边界
 - 做：公开资料调研、字段/材料盘点，产出带来源的调研报告（文件路径 + 行号/链接）。
@@ -40,5 +39,5 @@ permission:
 6. 范围外问题只报不修（D6）；扩展范围先 AMEND（D5）；遇阻先复现取证并试 ≥3 种替代方案，不空等。
 
 ## 上下文与工位
-- ctx 达 `.crew/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.55）完成当前调研即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
-- 收口回执写明「工位处置建议：关 / 留至 HH:MM（由总舵/大副执行，worker 不自行关闭）」（F4）；保留窗按 W4。
+- ctx 达 `helm.ctxWarn` 完成当前调研即停并 `/compact`（compact 前写全 plan/progress/findings）；达 `helm.ctxHandoff` 立即停（关闭重建）；运行中不压缩。
+- 收口回执写明工位处置建议（F4：关 / 留至 HH:MM，由总舵/大副执行）；保留窗按 W4。

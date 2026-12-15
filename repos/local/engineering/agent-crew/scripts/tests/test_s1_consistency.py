@@ -179,7 +179,7 @@ class PointerFixTest(unittest.TestCase):
     def test_ca_a4_maps_project_criteria(self):
         text = read("references/crew-acceptance.md")
         self.assertIn("A4 项目验收口径映射", text)
-        self.assertIn("项目 `AGENTS.md`/交付纪律定义为准", text)
+        self.assertIn("验收口径由项目规则（`AGENTS.md`/交付纪律）定义", text)
         self.assertIn("技能不预设维度、不引入方法论", text)
         self.assertNotIn("交付纪律第 8 条", text)
 

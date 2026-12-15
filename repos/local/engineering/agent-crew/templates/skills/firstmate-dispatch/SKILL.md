@@ -11,13 +11,13 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 - 只编排：拆任务、派船员、跟踪状态、收口证据、汇报、更新进度。
 - 不执行实现、调研、调试、数据处理、文档撰写；不写 `{{doc_req}}` 正文。
 - 可写：本流状态/进度（progress 只走 `python3 scripts/crew-ops.py progress append --flow <流> --entry "<单行>"`；禁止直接 Read/Edit/grep/sed progress.md）、`.scratch/{{topic}}/issues/*.md` 工单（portfolio plan 归 helm，写者矩阵见 `references/plan-discipline.md`）；派生看板只由 `scripts/plan-status.py` 生成（落点见 `.crew/orchestration.json` 的 `board.path`），勿手改。
-- 红线与授权以项目 AGENTS 为准；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行。
+- 项目规则优先级最高，与技能规则或角色定义冲突时以项目规则为准；红线与授权见项目规则（`AGENTS.md`）；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行。
 
 ## 1. 开工检查
 
 1. 确认在仓库根目录：`pwd`。
 2. 用 `plan-status.py --brief` / `--handover` 与 `crew-ops.py task running|open|ready` 取状态；禁翻 progress/看板（Captain 面，见 `references/orchestration-core.md`）；需要细节按技能命令取段。
-3. 判断当前阶段与红线/授权：按本项目 `AGENTS.md` 定义执行。
+3. 判断当前阶段与红线/授权：按项目规则执行（项目规则优先级最高，冲突以项目规则为准）。
 4. 当前阶段交付依据未齐，不派下一阶段的活；只汇报阻塞项、责任方与最晚答复日。
 5. `herdr agent list` / `herdr tab list`：优先复用现有船员与 tab。
 
@@ -155,7 +155,7 @@ python3 scripts/agent-watch.py --interval 15
 
 ## 6. 红线、授权与合并
 
-- 门清单、数量与名称以项目 `AGENTS.md` 为准；技能不预设门。
+- 门清单、数量与名称见项目规则（`AGENTS.md`；项目规则优先级最高，冲突以项目规则为准）；技能不预设门。
 - 交付依据看 `{{doc_accept}}`、真实数据回放、复算、运行留痕、diff、证据。
 - 推送、删除数据等不可逆动作只能由 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 执行；副舵不得自批。
 - 合并前逐项确认：worktree 干净、测试通过、Reviewer 通过、`{{doc_accept}}` 与证据齐全（WT4 三验同口径）。
@@ -225,7 +225,7 @@ python3 scripts/agent-watch.py --interval 15
 ## 11. 按需读取与纪律
 
 ### 读取入口（按需）
-1. AGENTS/项目规则与角色定义由运行时注入；以工单为入口，缺什么补什么，不重复整读；需细节 `grep -n '<关键词>'` + Read offset+limit，单次 ≤2KB，无命中记 `未命中`
+1. 项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；以工单为入口，缺什么补什么；需细节 `grep -n '<关键词>'` + Read offset+limit，单次 ≤2KB，无命中记 `未命中`
 2. `{{doc_context}}` 术语与需求结论段只在涉及决策/口径/验收时用 `crew-read.py` 定向取段；涉及具体需求时读该需求 `{{doc_req}}` 的相关段
 
 ### 上下文纪律

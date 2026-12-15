@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布 — T256 角色文件减法 + 项目规则优先级措辞统一
+
+- 优先级口径统一：角色模板（`templates/agents/_shared/*.body.md` 与 opencode 独立模板）`## 引用` 首条统一为「项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；细节用 `grep -n` + Read offset+limit 定向取段。」；旧「项目 AGENTS.md 与 doc_context 优先」等误导措辞清零。
+- 规则正文同步：`references/plan-discipline.md`、`references/crew-acceptance.md`（保留 A4.1 实质规则）、`templates/skills/firstmate-dispatch/SKILL.md` 统一为项目规则优先口径。
+- 角色文件减法：删除 `references/role-details.md` 过时旧模板摘录（117KB→889B，仅留真源指针）；合并 T242 提交/回执、progress/Next Step 写入、F4 工位处置、角色扩展等重复段落；去掉脚本已默认校验/阈值细节（回执证据拒收、默认值复述等）；三栈 21 个角色组合产物体量全部不增（前后对比见 `.planning/evidence/t256/slim-audit.md`）。
+- 回归：新增 `scripts/tests/test_t256_role_priority_slim.py`（三栈全角色引用首条、旧措辞生产目录清零、规则正文口径、体量不增、脚本默认校验不复述）；更新 `test_s1_consistency.py` A4.1 断言。
+
 ## 未发布 — T251 plan Next Step 专用写命令（crew-ops）+ 暴露面同步
 
 - `crew-ops.py plan next-step --flow <流> (--append "<单行>" | --remove "<整条或唯一子串>" | --set "<单行>" [--set ...])`：只改 `## Next Step` 节并原子写（保留其余章节与文件格式），写后回显条目；复用 `plan show` 的 flow/文件解析（`task_plan.md`/`plan.md`）。校验单行、≤10 条、≤200 字、禁止 ✅/[x]；超限/非法/匹配不到/多条歧义 rc≠0 且不写盘；文件或章节缺失报错附可执行下一步。

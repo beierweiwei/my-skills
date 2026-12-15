@@ -1,6 +1,6 @@
 # Plan 纪律与看板派生（agent-crew）
 
-> plan-with-files 工作记忆 + portfolio 多流 plan 模式的使用纪律；运行期规则以项目 `AGENTS.md` 编排节指向的 `{{crew_rules}}` 为准，本文是字段说明与配套机制说明（技能源唯一正文，项目不复制）。
+> plan-with-files 工作记忆 + portfolio 多流 plan 模式的使用纪律；项目规则优先级最高，与技能规则或角色定义冲突时以项目规则为准；运行期规则见 `{{crew_rules}}`，本文是字段说明与配套机制说明（技能源唯一正文，项目不复制）。
 > 状态行写法固定 `**Status:** pending|in_progress|complete`；不允许 `in progress` 等变体。看板与新鲜度由 `scripts/plan-status.py` 负责（`--write` 生成、`--check-fresh` 校验、`--selftest`/`--lint` 自检）。
 
 ## 1. plan-with-files 使用纪律

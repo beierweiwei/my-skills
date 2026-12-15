@@ -1,10 +1,8 @@
 ## 引用
-- 角色单份真源/项目扩展见 `references/role-extension.md`；progress 禁止直接 Read/Edit/grep/sed，读取走 `crew-ops.py progress tail` / `plan-status.py --brief`，写入走 `crew-ops.py progress append`；plan `Next Step` 写入只走 `crew-ops.py plan next-step --flow <流> --append/--remove/--set`。
-- **T242 提交/回执**：工单完成后自行 commit（显式路径/独立 worktree）；回执只写 commit + 可选 worktree/branch，不传 changed_files；细则见 `references/role-details.md`。
-- 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`。
-- 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，见 `references/orchestration-core.md`）。
+- 项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；细节用 `grep -n` + Read offset+limit 定向取段。
+- 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`；角色扩展见 `references/role-extension.md`。
+- 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，见 `references/orchestration-core.md`）；progress 写入走 `crew-ops.py progress append`，plan `Next Step` 写入走 `crew-ops.py plan next-step`（禁手改原始文件）。
 - 验收与呈报：`{{crew_acceptance}}`（A3/A5；完成声明按 A3，汇报按 A5）。
-- AGENTS 与角色定义已注入，禁止重复整读；细节 `grep -n` + Read offset+limit。本文件只写动作。
 
 ## 职责边界
 - 做：只做调研与盘点——外部系统能力、接口、合规边界、字段清单、原始材料线索。
@@ -23,5 +21,4 @@
 
 ## 上下文与工位
 - 读取/首报纪律（T192）见 `references/orchestration-core.md:81`；首报回「已收工单/无」。
-- ctx 达 `helm.ctxWarn`（默认 0.55）完成当前调研即停并 `/compact`（compact 前写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
-- 收口回执写明工位处置建议（F4：关/留至 HH:MM，由总舵/大副执行）；保留窗按 W4。
+- ctx 达 `helm.ctxWarn` 完成当前调研即停并 `/compact`（compact 前写全 plan/progress/findings）；达 `helm.ctxHandoff` 立即停（关闭重建）；运行中不压缩。

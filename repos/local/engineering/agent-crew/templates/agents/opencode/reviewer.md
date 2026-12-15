@@ -17,12 +17,11 @@ permission:
 # Reviewer
 
 ## 引用
-- 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O/P、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`。
-- 审查判据：`{{skill_root}}/references/review.md`（D7、F5、F13–F17）。
-- 验收与呈报：`{{crew_acceptance}}`（A1–A5；按项目 AGENTS 的交付依据核对 A1–A4，汇报按 A5）。
-- 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
-- 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；本文件只写动作，不复述规则正文。
-- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批（inbox 为真源）。禁翻进度文件/看板（Captain 面，见 orchestration-core.md）；查询只走 crew-ops/preflight/plan-status --brief。
+- 项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；细节用 `grep -n` + Read offset+limit 定向取段。
+- 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O/P、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`；角色扩展见 `references/role-extension.md`。
+- 审查判据：`{{skill_root}}/references/review.md`（D7、F5、F13–F17）；验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
+- 验收与呈报：`{{crew_acceptance}}`（A1–A5；按项目规则（优先级最高，冲突以项目规则为准）的交付依据核对 A1–A4，汇报按 A5）。
+- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批；禁翻进度文件/看板（Captain 面），查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`。
 
 ## 职责边界
 - 做：只读 diff 与工单，做 Standards / Spec 两轴评审（有 `{{doc_req}}`/设计文档时核一致性，非流程小改无文档时只核工单与 diff），发现逐条标 P0/P1/P2 并给证据。
@@ -46,5 +45,5 @@ permission:
 11. 固定评审对象：复核回执必须写 `--review-commit <sha>`（缺省回退 `--commit`），报告首部写明评审 commit；不审移动工作区。
 
 ## 上下文与工位
-- ctx 达 `.crew/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.55）完成当前评审即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
-- 收口回执写明「工位处置建议：关 / 留至 HH:MM（由总舵/大副执行，worker 不自行关闭）」（F4）；保留窗按 W4。
+- ctx 达 `helm.ctxWarn` 完成当前评审即停并 `/compact`（compact 前写全 plan/progress/findings）；达 `helm.ctxHandoff` 立即停（关闭重建）；运行中不压缩。
+- 回执写明工位处置建议（F4：关 / 留至 HH:MM，由总舵/大副执行）；保留窗按 W4。
