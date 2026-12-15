@@ -54,7 +54,8 @@ def find_root(explicit: str | None) -> Path:
         return Path(explicit).expanduser().resolve()
     current = Path.cwd().resolve()
     for candidate in [current, *current.parents]:
-        if (candidate / ".planning/orchestration.json").is_file():
+        if ((candidate / ".crew/orchestration.json").is_file()
+                or (candidate / ".planning/orchestration.json").is_file()):
             return candidate
     return Path(__file__).resolve().parent.parent
 
@@ -201,7 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--reporter", help="上报者（缺省 HERDR_AGENT_NAME 或 helm）")
     add.add_argument("--suggestion", help="建议（文件+条目）")
     add.add_argument("--feedback-id", help="显式 FB ID（缺省自动取下一个）")
-    add.add_argument("--root", help="项目根（缺省向上找 .planning/orchestration.json）")
+    add.add_argument("--root", help="项目根（缺省向上找 .crew/orchestration.json）")
     add.add_argument("--dry-run", action="store_true", help="只打印将写入的行")
     return parser
 

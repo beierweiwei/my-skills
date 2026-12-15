@@ -329,7 +329,7 @@ def _find_owner_conflict(root: Path | None, task: str,
 def _occupancy_conflicts(root: Path | None, files, target: str) -> list[dict]:
     if root is None or not files:
         return []
-    path = Path(root) / ".git" / "crew" / "occupancy.json"
+    path = Path(root) / ".crew" / "runtime" / "occupancy.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

@@ -724,8 +724,10 @@ def _helm_target_names(crew_dir: Path) -> set[str]:
     names: set[str] = set()
     root = _project_root_from_crew(crew_dir)
     try:
-        config = json.loads((root / ".planning" / "orchestration.json")
-                            .read_text(encoding="utf-8"))
+        cfg_path = root / ".crew" / "orchestration.json"
+        if not cfg_path.is_file():
+            cfg_path = root / ".planning" / "orchestration.json"
+        config = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         config = {}
     helm = config.get("helm") if isinstance(config, dict) else None
@@ -2040,7 +2042,7 @@ def _cmd_compliance(args, crew_dir: Path) -> int:
                   "--completion complete；--task T123")
         if approved:
             print("下一步：合规率已达标，可显式设置 "
-                  "receiptGate.mode=enforce（.planning/orchestration.json）")
+                  "receiptGate.mode=enforce（.crew/orchestration.json）")
         else:
             print("下一步：先按上述修复示例补齐写入；达标后再显式开启 "
                   "receiptGate.mode=enforce")
@@ -2887,7 +2889,7 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
 游标只记读取进度，不改回执状态、不删回执文件（inbox 文件仍是真源 R1）。
 游标损坏/不可读 → `--unread` 按全量未读告警处理；游标不可写 → 标记失败 rc=1。
 
-注册表 .git/crew/registry.json 只存 Herdr 不知道的路由，默认不创建；非法路由明确报错。
+注册表 .crew/runtime/registry.json 只存 Herdr 不知道的路由，默认不创建；非法路由明确报错。
 退出码：0 成功；1 参数/注册表/回执错误；3 回执成立但投递失败。
 """
 

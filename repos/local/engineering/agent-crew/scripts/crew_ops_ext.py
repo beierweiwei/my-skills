@@ -522,6 +522,52 @@ def _cmd_progress_tail(args, root: Path) -> int:
     sys.stdout.write(text + "\n")
     return 0
 
+PROGRESS_APPEND_DEFAULT_SECTION = "自动驾驶里程"
+PROGRESS_APPEND_MAX_BYTES = 4096
+
+
+def _cmd_progress_append(args, root: Path) -> int:
+    """T249：统一 progress 写入入口（格式校验 + 原子写 + 兼容 rotation 倒序约定）。
+
+    写入位置：目标 progress.md 的 `## <section>`（默认「自动驾驶里程」）标题下首行，
+    保持「最新在顶部」的既有轮转/读取约定；entry 必须单行，自动补 `- ` 前缀。
+    """
+    entry = str(getattr(args, "entry", "") or "").strip()
+    if not entry:
+        raise _o().OpsError("progress append 需要 --entry <单行文本>")
+    if "\n" in entry or "\r" in entry:
+        raise _o().OpsError("--entry 必须是单行文本（禁止换行）")
+    if len(entry.encode("utf-8")) > PROGRESS_APPEND_MAX_BYTES:
+        raise _o().OpsError(f"--entry 超过 {PROGRESS_APPEND_MAX_BYTES}B 上限")
+    if not entry.startswith(("- ", "## ")):
+        entry = "- " + entry
+    section = str(getattr(args, "section", "") or PROGRESS_APPEND_DEFAULT_SECTION).strip()
+    if not section or section.startswith("#"):
+        raise _o().OpsError("--section 需为章节标题（不带 #）")
+    path = _resolve_flow_file(root, args.flow, ("progress.md",))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise _o().OpsError(f"progress 不可读: {path}: {exc}") from exc
+    lines = text.splitlines()
+    heading = f"## {section}"
+    idx = next((i for i, line in enumerate(lines)
+                if line.strip() == heading), None)
+    if idx is None:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.extend([heading, entry])
+    else:
+        lines.insert(idx + 1, entry)
+    new_text = "\n".join(lines).rstrip("\n") + "\n"
+    try:
+        crew_util.atomic_write_text(path, new_text)
+    except OSError as exc:
+        raise _o().OpsError(f"progress 写入失败: {path}: {exc}") from exc
+    sys.stdout.write(f"progress appended: {path}\n{entry}\n")
+    return 0
+
+
 def _receipt_show(args, crew: Path, root: Path, fields) -> int:
     ops = _o()
     path = crew / "inbox" / f"{args.target}.json"
@@ -635,3 +681,7 @@ def cmd_plan_show(args, root: Path) -> int:
 
 def cmd_progress_tail(args, root: Path) -> int:
     return _cmd_progress_tail(args, root)
+
+
+def cmd_progress_append(args, root: Path) -> int:
+    return _cmd_progress_append(args, root)

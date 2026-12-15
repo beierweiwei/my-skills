@@ -5,7 +5,7 @@ agent-crew 生成；init 只换块。
 
 ### 规则与文档指针
 
-- 技能根＝`.planning/orchestration.json` 的 `skillRoot`；规则索引 `references/crew-rules.md`；回执/写入 `references/receipts.md`；验收 `references/crew-acceptance.md`；验证红线 `references/verification-redlines.md`（VR1–VR6）；机制 `references/orchestration-guide.md`、`references/plan-discipline.md`、`references/herdr-cheatsheet.md`；版本见 `SKILL.md`/`CHANGELOG.md`。
+- 技能根＝`.crew/orchestration.json` 的 `skillRoot`；规则索引 `references/crew-rules.md`；回执/写入 `references/receipts.md`；验收 `references/crew-acceptance.md`；验证红线 `references/verification-redlines.md`（VR1–VR6）；机制 `references/orchestration-guide.md`、`references/plan-discipline.md`、`references/herdr-cheatsheet.md`；版本见 `SKILL.md`/`CHANGELOG.md`。
 - 项目事实：{{doc_context}}、`docs/crew/project-ext/`（默认路径，以配置 `paths.projectExt` 为准）；剧本 `templates/playbooks/real-action-verification.md`。
 
 ### 唯一入口

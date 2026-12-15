@@ -76,7 +76,7 @@ def _resolve_root(explicit: str | None) -> Path:
 def _load_cfg(root: Path) -> dict:
     try:
         data = json.loads(
-            (root / ".planning" / "orchestration.json").read_text(encoding="utf-8"))
+            crew_config.resolve_config_path(root).read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -618,6 +618,12 @@ def _add_ext_parsers(groups) -> None:
     progress_tail.add_argument("--flow", required=True)
     progress_tail.add_argument("--lines", type=int,
                                default=crew_ops_ext.PROGRESS_DEFAULT_LINES)
+    progress_append = progress_sub.add_parser("append", help="追加进度条目（统一写入口）")
+    progress_append.add_argument("--flow", required=True)
+    progress_append.add_argument("--entry", required=True,
+                                 help="单行进度文本（自动补 '- ' 前缀，禁止换行）")
+    progress_append.add_argument("--section", default=crew_ops_ext.PROGRESS_APPEND_DEFAULT_SECTION,
+                                 help="目标章节（默认：自动驾驶里程）")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -653,6 +659,8 @@ def main(argv: list[str] | None = None) -> int:
                 rc = crew_ops_ext.cmd_wait(args, root)
             elif args.group == "plan":
                 rc = crew_ops_ext.cmd_plan_show(args, root)
+            elif args.group == "progress" and getattr(args, "action", None) == "append":
+                rc = crew_ops_ext.cmd_progress_append(args, root)
             else:
                 rc = crew_ops_ext.cmd_progress_tail(args, root)
     except (OpsError, crew_paths.CrewPathsError) as exc:

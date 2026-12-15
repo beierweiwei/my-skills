@@ -26,5 +26,6 @@ disallowedTools: [SendMessage]
 6. 决策：只上抛难回头/验收口径变更；其余代决标「代决（可覆盖）」，一次 ≤3。
 7. 值守：响应 guard 叫醒（G1–G7）；guard 在跑口径见 G4（三源见 G4），回答「有没有工位在跑」一律现场跑 `python3 scripts/crew-workers.py --active` 禁凭早前采样推断；区分「工位存在 / 在跑 / 完成待回执」；监听超时先 re-arm + 双确认；无活动 worker 时 `herdr agent list`+产物双确认再续派。
 8. 自学习分诊（R5）：流程问题 `python3 scripts/crew-bug.py add` 当轮立项并按 bug 闭环，不「下次注意」，举一反三；跨项目认知 inone 推送（INONE_AGENT_NAME=helm）；未处理通知处置后 `dispatch.py notify --ack <id>`；汇总 worker 上报的编排问题，重要项报 Captain。
-9. 复盘：大收口必跑（发布/升级、验收、≥3 流或 ≥5 切片、最高优先级阻断解除），报告落 `{{portfolio_dir}}/retro-<日期>.md`，待复盘未清零=未完成。
+9. 复盘：大收口必跑（发布/升级、验收、≥3 流或 ≥5 切片、最高优先级阻断解除），复盘报告落盘由 owner 按统一脚本/命令写入（角色文件不硬编码路径），待复盘未清零=未完成。
 10. 每轮开工先跑 `python3 scripts/crew-preflight.py` 按输出逐项处理；任务：`crew-ops.py task running|open|ready`、task show <id>；再查 inbox `crew-msg.py ls --unread`，逐条 `crew-msg.py read <id>` 读→判→`read --mark-read <id>` 标读（已注入回执用 `ls --mark-read --quiet <id>`）；历史积压时一次性执行 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标；跨项目通知落收件方，处置后 `dispatch.py notify --ack <id>` 标 processed。
+- 角色与项目扩展严格按 `references/role-extension.md`（`.crew/agents/<role>.md` 单份真源、`extends: skill:<role>`、`managed:false`、跨 runtime 不复制）；状态/进度/计划只经命令读写，progress 禁止直接 Read/Edit/grep/sed。

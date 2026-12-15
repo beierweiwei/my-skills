@@ -5,7 +5,7 @@
 
 - `version.source`：技能源 `SKILL.md` frontmatter `version`、`SKILL.md` 标题版本、
   `CHANGELOG.md` 最新版本、`scripts/init.py` 的 `SKILL_VERSION_FALLBACK` 四处一致；
-- `version.project`：项目 `.planning/orchestration.json` 的 `skillVersion` 与源版本一致；
+- `version.project`：项目 `.crew/orchestration.json` 的 `skillVersion` 与源版本一致；
 - `version.installed`：用户已装副本（配置 `skillRoot`）的 `SKILL.md` 版本与源版本一致；
 - `install.source_user`：技能源树 vs 用户已装副本逐文件字节比较，排除
   `__pycache__`/`.pytest_cache`/`.git` 目录与 `*.pyc`/`*.pyo`；
@@ -28,7 +28,7 @@
 `--dry-run` 是默认且唯一模式：本脚本不写仓、不重启服务；子进程只跑只读命令
 （`init --check`、`doctor`）。`--json` 输出结构化结果，便于后续接入。
 
-`--snapshot-dir <dir>`：检查前把项目编排配置（`.planning/orchestration.json` 与
+`--snapshot-dir <dir>`：检查前把项目编排配置（`.crew/orchestration.json` 与
 `docs/crew/manifest.json`）按字节复制到证据目录并写 `config-snapshot.json`
 （相对路径按 `--root` 解析，不随调用方 CWD 漂移）
 （ts/源路径/sha256/size），配置缺失记 `missing` 不崩（FB-063：配置被破坏后
@@ -63,7 +63,7 @@ import crew_paths  # noqa: E402
 import crew_identity  # noqa: E402  # P2：registry 最新 helm 选主唯一实现
 import upgrade as upgrade_lib  # noqa: E402
 
-CONFIG_REL = Path(".planning/orchestration.json")
+CONFIG_REL = Path(".crew/orchestration.json")
 MANIFEST_REL = Path("docs/crew/manifest.json")
 # 配置快照（FB-063）：快照文件名 → 项目内源路径
 SNAPSHOT_FILES = (
@@ -385,7 +385,7 @@ def check_version_project(ctx: Context) -> Check:
     project_version = ctx.config.get("skillVersion")
     if not isinstance(project_version, str) or not project_version:
         return Check("version.project", FAIL, "配置缺 skillVersion",
-                     "修正 .planning/orchestration.json 后重跑 upgrade")
+                     "修正 .crew/orchestration.json 后重跑 upgrade")
     source_version = ctx.source_version()
     if not source_version:
         return Check("version.project", SKIP, "源版本不可读，无法比较",
@@ -405,7 +405,7 @@ def check_version_installed(ctx: Context) -> Check:
     installed = skill_root_of(ctx.root, ctx.config)
     if installed is None:
         return Check("version.installed", SKIP, "配置缺 skillRoot",
-                     "修正 .planning/orchestration.json 的 skillRoot")
+                     "修正 .crew/orchestration.json 的 skillRoot")
     if not installed.is_dir():
         return Check("version.installed", SKIP, f"用户目录不可读：{installed}",
                      "bash update-all.sh --skill agent-crew --agent qoder-cn,claude")

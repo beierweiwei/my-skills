@@ -177,8 +177,10 @@ def cmd_ready(args, root):
 
 def _priority_levels(root: Path) -> list[str]:
     try:
-        data = json.loads((root / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
+        cfg_path = root / ".crew" / "orchestration.json"
+        if not cfg_path.is_file():
+            cfg_path = root / ".planning" / "orchestration.json"
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     levels = data.get("priorityLevels") if isinstance(data, dict) else None

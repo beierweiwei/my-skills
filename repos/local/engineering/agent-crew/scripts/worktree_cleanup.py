@@ -291,7 +291,9 @@ def _cleanup_backups(root: Path) -> tuple[list[str], str]:
 
 def _configured_base(root: Path) -> str | None:
     """配置 `worktree.baseBranch`（缺失/不可读按未配置）。"""
-    path = root / ".planning/orchestration.json"
+    path = root / ".crew/orchestration.json"
+    if not path.is_file():
+        path = root / ".planning/orchestration.json"
     if not path.is_file():
         return None
     try:

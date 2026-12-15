@@ -615,7 +615,9 @@ def cmd_validate(crew: Crew, args) -> int:
 
 
 def _priority_levels(root: Path) -> list[str]:
-    path = Path(root) / ".planning" / "orchestration.json"
+    path = Path(root) / ".crew" / "orchestration.json"
+    if not path.is_file():
+        path = Path(root) / ".planning" / "orchestration.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

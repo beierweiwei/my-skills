@@ -75,7 +75,7 @@
 ## 输出契约
 
 - 执行 owner 落报告到该流证据目录；回执按 R2 字段发给派单方，至少含报告路径、结论、证据层级、外部观察结果、Deviation 与工位处置。
-- 报告与回执都只写 owner 角色；执行通道与配置由派单方按 `.planning/orchestration.json` 解析，本剧本不声明。
+- 报告与回执都只写 owner 角色；执行通道与配置由派单方按 `.crew/orchestration.json` 解析，本剧本不声明。
 
 ## 跳过规则
 

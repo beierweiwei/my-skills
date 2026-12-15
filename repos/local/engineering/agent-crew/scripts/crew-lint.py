@@ -20,7 +20,7 @@
                crew-acceptance.md，必须使用 {{crew_rules}} / {{crew_acceptance}} token；
                AGENTS 受管块模板相反：只写技能根相对名，禁止
                {{skill_root}} / {{crew_rules}} / {{crew_acceptance}} 等绝对路径 token，
-               且必须含技能根锚点 .planning/orchestration.json + skillRoot（防回退）。
+               且必须含技能根锚点 .crew/orchestration.json + skillRoot（防回退）。
   5. duplicate 跨文档按归一化整行比对，≥30 字的重复行报出；
                排除标题、表格分隔、代码块（含围栏与围栏内内容）。
                角色文件之间共用同构骨架（qoder/opencode 镜像与公共段落）不互比；
@@ -88,6 +88,7 @@ from crew_lint_docs import (
     check_duplicates,
     check_index,
     check_pointers,
+    check_project_layout,
     check_receipt_fields,
     check_rule_id_unique,
     check_rule_refs,
@@ -197,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     check_duplicates(root, issues)
     project_root = find_project_root(root, args.project)
     check_composed_duplicates(root, project_root, issues)
+    check_project_layout(root, project_root, issues)
 
     if issues:
         for rel, lineno, rule, message in sorted(issues):

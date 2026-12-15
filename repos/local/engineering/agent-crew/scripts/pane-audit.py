@@ -37,7 +37,7 @@
 - 白名单默认：tab 标签前缀 `Captain·` / `流程优化·` 整体跳过；总舵识别优先于这两个
   前缀（标签同时命中时按总舵 tab 处理）；agent 名 `helm*`；另可用
   `--whitelist-prefix` / `--helm-pane` 追加。
-- `--root`（默认 `.`）读取 `<root>/.planning/orchestration.json` 的 `helm.tabLabel`；
+- `--root`（默认 `.`）读取 `<root>/.crew/orchestration.json` 的 `helm.tabLabel`；
   缺失/损坏/字段非法 fail-soft 回落默认「总舵」。
 - blocked 回执巡检：读取 `<crew-dir>/inbox/*.json`（`--crew-dir`，默认
   `crew_paths.crew_dir(root)`）；snapshot 中 `agent_status == blocked` 的 agent 取
@@ -64,7 +64,7 @@ pane 时仍可能收到 SIGHUP；本工具只按前台进程组/进程信息判�
   python3 scripts/pane-audit.py --apply               # 自检默认：关闭空 tab/空 pane/完成流 tab
   python3 scripts/pane-audit.py --snapshot snap.json  # fixture 数据源
   python3 scripts/pane-audit.py --root <项目> --whitelist-prefix '实验·' --helm-pane wQ:p1
-  python3 scripts/pane-audit.py --blocked-grace 45 --crew-dir /path/to/.git/crew
+  python3 scripts/pane-audit.py --blocked-grace 45 --crew-dir /path/to/.crew/runtime
 """
 
 from __future__ import annotations
@@ -1710,7 +1710,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument(
         "--root",
         default=".",
-        help="项目根（读取 .planning/orchestration.json 的 helm.tabLabel；默认 cwd）",
+        help="项目根（读取 .crew/orchestration.json 的 helm.tabLabel；默认 cwd）",
     )
     parser.add_argument(
         "--snapshot",

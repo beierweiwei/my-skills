@@ -271,7 +271,7 @@ def check_pointers(root: Path, issues: list[tuple[str, int, str, str]]) -> None:
                             1,
                             "pointer",
                             f"missing skill root anchor {anchor}; keep "
-                            ".planning/orchestration.json + skillRoot in AGENTS block",
+                            ".crew/orchestration.json + skillRoot in AGENTS block",
                         )
                     )
 
@@ -416,3 +416,69 @@ def check_composed_duplicates(skill_root: Path, project: Path | None,
                     path.relative_to(project).as_posix(), 1, "duplicate",
                     f"组合产物重复基类原句 {len(duplicates)} 句（base+overlay）："
                     f"{duplicates[0][:60]}…"))
+
+
+LEGACY_PROJECT_ROLE_PATTERNS = (
+    ".qoder/agents/crew/*.md",
+    ".qoder/agents/*.md",
+    ".qoder/agents/custom/*.md",
+    ".opencode/agent/crew-*.md",
+    ".opencode/agent/*.md",
+    ".claude/agents/crew-*.md",
+    ".claude/agents/*.md",
+)
+
+
+def check_project_layout(skill_root: Path, project: Path | None,
+                         issues: list[tuple[str, int, str, str]]) -> None:
+    """T249：项目布局门禁——旧 runtime 角色文件/旧配置/旧 .git/crew/忽略规则。"""
+    if project is None:
+        return
+    legacy_roles: list[str] = []
+    for pattern in LEGACY_PROJECT_ROLE_PATTERNS:
+        for path in project.glob(pattern):
+            if path.is_file():
+                legacy_roles.append(path.relative_to(project).as_posix())
+    if legacy_roles:
+        issues.append((
+            ".crew/agents", 1, "legacy-layout",
+            f"旧 runtime 角色文件残留 {len(legacy_roles)} 个（如 {legacy_roles[0]}）；"
+            "迁移：python3 scripts/init.py --yes",
+        ))
+    if (project / ".planning/orchestration.json").is_file():
+        issues.append((
+            ".planning/orchestration.json", 1, "legacy-layout",
+            "配置仍在旧路径；迁移到 .crew/orchestration.json（python3 scripts/init.py --yes）",
+        ))
+    if not (project / ".crew/orchestration.json").is_file() and (project / ".planning").is_dir():
+        issues.append((
+            ".crew/orchestration.json", 1, "legacy-layout",
+            "缺少新布局配置 .crew/orchestration.json；先运行 python3 scripts/init.py --yes",
+        ))
+    if (project / ".git/crew").exists():
+        issues.append((
+            ".git/crew", 1, "legacy-layout",
+            "旧运行状态目录残留；迁移到 .crew/runtime（python3 scripts/upgrade.py --apply --confirm）",
+        ))
+    ignore = project / ".gitignore"
+    if (project / ".crew").is_dir() and ignore.is_file():
+        text = ignore.read_text(encoding="utf-8")
+        if ".crew/runtime/" not in text.splitlines():
+            issues.append((
+                ".gitignore", 1, "legacy-layout",
+                "缺少运行时忽略规则 .crew/runtime/（只追踪配置/角色源）",
+            ))
+    role_dir = project / ".crew/agents"
+    if role_dir.is_dir():
+        pattern = re.compile(
+            r"(?:\b(?:Read|Edit|grep|sed|cat|head|tail)\b[^\n`]{0,60}progress\.md)")
+        for path in sorted(role_dir.glob("*.md")):
+            rel = path.relative_to(project).as_posix()
+            for lineno, line in enumerate(read_text(path).splitlines(), 1):
+                if "禁止" in line:
+                    continue
+                if pattern.search(line):
+                    issues.append((
+                        rel, lineno, "progress-guard",
+                        "角色文件不得教直接读写 progress.md；改走 crew-ops.py progress tail/append",
+                    ))

@@ -108,18 +108,22 @@ def resolve_root(root_arg: str | None, config_arg: str | None) -> tuple[Path, Pa
     """返回 (项目根, 配置文件路径)。--config 优先，其次 --root，再次向上查找。"""
     if config_arg:
         config = Path(config_arg).expanduser().resolve()
-        root = config.parent.parent if config.parent.name == ".planning" else config.parent
+        root = config.parent.parent if config.parent.name in (".planning", ".crew") else config.parent
         return root, config
     if root_arg:
         root = Path(root_arg).expanduser().resolve()
-        return root, root / ".planning/orchestration.json"
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            candidate = root / rel
+            if candidate.is_file() or rel == ".crew/orchestration.json":
+                return root, candidate
     start = Path.cwd().resolve()
     for cand in (start, *start.parents):
-        config = cand / ".planning/orchestration.json"
-        if config.is_file():
-            return cand, config
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            config = cand / rel
+            if config.is_file():
+                return cand, config
     raise EnvError(
-        "未找到 .planning/orchestration.json；请在项目根执行或传 --root/--config")
+        "未找到 .crew/orchestration.json；请在项目根执行或传 --root/--config")
 
 
 def load_agents(config: Path) -> dict:

@@ -340,9 +340,10 @@ def load_gate_config(root: Path | None) -> dict:
     data: dict = {}
     if root is not None:
         try:
-            parsed = json.loads(
-                (Path(root) / ".planning/orchestration.json").read_text(
-                    encoding="utf-8"))
+            cfg_path = Path(root) / ".crew/orchestration.json"
+            if not cfg_path.is_file():
+                cfg_path = Path(root) / ".planning/orchestration.json"
+            parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
             data = parsed if isinstance(parsed, dict) else {}
         except (OSError, ValueError):
             data = {}

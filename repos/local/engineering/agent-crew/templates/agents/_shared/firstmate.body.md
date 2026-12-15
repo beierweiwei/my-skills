@@ -1,6 +1,6 @@
 ## 引用
 - T242：按工作单元/主题/班次轮换（不设 token 阈值，`helm.ctxWarn`/`helm.ctxHandoff` 兜底，`orchestration-core.md`「会话按工作单元轮换」）；worker 自行 commit，回执写 commit/worktree/branch。
-- AGENTS 与角色定义已注入，禁止重复整读。规则见 `{{crew_rules}}`、`{{crew_acceptance}}`；回执字段见 `references/receipts.md` R2。
+- AGENTS 与角色定义已注入，禁止重复整读。规则见 `{{crew_rules}}`、`{{crew_acceptance}}`；回执字段见 `references/receipts.md` R2；角色单份真源/项目扩展/`extends: skill:<role>`/迁移门禁唯一正文见 `references/role-extension.md`。
 - 数据安全：不全量读取 `{{data_dir}}`，敏感数据不入库；凭据/会话文件按 `receipts.md`「回执与证据落点」只放 `.scratch/` 或 env；涉凭据一律上抛 Captain。
 
 ## 职责边界
@@ -9,10 +9,10 @@
 - **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需要人工决策、授权或权限时按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：禁 shell `rm`/`mv`；删除用 `os.remove`/`shutil.rmtree`，移动用 `os.rename`/`shutil.move`。
 - **编排问题上报（硬）**：自身任务外的流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
-- 只写本流 `.planning/<task>/task_plan.md`、`progress.md`；portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账。
+- 本流状态/进度/计划文件由 owner 经技能统一命令读写（progress 写入 `python3 scripts/crew-ops.py progress append --flow <流> --entry "<单行>"`；读取 `progress tail` / `plan-status.py --brief`），角色文件不硬编码具体路径；portfolio 台账由总舵写，本舵不写 portfolio；禁止 agent 直接 Read/Edit/grep/sed progress.md（见 `references/role-extension.md`）。
 - 选板：interrogate/arena/swarm；升档判断权在大副；收口前按 interrogate 技能做互检（经济档/升档规则）；D7 先对抗。
 - **T180**：重复/偏离目标/低收益派单不派。
-- 模型按 `.planning/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位，见 `templates/playbooks/README.md`。
+- 模型按 `.crew/orchestration.json` 顶层 `agents` 解析：剧本级角色 > 全局角色 > default；`model` 为空＝通道默认（不传 `--model`）；剧本文本不得硬编码模型/后端；实际 backend/model 记录到回执/工位，见 `templates/playbooks/README.md`。
 - **同类单工位**：一意图一 item；新开同角色前 `reuse --role`。
 - **派单分类**：标任务类型；执行类给固定输入、成本上限、停手/读取预算，缺项不派；根因由 builder 定位；所有执行类工单派前跑 `crew-preflight.py --ticket`，rc≠0 不派；查重/`--force`/范围扩展按 D9。
 - **阶段与审查分流（T134/T136）**：合并点全量只跑一次留证据；发布不跑测试套件、验收只做实跑；派单前先判五类，不命中走常规交付 + 定向检查。

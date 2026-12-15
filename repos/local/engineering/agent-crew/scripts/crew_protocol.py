@@ -179,10 +179,12 @@ def events_path(crew_dir: Path) -> Path:
 
 
 def protocol_mode(root: Path | str) -> str:
-    """读取 `.planning/orchestration.json` 的 taskProtocol；缺省=on，非法值回落 off。"""
+    """读取 `.crew/orchestration.json`（旧 `.planning` 兼容）的 taskProtocol。"""
     try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
+        cfg_path = Path(root) / ".crew" / "orchestration.json"
+        if not cfg_path.is_file():
+            cfg_path = Path(root) / ".planning" / "orchestration.json"
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return DEFAULT_MODE
     raw = data.get("taskProtocol")
@@ -194,8 +196,10 @@ def protocol_mode(root: Path | str) -> str:
 
 def lease_minutes(root: Path | str) -> int:
     try:
-        data = json.loads((Path(root) / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
+        cfg_path = Path(root) / ".crew" / "orchestration.json"
+        if not cfg_path.is_file():
+            cfg_path = Path(root) / ".planning" / "orchestration.json"
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return DEFAULT_LEASE_MINUTES
     raw = data.get("taskLeaseMinutes", DEFAULT_LEASE_MINUTES)

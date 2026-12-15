@@ -49,7 +49,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__（doctor runtime.worktree）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from crew_paths import CrewPathsError, crew_dir  # noqa: E402
+from crew_paths import (CrewPathsError, crew_dir, agents_dir,  # noqa: E402
+                        ensure_runtime_ignored)
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 
 try:  # dispatch 与 init 同目录安装；缺失时用内置角色表兜底
@@ -65,7 +66,9 @@ MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
 SKILL_VERSION_FALLBACK = "2.2.114"
 
-CONFIG_REL = Path(".planning/orchestration.json")
+CONFIG_REL = Path(".crew/orchestration.json")
+LEGACY_CONFIG_REL = Path(".planning/orchestration.json")
+ROLE_DIR_REL = Path(".crew/agents")
 MANIFEST_REL = Path("docs/crew/manifest.json")
 INSTALL_LOG_REL = Path("docs/crew/install-log.jsonl")
 PENDING_REL = Path("docs/crew/AGENTS-block.pending.md")
@@ -438,6 +441,17 @@ def sha256_file_raw(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
 
+def existing_config_path(root: Path) -> Path:
+    """配置读取路径：优先 `.crew`，兼容旧 `.planning` 只读。"""
+    new = root / CONFIG_REL
+    if new.is_file():
+        return new
+    legacy = root / LEGACY_CONFIG_REL
+    if legacy.is_file():
+        return legacy
+    return new
+
+
 def config_hash(config: dict) -> str:
     data = {key: value for key, value in config.items()
             if not key.startswith("_") and key != "skillVersion"}
@@ -617,7 +631,7 @@ def resolve_source(root: Path) -> Path:
     own = Path(__file__).resolve().parent.parent
     if own != root.resolve() and (own / "SKILL.md").is_file() and (own / "scripts").is_dir():
         return own
-    path = root / CONFIG_REL
+    path = existing_config_path(root)
     if path.is_file():
         try:
             config = json.loads(path.read_text(encoding="utf-8"))
@@ -717,13 +731,13 @@ GUARD_START_HINT = (
 
 def guard_absent_hint(root: Path) -> str | None:
     """值守不在跑时返回提示行（FB-028）；存活/未安装/非 git 返回 None。"""
-    if read_manifest(root) is None or not (root / CONFIG_REL).is_file():
+    if read_manifest(root) is None or not existing_config_path(root).is_file():
         return None
     try:
         crew = crew_dir(root)
     except CrewPathsError:
         return None
-    if crew == root.expanduser().resolve() / ".crew":
+    if crew == root.expanduser().resolve() / ".crew" / "runtime":
         return None  # 非 git 回落目录：静默
     try:
         text = (crew / "guard.lock").read_text(encoding="utf-8")
@@ -910,7 +924,7 @@ def _backup_before_write(root: Path, action: str, paths: list[Path]) -> str | No
 def load_config(root: Path, templates: Path | None = None) -> tuple[dict, dict | None]:
     """返回合并后的配置与磁盘原值；损坏时抛 InitError（不静默覆盖）。"""
     defaults = load_defaults(templates)
-    path = root / CONFIG_REL
+    path = existing_config_path(root)
     if not path.exists():
         return defaults, None
     try:
@@ -952,14 +966,13 @@ def role_spec(role: str) -> dict:
 
 
 def role_stub_path(runtime: str, role: str) -> Path:
-    if runtime == "qoder":
-        return Path(".qoder/agents") / f"{role}.md"
-    if runtime == "claude":
-        return Path(".claude/agents") / f"{role}.md"
-    return Path(".opencode/agent") / f"{role}.md"
+    """T249：角色文件唯一落点 `.crew/agents/<role>.md`（runtime 参数保留兼容）。"""
+    _ = runtime
+    return ROLE_DIR_REL / f"{role}.md"
 
 
 def composed_agent_path(runtime: str, role: str) -> Path:
+    """T249：不再生成 runtime 组合产物；返回旧口径路径仅供迁移/诊断引用。"""
     if runtime == "qoder":
         return Path(".qoder/agents/crew") / f"{role}.md"
     if runtime == "claude":
@@ -1009,30 +1022,141 @@ def composed_agent_text(root: Path, runtime: str, role: str,
 
 
 def regenerate_composed_agents(root: Path, skill_root: Path | None = None) -> list[dict]:
-    config_path = root / CONFIG_REL
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    roles = config.get("roles") if isinstance(config.get("roles"), dict) else {}
-    enabled = roles.get("enabled") if isinstance(roles.get("enabled"), list) else ROLE_ORDER
-    generated: list[dict] = []
-    for runtime in ("qoder", "opencode", "claude"):
-        for role in enabled:
-            try:
-                dispatch_lib.locate_role(root, role, runtime)
-            except Exception:  # noqa: BLE001
-                continue
-            try:
-                text = composed_agent_text(root, runtime, role, skill_root=skill_root)
-            except InitError:
-                continue
-            rel = composed_agent_path(runtime, role)
-            target = root / rel
-            atomic_write_text(target, text)
-            generated.append({
-                "path": rel.as_posix(), "runtime": runtime, "role": role,
-                "managed": True, "sha256": sha256_text(text),
-            })
-    return generated
+    """T249：角色组合改在 dispatch 内存完成，不再写 runtime 目录组合产物。"""
+    _ = (root, skill_root)
+    return []
 
+
+LEGACY_ROLE_GLOBS = (
+    ".qoder/agents/crew/*.md",
+    ".qoder/agents/*.md",
+    ".qoder/agents/custom/*.md",
+    ".opencode/agent/crew-*.md",
+    ".opencode/agent/*.md",
+    ".claude/agents/crew-*.md",
+    ".claude/agents/*.md",
+)
+
+
+def legacy_role_files(root: Path) -> list[str]:
+    """旧布局 runtime 目录角色文件（`.qoder/agents` 等）相对路径清单。"""
+    found: set[str] = set()
+    for pattern in LEGACY_ROLE_GLOBS:
+        for path in root.glob(pattern):
+            if path.is_file():
+                found.add(path.relative_to(root).as_posix())
+    return sorted(found)
+
+
+def _legacy_overlay_body(root: Path, role: str) -> str:
+    """从旧 runtime stub 提取项目扩展正文（迁移到 `.crew/agents` 时不丢项目增量）。"""
+    candidates = (
+        Path(".claude/agents") / f"{role}.md",
+        Path(".qoder/agents") / f"{role}.md",
+        Path(".opencode/agent") / f"{role}.md",
+    )
+    for rel in candidates:
+        path = root / rel
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if "-->" not in text:
+            continue
+        body = text.split("-->\n", 1)[1].strip() if "-->\n" in text else ""
+        if not body:
+            continue
+        lines = []
+        for line in body.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("# "):
+                continue
+            if "只在此追加项目自有指令" in stripped:
+                continue
+            lines.append(line)
+        cleaned = "\n".join(lines).strip()
+        if cleaned:
+            return cleaned + "\n"
+    return ""
+
+
+def migrate_legacy_roles(root: Path) -> list[str]:
+    """T249：补齐/迁移 `.crew/agents/<role>.md` 并清理旧 runtime 角色文件。
+
+    返回清理掉的旧角色文件相对路径（调用方写日志/证据）。不删除 runtime 非角色配置。
+    """
+    removed: list[str] = []
+    for role in ROLE_ORDER:
+        target = root / role_stub_path("", role)
+        if not target.is_file():
+            overlay = _legacy_overlay_body(root, role)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(target, role_stub_content("", role, overlay=overlay))
+    for rel in legacy_role_files(root):
+        path = root / rel
+        try:
+            path.unlink()
+            removed.append(rel)
+        except OSError:
+            pass
+    for directory in (Path(".qoder/agents/crew"), Path(".qoder/agents/custom"),
+                      Path(".qoder/agents"), Path(".claude/agents"),
+                      Path(".opencode/agent")):
+        path = root / directory
+        try:
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+        except OSError:
+            pass
+    return removed
+
+
+def migrate_legacy_runtime(root: Path) -> list[str]:
+    """旧 `<git-common-dir>/crew` → `.crew/runtime`（保留 runtime 非角色数据）。"""
+    import shutil
+    old = root / ".git" / "crew"
+    if not old.is_dir():
+        return []
+    try:
+        new = crew_dir(root)
+    except CrewPathsError:
+        return []
+    if old.resolve() == new.resolve():
+        return []
+    moved: list[str] = []
+    new.mkdir(parents=True, exist_ok=True)
+    for item in sorted(old.iterdir()):
+        dest = new / item.name
+        if dest.exists():
+            continue
+        try:
+            shutil.move(str(item), str(dest))
+            moved.append(item.name)
+        except OSError:
+            continue
+    try:
+        if old.is_dir() and not any(old.iterdir()):
+            old.rmdir()
+    except OSError:
+        pass
+    return moved
+
+
+def migrate_legacy_config(root: Path) -> bool:
+    """旧 `.planning/orchestration.json` → `.crew/orchestration.json`（成功后删旧文件）。"""
+    legacy = root / LEGACY_CONFIG_REL
+    new = root / CONFIG_REL
+    if not legacy.is_file() or new.is_file():
+        return False
+    new.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(new, legacy.read_text(encoding="utf-8"))
+    try:
+        legacy.unlink()
+    except OSError:
+        pass
+    return True
 
 def sync_orchestration(root: Path, source_dir: Path,
                        skill_version: str) -> list[Item]:
@@ -1069,52 +1193,43 @@ def sync_orchestration(root: Path, source_dir: Path,
     return items
 
 
-def role_stub_content(runtime: str, role: str) -> str:
+def role_stub_content(runtime: str, role: str, overlay: str = "") -> str:
+    """生成 `.crew/agents/<role>.md` 唯一项目角色文件（runtime 无关）。"""
+    _ = runtime
     spec = role_spec(role)
     title = ROLE_TITLES[role]
+    rel = role_stub_path("", role).as_posix()
     descriptor = {
         "id": role,
-        "runtime": runtime,
         "extends": f"skill:{role}",
         "managed": False,
         "capabilities": list(spec["capabilities"]),
         "gates": [],
         "lifecycle": spec["lifecycle"],
-        "prompt": role_stub_path(runtime, role).as_posix(),
+        "prompt": rel,
     }
     description = (
-        f"{title}（{runtime} 项目角色 {role}：权限与动作基类由技能提供，正文追加项目指令）"
+        f"{title}（项目角色 {role}：技能基类 + 项目扩展，正文只写项目增量）"
     )
-    if runtime == "qoder":
-        frontmatter = (
-            "---\n"
-            f"name: {role}\n"
-            f"description: {description}\n"
-            "---\n"
-        )
-    elif runtime == "claude":
-        frontmatter = (
-            "---\n"
-            f"name: {role}\n"
-            f"description: {description}\n"
-            "---\n"
-        )
-    else:
-        frontmatter = (
-            "---\n"
-            f"description: {description}\n"
-            "mode: primary\n"
-            "---\n"
-        )
+    frontmatter = (
+        "---\n"
+        f"name: {role}\n"
+        f"description: {description}\n"
+        "---\n"
+    )
     body = (
         "<!-- crew-role\n"
         + json.dumps(descriptor, ensure_ascii=False)
         + "\n-->\n"
         f"# {title}\n\n"
-        f"项目角色 {role} / {runtime}：只在此追加项目自有指令；不要新增 `## 引用` 等受保护标题。\n"
+        "项目角色唯一真源 `.crew/agents/<role>.md`：只在此追加项目增量；"
+        "基类与扩展规范见技能 `references/role-extension.md`，"
+        "完整角色装配用 `python3 scripts/crew-read.py role "
+        f"{role}`（基类 + 本扩展）。\n"
     )
+    if overlay.strip():
+        body += "\n" + overlay.strip() + "\n"
     return frontmatter + body
-
 
 def script_source(name: str, source_dir: Path | None = None) -> Path:
     return (source_dir or SKILL_DIR) / "scripts" / name
@@ -1368,7 +1483,7 @@ def _refresh_block_write(root: Path, manifest: dict, section: str,
             if new_agents != current:
                 atomic_write_text(agents_path, new_agents)
             body = marker_scan(orchestration)["body"]
-            config_on_disk = json.loads((root / CONFIG_REL).read_text(encoding="utf-8"))
+            config_on_disk = json.loads(existing_config_path(root).read_text(encoding="utf-8"))
             entries = [entry for entry in manifest.get("entries", [])
                        if isinstance(entry, dict)]
             entries = [entry for entry in entries
@@ -1463,7 +1578,7 @@ def refresh_block(root: Path, templates: Path, skill_version: str, confirm: bool
     file_changed = old_text != rendered
     if not (file_changed or needs_ref or needs_migrate):
         # 未变仍重算 manifest configHash（FB-048）
-        config_on_disk = json.loads((root / CONFIG_REL).read_text(encoding="utf-8"))
+        config_on_disk = json.loads(existing_config_path(root).read_text(encoding="utf-8"))
         actual_hash = config_hash(config_on_disk)
         if manifest.get("configHash") == actual_hash:
             print("refresh-block: 编排文件与引用已是最新，无需重渲染")
@@ -1614,7 +1729,7 @@ def _check_hints(root: Path, config_on_disk: dict, template_drift: bool) -> list
             if not skill_root_path.is_dir():
                 hints.append(
                     f"skillRoot 不存在或不可读：{skill_root_path}；"
-                    "下一步：修正 .planning/orchestration.json 的 skillRoot "
+                    "下一步：修正 .crew/orchestration.json 的 skillRoot "
                     "指向实际存在的技能目录（绝对路径或项目相对路径）")
             else:
                 worktree = linked_worktree_root(skill_root_path)
@@ -1707,7 +1822,7 @@ def _print_check_results(problems: list[str], stale: list[str],
 
 
 def run_check(root: Path, templates: Path, skill_version: str) -> int:
-    config_path = root / CONFIG_REL
+    config_path = existing_config_path(root)
     agents_path = root / "AGENTS.md"
     if not config_path.is_file():
         state = "pending" if agents_path.is_file() else "missing"
@@ -1753,6 +1868,18 @@ def run_check(root: Path, templates: Path, skill_version: str) -> int:
     stale.extend(comp_stale)
     ok += comp_ok
     problems.extend(_check_forbidden_copies(root, templates, source_dir, skill_version))
+    legacy_roles = legacy_role_files(root)
+    if legacy_roles:
+        problems.append(
+            "旧 runtime 角色文件残留（T249 单一真源）："
+            + "、".join(legacy_roles[:5])
+            + f"（共 {len(legacy_roles)} 个）；迁移：python3 scripts/init.py --yes"
+        )
+    if (root / LEGACY_CONFIG_REL).is_file():
+        hints.append(
+            f"配置仍在旧路径 {LEGACY_CONFIG_REL.as_posix()}；"
+            f"迁移：python3 scripts/init.py --yes（写入 {CONFIG_REL.as_posix()} 并移除旧文件）"
+        )
     _print_check_results(problems, stale, modified, hints, ok)
     hint = guard_absent_hint(root)
     if hint:
@@ -1951,15 +2078,14 @@ def _prepare_apply(root: Path, source_dir: Path, templates: Path,
         if isinstance(stub, dict)
     }
     if force:
-        for runtime in ("qoder", "opencode"):
-            for role in ROLE_ORDER:
-                rel = role_stub_path(runtime, role)
-                path = root / rel
-                if path.is_file() and known_stubs.get(rel.as_posix()) \
-                        and sha256_file_raw(path) != known_stubs[rel.as_posix()]:
-                    print(f"错误：--force 不覆盖项目角色文件：{rel.as_posix()}（项目自有）",
-                          file=sys.stderr)
-                    return None, 1
+        for role in ROLE_ORDER:
+            rel = role_stub_path("", role)
+            path = root / rel
+            if path.is_file() and known_stubs.get(rel.as_posix()) \
+                    and sha256_file_raw(path) != known_stubs[rel.as_posix()]:
+                print(f"错误：--force 不覆盖项目角色文件：{rel.as_posix()}（项目自有）",
+                      file=sys.stderr)
+                return None, 1
     return {
         "cfg": cfg,
         "ctx": ctx,
@@ -2005,23 +2131,24 @@ def _plan_scripts_and_roles(root: Path, source_dir: Path, actions: list,
             continue
         _plan_write(root, actions, Path("scripts") / name,
                     src.read_text(encoding="utf-8"), f"脚本 {name}", force, only)
-    for runtime in ("qoder", "opencode", "claude"):
-        for role in ROLE_ORDER:
-            rel = role_stub_path(runtime, role)
-            if only is not None and rel not in only:
-                continue
-            target = root / rel
-            if target.exists():
-                actions.append((rel, "跳过", "项目角色（已存在，永不覆盖）", None))
-            else:
-                actions.append((rel, "新建", f"项目角色 stub（{runtime}/{role}）",
-                                role_stub_content(runtime, role)))
+    for role in ROLE_ORDER:
+        rel = role_stub_path("", role)
+        if only is not None and rel not in only:
+            continue
+        target = root / rel
+        if target.exists():
+            actions.append((rel, "跳过", "项目角色（已存在，永不覆盖）", None))
+        else:
+            actions.append((rel, "新建", f"项目角色 [{role}]（.crew/agents 单份）",
+                            role_stub_content("", role)))
 
 
 def _plan_config_and_skeletons(root: Path, templates: Path, actions: list,
                                cfg: dict, ctx: dict, only: set[Path] | None) -> None:
     config_text = json.dumps(cfg, ensure_ascii=False, indent=2) + "\n"
     config_path = root / CONFIG_REL
+    if not config_path.exists() and (root / LEGACY_CONFIG_REL).is_file():
+        config_path = root / LEGACY_CONFIG_REL
     if config_path.exists():
         try:
             same = config_path.read_text(encoding="utf-8") == config_text
@@ -2158,14 +2285,13 @@ def _build_apply_manifest(root: Path, final_scan: dict, cfg_on_disk: dict,
             "renderVersion": skill_version,
         })
     role_stubs: list[dict] = []
-    for runtime in ("qoder", "opencode", "claude"):
-        for role in ROLE_ORDER:
-            rel = role_stub_path(runtime, role)
-            target = root / rel
-            if target.is_file():
-                role_stubs.append({"path": rel.as_posix(), "managed": False,
-                                   "sha256": sha256_file_raw(target)})
-    composed_agents = regenerate_composed_agents(root, skill_root=source_dir)
+    for role in ROLE_ORDER:
+        rel = role_stub_path("", role)
+        target = root / rel
+        if target.is_file():
+            role_stubs.append({"path": rel.as_posix(), "managed": False,
+                               "sha256": sha256_file_raw(target)})
+    composed_agents = []
     return {
         "manifestVersion": 1,
         "skillVersion": skill_version,
@@ -2204,6 +2330,9 @@ def _apply_with_lock(root: Path, actions: list,
     try:
         with init_lock(root):
             backup_id = _apply_write_actions(root, actions, force, report)
+            migrate_legacy_config(root)
+            migrate_legacy_roles(root)
+            ensure_runtime_ignored(root)
             final_scan = _scan_agents(root / ORCHESTRATION_REL)
             cfg_on_disk = json.loads((root / CONFIG_REL).read_text(encoding="utf-8"))
             manifest = _build_apply_manifest(root, final_scan, cfg_on_disk,

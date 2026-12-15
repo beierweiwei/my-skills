@@ -146,7 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
 def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument(
         "--root", default=".",
-        help="项目根（读取 .planning/orchestration.json 的 helm.tabLabel；默认 cwd）",
+        help="项目根（读取 .crew/orchestration.json 的 helm.tabLabel；默认 cwd）",
     )
     parser.add_argument(
         "--crew-dir",

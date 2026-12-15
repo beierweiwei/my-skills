@@ -77,7 +77,7 @@
 体量告警：--write 时 portfolio progress ≥40960 字节或 ≥100 条 → stderr 提示
 「建议交接时 --rotate」（阈值见 PROGRESS_WARN_BYTES / PROGRESS_WARN_ENTRIES 常量）。
 
-配置：`<仓根>/.planning/orchestration.json`（单一参数载体，键见 templates/project.config.json）。
+配置：`<仓根>/.crew/orchestration.json`（单一参数载体，键见 templates/project.config.json）。
 可配置项：board.path / board.title / board.archive（空=不写归档链接行）/
 portfolioMatch（portfolio 目录识别 glob）/ backlog.captainPrefix、agentPrefix（T/C 前缀分流，
 T160 起待 Captain 只看状态列（末列）：done/accepted 优先（描述里的 ⏸ 不算）；
@@ -148,7 +148,7 @@ PLAN_REF_RE = re.compile(r"^\s*-\s*plan:\s*`([^`]+)`")
 # --check-fresh 下显式「过期」，--write 重渲后恢复新鲜。
 BOARD_VERSION = "v2"
 FINGERPRINT_RE = re.compile(r"^<!--\s*plan-sources:\s*(.*?)\s*-->$")
-CONFIG_REL = ".planning/orchestration.json"
+CONFIG_REL = ".crew/orchestration.json"
 WRITE_HINT = "请运行 `python3 scripts/plan-status.py --write` 重刷看板"
 
 # —— 交接瘦身（2.2.7）：--handover 摘要 / --rotate 归档 / --write 体量告警 ——
@@ -350,8 +350,10 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 
 def load_config(root: Path) -> dict:
-    """读 <root>/.planning/orchestration.json；缺失或损坏时用内置默认（零配置可运行）。"""
-    path = root / ".planning" / "orchestration.json"
+    """读 <root>/.crew/orchestration.json（兼容旧 .planning 只读）；缺失/损坏用默认。"""
+    path = root / CONFIG_REL
+    if not path.is_file() and (root / ".planning" / "orchestration.json").is_file():
+        path = root / ".planning" / "orchestration.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError:

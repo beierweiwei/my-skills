@@ -61,9 +61,7 @@ TASK_POINTER = "〔已截断：`plan-status.py --brief` 或各流 plan 取全量
 
 ROLE_SECTIONS = ("动作清单", "职责边界", "回复格式", "上下文与工位", "引用")
 ROLE_CANDIDATES = {
-    "claude": (".claude/agents/crew-{name}.md", ".claude/agents/{name}.md"),
-    "qoder": (".qoder/agents/crew/{name}.md", ".qoder/agents/{name}.md"),
-    "opencode": (".opencode/agent/crew-{name}.md", ".opencode/agent/{name}.md"),
+    "eval": (".crew/agents/{name}.md",),
 }
 ROLE_RUNTIMES = ("claude", "qoder", "opencode")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
@@ -176,30 +174,64 @@ def _detect_runtime(root: Path) -> str:
 
 
 def _resolve_role(name: str, root: Path, runtime: str = "") -> Path:
+    """T249：角色文件唯一落点 `.crew/agents/<role>.md`；越界/旧布局给迁移指引。"""
     candidate = Path(name).expanduser()
     if candidate.is_file():
         return candidate.resolve()
     stem = candidate.name[:-3] if candidate.name.endswith(".md") else candidate.name
     stem = re.sub(r"^crew-", "", stem)
-    order = ([runtime] if runtime in ROLE_CANDIDATES else []) + [
-        item for item in ROLE_RUNTIMES if item != runtime]
-    for kind in order:
-        for pattern in ROLE_CANDIDATES[kind]:
-            path = root / pattern.format(name=stem)
-            if path.is_file():
-                return path
-    for path in (root / "templates/agents/claude" / f"{stem}.md",
-                 root / "templates/agents/qoder" / f"{stem}.md",
-                 root / "templates/agents/opencode" / f"{stem}.md"):
-        if path.is_file():
-            return path
+    new_path = root / ".crew" / "agents" / f"{stem}.md"
+    if new_path.is_file():
+        return new_path
+    legacy = []
+    for pattern in (".claude/agents/crew-{name}.md", ".claude/agents/{name}.md",
+                    ".qoder/agents/crew/{name}.md", ".qoder/agents/{name}.md",
+                    ".opencode/agent/crew-{name}.md", ".opencode/agent/{name}.md"):
+        rel = pattern.format(name=stem)
+        if (root / rel).is_file():
+            legacy.append(rel)
+    if legacy:
+        raise FileNotFoundError(
+            f"角色文件仍在旧 runtime 布局：{legacy[0]}；"
+            "先运行 python3 scripts/init.py --yes 迁移到 .crew/agents/"
+        )
     raise FileNotFoundError(
-        f"角色文件不存在：{name}（runtime={runtime or '未识别'}；"
-        f"已试 {root} 下的 .claude/.qoder/.opencode/templates）")
+        f"角色文件不存在：{name}（查找 .crew/agents/{stem}.md；"
+        "先运行 python3 scripts/init.py --yes 生成/迁移）")
 
 
-def _load_role_text(path: Path) -> str:
+def _compose_role_text(path: Path, root: Path, runtime: str) -> str | None:
+    """`.crew/agents/<role>.md` 单份角色源 + 技能基类内存装配（runtime 选择基类）。"""
+    try:
+        path.resolve().relative_to((root / ".crew" / "agents").resolve())
+    except ValueError:
+        return None
+    try:
+        sys.path.insert(0, str(SCRIPT_DIR))
+        import dispatch as dispatch_lib
+        outcome = dispatch_lib.build_compose(root, path.stem, runtime or None)
+    except Exception:  # noqa: BLE001 - 组合失败退回原文件，不阻断读取
+        return None
+    if not outcome.ok or not outcome.composed_body:
+        return None
+    base_raw = ""
+    if outcome.base_frontmatter:
+        base_raw = str(outcome.base_frontmatter.get("raw") or "")
+    fm = f"---\n{base_raw}\n---\n" if base_raw else ""
+    pointer = (
+        f"〔角色真源：.crew/agents/{path.stem}.md；"
+        f"下方为技能基类（{outcome.runtime}）+ 项目扩展装配〕\n\n"
+    )
+    return fm + pointer + outcome.composed_body
+
+
+def _load_role_text(path: Path, root: Path | None = None,
+                    runtime: str = "") -> str:
     text = path.read_text(encoding="utf-8", errors="replace")
+    if root is not None:
+        composed = _compose_role_text(path, root, runtime)
+        if composed is not None:
+            return composed
     if "{{include:" not in text:
         return text
     try:
@@ -207,7 +239,6 @@ def _load_role_text(path: Path) -> str:
         return expand_includes(text, path.parents[3])
     except Exception:  # noqa: BLE001 - include 展开失败时退回原文，不阻断读取
         return text
-
 
 def _role_summary(lines: list[str]) -> list[str]:
     body_start, meta = _strip_frontmatter(lines)
@@ -237,7 +268,8 @@ def _role_summary(lines: list[str]) -> list[str]:
                 count += 1
                 if count >= limits[section]:
                     break
-    out.append("〔其余规则见角色文件；按节取：`crew-read.py role <角色> --section <标题>`〕")
+    out.append("〔角色文件 .crew/agents/<role>.md（技能基类+项目扩展装配）；先读并按它履职；"
+               "按节取：`crew-read.py role <角色> --section <标题>`〕")
     return out
 
 
@@ -248,7 +280,7 @@ def _cmd_role(args, root: Path) -> int:
     except FileNotFoundError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
-    lines = _load_role_text(path).splitlines()
+    lines = _load_role_text(path, root, runtime).splitlines()
     headings = _heading_index(lines)
     if args.lines:
         try:
@@ -283,11 +315,7 @@ def _cmd_role(args, root: Path) -> int:
 
 
 def _role_catalog_entries(root: Path) -> list[tuple[str, str]]:
-    """扫描技能模板与项目角色文件，产出 (role, 一行 description) 清单（去重）。
-
-    description 只取 frontmatter 的 description 字段并折叠为一行；不读取/返回
-    其他角色正文，避免启动上下文夹带角色文档内容。
-    """
+    """扫描技能基类模板与项目 `.crew/agents/*.md`，产出 (role, 一行 description)。"""
     found: dict[str, str] = {}
     skill_root = None
     try:
@@ -296,15 +324,13 @@ def _role_catalog_entries(root: Path) -> list[tuple[str, str]]:
             skill_root = Path(configured).expanduser()
     except (OSError, ValueError):
         skill_root = None
-    candidates: list[Path] = []
+    base_candidates: list[Path] = []
     if skill_root is not None and skill_root.is_dir():
-        candidates.extend(sorted((skill_root / "templates/agents/claude").glob("*.md")))
+        base_candidates.extend(sorted((skill_root / "templates/agents/claude").glob("*.md")))
     else:
-        candidates.extend(sorted((SCRIPT_DIR.parent / "templates/agents/claude").glob("*.md")))
-    for pattern in (".claude/agents/crew-*.md", ".qoder/agents/crew/*.md",
-                    ".opencode/agent/crew-*.md"):
-        candidates.extend(sorted(root.glob(pattern)))
-    for path in candidates:
+        base_candidates.extend(sorted((SCRIPT_DIR.parent / "templates/agents/claude").glob("*.md")))
+    project_candidates = sorted((root / ".crew/agents").glob("*.md"))
+    for path in [*base_candidates, *project_candidates]:
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
@@ -318,7 +344,6 @@ def _role_catalog_entries(root: Path) -> list[tuple[str, str]]:
         desc = " ".join(str(meta.get("description") or "").split())
         found[name] = desc or "（无 description）"
     return sorted(found.items())
-
 
 def _cmd_roles(args, root: Path) -> int:
     entries = _role_catalog_entries(root)
@@ -402,7 +427,7 @@ def _rule_id_excerpt(lines: list[str], start: int, level: int) -> list[str]:
 def _cmd_rule(args, root: Path) -> int:
     folder = _references_dir(root)
     if folder is None:
-        print("未找到 references 目录（检查 .planning/orchestration.json skillRoot）", file=sys.stderr)
+        print("未找到 references 目录（检查 .crew/orchestration.json skillRoot）", file=sys.stderr)
         return 1
     query = args.query.strip()
     is_id = bool(re.fullmatch(r"[A-Za-z]{1,4}\d+(?:\.\d+)?", query))
@@ -790,7 +815,7 @@ def _cmd_handoff(args, root: Path) -> int:
     try:
         crew_dir = crew_paths.crew_dir(root)
     except crew_paths.CrewPathsError:
-        crew_dir = root / ".git" / "crew"
+        crew_dir = root / ".crew" / "runtime"
     stream_lines, captain = _handoff_plans(root)
     receipt_lines, receipt_count = _handoff_receipts(crew_dir)
     lines = ["# 交接包（≤2KB）", "## 活跃流"]

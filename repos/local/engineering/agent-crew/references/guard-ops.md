@@ -11,7 +11,7 @@
   同目录临时文件 + `os.replace` 原子替换；写者与轮转共用 `guard.log.lock`，
   轮转期间的追加等待锁，不丢尾部数据。
 - **记录**：轮转动作写在新文件首行，并追加一条 guard.log 摘要。
-- **配置**（`.planning/orchestration.json` → `guard`）：
+- **配置**（`.crew/orchestration.json` → `guard`）：
 
   | 键 | 默认 | 夹取 | 说明 |
   |---|---|---|---|

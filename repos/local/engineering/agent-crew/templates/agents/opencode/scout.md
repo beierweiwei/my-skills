@@ -40,5 +40,5 @@ permission:
 6. 范围外问题只报不修（D6）；扩展范围先 AMEND（D5）；遇阻先复现取证并试 ≥3 种替代方案，不空等。
 
 ## 上下文与工位
-- ctx 达 `.planning/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.55）完成当前调研即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
+- ctx 达 `.crew/orchestration.json` 顶层 `helm.ctxWarn`（默认 0.55）完成当前调研即停并 `/compact`（compact 前按 `{{skill_root}}/templates/playbooks/dispatch-preflight.md` Phase 2 保真清单写全 plan/progress/findings）；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）；运行中不压缩。
 - 收口回执写明「工位处置建议：关 / 留至 HH:MM（由总舵/大副执行，worker 不自行关闭）」（F4）；保留窗按 W4。

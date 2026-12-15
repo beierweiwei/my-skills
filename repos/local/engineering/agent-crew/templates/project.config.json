@@ -1,5 +1,5 @@
 {
-  "_readme": "项目配置模板（init 渲染为 <仓根>/.planning/orchestration.json 的默认值母本）。带 _ 前缀的键为说明性注释，运行期忽略。skillRoot/skillVersion/projectId 由 init 写入（已有值保留）；roles/hooks 只承载启用与扩展点，不承载规则正文。",
+  "_readme": "项目配置模板（init 渲染为 <仓根>/.crew/orchestration.json 的默认值母本）。带 _ 前缀的键为说明性注释，运行期忽略。skillRoot/skillVersion/projectId 由 init 写入（已有值保留）；roles/hooks 只承载启用与扩展点，不承载规则正文。",
   "_placeholders": {
     "projectId": "稳定 slug（^[a-z][a-z0-9-]*$；init 从目录名派生，已有值保留）",
     "projectName": "{{project_name}}（角色文案/汇报用显示名；默认=目标目录名）",

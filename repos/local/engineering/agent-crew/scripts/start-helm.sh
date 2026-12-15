@@ -22,7 +22,7 @@ die() { echo "错误：$*" >&2; exit 1; }
 # 失败只告警不阻断启动；名字未变化时零写入。
 sync_agent_name() {
   python3 "$ROOT/scripts/helm_agent_name.py" --set "$AGENT_NAME" "$ROOT" >/dev/null \
-    || echo "警告：helm.agentName 写入失败，配置未更新（检查 .planning/orchestration.json）" >&2
+    || echo "警告：helm.agentName 写入失败，配置未更新（检查 .crew/orchestration.json）" >&2
 }
 
 # 值守 guard 存活探测：输出 pid 并 rc=0；未运行/pid 不活 rc=1。

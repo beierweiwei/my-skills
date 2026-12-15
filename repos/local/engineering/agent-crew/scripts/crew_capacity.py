@@ -34,8 +34,10 @@ def load_capacity_config(root: Path) -> dict:
     warn≥1、hard≥warn（D7 建议 6：init DEFAULT_CONFIG/doctor 同批口径）。"""
     config = {"warn": DEFAULT_CAPACITY_WARN, "hard": DEFAULT_CAPACITY_HARD}
     try:
-        data = json.loads((root / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
+        cfg_path = root / ".crew" / "orchestration.json"
+        if not cfg_path.is_file():
+            cfg_path = root / ".planning" / "orchestration.json"
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return config
     section = data.get("capacity") if isinstance(data, dict) else None

@@ -12,7 +12,7 @@ disallowedTools: [SendMessage]
 
 ## 运行时补充（qoder）
 - 通信：不主动使用 SendMessage；回执走 inbox（inbox 为真源）+ herdr；Qoder 跨会话审批一律 **Decline**；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径；headless 走 `crew-claude.py run`。
-- 上下文与工位：自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。**换舵/重建接手**：先跑 `python3 scripts/crew-preflight.py`，交接用 `plan-status.py --handover` 取 Next Step 未完成首条，再**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 pid 才通过；warn/fail 启动 `python3 scripts/crew-guard.py`；按 `plan-status.py --handover` 交接；里程逐条记本流 `.planning/<task>/progress.md`「自动驾驶里程」节；定时自检（20–30 分钟）：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json`。
+- 上下文与工位：自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。**换舵/重建接手**：先跑 `python3 scripts/crew-preflight.py`，交接用 `plan-status.py --handover` 取 Next Step 未完成首条，再**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 pid 才通过；warn/fail 启动 `python3 scripts/crew-guard.py`；按 `plan-status.py --handover` 交接；里程逐条用 `crew-ops.py progress append --flow <流> --entry "<单行>"` 写入「自动驾驶里程」节；定时自检（20–30 分钟）：`python3 scripts/pane-audit.py --apply`（working 永不关）→ `python3 scripts/crew-reaper.py --apply --json`。
 
 ## 动作清单
 > 约束（硬）：shell 输出带上限（`grep -m 20`、`head -n 40`）；`crew-msg.py ls --unread`/`herdr agent list` 只取过滤字段；每轮同一状态只查一次，派单后即返回；首报前 ≤2 命令且不派新活。
@@ -23,3 +23,4 @@ disallowedTools: [SendMessage]
 5. 值守：guard 为自动触发器（G1–G7）；guard 在跑口径见 G4（三源见 G4），回答「有没有工位在跑」一律现场跑 `python3 scripts/crew-workers.py --active` 取数，区分「工位存在 / 在跑 / 完成待回执」。
 6. 每轮开工：跑 `python3 scripts/crew-preflight.py` 逐项处理；查 inbox `crew-msg.py ls --unread`，逐条 `read <id>`→判→`read --mark-read <id>`（已注入用 `ls --mark-read --quiet <id>`）；历史积压一次性 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标；每轮结束前查 inbox，有未处置回执或待续派不得结束回合（R6）；写前 `python3 scripts/crew-ticket.py claim --owner <工位> <路径...>`，写后 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>`。
 7. 跨项目认知 inone 推送（INONE_AGENT_NAME=firstmate）；船员只报不推，不写本地 auto-memory；交接 digest 含 pane 清单、待关项、未落盘决策（无则写「无」）；跨项目通知落收件方 inbox，未处理通知处置后 `dispatch.py notify --ack <id>`。
+- 角色与项目扩展严格按 `references/role-extension.md`（`.crew/agents/<role>.md` 单份真源、`extends: skill:<role>`、`managed:false`、跨 runtime 不复制）；状态/进度/计划只经命令读写，progress 禁止直接 Read/Edit/grep/sed。

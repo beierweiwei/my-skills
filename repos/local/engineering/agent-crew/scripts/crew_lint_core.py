@@ -85,23 +85,23 @@ ROLE_DOC_ALLOWED = {
     "helm": {"orchestration-core.md", "dispatch.md", "parallel-worktree.md",
              "review.md", "plan-discipline.md", "herdr-cheatsheet.md",
              "crew-acceptance.md", "receipts.md", "reporting.md",
-             "crew-rules.md", "role-details.md"},
+             "crew-rules.md", "role-details.md", "role-extension.md"},
     "firstmate": {"orchestration-core.md", "dispatch.md", "parallel-worktree.md",
                   "review.md", "plan-discipline.md", "herdr-cheatsheet.md",
                   "crew-acceptance.md", "receipts.md", "reporting.md",
-                  "crew-rules.md", "role-details.md"},
+                  "crew-rules.md", "role-details.md", "role-extension.md"},
     "planner": {"receipts.md", "crew-acceptance.md", "crew-rules.md",
-                "orchestration-core.md", "role-details.md"},
+                "orchestration-core.md", "role-details.md", "role-extension.md"},
     "builder": {"receipts.md", "verification-redlines.md",
                 "crew-acceptance.md", "crew-rules.md",
-                "orchestration-core.md", "plan-discipline.md", "role-details.md"},
+                "orchestration-core.md", "plan-discipline.md", "role-details.md", "role-extension.md"},
     "reviewer": {"receipts.md", "review.md", "verification-redlines.md",
-                 "crew-acceptance.md", "crew-rules.md", "orchestration-core.md", "role-details.md"},
+                 "crew-acceptance.md", "crew-rules.md", "orchestration-core.md", "role-details.md", "role-extension.md"},
     "runner": {"receipts.md", "verification-redlines.md",
                "crew-acceptance.md", "herdr-cheatsheet.md", "crew-rules.md",
-               "orchestration-core.md", "role-details.md"},
+               "orchestration-core.md", "role-details.md", "role-extension.md"},
     "scout": {"receipts.md", "crew-acceptance.md", "crew-rules.md",
-              "orchestration-core.md", "role-details.md"},
+              "orchestration-core.md", "role-details.md", "role-extension.md"},
 }
 ROLE_TOKEN_DOCS = {"{{crew_rules}}": "crew-rules.md",
                    "{{crew_acceptance}}": "crew-acceptance.md"}
@@ -133,7 +133,7 @@ PRIORITY_IGNORES = {"P0"}
 BARE_POINTER_RE = re.compile(r"references/crew-(?:rules|acceptance)\.md")
 AGENTS_TEMPLATE = "templates/AGENTS-编排节.md"
 AGENTS_ABS_TOKEN_RE = re.compile(r"\{\{(?:skill_root|crew_rules|crew_acceptance)\}\}")
-SKILL_ROOT_ANCHORS = (".planning/orchestration.json", "skillRoot")
+SKILL_ROOT_ANCHORS = (".crew/orchestration.json", "skillRoot")
 BOLD_ID_RE = re.compile(
     r"^\s*(?:[-*+]\s+)?\*\*((?:WT|D|R|W|O|F|P|G|S|X)\d+(?:\.\d+)?)\s", re.MULTILINE)
 A_HEADING_RE = re.compile(r"^#{1,6}\s+(A\d+(?:\.\d+)?)\s", re.MULTILINE)

@@ -96,11 +96,13 @@ QODER_BASE_FIELDS = {"name", "description", "disallowedTools"}
 # T57：runtime 三栈（qoder/opencode/claude）；claude 交互工位沿 helm-9 过渡验证路径
 # （herdr --kind claude + 首条消息注入 .claude/agents/crew-<role>.md）
 RUNTIMES = ("qoder", "opencode", "claude")
+# T249：项目角色文件 runtime 无关，discovery frontmatter 只允许 name/description
 PROJECT_FRONTMATTER_FIELDS = {
     "qoder": {"name", "description"},
-    "opencode": {"description", "mode"},
+    "opencode": {"name", "description"},
     "claude": {"name", "description"},
 }
+ROLE_DIR_REL = ".crew/agents"
 
 
 def effective_runtime(info: object) -> str | None:
@@ -162,7 +164,7 @@ CORE_GATE_IDS = {
     "review-required", "report-only", "data-safety",
 }
 DESCRIPTOR_FIELDS = {
-    "id", "runtime", "extends", "managed", "capabilities",
+    "id", "extends", "managed", "capabilities",
     "gates", "lifecycle", "prompt",
 }
 
@@ -319,7 +321,9 @@ def append_log(root: Path, row: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def load_config(root: Path) -> dict:
-    path = root / ".planning/orchestration.json"
+    path = root / ".crew/orchestration.json"
+    if not path.is_file() and (root / ".planning/orchestration.json").is_file():
+        path = root / ".planning/orchestration.json"
     if not path.is_file():
         raise DispatchError(f"缺少项目配置：{path}（先跑 init）")
     try:
@@ -446,16 +450,10 @@ def token_context(root: Path, config: dict, skill_root: Path | None = None) -> d
 # 角色文件与描述符
 # ---------------------------------------------------------------------------
 
-def role_file_path(root: Path, runtime: str, role_id: str, custom: bool) -> Path:
-    if runtime == "qoder":
-        parts = [".qoder", "agents"] + (["custom"] if custom else []) + [f"{role_id}.md"]
-    elif runtime == "claude":
-        name = f"custom-{role_id}" if custom else role_id
-        parts = [".claude", "agents", f"{name}.md"]
-    else:
-        name = f"custom-{role_id}" if custom else role_id
-        parts = [".opencode", "agent", f"{name}.md"]
-    return root.joinpath(*parts)
+def role_file_path(root: Path, runtime: str | None, role_id: str, custom: bool) -> Path:
+    """T249：项目角色唯一真源 `.crew/agents/<role_id>.md`（runtime 无关）。"""
+    _ = (runtime, custom)
+    return root / ROLE_DIR_REL / f"{role_id}.md"
 
 
 def core_role_path(root: Path, runtime: str, role_id: str) -> Path:
@@ -532,73 +530,45 @@ def resolve_runtime_from_config(config: dict, role_id: str) -> tuple[str | None,
 def locate_role(root: Path, role_id: str,
                 runtime: str | None,
                 config: dict | None = None) -> tuple[str, bool, Path, str | None]:
-    """定位项目角色文件；返回 (runtime, 是否自定义, 路径, runtimeResolvedFrom)。
+    """定位 `.crew/agents/<role_id>.md` 并解析 runtime（基类选择）。
 
-    未显式 --runtime 时 runtime 解析顺序（2.2.34/S0）：配置
-    `agents.roles.<role>.backend` > `agents.default.backend` > 托管注册表最新
-    现役记录 > 单栈。registry 陈旧记录已不是第一依据；显式 --runtime 不读配置
-    与注册表。配置指向的 runtime 无角色文件时拒绝并给出指引。
+    runtime 解析顺序：显式 --runtime > 配置 agents.roles/default > 注册表现役记录 >
+    配置缺失时回落 qoder（init 默认后端）。项目角色文件不再按 runtime 分目录。
     """
     if not ROLE_ID_RE.match(role_id):
         raise DispatchError(f"非法角色 id：{role_id!r}（要求 {ROLE_ID_RE.pattern}）")
-    candidates: list[tuple[str, bool, Path]] = []
-    for candidate_runtime in (runtime,) if runtime else RUNTIMES:
-        core = core_role_path(root, candidate_runtime, role_id)
-        custom = custom_role_path(root, candidate_runtime, role_id)
-        if role_id in CORE_ROLES:
-            if custom.is_file():
-                raise DispatchError(
-                    f"自定义角色不得与核心角色同名：{custom.relative_to(root)}"
-                )
-            if core.is_file():
-                candidates.append((candidate_runtime, False, core))
-        else:
-            if core.is_file():
-                raise DispatchError(
-                    f"角色落点不合法：{core.relative_to(root)}（自定义角色应落 "
-                    f".qoder/agents/custom/、.opencode/agent/custom-<id>.md 或 "
-                    f".claude/agents/custom-<id>.md）"
-                )
-            if custom.is_file():
-                candidates.append((candidate_runtime, True, custom))
-    if not candidates:
-        where = runtime or "/".join(RUNTIMES)
-        raise DispatchError(f"角色文件不存在：{role_id}（runtime={where}）；先由 init 生成 stub")
-    if runtime is None:
-        cfg = config if isinstance(config, dict) else load_config(root)
-        configured_runtime, configured_source = resolve_runtime_from_config(cfg, role_id)
-        if configured_runtime is not None:
-            matched = [item for item in candidates
-                       if item[0] == configured_runtime]
-            if not matched:
-                raise DispatchError(
-                    f"配置指定角色 {role_id} 使用 runtime={configured_runtime}"
-                    f"（{configured_source}），但项目无该 runtime 的角色文件；"
-                    "先 init/迁移该 runtime 角色文件，或显式 --runtime 指定其他栈"
-                )
-            resolved_runtime, custom, path = matched[0]
-            return resolved_runtime, custom, path, configured_source
-    if len({item[0] for item in candidates}) > 1:
-        resolution = registry_runtime_resolution(root, role_id)
-        if "error" in resolution:
-            raise DispatchError(
-                f"角色 {role_id} 同时存在于多套 runtime；配置未指定 backend 且注册表"
-                f"无法唯一判定现役 runtime：{resolution['error']}。先按现役总舵/该角色"
-                "实际运行的 runtime 判定，或补配置 agents.roles.<role>.backend，"
-                "再显式指定：--runtime qoder、--runtime opencode 或 --runtime claude"
-            )
-        candidates = [item for item in candidates if item[0] == resolution["runtime"]]
-        if not candidates:
-            raise DispatchError(
-                f"注册表解析现役 runtime={resolution['runtime']}，但项目无该 runtime 的"
-                f"角色文件 {role_id}；先 init/迁移该 runtime 角色文件，或显式 --runtime 指定其他栈"
-            )
-        resolved_from = "registry"
-    else:
-        resolved_from = "flag" if runtime else "single-runtime"
-    resolved_runtime, custom, path = candidates[0]
-    return resolved_runtime, custom, path, resolved_from
+    path = role_file_path(root, None, role_id, role_id not in CORE_ROLES)
+    if not path.is_file():
+        legacy = _legacy_role_hint(root, role_id)
+        hint = f"；检测到旧 runtime 角色文件 {legacy}，先运行 python3 scripts/init.py --yes 迁移到 {ROLE_DIR_REL}/" if legacy else f"；先运行 python3 scripts/init.py --yes 生成 {ROLE_DIR_REL}/{role_id}.md"
+        raise DispatchError(
+            f"角色文件不存在：{ROLE_DIR_REL}/{role_id}.md（单份角色源）{hint}")
+    custom = role_id not in CORE_ROLES
+    if runtime:
+        return runtime, custom, path, "flag"
+    cfg = config if isinstance(config, dict) else load_config(root)
+    configured_runtime, configured_source = resolve_runtime_from_config(cfg, role_id)
+    if configured_runtime is not None:
+        return configured_runtime, custom, path, configured_source
+    resolution = registry_runtime_resolution(root, role_id)
+    if "runtime" in resolution:
+        return str(resolution["runtime"]), custom, path, "registry"
+    # 无配置/注册表时回落默认后端（init 默认 qoder），避免无谓阻断
+    return "qoder", custom, path, "default"
 
+
+def _legacy_role_hint(root: Path, role_id: str) -> str:
+    for rel in (
+        f".qoder/agents/crew/{role_id}.md",
+        f".qoder/agents/{role_id}.md",
+        f".claude/agents/crew-{role_id}.md",
+        f".claude/agents/{role_id}.md",
+        f".opencode/agent/crew-{role_id}.md",
+        f".opencode/agent/{role_id}.md",
+    ):
+        if (root / rel).is_file():
+            return rel
+    return ""
 
 def parse_project_role(root: Path, path: Path, runtime: str, custom: bool) -> dict:
     text = path.read_text(encoding="utf-8")
@@ -629,9 +599,11 @@ def parse_project_role(root: Path, path: Path, runtime: str, custom: bool) -> di
 
 def validate_project_frontmatter(parsed: dict, role_id: str, runtime: str,
                                  custom: bool) -> list[str]:
+    """T249：单份角色文件 frontmatter 只保留 runtime 无关发现字段。"""
+    _ = (runtime, custom)
     errors: list[str] = []
     fields = parsed["frontmatter"]["fields"]
-    allowed = PROJECT_FRONTMATTER_FIELDS[runtime]
+    allowed = {"name", "description"}
     for key in parsed["frontmatter"]["order"]:
         if key in PERMISSION_FIELDS:
             errors.append(
@@ -642,28 +614,12 @@ def validate_project_frontmatter(parsed: dict, role_id: str, runtime: str,
             errors.append(
                 f"{parsed['rel_path']}: frontmatter 非发现字段 {key}（只允许 {sorted(allowed)}）"
             )
-    if runtime == "qoder":
-        name = scalar(fields.get("name", ""))
-        if name != role_id:
-            errors.append(f"{parsed['rel_path']}: Qoder frontmatter name={name!r} 必须等于 id {role_id!r}")
-        if not scalar(fields.get("description", "")):
-            errors.append(f"{parsed['rel_path']}: Qoder frontmatter 缺 description")
-    elif runtime == "claude":
-        name = scalar(fields.get("name", ""))
-        if name != role_id:
-            errors.append(f"{parsed['rel_path']}: Claude frontmatter name={name!r} 必须等于 id {role_id!r}")
-        if not scalar(fields.get("description", "")):
-            errors.append(f"{parsed['rel_path']}: Claude frontmatter 缺 description")
-    else:
-        if not scalar(fields.get("description", "")):
-            errors.append(f"{parsed['rel_path']}: opencode frontmatter 缺 description")
-        mode = scalar(fields.get("mode", ""))
-        if mode not in {"primary", "subagent"}:
-            errors.append(f"{parsed['rel_path']}: opencode mode 必须是 primary/subagent（实际 {mode!r}）")
-        elif not custom and mode != "primary":
-            errors.append(f"{parsed['rel_path']}: 核心角色 opencode mode 必须是 primary")
+    name = scalar(fields.get("name", ""))
+    if name != role_id:
+        errors.append(f"{parsed['rel_path']}: frontmatter name={name!r} 必须等于 id {role_id!r}")
+    if not scalar(fields.get("description", "")):
+        errors.append(f"{parsed['rel_path']}: frontmatter 缺 description")
     return errors
-
 
 def descriptor_gate_ids(config: dict) -> list[str]:
     hooks = _as_dict(config.get("hooks"))
@@ -704,15 +660,16 @@ def _validate_descriptor_identity(
         errors.append(f"{rel}: 描述符缺字段 {missing}")
     role_id = descriptor.get("id")
     stem = Path(rel).stem
-    expected_id = stem[len("custom-"):] if stem.startswith("custom-") else stem
     if not isinstance(role_id, str) or not ROLE_ID_RE.match(role_id):
         errors.append(f"{rel}: 描述符 id 非法：{role_id!r}")
-    elif role_id != expected_id:
-        errors.append(f"{rel}: 描述符 id={role_id!r} 必须等于文件角色名 {expected_id!r}")
+    elif role_id != stem:
+        errors.append(f"{rel}: 描述符 id={role_id!r} 必须等于文件名角色名 {stem!r}")
     elif custom and role_id in CORE_ROLES:
         errors.append(f"{rel}: 自定义角色不得与核心角色同名：{role_id}")
-    if descriptor.get("runtime") != runtime:
-        errors.append(f"{rel}: 描述符 runtime={descriptor.get('runtime')!r} 与文件落点 {runtime} 不一致")
+    if "runtime" in descriptor:
+        errors.append(
+            f"{rel}: 旧描述符含 runtime 字段（T249 单份角色文件 runtime 无关）；"
+            "删掉 runtime 并运行 python3 scripts/init.py --yes 迁移")
     extends = descriptor.get("extends")
     base_role = extends[6:] if isinstance(extends, str) and extends.startswith("skill:") else None
     if base_role is None:
@@ -916,11 +873,6 @@ def _compose_render_base(outcome: ComposeOutcome, config: dict, parsed: dict,
         if resolved_runtime == "opencode" and not custom:
             if not outcome.mode:
                 _compose_fail(outcome, f"opencode 基类缺 mode：{base_path}")
-            elif outcome.project_mode != outcome.mode:
-                _compose_fail(
-                    outcome,
-                    f"核心角色 opencode mode 必须等于基类 {outcome.mode!r}"
-                    f"（项目为 {outcome.project_mode!r}）")
         if resolved_runtime == "qoder":
             unsupported = sorted(set(base_fm["order"]) - QODER_BASE_FIELDS)
             if unsupported:
@@ -1190,7 +1142,9 @@ def worktree_remote(root: Path) -> str:
 
 def _worktree_config(root: Path) -> dict:
     """配置 `worktree` 节；缺失/非对象返回空 dict，读取失败按派单错误。"""
-    config_path = root / ".planning/orchestration.json"
+    config_path = root / ".crew/orchestration.json"
+    if not config_path.is_file() and (root / ".planning/orchestration.json").is_file():
+        config_path = root / ".planning/orchestration.json"
     if not config_path.is_file():
         return {}
     try:
@@ -2225,23 +2179,32 @@ def _log_first_inject(root: Path, name: str, role_id: str, runtime: str,
     append_log(root, row)
 
 
+def _append_system_prompt(outcome: ComposeOutcome) -> str:
+    """qoder/claude 内联角色系统提示：角色文件指针 + 基类/项目装配正文。"""
+    role_rel = f"{ROLE_DIR_REL}/{outcome.role_id}.md"
+    return (
+        f"【角色真源】先读 `{role_rel}` 并按其履职（技能基类 + 项目扩展装配如下）：\n\n"
+        f"{outcome.composed_body}"
+    )
+
+
 def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,
                   run_dir: Path, permission_mode: str | None,
                   model: str | None = None) -> dict:
-    # T242：不再写 <crew-dir>/compose/<run-id>/ 快照；最终角色文件在项目
-    # runtime 目录（init/升级生成），启动只校验其存在与内容一致。
+    # T249：不再依赖 `.qoder/agents/crew*` 注册文件；角色基类+项目扩展经
+    # --append-system-prompt 内联注入，首注入给出 `.crew/agents/<role>.md` 指针。
     _ = run_dir
     agent_rel = composed_agent_rel("qoder", outcome.role_id)
     agent_path = outcome.root / agent_rel
-    if not agent_path.is_file() or outcome.composed_body not in agent_path.read_text(encoding="utf-8"):
+    if not agent_path.is_file():
         raise DispatchError(
-            f"组合基础代理缺失或过期：{agent_rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+            f"角色文件缺失：{agent_rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
     argv = [
         "herdr", "agent", "start", name,
         "--kind", "qodercli",
         "--pane", pane,
         "--",
-        "--agent", f"crew-{outcome.role_id}",
+        "--append-system-prompt", _append_system_prompt(outcome),
     ]
     for tool in outcome.disallowed_tools:
         argv.extend(["--disallowed-tools", tool])
@@ -2249,28 +2212,53 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,
         argv.extend(["-m", model])
     if permission_mode:
         argv.extend(["--permission-mode", permission_mode])
-    # Qoder 会话名对齐 Herdr/dispatch 启动名，保证 SendMessage/peer 可互认
     argv.extend(["--name", name])
-    # 工单 08 建议 4：deliver 在 cmd_start 的 registry.lock 临界区内执行，
-    # herdr 调用必须带上界（防持锁卡死；超时按 rc=3 报出，不静默）。
     run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)
-    _log_first_inject(outcome.root, name, outcome.role_id, "qoder")
+    first_message = _build_first_message(outcome.root, name, outcome.role_id)
+    try:
+        run_herdr(["herdr", "agent", "prompt", name, first_message],
+                  timeout=HERDR_LOCKED_TIMEOUT)
+    except DispatchError as exc:
+        raise DispatchError(
+            f"{name} 已启动但首注入失败：{exc}；人工补注入：herdr agent prompt {name} "
+            f"'先读 .crew/agents/{outcome.role_id}.md 角色文件并按其履职'") from exc
+    _log_first_inject(outcome.root, name, outcome.role_id, "qoder",
+                      message_digest(first_message))
     return {
-        "delivery": "composed-agent",
+        "delivery": "inline-role",
+        "roleFile": agent_rel.as_posix(),
         "composedPath": str(agent_path),
         "agentFile": str(agent_path),
+        "firstInject": agent_rel.as_posix(),
     }
-
 
 def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Path,
                      model: str | None = None) -> dict:
-    # T242：同 qoder，不再写 compose 快照。
+    # T249：不生成 `.opencode/agent/crew-*.md` 角色文件。opencode CLI 仍强制
+    # 按名字发现 agent，边界：在 `.crew/runtime/opencode/agents/` 生成仅含指针
+    # 的注册 shim（不复制角色正文），项目根 `.crew/agents/<role>.md` 唯一真源。
     _ = run_dir
     agent_rel = composed_agent_rel("opencode", outcome.role_id)
     agent_path = outcome.root / agent_rel
-    if not agent_path.is_file() or outcome.composed_body not in agent_path.read_text(encoding="utf-8"):
+    if not agent_path.is_file():
         raise DispatchError(
-            f"组合基础代理缺失或过期：{agent_rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+            f"角色文件缺失：{agent_rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+    try:
+        runtime_root = crew_dir(outcome.root)
+    except CrewPathsError as exc:
+        raise DispatchError(f"运行时目录解析失败：{exc}", 3) from exc
+    shim = runtime_root / "opencode" / "agents" / f"crew-{outcome.role_id}.md"
+    shim.parent.mkdir(parents=True, exist_ok=True)
+    shim_text = (
+        "---\n"
+        f"description: {outcome.role_id}（注册 shim；角色正文见 .crew/agents/{outcome.role_id}.md）\n"
+        "mode: primary\n"
+        "---\n"
+        f"先读 `.crew/agents/{outcome.role_id}.md` 并按它履职；"
+        "角色基类与项目扩展装配用 `python3 scripts/crew-read.py role "
+        f"{outcome.role_id} --runtime opencode` 取原文。\n"
+    )
+    shim.write_text(shim_text, encoding="utf-8")
     run_herdr([
         "herdr", "agent", "start", name,
         "--kind", "opencode",
@@ -2281,11 +2269,12 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
     ], timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
     _log_first_inject(outcome.root, name, outcome.role_id, "opencode")
     return {
-        "delivery": "composed-agent",
+        "delivery": "single-role",
+        "roleFile": agent_rel.as_posix(),
         "composedPath": str(agent_path),
         "agentFile": str(agent_path),
+        "registrationShim": shim.relative_to(outcome.root).as_posix(),
     }
-
 
 # claude CLI permission-mode 枚举（snake → camel）；未知值原样透传
 CLAUDE_PERMISSION_MODE_ALIASES = {
@@ -2301,7 +2290,8 @@ CLAUDE_PERMISSION_MODE_ALIASES = {
 # 2.2.108/P0：首注入只留身份与入口；首报/blocked/禁交互/读取纪律由角色文件
 # 承担，模板不再复述（≤120B）。
 CLAUDE_FIRST_INJECT_TEMPLATE = (
-    "你是 {name}（{role}）。工单在本次注入消息中，按角色规则执行。"
+    "你是 {name}（{role}）。先读角色文件 `.crew/agents/{role}.md` 并按其履职；"
+    "工单在本次注入消息中，按角色规则执行。"
 )
 # T187/T192：启动只注入脚本摘要（角色摘要 + 任务表），不注入完整角色/规则；
 # 摘要注入失败时只读角色摘要，不整读角色文件。
@@ -2854,6 +2844,14 @@ def first_inject_summary(root: Path, role: str, runtime: str = "claude") -> str:
     return data.decode("utf-8", errors="ignore")
 
 
+def _build_first_message(root: Path, name: str, role: str) -> str:
+    summary = first_inject_summary(root, role)
+    first_message = CLAUDE_FIRST_INJECT_TEMPLATE.format(name=name, role=role)
+    if summary:
+        first_message = f"【启动摘要（脚本生成，≤6KB）】\n{summary}\n\n{first_message}"
+    return first_message
+
+
 def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
                    run_dir: Path, permission_mode: str | None,
                    model: str | None = None) -> dict:
@@ -2863,13 +2861,13 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     首注入不查聚焦/审批守卫：工位为 dispatch 刚创建的新 pane（不聚焦），
     新工位不存在审批对话框；注入失败不回滚启动（agent 已在运行），显式报错
     给出人工补注入命令（不静默）。"""
-    # T242：不再写 compose 快照（run_dir 参数保留签名兼容，不使用）。
+    # T242/T249：不写快照/runtime 组合产物；唯一角色源 `.crew/agents/<role>.md`。
     _ = run_dir
     agent_rel = composed_agent_rel("claude", outcome.role_id)
     agent_path = outcome.root / agent_rel
-    if not agent_path.is_file() or outcome.composed_body not in agent_path.read_text(encoding="utf-8"):
+    if not agent_path.is_file():
         raise DispatchError(
-            f"组合基础代理缺失或过期：{agent_rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+            f"角色文件缺失：{agent_rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
     argv = [
         "herdr", "agent", "start", name,
         "--kind", "claude",
@@ -2894,13 +2892,7 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     if tail:
         argv.extend(["--"] + tail)
     run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
-    # 2.2.108/P0：模板只留身份与入口；首报/blocked/禁交互/读取纪律由角色文件
-    # 承担，避免首注入重复（≤120B）。
-    summary = first_inject_summary(outcome.root, outcome.role_id)
-    first_message = CLAUDE_FIRST_INJECT_TEMPLATE.format(
-        name=name, role=outcome.role_id)
-    if summary:
-        first_message = f"【启动摘要（脚本生成，≤6KB）】\n{summary}\n\n{first_message}"
+    first_message = _build_first_message(outcome.root, name, outcome.role_id)
     try:
         run_herdr(["herdr", "agent", "prompt", name, first_message],
                   timeout=HERDR_LOCKED_TIMEOUT)
@@ -2916,7 +2908,8 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     # T139：排队工单一律等首报后由 guard `prompt --flush` 重投，不在启动路径
     # 直投——启动直投会绕过首报/聚焦/审批门，且无锁读改写会吞并发 enqueue。
     return {
-        "delivery": "composed-agent",
+        "delivery": "single-role",
+        "roleFile": agent_rel.as_posix(),
         "composedPath": str(agent_path),
         "agentFile": str(agent_path),
         "firstInject": agent_rel.as_posix(),
@@ -3266,7 +3259,7 @@ def _start_compose_and_role_check(
     assert runtime is not None
     errors = ensure_role_enabled(config, args.role, outcome.custom)
     if runtime == "opencode":
-        mode = outcome.project_mode
+        mode = outcome.mode or outcome.project_mode
         if mode == "subagent":
             errors.append("opencode subagent 不允许 dispatch 直接启动；由 primary 通过 Task 派生")
     if errors:
@@ -3405,12 +3398,9 @@ def _start_log_row(args: argparse.Namespace, outcome: ComposeOutcome,
 
 
 def composed_agent_rel(runtime: str, role_id: str) -> Path:
-    """组合角色产物在运行时发现目录中的相对路径（init/deliver 同一口径）。"""
-    if runtime == "qoder":
-        return Path(".qoder/agents/crew") / f"{role_id}.md"
-    if runtime == "claude":
-        return Path(".claude/agents") / f"crew-{role_id}.md"
-    return Path(".opencode/agent") / f"crew-{role_id}.md"
+    """T249：组合在内存完成，返回唯一项目角色源相对路径。"""
+    _ = runtime
+    return Path(ROLE_DIR_REL) / f"{role_id}.md"
 
 
 def _same_path(left: str, right: str) -> bool:
@@ -3493,43 +3483,19 @@ def _ensure_cwd_sync_ignored(station_cwd: Path, rel: Path) -> None:
 
 def sync_composed_agent(outcome: ComposeOutcome, runtime: str,
                         dest_root: Path) -> dict:
-    """把项目根组合角色产物同步到工位 cwd（T137）。
+    """T249：不再向工位 runtime 目录同步组合产物。
 
-    工位 cwd 与项目根不同仓库/目录时，`--agent crew-<role>` 与首动作读取按
-    相对路径失效；这里复制同一份产物（含 frontmatter/描述符），内容一致即
-    幂等跳过（status=in-sync），写入失败抛 DispatchError 由 start 拒启。
+    工位 cwd 与项目根不同时，角色唯一真源仍以项目根 `.crew/agents/<role>.md`
+    为准（或同一仓 worktree 自带该文件）；这里校验目标 cwd 可用角色路径并返回
+    `not-needed`/`present`，不写副本。
     """
-    rel = composed_agent_rel(runtime, outcome.role_id)
-    source = outcome.root / rel
-    if not source.is_file():
-        raise DispatchError(
-            f"组合基础代理缺失或过期：{rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
-    try:
-        text = source.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise DispatchError(f"组合基础代理不可读（{source}）：{exc}") from exc
-    if outcome.composed_body not in text:
-        raise DispatchError(
-            f"组合基础代理缺失或过期：{rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+    _ = runtime
+    rel = composed_agent_rel("", outcome.role_id)
     dest = Path(dest_root) / rel
     if dest.is_file():
-        try:
-            if dest.read_text(encoding="utf-8") == text:
-                _ensure_cwd_sync_ignored(Path(dest_root), rel)
-                return {"status": "in-sync", "path": str(dest),
-                        "rel": rel.as_posix()}
-        except OSError as exc:
-            raise DispatchError(f"工位角色文件不可读（{dest}）：{exc}") from exc
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        crew_util.atomic_write_text(dest, text)
-    except OSError as exc:
-        raise DispatchError(
-            f"角色文件同步到工位 cwd 失败（{dest}）：{exc}；请确认工位 cwd 可写后"
-            " close 并重新 start，或改在项目根启动") from exc
-    _ensure_cwd_sync_ignored(Path(dest_root), rel)
-    return {"status": "synced", "path": str(dest), "rel": rel.as_posix()}
-
+        return {"status": "in-sync", "path": str(dest), "rel": rel.as_posix()}
+    return {"status": "not-needed", "path": str(outcome.root / rel),
+            "rel": rel.as_posix()}
 
 def _start_sync_role_for_station(args: argparse.Namespace,
                                  outcome: ComposeOutcome, runtime: str) -> dict:
@@ -5879,48 +5845,39 @@ def _render_prompt_queue_lines(rows: list[dict]) -> list[str]:
 
 
 def discover_roles(root: Path) -> list[dict]:
+    """T249：扫描 `.crew/agents/*.md` 单份角色源。"""
     entries: list[dict] = []
-    patterns = [
-        ("qoder", False, ".qoder/agents/*.md"),
-        ("qoder", True, ".qoder/agents/custom/*.md"),
-        ("opencode", False, ".opencode/agent/*.md"),
-        ("opencode", True, ".opencode/agent/custom-*.md"),
-        ("claude", False, ".claude/agents/*.md"),
-        ("claude", True, ".claude/agents/custom-*.md"),
-    ]
-    for runtime, custom, pattern in patterns:
-        for path in sorted(root.glob(pattern)):
-            if runtime in ("opencode", "claude") and custom is False \
-                    and path.name.startswith("custom-"):
-                continue
-            text = path.read_text(encoding="utf-8")
-            _, body = split_frontmatter(text)
-            matches = DESCRIPTOR_RE.findall(body)
-            entry = {
-                "path": path.relative_to(root).as_posix(),
-                "runtime": runtime,
-                "core": not custom,
-                "id": None,
-                "extends": None,
-                "enabled": True,
-                "errors": [],
-            }
-            if len(matches) != 1:
-                entry["errors"].append(f"描述符数量={len(matches)}（必须恰好一个）")
-                entries.append(entry)
-                continue
-            try:
-                descriptor = json.loads(matches[0])
-            except ValueError as exc:
-                entry["errors"].append(f"描述符 JSON 非法：{exc}")
-                entries.append(entry)
-                continue
-            if isinstance(descriptor, dict):
-                entry["id"] = descriptor.get("id")
-                entry["extends"] = descriptor.get("extends")
+    directory = root / ROLE_DIR_REL
+    paths = sorted(directory.glob("*.md")) if directory.is_dir() else []
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        _, body = split_frontmatter(text)
+        matches = DESCRIPTOR_RE.findall(body)
+        stem = path.stem
+        entry = {
+            "path": path.relative_to(root).as_posix(),
+            "runtime": None,
+            "core": stem in CORE_ROLES,
+            "id": stem,
+            "extends": None,
+            "enabled": True,
+            "errors": [],
+        }
+        if len(matches) != 1:
+            entry["errors"].append(f"描述符数量={len(matches)}（必须恰好一个）")
             entries.append(entry)
+            continue
+        try:
+            descriptor = json.loads(matches[0])
+        except ValueError as exc:
+            entry["errors"].append(f"描述符 JSON 非法：{exc}")
+            entries.append(entry)
+            continue
+        if isinstance(descriptor, dict):
+            entry["id"] = descriptor.get("id")
+            entry["extends"] = descriptor.get("extends")
+        entries.append(entry)
     return entries
-
 
 def herdr_pane_ids() -> set[str]:
     """当前 herdr pane id 集合（pane list 权威）；不可用/非 JSON 抛 DispatchError rc=3。"""

@@ -534,8 +534,12 @@ def check_capacity(root: Path, herdr_bin: str = "herdr") -> dict:
     import crew_capacity
     helm_name = ""
     try:
-        data = json.loads((root / ".planning" / "orchestration.json")
-                          .read_text(encoding="utf-8"))
+        cfg_path = root / ".crew" / "orchestration.json"
+        if not cfg_path.is_file():
+            cfg_path = root / ".crew" / "orchestration.json"
+        if not cfg_path.is_file():
+            cfg_path = root / ".planning" / "orchestration.json"
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
         helm = data.get("helm") if isinstance(data, dict) else None
         helm_name = str((helm or {}).get("agentName") or "").strip()
     except (OSError, ValueError):
@@ -1110,7 +1114,7 @@ def check_helm_name(root: Path, crew: Path | None, crew_error: str = "") -> dict
     if crew is None:
         return _crew_missing("helmname", crew_error)
     path = crew / "dispatch-agents.json"
-    source = f"{path} + .planning/orchestration.json"
+    source = f"{path} + .crew/orchestration.json"
     try:
         registry = json.loads(path.read_text(encoding="utf-8"))
     except OSError:
@@ -1831,6 +1835,35 @@ def check_ticket_wording(ticket: Path, root: Path) -> dict:
     return item
 
 
+def check_layout(root: Path) -> dict:
+    """T249：旧 `.git/crew`、旧配置路径、旧 runtime 角色文件残留检查（warn 附项）。"""
+    problems: list[str] = []
+    patterns = (".qoder/agents/crew/*.md", ".qoder/agents/*.md",
+                ".qoder/agents/custom/*.md", ".opencode/agent/crew-*.md",
+                ".opencode/agent/*.md", ".claude/agents/crew-*.md",
+                ".claude/agents/*.md")
+    legacy: list[str] = []
+    for pattern in patterns:
+        legacy.extend(path.relative_to(root).as_posix()
+                      for path in root.glob(pattern) if path.is_file())
+    if legacy:
+        problems.append(f"旧 runtime 角色文件 {len(legacy)} 个（如 {sorted(legacy)[0]}）")
+    if (root / ".planning/orchestration.json").is_file():
+        problems.append("配置仍在旧路径 .planning/orchestration.json")
+    if (root / ".git/crew").exists():
+        problems.append("旧运行状态目录 .git/crew 残留")
+    if problems:
+        return _check(
+            "layout", available=True, ok=False,
+            value="；".join(problems[:5]),
+            source=str(root),
+            detail=("迁移：python3 scripts/init.py --yes；"
+                    "说明见 references/role-extension.md"),
+        )
+    return _check("layout", available=True, ok=True,
+                  value=".crew 统一布局（无旧残留）", source=str(root))
+
+
 def collect_checks(root: Path, wake_ttl: int,
                    full: bool = False,
                    ticket: Path | None = None) -> tuple[list[dict], Path | None, str]:
@@ -1875,6 +1908,8 @@ def collect_checks(root: Path, wake_ttl: int,
     items.append(check_repo(root))
     # T237：同类单工位/事项类别（warn 附项；只列清单不自动修）
     items.append(check_taskclass(root))
+    # T249：.crew 统一布局/旧残留检查（warn 附项）
+    items.append(check_layout(root))
     return items, crew, crew_error
 
 

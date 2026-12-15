@@ -171,7 +171,7 @@ function contextUsage(d) {
 }
 
 /**
- * T119：把 ctx 快照原子写到 `<git-common-dir>/crew/ctx/<session>.json`，
+ * T119/T249：把 ctx 快照原子写到 `<主仓根>/.crew/runtime/ctx/<session>.json`，
  * guard/doctor 先读该文件、过期或缺失再回退 pane 抓屏。写入失败静默，
  * 绝不影响状态栏渲染。只写数字/路径，不写提示词或会话正文。
  */
@@ -212,7 +212,8 @@ function writeCtxSnapshot(dir, d, used, size, pct) {
     ).trim();
     if (!common) return;
     const safe = session.replace(/[^A-Za-z0-9_.-]+/g, '-').slice(0, 120);
-    const folder = path.join(common, 'crew', 'ctx');
+    const mainRoot = path.basename(common) === '.git' ? path.dirname(common) : dir;
+    const folder = path.join(mainRoot, '.crew', 'runtime', 'ctx');
     fs.mkdirSync(folder, { recursive: true });
     const target = path.join(folder, `${safe}.json`);
     const tmp = `${target}.${process.pid}.tmp`;

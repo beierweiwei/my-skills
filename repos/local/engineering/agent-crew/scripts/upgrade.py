@@ -279,7 +279,7 @@ def _upgrade_check(root: Path, confirm: bool, version: str, source_dir: Path,
             file=sys.stderr)
         return None, None, None, None, 1
     report = diff_report(root, manifest, version, source_dir)
-    config_path = root / init_lib.CONFIG_REL
+    config_path = init_lib.existing_config_path(root)
     config_stale = (
         config_path.is_file() and _config_skill_version(config_path) != version)
     return source_names, report, config_path, config_stale, None
@@ -350,6 +350,8 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
     backup_paths = [root / "scripts" / name for name in names]
     if config_path.is_file():
         backup_paths.append(config_path)
+    if (root / ".planning/orchestration.json").is_file():
+        backup_paths.append(root / ".planning/orchestration.json")
     if (root / "AGENTS.md").is_file():
         backup_paths.append(root / "AGENTS.md")
     if (root / init_lib.ORCHESTRATION_REL).is_file():
@@ -370,6 +372,14 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
             f"未写入版本 {version}。修复：检查安装源/写入权限后重试。",
             file=sys.stderr)
         return None, [], 1
+    # T249：旧配置/角色/运行状态迁移到 `.crew/`（写入新配置前完成）
+    init_lib.migrate_legacy_config(root)
+    init_lib.migrate_legacy_roles(root)
+    init_lib.migrate_legacy_runtime(root)
+    init_lib.ensure_runtime_ignored(root)
+    new_config_path = root / init_lib.CONFIG_REL
+    if new_config_path.is_file():
+        config_path = new_config_path
     # 版本戳同步（值更新，不改其他配置）；回滚时按备份逐字节还原
     if config_path.is_file():
         try:
@@ -390,12 +400,16 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
             "请运行 python3 scripts/init.py --yes 修复",
             file=sys.stderr,
         )
-    # 角色产物一次性重生：纯版本戳升级也重生（T189/FB-121）
-    try:
-        manifest["composedAgents"] = init_lib.regenerate_composed_agents(
-            root, skill_root=source_dir)
-    except init_lib.InitError as exc:
-        raise UpgradeError(f"组合基础代理重建失败：{exc}") from exc
+    # T249：运行时角色组合改内存装配；manifest 只登记 `.crew/agents` 单份角色源
+    manifest["composedAgents"] = []
+    role_stubs: list[dict] = []
+    for role in init_lib.ROLE_ORDER:
+        rel = init_lib.role_stub_path("", role)
+        target = root / rel
+        if target.is_file():
+            role_stubs.append({"path": rel.as_posix(), "managed": False,
+                               "sha256": init_lib.sha256_file_raw(target)})
+    manifest["roleStubs"] = role_stubs
     registered = _sync_manifest_file_entries(root, manifest, source_names)
     _sync_manifest_block_entry(root, manifest, version)
     _refresh_manifest_hashes(root, manifest)

@@ -135,9 +135,10 @@ def resolve_recipient_names(root: Path | None, recipient: str,
                 names.add(str(key))
     if name == "helm":
         try:
-            config = json.loads(
-                (base / ".planning" / "orchestration.json").read_text(
-                    encoding="utf-8"))
+            cfg_path = base / ".crew" / "orchestration.json"
+            if not cfg_path.is_file():
+                cfg_path = base / ".planning" / "orchestration.json"
+            config = json.loads(cfg_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             config = {}
         helm = config.get("helm") if isinstance(config, dict) else None

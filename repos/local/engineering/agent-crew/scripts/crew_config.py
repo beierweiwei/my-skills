@@ -12,7 +12,8 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-CONFIG_REL = ".planning/orchestration.json"
+CONFIG_REL = ".crew/orchestration.json"
+LEGACY_CONFIG_REL = ".planning/orchestration.json"
 
 # 重复常量（唯一来源）
 CAPACITY_WARN_DEFAULT = 7
@@ -108,12 +109,26 @@ def deep_merge(base: dict, extra: dict) -> dict:
     return out
 
 
+def resolve_config_path(root: Path, config_rel: str | None = None) -> Path:
+    """配置路径唯一解析：显式 rel > `.crew/orchestration.json` > 旧 `.planning` 兼容。"""
+    rootp = Path(root).expanduser()
+    if config_rel:
+        candidate = rootp / config_rel
+        if candidate.is_file() or config_rel not in (CONFIG_REL, LEGACY_CONFIG_REL):
+            return candidate
+    for rel in (CONFIG_REL, LEGACY_CONFIG_REL):
+        candidate = rootp / rel
+        if candidate.is_file():
+            return candidate
+    return rootp / CONFIG_REL
+
+
 def load_config(root: Path, *, defaults: dict | None = None,
-                config_rel: str = CONFIG_REL) -> dict:
+                config_rel: str | None = None) -> dict:
     """读取并合并配置；文件缺失/损坏返回默认值（调用方可自行打印警告）。"""
     base = deep_merge(DEFAULT_CONFIG, defaults or {})
     try:
-        data = json.loads((Path(root) / config_rel).read_text(encoding="utf-8"))
+        data = json.loads(resolve_config_path(Path(root), config_rel).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return base
     if not isinstance(data, dict):
@@ -140,7 +155,7 @@ def debug_log_path(root: Path, config: dict) -> Path:
         from crew_paths import crew_dir  # 延迟导入避免循环依赖
         return crew_dir(Path(root)) / "debug.jsonl"
     except Exception:  # noqa: BLE001 - 日志降级不得影响主流程
-        return Path(root) / ".git" / "crew" / "debug.jsonl"
+        return Path(root) / ".crew" / "runtime" / "debug.jsonl"
 
 
 def debug_event(root: Path, script: str, argv: list[str], *, rc: int = 0,
@@ -194,7 +209,7 @@ def claim_exempt_paths(root: str | Path = ".") -> tuple[str, ...]:
 # --- 总舵 tab 识别（dispatch fail-closed / preflight / doctor / pane-audit 共用） ---
 
 def load_helm_labels(root: str | Path = ".",
-                     config_rel: str = CONFIG_REL) -> tuple[str, ...]:
+                     config_rel: str | None = None) -> tuple[str, ...]:
     """总舵 tab 标签集合：默认「总舵」+ 自定义 `helm.tabLabel`（非默认时追加）。
 
     配置缺失/损坏/标签非法一律回落 `(HELM_TAB_LABEL,)`；`~user` 无法展开同口径。

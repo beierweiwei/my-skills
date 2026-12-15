@@ -64,9 +64,10 @@ def load_config(root: Path) -> dict:
     cfg["forceActors"] = []
     cfg["allowParallel"] = []
     try:
-        data = json.loads(
-            (Path(root) / ".planning" / "orchestration.json")
-            .read_text(encoding="utf-8"))
+        cfg_path = Path(root) / ".crew" / "orchestration.json"
+        if not cfg_path.is_file():
+            cfg_path = Path(root) / ".planning" / "orchestration.json"
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return cfg
     section = data.get("taskClassGuard") if isinstance(data, dict) else None

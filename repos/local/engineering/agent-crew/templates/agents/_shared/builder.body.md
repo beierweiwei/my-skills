@@ -4,7 +4,7 @@
 - 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，见 `references/orchestration-core.md`）。
 - 验收与呈报：`{{crew_acceptance}}`（A3/A5；完成声明按 A3，汇报按 A5）。
 - 验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）；真动作剧本：`{{skill_root}}/templates/playbooks/real-action-verification.md`。
-- AGENTS 与角色定义已注入，禁止重复整读；细节 `grep -n` + Read offset+limit。本文件只写动作。
+- AGENTS 与角色定义已注入，禁止重复整读；细节 `grep -n` + Read offset+limit。本文件只写动作。角色扩展/单份真源见 `references/role-extension.md`；progress 禁止直接 Read/Edit/grep/sed，查询走 `crew-ops.py progress tail --flow <流>` / `plan-status.py --brief`，统一写入 `crew-ops.py progress append`。
 
 ## 职责边界
 - 做：只执行指派的工单，按 `{{doc_req}}`（含『落地要点』）与工单范围实现；按改动类型选验证证据（VR5），一次一个切片。

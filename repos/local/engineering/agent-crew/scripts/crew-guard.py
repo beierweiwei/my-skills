@@ -861,7 +861,9 @@ def _config_guard(config: dict, guard: dict) -> None:
 
 def load_config(root: Path) -> dict:
     config = _config_defaults()
-    path = root / ".planning" / "orchestration.json"
+    path = root / ".crew" / "orchestration.json"
+    if not path.is_file():
+        path = root / ".planning" / "orchestration.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -908,7 +910,10 @@ def resolve_helm_name(root: Path, explicit: str | None) -> str:
         return explicit
     configured = ""
     try:
-        cfg = json.loads((root / ".planning" / "orchestration.json").read_text(encoding="utf-8"))
+        cfg_path = root / ".crew" / "orchestration.json"
+        if not cfg_path.is_file():
+            cfg_path = root / ".planning" / "orchestration.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         if isinstance(cfg, dict) and isinstance(cfg.get("helm"), dict):
             configured = str(cfg["helm"].get("agentName") or "").strip()
     except (OSError, ValueError):
@@ -6273,8 +6278,10 @@ class Guard:
 
     def _project_identity(self) -> str:
         try:
-            data = json.loads((self.root / ".planning" / "orchestration.json")
-                              .read_text(encoding="utf-8"))
+            cfg_path = self.root / ".crew" / "orchestration.json"
+            if not cfg_path.is_file():
+                cfg_path = self.root / ".planning" / "orchestration.json"
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return self.root.name
         project_id = (str(data.get("projectId") or "").strip()
@@ -6506,8 +6513,10 @@ class Guard:
         if not isinstance(registry, dict) or not registry:
             return  # 未用 dispatch 托管工位时不误报个人 TUI
         try:
-            data = json.loads((self.root / ".planning" / "orchestration.json")
-                              .read_text(encoding="utf-8"))
+            cfg_path = self.root / ".crew" / "orchestration.json"
+            if not cfg_path.is_file():
+                cfg_path = self.root / ".planning" / "orchestration.json"
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
         section = data.get("repoGuard") if isinstance(data, dict) else None
@@ -8153,7 +8162,7 @@ blocked 年龄与重复叫醒：按 agent 身份（name，缺省 pane_id）记�
 且距该 agent 上次 blocked 叫醒 ≥ guard.blockedRepeatMinutes（默认 15，夹取 1–240）
 再叫醒，不受全局冷却压制；累计 ≥ guard.blockedGraceMinutes（默认 30，夹取 1–240）
 时叫醒消息提示「按 R6 处置（re-task / close / escalate），应关闭工位或升级
-Captain」；guard 不自动关闭/杀 agent。配置位于 .planning/orchestration.json。
+Captain」；guard 不自动关闭/杀 agent。配置位于 .crew/orchestration.json。
 
 等待审批（awaiting_approval）：按 callId 配对 qoder run 日志
 `[permission-ask] prompt/settle`；未闭合且年龄 ≥ guard.approvalWaitMinutes

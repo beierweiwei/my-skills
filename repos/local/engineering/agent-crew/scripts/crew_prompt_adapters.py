@@ -275,9 +275,9 @@ def _registry_bases(crew_dir, root) -> list[Path]:
     bases: list[Path] = []
     if crew_dir:
         path = Path(crew_dir)
-        bases.extend([path, path / ".git" / "crew"])
+        bases.extend([path, path / ".crew" / "runtime"])
     if root:
-        bases.append(Path(root) / ".git" / "crew")
+        bases.append(Path(root) / ".crew" / "runtime")
     seen: set[str] = set()
     unique = []
     for base in bases:

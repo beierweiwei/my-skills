@@ -31,7 +31,8 @@ import crew_util  # noqa: E402  # 原子写唯一实现
 
 FIXED_SLUG = "project"
 NAME_RE = re.compile(r"^[a-z0-9_-]+$")  # 与 dispatch.INSTANCE_NAME_RE 同口径
-CONFIG_REL = pathlib.Path(".planning") / "orchestration.json"
+CONFIG_REL = pathlib.Path(".crew") / "orchestration.json"
+LEGACY_CONFIG_REL = pathlib.Path(".planning") / "orchestration.json"
 
 
 def slugify(name: str) -> str:
@@ -42,7 +43,9 @@ def slugify(name: str) -> str:
 
 
 def load_config(root: pathlib.Path) -> dict:
-    p = root / ".planning" / "orchestration.json"
+    p = root / ".crew" / "orchestration.json"
+    if not p.exists():
+        p = root / ".planning" / "orchestration.json"
     if not p.exists():
         return {}
     try:
@@ -84,6 +87,8 @@ def write_agent_name(root: pathlib.Path, name: str) -> bool:
     if not NAME_RE.match(name):
         raise ValueError(f"agent 名非法：{name!r}（要求 {NAME_RE.pattern}）")
     path = root / CONFIG_REL
+    if not path.is_file() and (root / LEGACY_CONFIG_REL).is_file():
+        path = root / LEGACY_CONFIG_REL
     try:
         cfg = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -97,6 +102,8 @@ def write_agent_name(root: pathlib.Path, name: str) -> bool:
     if helm.get("agentName") == name:
         return False
     helm["agentName"] = name
+    if path != root / CONFIG_REL and path == root / LEGACY_CONFIG_REL:
+        path = root / CONFIG_REL
     crew_util.atomic_write_json(path, cfg)
     return True
 

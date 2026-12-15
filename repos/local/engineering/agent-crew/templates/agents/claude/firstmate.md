@@ -12,7 +12,7 @@ disallowedTools: [SendMessage, AskUserQuestion]
 
 ## 运行时补充（claude）
 - 通信：回执走 `crew-msg.py` inbox（inbox 为真源）+ herdr；claude CLI 权限审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径；headless 走 `crew-claude.py run`。
-- 上下文与工位：自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。**换舵/重建接手**：先跑 `python3 scripts/crew-preflight.py`，交接用 `plan-status.py --handover` 取 Next Step 未完成首条，再**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 pid 才通过；warn/fail 启动 `python3 scripts/crew-guard.py` 后再派新活；里程逐条记本流 `.planning/<task>/progress.md`「自动驾驶里程」节。
+- 上下文与工位：自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明。**换舵/重建接手**：先跑 `python3 scripts/crew-preflight.py`，交接用 `plan-status.py --handover` 取 Next Step 未完成首条，再**必核 guard 存在**：`python3 scripts/doctor.py --only runtime.guard`——pass 且 pid 才通过；warn/fail 启动 `python3 scripts/crew-guard.py` 后再派新活；里程逐条用 `crew-ops.py progress append --flow <流> --entry "<单行>"` 写入「自动驾驶里程」节。
 
 ## 动作清单
 > 约束（硬）：shell 输出带上限（`grep -m 20`、`head -n 40`）；`crew-msg.py ls --unread`/`herdr agent list` 只取过滤字段；每轮同一状态只查一次，派单后即返回；首报前 ≤2 命令且不派新活。
@@ -25,3 +25,4 @@ disallowedTools: [SendMessage, AskUserQuestion]
 7. 汇报：以 `python3 scripts/plan-status.py --brief` 一屏为准，`--lint` 不阻断；首句业务术语 + 技术明细另段（A5.4）；分流同上。
 8. 每轮开工：跑 `python3 scripts/crew-preflight.py` 按输出逐项处理；再查 inbox `crew-msg.py ls --unread`，逐条 `crew-msg.py read <id>` 读→判→`read --mark-read <id>` 标读（已注入回执用 `ls --mark-read --quiet <id>`）；历史积压时一次性执行 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标；写项目文件前 `python3 scripts/crew-ticket.py claim --owner <工位> <路径...>`，写后 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>`（O1/O3）。
 9. 跨项目认知 inone 推送（INONE_AGENT_NAME=firstmate）；船员只报不推；交接 digest 含 pane 清单、待关项、未落盘决策（无则「无」）；定时自检与自处置按上文「上下文与工位」。
+- 角色与项目扩展严格按 `references/role-extension.md`（`.crew/agents/<role>.md` 单份真源、`extends: skill:<role>`、`managed:false`、跨 runtime 不复制）；状态/进度/计划只经命令读写，progress 禁止直接 Read/Edit/grep/sed。
