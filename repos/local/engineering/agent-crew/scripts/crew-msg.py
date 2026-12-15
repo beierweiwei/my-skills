@@ -301,12 +301,12 @@ def build_receipt(
         "summary": summary,
         "ts": ts or utc_now(),
     }
-    _attach_optional_receipt_fields(
-        receipt, worktree=worktree, branch=branch,
-        changed_files=changed_files, to=to,
-        handoff_read_bytes=handoff_read_bytes,
-        decisions_needed=decisions_needed, phase=phase,
-        missing_items=missing_items, review_commit=review_commit)
+    _attach_optional_receipt_fields(receipt, {
+        "worktree": worktree, "branch": branch,
+        "changed_files": changed_files, "to": to,
+        "handoff_read_bytes": handoff_read_bytes,
+        "decisions_needed": decisions_needed, "phase": phase,
+        "missing_items": missing_items, "review_commit": review_commit})
     _attach_gate_fields(receipt, task_refs, completion, remaining, kind,
                         change_type, evidence_type, evidence_level)
     return receipt
@@ -321,32 +321,20 @@ def _validate_handoff_read_bytes(value: int | None) -> None:
             f"--handoff-read-bytes 须为非负整数，收到: {value!r}")
 
 
-def _attach_optional_receipt_fields(receipt: dict, *, worktree: str,
-                                    branch: str, changed_files: list[str] | None,
-                                    to: str, handoff_read_bytes: int | None,
-                                    decisions_needed: list[str] | None,
-                                    phase: str,
-                                    missing_items: list[str],
-                                    review_commit: str) -> None:
+def _attach_optional_receipt_fields(receipt: dict, fields: dict) -> None:
     """可选字段落盘：worktree/branch、兼容 changed_files、to/派生字段/评审对象。"""
-    if isinstance(worktree, str) and worktree.strip():
-        receipt["worktree"] = worktree.strip()
-    if isinstance(branch, str) and branch.strip():
-        receipt["branch"] = branch.strip()
-    if changed_files is not None:
-        receipt["changed_files"] = list(changed_files)
-    if isinstance(to, str) and to.strip():
-        receipt["to"] = to.strip()
-    if handoff_read_bytes is not None:
-        receipt["handoff_read_bytes"] = handoff_read_bytes
-    if decisions_needed is not None:
-        receipt["decisions_needed"] = list(decisions_needed)
-    if isinstance(phase, str) and phase.strip():
-        receipt["phase"] = phase.strip()
-    if missing_items:
-        receipt["missing"] = missing_items
-    if isinstance(review_commit, str) and review_commit.strip():
-        receipt["review_commit"] = review_commit.strip()
+    for key in ("worktree", "branch", "to", "phase", "review_commit"):
+        value = fields.get(key)
+        if isinstance(value, str) and value.strip():
+            receipt[key] = value.strip()
+    if fields.get("changed_files") is not None:
+        receipt["changed_files"] = list(fields["changed_files"])
+    if fields.get("handoff_read_bytes") is not None:
+        receipt["handoff_read_bytes"] = fields["handoff_read_bytes"]
+    if fields.get("decisions_needed") is not None:
+        receipt["decisions_needed"] = list(fields["decisions_needed"])
+    if fields.get("missing_items"):
+        receipt["missing"] = fields["missing_items"]
 
 
 def _attach_gate_fields(receipt: dict, task_refs, completion, remaining,

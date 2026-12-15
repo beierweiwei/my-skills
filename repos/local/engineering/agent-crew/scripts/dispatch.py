@@ -28,7 +28,8 @@
 - token 组合时全部渲染为实际路径，残留任何 `{{...}}` → rc=1；
 - 受保护标题（`## 引用` 及含规则指针的 H2–H6）与项目同名 → rc=1；
 - gates = 基类 ∪ gatePolicy.appendGates 的项目追加项；项目列核心 gate → rc=1；
-- 组合产物落项目 runtime 目录（init/升级生成）；T242 起启动不再写 <git-common-dir>/crew/compose 快照。
+- 组合产物落项目 runtime 目录（init/升级生成）；T242 起启动不再写
+  <git-common-dir>/crew/compose 快照。
 
 退出码：0=成功；1=校验/授权拒绝；2=待人工；3=环境缺失（herdr/CLI/权限）。
 """

@@ -326,7 +326,8 @@ def _cmd_roles(args, root: Path) -> int:
     lines.extend(
         f"- {name}: {_clip_chars(desc, ROLE_LINE_CHARS)}"
         for name, desc in entries)
-    lines.append("〔派单/查角色清单用 `crew-read.py roles`；按需取段用 `crew-read.py role <本角色>`〕")
+    lines.append("〔派单/查角色清单用 `crew-read.py roles`；"
+                 "按需取段用 `crew-read.py role <本角色>`〕")
     text, truncated = _cap_lines(lines, ROLES_MAX_BYTES, ROLES_POINTER)
     if args.json:
         print(json.dumps({

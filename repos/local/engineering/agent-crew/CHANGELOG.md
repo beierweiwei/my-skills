@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.2.114 — 2026-12-15
+
+批次一/二收口发布：T242 角色/唤醒/回执瘦身 + T243 crew-ops 命令覆盖补齐 + T244 红线与评审必查（文档逐行对齐/playbooks 路径迁移/残余 lint 留待下一版）：
+
+- **角色模板与启动物理收敛（T242）**：基础角色模板瘦身，既有角色能力细则移 `references/role-details.md`；新增可调用角色清单 `crew-read.py roles`（7 角色名+一行描述），主/副舵启动只注入自己角色与角色清单；会话按工作单元/主题/班次轮换（55%/60% 仅作极端兜底）。
+- **唤醒口径统一（T242）**：guard 叫醒/交接文案改为现状/口径/动作/命令四段（不要求翻源码），同轮多条 wake 合并为一条摘要且不丢关键项。
+- **回执精简（T242）**：worker 完成即自行 commit；回执只写 `commit` + 可选 `worktree`/`branch`，新回执不再传 `changed_files[]`（旧回执只读兼容，S4.3/首报判据 commit 优先）；单条回执 4096B 上限不变。
+- **启动不再生成 compose 快照（T242）**：`dispatch start` 不写 `<crew>/compose/<run-id>/`，最终角色文件仍在项目 runtime 目录；`doctor role.delivery` 兼容新旧日志，旧目录仍可清理。
+- **crew-ops 命令覆盖补齐 P0（T243）**：
+  - `crew-ops.py agent show <name>`：ctx%（statusline 文件优先、过期回退 agent-log/unknown）、compact 状态与最近记录、未读/在途、最近活动；`--json`/`--full`，摘要 ≤2KB。
+  - `crew-ops.py wait --for unread-receipt|agent-idle|agent-done|task-change [--target X] [--timeout N] [--interval S] [--json]`：轮询状态文件/inbox/agent-log/任务事件，命中单行/JSON rc=0，超时 rc=124，超时上限可配。
+  - `crew-ops.py receipt pending|show`：`--json`/`--limit`/`--fields`；`show --verify` 校验文件名=receipt_id、JSON 合法、≤4096B、必填字段与 status。
+  - `crew-ops.py plan show --flow F [--query KW] [--section H2]` 与 `progress tail --flow F [--lines N]`：按流/关键词/章节取行号摘录 ≤2KB + 完整文件指针，缺文件友好报错。
+  - 新 helper `scripts/crew_ops_ext.py` 登记 `SCRIPT_MANIFEST`（随安装分发）。
+- **红线与评审必查（T244）**：规则通用化与说明同步红线（角色/项目规则只写通用一份、平台差异由脚本抹平；新增脚本能力必须同步说明/暴露面）、评审 checklist 增项与 `.git/crew` 洁净项。
+- **修复**：通过 lint-ratchet 时同步修复 `scripts/crew_config.py`（debug_event 参数收敛 `datetime.UTC`）与 `scripts/crew-guard.py` 两处 E501，发布门禁零新增 Ruff 违规。
+- **边界与留待下一版**：文档逐行对齐（manual/docs audit）、`docs/crew/playbooks` 路径迁移、`worktree/snapshot` 等 P1 命令与残余 lint 不在本版；不改 CASE。
+
 ## 2.2.113 — 2026-12-15
 
 token 优化采纳面修复（T241）：把 `crew-ops.py` 接入单一真源指令入口，不新增命令、不改命令行为：

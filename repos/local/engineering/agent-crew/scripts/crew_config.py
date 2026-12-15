@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 CONFIG_REL = ".planning/orchestration.json"
@@ -144,14 +144,14 @@ def debug_log_path(root: Path, config: dict) -> Path:
 
 
 def debug_event(root: Path, script: str, argv: list[str], *, rc: int = 0,
-                started: float | None = None, extra: dict | None = None) -> None:
+                started: float | None = None) -> None:
     """debug.enabled=true 时追加一条 JSONL 调用记录；关闭/失败静默不写。"""
     try:
         config = load_config(Path(root))
         if not debug_enabled(config):
             return
         event = {
-            "ts": datetime.now(timezone.utc).replace(microsecond=0)
+            "ts": datetime.now(UTC).replace(microsecond=0)
             .isoformat().replace("+00:00", "Z"),
             "script": script,
             "argv": [str(item) for item in argv],
@@ -161,8 +161,6 @@ def debug_event(root: Path, script: str, argv: list[str], *, rc: int = 0,
             "duration_ms": round((time.monotonic() - started) * 1000, 1)
             if started is not None else 0,
         }
-        if extra:
-            event.update(extra)
         path = debug_log_path(Path(root), config)
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"

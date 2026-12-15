@@ -4321,7 +4321,8 @@ class Guard:
     def _handoff_send_brief(self, ctx: dict) -> dict | None:
         base = ctx["base"]
         message = (
-            f"交接接手：原总舵 {self.helm} 的 ctx 已达 {ctx['ctx_k']:g}k/1M（{ctx['pct']:.0%}）。\n"
+            f"交接接手：原总舵 {self.helm} 的 ctx 已达 "
+            f"{ctx['ctx_k']:g}k/1M（{ctx['pct']:.0%}）。\n"
             "口径：ctxWarn/ctxHandoff（默认 55%/60%）是极端兜底，换舵按工作单元/主题/班次轮换；\n"
             "该做什么：按下列入口接手，无需翻源码确认阈值；\n"
             "首报前 ≤2 命令：`python3 scripts/crew-handoff.py read --json --strict`"
@@ -8098,7 +8099,8 @@ GUARD_EPILOG = """\
 120s；--root/--helm/--interval 均可选，仅在排障或换舵后显式覆盖。
 
 叫醒口径：有待办 + 无在跑 worker 连续 2 轮（在跑三源见 crew-workers.py：working
-+ 后台 shell 在跑 + 未消费回执/在途任务；非 working 在途同样不算空闲）；完成差集边沿（FB-057①）——任一
++ 后台 shell 在跑 + 未消费回执/在途任务；非 working 在途同样不算空闲）；完成差集边沿
+（FB-057①）——任一
 worker 从 working 消失（探针排除）即叫醒核收（不要求全部转 idle/有待办；受
 guard.wakeCooldownMinutes 全局冷却，默认 10 分钟；被吞边沿持久化待发队列
 （wake-state.json），冷却期满补发一次（blocked/审批并存与早退通道同样先入队；
