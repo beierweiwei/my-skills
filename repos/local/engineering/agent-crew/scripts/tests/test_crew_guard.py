@@ -669,7 +669,9 @@ class BlockedSlaTest(GuardTestBase):
         self.assertTrue(guard.run_once()["woke"])
         message_15 = self.prompt_calls[1][1]
         self.assertIn("已 blocked 15 分钟", message_15)
-        self.assertEqual(1, len(message_15.splitlines()), "正文必须恰好一行")
+        # T242：首行保留原因，后附口径/动作/命令（不再要求恰好一行）
+        self.assertIn("guard 叫醒：", message_15.splitlines()[0])
+        self.assertGreaterEqual(len(message_15.splitlines()), 2)
 
         self.now[0] = 30 * 60
         self.assertTrue(guard.run_once()["woke"])

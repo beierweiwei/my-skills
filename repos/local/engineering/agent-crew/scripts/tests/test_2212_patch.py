@@ -75,7 +75,9 @@ class PlainLanguageTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 text = read(rel)
                 self.assertIn("首句人话结论", text)
-                self.assertIn("changed_files", text)
+                # T242：回执提交定位改为 commit + 可选 worktree/branch，不再传 changed_files
+                self.assertIn("commit", text)
+                self.assertIn("worktree/branch", text)
 
 
 class FirstMateBoundaryTest(unittest.TestCase):

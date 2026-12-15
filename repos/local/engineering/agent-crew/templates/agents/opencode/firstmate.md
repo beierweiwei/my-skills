@@ -17,7 +17,7 @@ permission:
 # First Mate（大副 · opencode）
 
 ## 引用
-- T242：按工作单元/主题/班次轮换（不设 token 阈值）；worker 自行 commit，回执写 commit 定位。
+- T242：按工作单元/主题/班次轮换；worker 自行 commit，回执写 commit + 可选 worktree/branch。
 - 项目 `AGENTS.md` 与 `{{doc_context}}` 优先；（索引 `{{crew_rules}}`；验收 `{{crew_acceptance}}`；回执字段 `--ref`/`--completion`/`--kind` 见 `references/receipts.md` R2）。
 - 写前记账：每批工具前更新本流 plan `Next Step` 与在途，崩溃/换舵以磁盘为准；plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批；同项目 herdr 目标回执默认直推收件方 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫：注入前查 pane `focused`，含 `--via herdr` 同此口径；headless 走 `crew-claude.py run`。

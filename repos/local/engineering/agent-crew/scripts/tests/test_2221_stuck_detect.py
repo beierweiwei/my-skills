@@ -454,8 +454,9 @@ class StuckGuardTest(GuardHarness):
         self.assertIn("worker-1", message)
         self.assertIn("16 分钟", message)
         self.assertIn("call_01", message)
-        # 2026-11-29：唤醒一句话，安全矩阵说明不再附正文
-        self.assertEqual(1, len(message.splitlines()))
+        # T242：首行保留原因，后附口径/动作/命令；安全矩阵说明仍不进正文
+        self.assertIn("guard 叫醒：", message.splitlines()[0])
+        self.assertGreaterEqual(len(message.splitlines()), 2)
         self.assertNotIn("不会向等待审批的 pane 注入", message)
         self.assertEqual(1, len(result["stuck"]))
         self.assertEqual(16, result["stuck"][0]["ageMinutes"])
@@ -530,7 +531,8 @@ class StuckGuardTest(GuardHarness):
         self.assertTrue(guard.run_once()["woke"])
         self.assertEqual(3, len(self.prompt_calls))
         message = self.prompt_calls[-1][1]
-        self.assertEqual(1, len(message.splitlines()))
+        self.assertIn("guard 叫醒：", message.splitlines()[0])
+        self.assertGreaterEqual(len(message.splitlines()), 2)
         self.assertNotIn("A 人工批准", message)
 
     def test_over_max_age_stops_repeat_and_logs(self):
