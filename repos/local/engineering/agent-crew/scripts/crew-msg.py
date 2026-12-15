@@ -714,8 +714,11 @@ def load_registry(crew_dir: Path) -> dict:
 
 
 def _project_root_from_crew(crew_dir: Path) -> Path:
-    """`<git-common-dir>/crew` → 主仓根；`<root>/.crew` → root。"""
-    parent = Path(crew_dir).parent
+    """`<git-common-dir>/crew` / `<root>/.crew/runtime` → 主仓根；`<root>/.crew` → root。"""
+    path = Path(crew_dir)
+    if path.name == "runtime" and path.parent.name == ".crew":
+        return path.parent.parent
+    parent = path.parent
     return parent.parent if parent.name == ".git" else parent
 
 

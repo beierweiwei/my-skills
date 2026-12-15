@@ -28,11 +28,12 @@ class DebugSwitchTest(unittest.TestCase):
         root = Path(tmp) / "repo"
         (root / ".planning").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(root)], check=True)
-        (root / ".git" / "crew").mkdir(parents=True)
+        (root / ".crew" / "runtime").mkdir(parents=True)
         config = {"projectId": "probe"}
         if debug is not None:
             config["debug"] = debug
-        (root / ".planning" / "orchestration.json").write_text(
+        (root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (root / ".crew" / "orchestration.json").write_text(
             json.dumps(config), encoding="utf-8")
         return root
 
@@ -41,7 +42,7 @@ class DebugSwitchTest(unittest.TestCase):
             root = self.make_root(tmp)
             proc = run_ops(root, "task", "running")
             self.assertEqual(0, proc.returncode, proc.stderr)
-            self.assertFalse((root / ".git" / "crew" / "debug.jsonl").exists())
+            self.assertFalse((root / ".crew" / "runtime" / "debug.jsonl").exists())
 
     def test_enabled_logs_call_without_changing_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -51,7 +52,7 @@ class DebugSwitchTest(unittest.TestCase):
             on = run_ops(on_root, "task", "running")
             self.assertEqual(off.stdout, on.stdout)
             self.assertEqual(off.returncode, on.returncode)
-            log = on_root / ".git" / "crew" / "debug.jsonl"
+            log = on_root / ".crew" / "runtime" / "debug.jsonl"
             self.assertTrue(log.is_file())
             event = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
             self.assertEqual("crew-ops.py", event["script"])

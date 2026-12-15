@@ -30,6 +30,11 @@ class CrewTicketTest(unittest.TestCase):
         self.git("init", "-q")
         self.git("config", "user.email", "tester@example.com")
         self.git("config", "user.name", "Tester")
+        # T249：.crew/runtime 默认由 .gitignore 忽略；夹具用本地 exclude 模拟，
+        # 避免占用/inbox 运行文件混入 stage 越界检查。
+        exclude = self.root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(".crew/runtime/\n", encoding="utf-8")
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -63,14 +68,14 @@ class CrewTicketTest(unittest.TestCase):
         return path
 
     def receipt(self, receipt_id: str, **payload) -> Path:
-        path = self.root / ".git" / "crew" / "inbox" / f"{receipt_id}.json"
+        path = self.root / ".crew" / "runtime" / "inbox" / f"{receipt_id}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         payload.setdefault("receipt_id", receipt_id)
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         return path
 
     def occupancy(self) -> dict:
-        path = self.root / ".git" / "crew" / "occupancy.json"
+        path = self.root / ".crew" / "runtime" / "occupancy.json"
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
     def staged_names(self) -> set[str]:

@@ -68,7 +68,7 @@ class AgentShowExtTest(unittest.TestCase):
     def test_summary_ctx_compact_activity_under_2kb(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            crew = root / ".crew"
+            crew = root / ".crew" / "runtime"
             (crew / "ctx").mkdir(parents=True)
             now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             (crew / "ctx" / "s1.json").write_text(json.dumps({
@@ -103,7 +103,7 @@ class AgentShowExtTest(unittest.TestCase):
             (root / ".planning" / "orchestration.json").write_text(
                 json.dumps({"helm": {"ctxWarn": 0.4, "ctxHandoff": 0.6}}),
                 encoding="utf-8")
-            crew = root / ".crew"
+            crew = root / ".crew" / "runtime"
             (crew / "ctx").mkdir(parents=True)
             now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             (crew / "ctx" / "s1.json").write_text(json.dumps({
@@ -128,7 +128,7 @@ class AgentShowExtTest(unittest.TestCase):
     def test_stale_ctx_falls_back_without_scrape(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            crew = root / ".crew"
+            crew = root / ".crew" / "runtime"
             (crew / "ctx").mkdir(parents=True)
             (crew / "ctx" / "old.json").write_text(json.dumps({
                 "pane": "w1:p1", "used_percentage": 50,
@@ -147,8 +147,8 @@ class AgentShowExtTest(unittest.TestCase):
     def test_full_shows_more_activities(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            crew = root / ".crew"
-            crew.mkdir()
+            crew = root / ".crew" / "runtime"
+            crew.mkdir(parents=True, exist_ok=True)
             rows = [{"ts": f"2026-12-15T09:0{i}:00Z", "agent": "crew-builder-x",
                      "action": "prompt", "task": "T243"}
                     for i in range(6)]
@@ -165,8 +165,8 @@ class AgentShowExtTest(unittest.TestCase):
     def test_summary_over_cap_writes_pointer(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            crew = root / ".crew"
-            crew.mkdir()
+            crew = root / ".crew" / "runtime"
+            crew.mkdir(parents=True, exist_ok=True)
             rows = [{"ts": "2026-12-15T09:00:00Z", "agent": "crew-builder-x",
                      "action": "prompt", "sender": "s" * 3000,
                      "task": "T243"}]
@@ -337,7 +337,7 @@ class ReceiptExtTest(unittest.TestCase):
             self.assertIn("--fields", err)
 
     def _run_show(self, root: Path, rid: str, payload, *extra):
-        inbox = root / ".crew" / "inbox"
+        inbox = root / ".crew" / "runtime" / "inbox"
         inbox.mkdir(parents=True, exist_ok=True)
         if isinstance(payload, str):
             (inbox / f"{rid}.json").write_text(payload, encoding="utf-8")
@@ -345,7 +345,7 @@ class ReceiptExtTest(unittest.TestCase):
             (inbox / f"{rid}.json").write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8")
-        with mock.patch.object(ops, "_crew_dir", return_value=root / ".crew"):
+        with mock.patch.object(ops, "_crew_dir", return_value=root / ".crew" / "runtime"):
             return run_ops(root, "receipt", "show", rid, *extra)
 
     def test_show_verify_pass_and_json(self):
@@ -384,8 +384,8 @@ class ReceiptExtTest(unittest.TestCase):
     def test_show_missing_and_bad_pending_args(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".crew" / "inbox").mkdir(parents=True)
-            with mock.patch.object(ops, "_crew_dir", return_value=root / ".crew"):
+            (root / ".crew" / "runtime" / "inbox").mkdir(parents=True)
+            with mock.patch.object(ops, "_crew_dir", return_value=root / ".crew" / "runtime"):
                 code, _, err = run_ops(root, "receipt", "show", "missing")
             self.assertEqual(1, code)
             self.assertIn("不存在", err)

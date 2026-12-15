@@ -271,7 +271,7 @@ class StartSplitTest(unittest.TestCase):
 
     def test_role_check_opencode_subagent_rejected(self):
         outcome = SimpleNamespace(ok=True, runtime="opencode", custom=False,
-                                  project_mode="subagent", report={})
+                                  mode="", project_mode="subagent", report={})
         err = io.StringIO()
         with mock.patch.multiple(
                 dm,

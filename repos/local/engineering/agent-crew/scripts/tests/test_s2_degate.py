@@ -2,8 +2,9 @@
 """S2 去门化：活文档无流程门表述，红线与授权保留。
 
 覆盖：
-- 技能源活文档（md/py/json，排除 CHANGELOG 与 tests）与项目侧活文档 grep
-  门禁/需求门/验收门/基线门/方案门/三道门/人工门/过门/交付门 为零；
+- 技能源活文档（md/py/json，排除 CHANGELOG、tests、docs/evidence 记录面）与项目侧
+  活文档 grep 流程门表述（门禁/需求门/验收门/基线门/方案门/三道门/人工门/过门/交付门）
+  为零；T249 的校验/迁移/布局门禁属于技术校验术语，不在流程门范围；
 - 配置 captainDecisions 无门禁项；redLines 保留；验收.md 作为交付依据；
 - doctor 不再有 agents.gates 检查；组合产物重生成且无门表述。
 兼容 id `three-human-gates` / `gatePolicy` 不在断言范围（内部保留）。
@@ -19,10 +20,11 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GATE_RE = re.compile(r"门禁|需求门|验收门|基线门|方案门|三道门|人工门|过门|交付门")
+GATE_RE = re.compile(
+    r"(?<!迁移)(?<!校验)(?<!布局)门禁|需求门|验收门|基线门|方案门|三道门|人工门|过门|交付门")
 SCAN_SUFFIXES = (".md", ".py", ".json")
 SKIP_PARTS = ("/CHANGELOG.md", "/scripts/tests/", "/__pycache__/", "/.git/",
-              "/docs/历史/", "/_archive/")
+              "/docs/历史/", "/_archive/", "/docs/evidence/")
 
 
 def project_root() -> Path | None:
@@ -76,6 +78,11 @@ class ProjectDegateTest(unittest.TestCase):
         "AGENTS.md",
         "docs/交付纪律.md",
         "docs/crew/使用指南-新增技能与编排.md",
+        ".crew/agents/helm.md",
+        ".crew/agents/firstmate.md",
+        ".crew/agents/planner.md",
+        ".crew/agents/reviewer.md",
+        ".crew/agents/runner.md",
         ".qoder/agents/helm.md",
         ".qoder/agents/firstmate.md",
         ".qoder/agents/planner.md",
@@ -99,7 +106,7 @@ class ProjectDegateTest(unittest.TestCase):
 
     def test_config_keeps_redlines_and_decisions_without_gate_item(self):
         config = json.loads(
-            (PROJECT_ROOT / ".planning/orchestration.json").read_text(encoding="utf-8"))
+            (PROJECT_ROOT / ".crew/orchestration.json").read_text(encoding="utf-8"))
         decisions = config["captainDecisions"]
         # Captain 2026-12-01 口令：合并不再需 Captain 授权，决策清单 6→5。
         self.assertEqual(5, len(decisions))

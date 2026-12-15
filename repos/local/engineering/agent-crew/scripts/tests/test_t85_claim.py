@@ -63,7 +63,7 @@ class ClaimCommandTest(unittest.TestCase):
         self.root = Path(self._tmp.name)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         (self.root / "a.py").write_text("x\n", encoding="utf-8")
-        self.occupancy = self.root / ".git/crew/occupancy.json"
+        self.occupancy = self.root / ".crew/runtime/occupancy.json"
 
     def run_ticket(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -98,6 +98,10 @@ class ClaimCoverageDoctorTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.fx = ProjectFixture(Path(self._tmp.name))
+        # T249：.crew/runtime 默认由 .gitignore 忽略；夹具用本地 exclude 模拟。
+        exclude = self.fx.root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(".crew/runtime/\n", encoding="utf-8")
 
     def _item(self):
         rc, report = self.fx.doctor_json("--only", "claim.coverage")
@@ -112,9 +116,9 @@ class ClaimCoverageDoctorTest(unittest.TestCase):
 
     def test_occupancy_record_passes(self):
         """T98 返工：覆盖比对按改动路径；把实际改动（除 .planning）全部声明。"""
-        (self.fx.root / ".git/crew").mkdir(parents=True, exist_ok=True)
+        (self.fx.root / ".crew/runtime").mkdir(parents=True, exist_ok=True)
         changed = self._changed_files()
-        (self.fx.root / ".git/crew/occupancy.json").write_text(
+        (self.fx.root / ".crew/runtime/occupancy.json").write_text(
             json.dumps({"files": {path: "builder-1" for path in changed}},
                        ensure_ascii=False), encoding="utf-8")
         rc, item = self._item()
@@ -123,8 +127,8 @@ class ClaimCoverageDoctorTest(unittest.TestCase):
 
     def test_occupancy_for_other_file_warns(self):
         """T98 返工 P1-1：占用表非空但未覆盖改动路径 → warn。"""
-        (self.fx.root / ".git/crew").mkdir(parents=True, exist_ok=True)
-        (self.fx.root / ".git/crew/occupancy.json").write_text(
+        (self.fx.root / ".crew/runtime").mkdir(parents=True, exist_ok=True)
+        (self.fx.root / ".crew/runtime/occupancy.json").write_text(
             json.dumps({"files": {"scripts/other.py": "builder-1"}}),
             encoding="utf-8")
         rc, item = self._item()

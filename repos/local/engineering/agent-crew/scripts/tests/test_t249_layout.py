@@ -388,5 +388,25 @@ class DoctorLayoutTest(unittest.TestCase):
             self.assertIn("any/builder", result.detail)
 
 
+class PreflightLayoutTest(unittest.TestCase):
+    """T250：preflight layout 检查项必须有标题（T249 漏登记 TITLES → KeyError）。"""
+
+    def test_layout_check_clean_and_legacy_have_title(self):
+        preflight = load_module("crew_preflight_t249", "crew-preflight.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_project(root)
+            clean = preflight.check_layout(root)
+            self.assertEqual("layout", clean["id"])
+            self.assertTrue(clean["title"])
+            self.assertTrue(clean["ok"])
+            legacy = root / ".qoder/agents/crew/builder.md"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text("x", encoding="utf-8")
+            dirty = preflight.check_layout(root)
+            self.assertFalse(dirty["ok"])
+            self.assertEqual(clean["title"], dirty["title"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -135,14 +135,14 @@ class ReleaseCheckTest(unittest.TestCase):
             "skillVersion": "2.2.16",
             "helm": {"agentName": "crew-orchestrator-helm"},
         }
-        self.write(self.root / ".planning/orchestration.json",
+        self.write(self.root / ".crew/orchestration.json",
                    json.dumps(self.config, ensure_ascii=False, indent=2) + "\n")
         self.write(self.root / "docs/crew/manifest.json",
                    json.dumps({"skillVersion": "2.2.16", "entries": []},
                               ensure_ascii=False, indent=2) + "\n")
         # 项目受管脚本与源逐字节一致，保证 install.project_source 初始为 pass
         shutil.copytree(self.source / "scripts", self.root / "scripts")
-        self.write(self.root / ".crew/guard.lock", f"{os.getpid()}\n")
+        self.write(self.root / ".crew/runtime/guard.lock", f"{os.getpid()}\n")
 
     def dead_pid(self) -> int:
         try:
@@ -169,7 +169,7 @@ class ReleaseCheckTest(unittest.TestCase):
             name: {"role": "helm", "agent": name, "startedAt": started_at}
             for name, started_at in entries.items()
         }
-        self.write(self.root / ".crew/dispatch-agents.json",
+        self.write(self.root / ".crew/runtime/dispatch-agents.json",
                    json.dumps(payload, ensure_ascii=False))
 
     def spawn_fake_guard(self, helm: str) -> subprocess.Popen:
@@ -248,7 +248,7 @@ class ReleaseCheckTest(unittest.TestCase):
 
     def test_project_version_mismatch_fails(self):
         self.config["skillVersion"] = "2.2.15"
-        self.write(self.root / ".planning/orchestration.json",
+        self.write(self.root / ".crew/orchestration.json",
                    json.dumps(self.config, ensure_ascii=False))
         proc = self.run_check()
         self.assertEqual(1, proc.returncode)
@@ -313,7 +313,7 @@ class ReleaseCheckTest(unittest.TestCase):
     # ---------- fail：guard ----------
 
     def test_guard_dead_pid_fails(self):
-        self.write(self.root / ".crew/guard.lock", f"{self.dead_pid()}\n")
+        self.write(self.root / ".crew/runtime/guard.lock", f"{self.dead_pid()}\n")
         proc = self.run_check()
         status, line = self.rows(proc)["guard.lock"]
         self.assertEqual("FAIL", status)
@@ -321,7 +321,7 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertEqual(1, proc.returncode)
 
     def test_guard_missing_lock_fails(self):
-        (self.root / ".crew/guard.lock").unlink()
+        (self.root / ".crew/runtime/guard.lock").unlink()
         proc = self.run_check()
         status, line = self.rows(proc)["guard.lock"]
         self.assertEqual("FAIL", status)
@@ -341,7 +341,7 @@ class ReleaseCheckTest(unittest.TestCase):
             "crew-orchestrator-helm-7-2": "2026-11-12T02:22:59Z",
         })
         guard = self.spawn_fake_guard("crew-orchestrator-helm-7-2")
-        self.write(self.root / ".crew/guard.lock", f"{guard.pid}\n")
+        self.write(self.root / ".crew/runtime/guard.lock", f"{guard.pid}\n")
         proc = self.run_check()
         status, line = self.rows(proc)["guard.helm"]
         self.assertEqual("PASS", status, proc.stdout + proc.stderr)
@@ -352,7 +352,7 @@ class ReleaseCheckTest(unittest.TestCase):
     def test_guard_helm_mismatch_fails_and_names_both(self):
         self.write_registry({"crew-orchestrator-helm-7-2": "2026-11-12T02:22:59Z"})
         guard = self.spawn_fake_guard("crew-orchestrator-helm-7")  # 旧舵名
-        self.write(self.root / ".crew/guard.lock", f"{guard.pid}\n")
+        self.write(self.root / ".crew/runtime/guard.lock", f"{guard.pid}\n")
         proc = self.run_check()
         status, line = self.rows(proc)["guard.helm"]
         self.assertEqual("FAIL", status, proc.stdout + proc.stderr)
@@ -369,19 +369,19 @@ class ReleaseCheckTest(unittest.TestCase):
             "crew-orchestrator-helm-7": "2026-11-11T10:44:29Z",
         })
         guard = self.spawn_fake_guard("crew-orchestrator-helm-7")
-        self.write(self.root / ".crew/guard.lock", f"{guard.pid}\n")
+        self.write(self.root / ".crew/runtime/guard.lock", f"{guard.pid}\n")
         status, line = self.rows(self.run_check())["guard.helm"]
         self.assertEqual("FAIL", status, line)
 
     def test_guard_helm_falls_back_to_config_name(self):
         guard = self.spawn_fake_guard("crew-orchestrator-helm")
-        self.write(self.root / ".crew/guard.lock", f"{guard.pid}\n")
+        self.write(self.root / ".crew/runtime/guard.lock", f"{guard.pid}\n")
         status, line = self.rows(self.run_check())["guard.helm"]
         self.assertEqual("PASS", status, line)
         self.assertIn("配置 helm.agentName", line)
 
     def test_guard_helm_unresolvable_process_skips(self):
-        self.write(self.root / ".crew/guard.lock", f"{os.getpid()}\n")
+        self.write(self.root / ".crew/runtime/guard.lock", f"{os.getpid()}\n")
         status, line = self.rows(self.run_check())["guard.helm"]
         self.assertEqual("SKIP", status, line)
         self.assertIn("不可解析", line)
@@ -465,7 +465,7 @@ class ReleaseCheckTest(unittest.TestCase):
 
     def test_missing_installed_dir_skips(self):
         self.config["skillRoot"] = str(self.tmp / "no-such-skill")
-        self.write(self.root / ".planning/orchestration.json",
+        self.write(self.root / ".crew/orchestration.json",
                    json.dumps(self.config, ensure_ascii=False))
         proc = self.run_check()
         rows = self.rows(proc)

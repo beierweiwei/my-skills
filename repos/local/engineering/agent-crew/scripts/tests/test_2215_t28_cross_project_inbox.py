@@ -56,7 +56,7 @@ def git_init(path: Path) -> Path:
 
 
 def inbox_files(repo: Path) -> list[Path]:
-    folder = repo / ".git" / "crew" / "inbox"
+    folder = repo / ".crew" / "runtime" / "inbox"
     return sorted(folder.glob("*.json")) if folder.is_dir() else []
 
 
@@ -102,7 +102,7 @@ class DispatchNotifyInboxTest(unittest.TestCase):
         return [call for call in self.calls if call[:3] == ["herdr", "agent", "prompt"]]
 
     def log_rows(self) -> list[dict]:
-        path = self.sender / ".git" / "crew" / "agent-log.jsonl"
+        path = self.sender / ".crew" / "runtime" / "agent-log.jsonl"
         if not path.exists():
             return []
         return [json.loads(line) for line in
@@ -129,7 +129,7 @@ class DispatchNotifyInboxTest(unittest.TestCase):
         payload = json.loads(out)
         self.assertEqual("written", payload["inbox"]["status"])
         path = Path(payload["inbox"]["path"])
-        self.assertEqual(self.receiver / ".git" / "crew" / "inbox", path.parent)
+        self.assertEqual(self.receiver / ".crew" / "runtime" / "inbox", path.parent)
         data = json.loads(path.read_text(encoding="utf-8"))
         for field in ("kind", "notification_id", "from", "from_project", "from_agent",
                       "target", "target_project", "ts", "message",
@@ -224,7 +224,7 @@ class DispatchNotifyInboxTest(unittest.TestCase):
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual("processed", data["status"])
         self.assertIn("processed_ts", data)
-        receiver_log = self.receiver / ".git" / "crew" / "agent-log.jsonl"
+        receiver_log = self.receiver / ".crew" / "runtime" / "agent-log.jsonl"
         self.assertEqual("notify-ack",
                          json.loads(receiver_log.read_text(encoding="utf-8").splitlines()[-1])["action"])
 
@@ -266,7 +266,7 @@ class CrewMsgPeerInboxTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name)
-        self.sender_crew = self.base / "sender" / ".git" / "crew"
+        self.sender_crew = self.base / "sender" / ".crew" / "runtime"
         self.receiver = git_init(self.base / "receiver-proj")
 
     def fake_run(self, argv, **kwargs):
@@ -292,7 +292,7 @@ class CrewMsgPeerInboxTest(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual("written", result["peer_inbox"]["status"])
         path = Path(result["peer_inbox"]["path"])
-        self.assertEqual(self.receiver / ".git" / "crew" / "inbox", path.parent)
+        self.assertEqual(self.receiver / ".crew" / "runtime" / "inbox", path.parent)
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(receipt, data)
         # 收件方 inbox 落盘先于 prompt（fake_run 顺序：list → git → prompt）
@@ -300,7 +300,7 @@ class CrewMsgPeerInboxTest(unittest.TestCase):
 
     def test_same_project_inbox_reports_same_without_duplicate(self):
         receipt = make_receipt()
-        same_crew = self.receiver / ".git" / "crew"
+        same_crew = self.receiver / ".crew" / "runtime"
         with mock.patch.object(cm.subprocess, "run", side_effect=self.fake_run):
             result = cm.deliver_receipt(
                 receipt, same_crew, to="case-helm-1", target_runtime="qoder")
@@ -350,7 +350,7 @@ class HandoverNotificationTest(unittest.TestCase):
     def write_notification(self, ident: str, *, status: str = "pending",
                            ts: str = "2026-11-11T00:00:00Z",
                            message: str = "请接管") -> Path:
-        path = self.repo / ".git" / "crew" / "inbox" / f"{ident}.json"
+        path = self.repo / ".crew" / "runtime" / "inbox" / f"{ident}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
             "kind": "notification",
@@ -374,7 +374,7 @@ class HandoverNotificationTest(unittest.TestCase):
     def test_lists_only_pending_notifications_with_paths(self):
         pending = self.write_notification("notify-aaaa")
         processed = self.write_notification("notify-bbbb", status="processed")
-        receipt = self.repo / ".git" / "crew" / "inbox" / "r-1.json"
+        receipt = self.repo / ".crew" / "runtime" / "inbox" / "r-1.json"
         receipt.write_text(json.dumps({"receipt_id": "r-1", "status": "done"}),
                            encoding="utf-8")
         out = self.handover()

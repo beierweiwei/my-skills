@@ -30,6 +30,13 @@ import crew_config  # noqa: E402
 import crew_util  # noqa: E402
 
 
+def _ignore_runtime_git(root: Path) -> None:
+    """T249：.crew/runtime 默认由 .gitignore 忽略；夹具用本地 exclude 模拟。"""
+    exclude = root / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text(".crew/runtime/\n", encoding="utf-8")
+
+
 def load_module(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -49,8 +56,9 @@ class ClaimCoverageTest(unittest.TestCase):
         self.root = Path(self._tmp.name) / "repo"
         self.root.mkdir()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        self.crew = self.root / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
+        _ignore_runtime_git(self.root)
 
     def write_occupancy(self, files: dict) -> None:
         (self.crew / "occupancy.json").write_text(
@@ -125,8 +133,9 @@ class PreflightClaimCheckTest(unittest.TestCase):
         self.root = Path(self._tmp.name) / "repo"
         self.root.mkdir()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        self.crew = self.root / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
+        _ignore_runtime_git(self.root)
 
     def test_unclaimed_flags_with_claim_hint(self):
         (self.root / "a.py").write_text("x\n", encoding="utf-8")
@@ -169,8 +178,8 @@ class PreflightClaimCheckTest(unittest.TestCase):
         self.assertIn("工作区干净", item["value"])
 
     def test_config_can_disable_check(self):
-        config = self.root / ".planning" / "orchestration.json"
-        config.parent.mkdir(parents=True)
+        config = self.root / ".crew" / "orchestration.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({"occupancy": {"warnUnclaimed": False}}),
                           encoding="utf-8")
         (self.root / "a.py").write_text("x\n", encoding="utf-8")
@@ -192,7 +201,7 @@ class PreflightCliTest(unittest.TestCase):
         self.root.mkdir()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         (self.root / "a.py").write_text("x\n", encoding="utf-8")
-        (self.root / ".git" / "crew").mkdir(parents=True)
+        (self.root / ".crew" / "runtime").mkdir(parents=True)
 
     def test_claim_item_present_and_does_not_block(self):
         env = {"PATH": "/usr/bin:/bin", "HOME": self._tmp.name}

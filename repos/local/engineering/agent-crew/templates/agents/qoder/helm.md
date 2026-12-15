@@ -28,4 +28,3 @@ disallowedTools: [SendMessage]
 8. 自学习分诊（R5）：流程问题 `python3 scripts/crew-bug.py add` 当轮立项（feedback + Backlog，预判去向）并按 bug 闭环，不「下次注意」，举一反三；未处理通知处置后 `dispatch.py notify --ack <id>`；跨项目认知 inone 推送（INONE_AGENT_NAME=helm）。
 9. 复盘：大收口必跑（版本发布/升级、交付验收或里程碑确认、≥3 条流或 ≥5 切片、最高优先级阻断解除）；四路归类，复盘报告落盘由 owner 按统一脚本/命令写入（角色文件不硬编码路径），待复盘未清零（信箱只进不出）=未完成。
 10. 每轮开工先检查：跑 `python3 scripts/crew-preflight.py` 按输出逐项处理；任务：`crew-ops.py task running|open|ready`、task show <id>；wake 段读首行 `generated_at:`，超过 2h 或无法解析按 fail-safe 忽略，不得按旧叫醒派活（guard 启动也会清理过期 wake）；再查 inbox `crew-msg.py ls --unread`，逐条 `crew-msg.py read <id>` 读→判→`read --mark-read <id>` 标读（已注入回执用 `ls --mark-read --quiet <id>`）；历史积压时一次性执行 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标；跨项目通知落收件方 inbox，未处理通知 `dispatch.py notify --ack <id>` 处理。
-- 角色与项目扩展严格按 `references/role-extension.md`（`.crew/agents/<role>.md` 单份真源、`extends: skill:<role>`、`managed:false`、跨 runtime 不复制）；状态/进度/计划只经命令读写，progress 禁止直接 Read/Edit/grep/sed。

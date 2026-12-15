@@ -25,12 +25,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # noqa: E402
 
+import crew_paths  # noqa: E402  # T249：.crew/runtime 统一运行目录
 import herdr_cli  # noqa: E402  # herdr 调用/解析唯一实现
 from herdr_cli import HerdrError  # noqa: E402,F401  # 供调用方捕获同一异常
 
 ROLES = ("helm", "firstmate", "builder", "planner", "reviewer", "runner",
          "scout")
-REGISTRY_REL = ("crew", "dispatch-agents.json")
 CLAIM_AGENT_ENV = "CREW_AGENT_NAME"
 CLAIM_ROLE_ENV = "CREW_ROLE"
 PANE_ENV = "HERDR_PANE_ID"
@@ -154,24 +154,16 @@ def resolve_recipient_names(root: Path | None, recipient: str,
 def _default_registry_path_cached(root_key: str) -> str:
     root = Path(root_key)
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
-            text=True, capture_output=True, check=False, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        proc = None
-    if proc is not None and proc.returncode == 0 and proc.stdout.strip():
-        common = Path(proc.stdout.strip())
-        if not common.is_absolute():
-            common = root / common
-        return str(common.joinpath(*REGISTRY_REL))
-    return str(root.joinpath(".git", *REGISTRY_REL))
+        return str(crew_paths.crew_dir(root) / "dispatch-agents.json")
+    except crew_paths.CrewPathsError:
+        return str(root / ".crew" / "runtime" / "dispatch-agents.json")
 
 
 def default_registry_path(root: Path) -> Path:
-    """`<git-common-dir>/crew/dispatch-agents.json`；非 git 回退 `<root>/.git/...`。
+    """`<main-root>/.crew/runtime/dispatch-agents.json`（crew_paths.crew_dir 解析）。
 
-    P2-4：同一进程内按仓根缓存 `git rev-parse` 结果，避免每条泛化回执重起
-    子进程；注册表内容变化由 `_load_registry_cached` 按 mtime/size 失效。
+    P2-4：同一进程内按仓根缓存解析结果，避免每条泛化回执重起子进程；
+    注册表内容变化由 `_load_registry_cached` 按 mtime/size 失效。
     """
     return Path(_default_registry_path_cached(str(Path(root))))
 

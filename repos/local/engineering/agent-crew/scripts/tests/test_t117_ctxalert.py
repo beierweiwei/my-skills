@@ -418,7 +418,7 @@ class DoctorCtxFileTest(unittest.TestCase):
         self.fx.config["helm"] = {"agentName": "helm-x"}
         self.fx.write_config()
         self.doctor = DOCTOR_MOD.Doctor(self.fx.root, "release", False, None)
-        self.crew = Path(self.fx.root) / ".git" / "crew"
+        self.crew = Path(self.fx.root) / ".crew" / "runtime"
 
     def write_ctx(self, *, pane: str = "p1", age: float = 0.0,
                   pct: float = 45.0, session: str = "sess",

@@ -32,7 +32,7 @@ class InflightLeaseTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         self.queue_dir = self.crew / "prompt-queue"
         self.queue_dir.mkdir(parents=True)
 

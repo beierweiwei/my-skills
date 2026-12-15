@@ -5,7 +5,7 @@
 portfolio 台账；firstmate 只写本流 `.planning/<task>/progress.md`。
 
 覆盖：
-- 技能源 qoder/opencode `firstmate.md`：可写文件条保留「portfolio 由总舵写」，
+- 技能源 qoder/opencode `firstmate.md`：保留「portfolio 由总舵写」口径，
   「会话与交接」「自动驾驶里程」指向本流 progress；模板不再含
   「更新/写入 `.planning/portfolio/progress.md`」这类 firstmate 写 portfolio 指令。
 - 项目侧（技能源位于本仓开发副本布局时）：`build_compose` 用技能源模板 +
@@ -31,11 +31,10 @@ FIRSTMATE_TEMPLATES = (
     "templates/agents/opencode/firstmate.md",
 )
 
-PORTFOLIO_OWNER_CLAUSE = (
-    "portfolio 三文件（task_plan/progress/feedback）由总舵写，本舵不写 portfolio 台账"
-)
+PORTFOLIO_OWNER_CLAUSE = "portfolio 台账由总舵写，本舵不写 portfolio"
 FLOW_HANDOVER = "按 `plan-status.py --handover` 交接"
-FLOW_MILEAGE = "里程逐条记本流 `.planning/<task>/progress.md`「自动驾驶里程」节"
+FLOW_MILEAGE = 'progress append --flow <流> --entry "<单行>"'
+MILEAGE_SECTION = "「自动驾驶里程」节"
 
 FORBIDDEN_WRITES = (
     "更新 `.planning/portfolio/progress.md`",
@@ -60,7 +59,8 @@ def project_root() -> Path | None:
     if override:
         return Path(override)
     candidate = REPO_ROOT.parents[4]
-    if (candidate / "AGENTS.md").is_file() and (candidate / ".planning").is_dir():
+    if (candidate / "AGENTS.md").is_file() and (
+            (candidate / ".crew").is_dir() or (candidate / ".planning").is_dir()):
         return candidate
     return None
 
@@ -71,7 +71,8 @@ PROJECT_ROOT = project_root()
 def assert_write_scope(case: unittest.TestCase, body: str, label: str) -> None:
     case.assertIn(PORTFOLIO_OWNER_CLAUSE, body, f"{label} 缺少 portfolio 写权口径")
     case.assertIn(FLOW_HANDOVER, body, f"{label} 交接未指向本流 progress")
-    case.assertIn(FLOW_MILEAGE, body, f"{label} 里程未指向本流 progress")
+    case.assertIn(FLOW_MILEAGE, body, f"{label} 里程未指向统一 progress 命令")
+    case.assertIn(MILEAGE_SECTION, body, f"{label} 里程未指向本流 progress 节")
     for phrase in FORBIDDEN_WRITES:
         case.assertNotIn(phrase, body, f"{label} 含旧写权指令：{phrase}")
     for line in body.splitlines():
@@ -101,6 +102,7 @@ class FirstmateTemplateWriteScopeTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 self.assertIn(FLOW_HANDOVER, text, rel)
                 self.assertIn(FLOW_MILEAGE, text, rel)
+                self.assertIn(MILEAGE_SECTION, text, rel)
 
     def test_no_portfolio_progress_write_instruction(self):
         for rel in FIRSTMATE_TEMPLATES:

@@ -33,7 +33,8 @@ def make_root(tmp: str) -> Path:
     root = Path(tmp) / "proj"
     root.mkdir(parents=True)
     (root / ".planning").mkdir()
-    (root / ".planning" / "orchestration.json").write_text(json.dumps({
+    (root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+    (root / ".crew" / "orchestration.json").write_text(json.dumps({
         "helm": {"agentName": "helm"}}), encoding="utf-8")
     return root
 
@@ -96,7 +97,7 @@ class NotifyEngineTest(unittest.TestCase):
                 receipt_required=True, trace={})
 
     def audit(self) -> list[dict]:
-        path = self.root / ".crew" / "wake-decisions.jsonl"
+        path = self.root / ".crew" / "runtime" / "wake-decisions.jsonl"
         if not path.exists():
             return []
         return [json.loads(line) for line in
@@ -158,8 +159,8 @@ class NotifyEngineTest(unittest.TestCase):
         notif_id = dispatch_mod.notification_id_for(
             "proj:sender", "t1", message, True)
         key = cw.state_key("t1", f"notify:{notif_id}")
-        (self.root / ".crew").mkdir(parents=True, exist_ok=True)
-        store = cw.WakeStore(self.root / ".crew" / "wake-state.json")
+        (self.root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
+        store = cw.WakeStore(self.root / ".crew" / "runtime" / "wake-state.json")
         store.upsert_item(key, cw.WakeItem(
             target="t1", event_id=f"notify:{notif_id}", scope="notify",
             phase="retry", created_at=time.time() - 4000,
@@ -185,8 +186,8 @@ class NotifyEngineTest(unittest.TestCase):
         notif_id = dispatch_mod.notification_id_for(
             "proj:sender", "t1", message, True)
         key = cw.state_key("t1", f"notify:{notif_id}")
-        (self.root / ".crew").mkdir(parents=True, exist_ok=True)
-        store = cw.WakeStore(self.root / ".crew" / "wake-state.json")
+        (self.root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
+        store = cw.WakeStore(self.root / ".crew" / "runtime" / "wake-state.json")
         store.upsert_item(key, cw.WakeItem(
             target="t1", event_id=f"notify:{notif_id}", scope="notify",
             phase="retry", created_at=time.time() - 100,

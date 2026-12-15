@@ -287,8 +287,8 @@ class PreflightCliTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.root = self.make_project()
-        self.crew = self.root / ".git" / "crew"
-        self.crew.mkdir(exist_ok=True)
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.bin_empty = self.tmp / "bin-empty"
         self.bin_empty.mkdir()
 
@@ -395,10 +395,10 @@ sys.exit(2)
         self.assertEqual(
             ["wake", "ctxalert", "inbox", "agents", "helmtab", "board",
              "guard", "capacity", "session", "claim", "closecheck",
-             "plan_boundary", "helmname", "repo", "taskclass"],
+             "plan_boundary", "helmname", "repo", "taskclass", "layout"],
             # capacity=07B；session=T96；claim=T98；helmname=T102；
             # ctxalert=T114；helmtab=T118；repo=T236；taskclass=T237；
-            # closecheck=T238
+            # closecheck=T238；layout=T249
             [item["id"] for item in data["checks"]])
         for key in ("wake", "inbox", "agents", "board", "guard"):
             self.assertTrue(checks[key]["available"], checks[key])

@@ -50,7 +50,7 @@ class FakeGuard:
                  verdicts=None, approval=False, cleared=True,
                  wake_outcome="prompt"):
         self.root = root
-        self.crew_dir = root / ".crew"
+        self.crew_dir = root / ".crew" / "runtime"
         self.crew_dir.mkdir(parents=True, exist_ok=True)
         self.helm = HELM
         self.receipts = list(receipts)

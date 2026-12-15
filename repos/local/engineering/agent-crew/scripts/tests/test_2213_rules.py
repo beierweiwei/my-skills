@@ -492,7 +492,7 @@ class ModelSelectionTest(unittest.TestCase):
         for rel in HELM_FIRSTMATE:
             text = read(rel)
             for keyword in (
-                "`.planning/orchestration.json` 顶层 `agents`",
+                "`.crew/orchestration.json` 顶层 `agents`",
                 "剧本级角色 > 全局角色 > default",
                 "`model` 为空＝通道默认",
                 "不传 `--model`",
@@ -521,7 +521,7 @@ class ModelSelectionTest(unittest.TestCase):
         for keyword in (
             "角色→模型选择",
             "配置位置",
-            "`.planning/orchestration.json` 顶层 `agents`",
+            "`.crew/orchestration.json` 顶层 `agents`",
             "{qoder,opencode,claude}",
             "builder/planner/reviewer/adversary/scout/runner",
             "剧本级角色 > 全局角色",

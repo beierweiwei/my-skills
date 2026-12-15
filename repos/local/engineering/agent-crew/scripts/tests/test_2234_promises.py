@@ -72,11 +72,11 @@ def make_repo(tmp: Path, plans: dict[str, str], receipts: list[dict] | None = No
     for name, body in plans.items():
         write_file(planning / name / "task_plan.md", body)
     if config is not None:
-        write_file(planning / "orchestration.json",
+        write_file(planning.parent / ".crew" / "orchestration.json",
                    json.dumps(config, ensure_ascii=False))
     if receipts:
         for receipt in receipts:
-            write_file(root / ".crew" / "inbox" / f"{receipt['receipt_id']}.json",
+            write_file(root / ".crew" / "runtime" / "inbox" / f"{receipt['receipt_id']}.json",
                        json.dumps(receipt, ensure_ascii=False))
     for rel, body in (tickets or {}).items():
         write_file(root / rel, body)
@@ -207,7 +207,7 @@ class GuardPromiseDriftTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.root = self.tmp / "repo"
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         self.logs: list[str] = []
         self.now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc).timestamp()
 

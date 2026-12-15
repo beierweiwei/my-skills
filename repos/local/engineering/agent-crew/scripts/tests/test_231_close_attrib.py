@@ -92,7 +92,7 @@ class CallerAttributionTest(unittest.TestCase):
         ).returncode
 
     def log_rows(self) -> list[dict]:
-        path = self.root / ".git" / "crew" / "agent-log.jsonl"
+        path = self.root / ".crew" / "runtime" / "agent-log.jsonl"
         if not path.is_file():
             return []
         return [json.loads(line) for line in

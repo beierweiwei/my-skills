@@ -41,9 +41,9 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        (self.root / ".crew").mkdir()
+        (self.root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
         self.write_config(flag=True)
-        (self.root / ".crew" / "dispatch-agents.json").write_text(
+        (self.root / ".crew" / "runtime" / "dispatch-agents.json").write_text(
             '{"helm-x": {"role": "helm", "runtime": "claude", "agent": "helm-x"}, '
             '"crew-worker": {"role": "builder", "runtime": "claude", '
             '"agent": "crew-worker"}}',
@@ -52,13 +52,14 @@ class PromptBoxDispatchTest(unittest.TestCase):
         self.msg.write_text("叫醒测试\n", encoding="utf-8")
 
     def write_config(self, flag: bool) -> None:
-        (self.root / ".planning" / "orchestration.json").write_text(
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(
             '{"helm": {"agentName": "helm-x"}, '
             f'"guard": {{"focusedEmptyInject": {str(flag).lower()}}}}}',
             encoding="utf-8")
 
     def agent_log(self) -> list[dict]:
-        path = self.root / ".crew" / "agent-log.jsonl"
+        path = self.root / ".crew" / "runtime" / "agent-log.jsonl"
         if not path.exists():
             return []
         return [json.loads(line) for line in

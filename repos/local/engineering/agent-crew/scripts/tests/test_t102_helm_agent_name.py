@@ -45,13 +45,14 @@ pf = _load("crew_preflight_t102", PREFLIGHT)
 def make_root(base: Path, config: dict) -> Path:
     root = base / "proj"
     (root / ".planning").mkdir(parents=True)
-    (root / ".planning" / "orchestration.json").write_text(
+    (root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+    (root / ".crew" / "orchestration.json").write_text(
         json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return root
 
 
 def read_config(root: Path) -> dict:
-    return json.loads((root / ".planning" / "orchestration.json")
+    return json.loads((root / ".crew" / "orchestration.json")
                       .read_text(encoding="utf-8"))
 
 
@@ -80,15 +81,16 @@ class WriteAgentNameTest(unittest.TestCase):
 
     def test_invalid_name_rejected_without_write(self):
         root = make_root(self.base, {"helm": {"agentName": "helm-1"}})
-        before = (root / ".planning" / "orchestration.json").read_text(encoding="utf-8")
+        before = (root / ".crew" / "orchestration.json").read_text(encoding="utf-8")
         with self.assertRaises(ValueError):
             han.write_agent_name(root, "Bad Name")
-        after = (root / ".planning" / "orchestration.json").read_text(encoding="utf-8")
+        after = (root / ".crew" / "orchestration.json").read_text(encoding="utf-8")
         self.assertEqual(before, after)
 
     def test_broken_or_missing_config_rejected(self):
         root = make_root(self.base, {})
-        (root / ".planning" / "orchestration.json").write_text("{broken", encoding="utf-8")
+        (root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (root / ".crew" / "orchestration.json").write_text("{broken", encoding="utf-8")
         with self.assertRaises(ValueError):
             han.write_agent_name(root, "helm-2")
         missing = self.base / "none"
@@ -164,14 +166,14 @@ class DoctorHelmNameTest(unittest.TestCase):
         self.fx = ProjectFixture(Path(self._tmp.name))
 
     def write_registry(self, name: str) -> None:
-        crew = self.fx.root / ".git/crew"
+        crew = self.fx.root / ".crew/runtime"
         crew.mkdir(parents=True, exist_ok=True)
         write_json(crew / "dispatch-agents.json", {
             name: {"role": "helm", "startedAt": "2026-11-29T00:00:00Z"},
         })
 
     def write_registry_raw(self, registry: dict) -> None:
-        crew = self.fx.root / ".git/crew"
+        crew = self.fx.root / ".crew/runtime"
         crew.mkdir(parents=True, exist_ok=True)
         write_json(crew / "dispatch-agents.json", registry)
 
@@ -225,7 +227,7 @@ class PreflightHelmNameTest(unittest.TestCase):
             "portfolioDir": ".planning/portfolio",
         })
         crew = self.base / "crew"
-        crew.mkdir()
+        crew.mkdir(parents=True, exist_ok=True)
         (crew / "dispatch-agents.json").write_text(json.dumps({
             "helm-a": {"role": "helm", "startedAt": "2026-11-29T01:00:00Z"},
         }), encoding="utf-8")
@@ -244,7 +246,7 @@ class PreflightHelmNameTest(unittest.TestCase):
     def test_no_registry_helm_skips(self):
         root = make_root(self.base, {"projectName": "probe"})
         crew = self.base / "crew"
-        crew.mkdir()
+        crew.mkdir(parents=True, exist_ok=True)
         item = pf.check_helm_name(root, crew)
         self.assertTrue(item["ok"])
         self.assertIn("跳过", item["value"])
@@ -253,7 +255,7 @@ class PreflightHelmNameTest(unittest.TestCase):
         root = make_root(self.base, {"projectName": "probe",
                                      "helm": {"agentName": "helm-a"}})
         crew = self.base / "crew"
-        crew.mkdir()
+        crew.mkdir(parents=True, exist_ok=True)
         (crew / "dispatch-agents.json").write_text(json.dumps({
             "helm-a": {"role": "helm", "startedAt": "2026-11-29T01:00:00Z"},
             "helm-b": {"role": "helm", "startedAt": "2026-11-29T01:00:00Z"},

@@ -10,7 +10,7 @@
 ④ guard 叫醒/交接文案给口径/动作/命令；同轮多条 wake 事件合并摘要不丢项；
 ⑤ T242 回执：不传 changed_files，只写 commit + 可选 worktree/branch；旧回执可读；
    S4.3/首报/交付判据以 commit 为主并兼容旧 changed_files；
-⑥ 启动不写 .git/crew/compose 快照；doctor role.delivery 新记录 pass、旧记录不误报。
+⑥ 启动不写 .crew/runtime/compose 快照；doctor role.delivery 新记录 pass、旧记录不误报。
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(TESTS))
 
 import guard_wake_digest as gwd  # noqa: E402
-from doctor_fixtures import ProjectFixture, dispatch_mod  # noqa: E402
+from doctor_fixtures import CORE_CAPS, CORE_LIFECYCLE, ProjectFixture, dispatch_mod  # noqa: E402
 
 
 def _load(name: str, filename: str):
@@ -67,11 +67,30 @@ class RoleCatalogTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         (self.root / ".planning").mkdir()
-        (self.root / ".planning" / "orchestration.json").write_text(
-            json.dumps({"skillRoot": str(SKILL), "projectId": "probe"}),
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(
+            json.dumps({"skillRoot": str(SKILL), "projectId": "probe",
+                        "dataDir": "data/raw/"}),
             encoding="utf-8")
         for name in ("scripts", "templates", "references"):
             (self.root / name).symlink_to(SKILL / name)
+        # T249：角色源唯一落 `.crew/agents/<role>.md`；crew-read role 走该路径装配。
+        for role in ROLES:
+            role_path = self.root / ".crew" / "agents" / f"{role}.md"
+            role_path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = {
+                "id": role, "extends": f"skill:{role}", "managed": False,
+                "capabilities": CORE_CAPS[role], "gates": [],
+                "lifecycle": CORE_LIFECYCLE[role],
+                "prompt": f".crew/agents/{role}.md",
+            }
+            role_path.write_text(
+                "---\n"
+                f"name: {role}\ndescription: project {role} overlay\n"
+                "---\n"
+                f"<!-- crew-role\n{json.dumps(descriptor, ensure_ascii=False)}\n-->\n"
+                f"# {role.capitalize()}\n\n## 项目补充\n- probe\n",
+                encoding="utf-8")
 
     def test_role_descriptions_are_single_line(self):
         for runtime in ("qoder", "claude", "opencode"):
@@ -133,8 +152,8 @@ class WakeTextAndMergeTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name) / "proj"
-        self.crew = self.root / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.guard = cg.Guard(root=self.root, crew_dir=self.crew, helm="helm-1")
 
     def test_wake_message_has_threshold_explanation_and_action(self):
@@ -233,8 +252,8 @@ class ReceiptT242Test(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.crew = Path(self.tmp.name) / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew = Path(self.tmp.name) / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
 
     def test_new_receipt_has_commit_no_changed_files(self):
         receipt = cm.build_receipt(
@@ -294,20 +313,27 @@ class ComposeSnapshotRemovedTest(unittest.TestCase):
         self.root.mkdir()
 
     def test_deliver_qoder_no_compose_snapshot(self):
-        agent = self.root / ".qoder/agents/crew/builder.md"
+        # T249：角色源唯一落 `.crew/agents/<role>.md`，qoder 以
+        # --append-system-prompt 内联装配，不再生成 `.qoder/agents/crew*` 或 compose 快照。
+        agent = self.root / ".crew/agents/builder.md"
         agent.parent.mkdir(parents=True)
-        agent.write_text("---\nname: crew-builder\n---\nbody\n", encoding="utf-8")
+        agent.write_text("---\nname: builder\n---\nbody\n", encoding="utf-8")
         outcome = dispatch_mod.ComposeOutcome(
             report={"composedSha256": "sha"}, root=self.root, role_id="builder",
             composed_body="body\n", disallowed_tools=[])
         run_dir = self.base / "crew/compose/20260101T000000Z-x"
-        with mock.patch.object(dispatch_mod, "run_herdr", return_value=""):
+        calls = []
+        with mock.patch.object(dispatch_mod, "run_herdr",
+                               side_effect=lambda argv, **kw: calls.append(argv) or ""):
             result = dispatch_mod.deliver_qoder(
                 outcome, "b-1", "wQ:p1", run_dir, None, None)
         self.assertFalse(run_dir.exists())
         self.assertNotIn("composePath", result)
         self.assertNotIn("promptPath", result)
+        self.assertEqual(".crew/agents/builder.md", result["roleFile"])
         self.assertEqual(str(agent), result["composedPath"])
+        self.assertIn("--append-system-prompt", calls[0])
+        self.assertIn(".crew/agents/builder.md", calls[1][-1])
 
     def test_start_log_row_has_no_compose_snapshot_fields(self):
         outcome = dispatch_mod.ComposeOutcome(
@@ -347,8 +373,8 @@ class ComposeSnapshotRemovedTest(unittest.TestCase):
         self.assertEqual("pass", fx.item(report, "role.delivery")["status"])
         # 历史记录：composePath 指向已清理目录（不存在），不误报
         legacy = dict(base_row,
-                      composePath=str(fx.root / ".git/crew/compose/gone"),
-                      promptPath=str(fx.root / ".git/crew/compose/gone/builder.md"))
+                      composePath=str(fx.root / ".crew/runtime/compose/gone"),
+                      promptPath=str(fx.root / ".crew/runtime/compose/gone/builder.md"))
         fx.write_agent_log([legacy])
         _rc, report = fx.doctor_json("--only", "role.delivery")
         self.assertEqual("pass", fx.item(report, "role.delivery")["status"],

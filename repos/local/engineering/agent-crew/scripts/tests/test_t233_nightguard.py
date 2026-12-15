@@ -35,8 +35,10 @@ MESSAGE = "夜间巡检正文不变"
 def make_root(tmp: str) -> Path:
     root = Path(tmp)
     (root / ".planning").mkdir(parents=True, exist_ok=True)
-    (root / ".planning" / "orchestration.json").write_text(json.dumps({
+    (root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+    (root / ".crew" / "orchestration.json").write_text(json.dumps({
         "helm": {"agentName": "helm"}}), encoding="utf-8")
+    (root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
     return root
 
 
@@ -46,13 +48,13 @@ class NightGuardEngineTest(unittest.TestCase):
             root = make_root(tmp)
             prompts = []
             result = night.process(
-                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                root, crew_dir=root / ".crew" / "runtime", helm="helm", idle_since=T0,
                 status="idle", message=MESSAGE,
                 prompt_fn=lambda h, m: prompts.append((h, m)) or True, now=T0)
             self.assertEqual(result["action"], "inject")
             self.assertEqual(result["injected"], 1)
             self.assertEqual(len(prompts), 1)
-            audit = (root / ".crew" / "wake-decisions.jsonl").read_text("utf-8")
+            audit = (root / ".crew" / "runtime" / "wake-decisions.jsonl").read_text("utf-8")
             self.assertIn("night-guard", audit)
             self.assertNotIn(MESSAGE, audit)  # 审计无正文
 
@@ -61,10 +63,10 @@ class NightGuardEngineTest(unittest.TestCase):
             root = make_root(tmp)
             prompts = []
             fn = lambda h, m: prompts.append((h, m)) or True
-            night.process(root, crew_dir=root / ".crew", helm="helm",
+            night.process(root, crew_dir=root / ".crew" / "runtime", helm="helm",
                           idle_since=T0, status="idle", message=MESSAGE,
                           prompt_fn=fn, now=T0)
-            result = night.process(root, crew_dir=root / ".crew", helm="helm",
+            result = night.process(root, crew_dir=root / ".crew" / "runtime", helm="helm",
                                    idle_since=T0, status="idle",
                                    message=MESSAGE, prompt_fn=fn, now=T0 + 1)
             self.assertEqual(result["action"], "wait-retry")
@@ -75,13 +77,13 @@ class NightGuardEngineTest(unittest.TestCase):
             root = make_root(tmp)
             prompts = []
             result = night.process(
-                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                root, crew_dir=root / ".crew" / "runtime", helm="helm", idle_since=T0,
                 status="idle", message=MESSAGE,
                 prompt_fn=lambda h, m: prompts.append(m) or True,
                 approval_open=True, now=T0)
             self.assertEqual(result["action"], "inbox")
             self.assertEqual(prompts, [])
-            inbox = list((root / ".crew" / "inbox").glob("notify-*.json"))
+            inbox = list((root / ".crew" / "runtime" / "inbox").glob("notify-*.json"))
             self.assertEqual(len(inbox), 1)
             self.assertTrue(json.loads(inbox[0].read_text())["receipt_required"])
 
@@ -90,7 +92,7 @@ class NightGuardEngineTest(unittest.TestCase):
             root = make_root(tmp)
             prompts = []
             result = night.process(
-                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                root, crew_dir=root / ".crew" / "runtime", helm="helm", idle_since=T0,
                 status="working", message=MESSAGE,
                 prompt_fn=lambda h, m: prompts.append(m) or True, now=T0)
             self.assertEqual(result["action"], "inbox")
@@ -99,16 +101,16 @@ class NightGuardEngineTest(unittest.TestCase):
     def test_lease_held_by_other_process_waits(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
-            (root / ".crew").mkdir(parents=True, exist_ok=True)
+            (root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
             key = cw.state_key("helm", f"night:helm|{int(T0)}")
-            store = cw.WakeStore(root / ".crew" / "wake-state.json")
+            store = cw.WakeStore(root / ".crew" / "runtime" / "wake-state.json")
             self.assertIsNotNone(store.acquire(key, "guard",
                                                target="helm",
                                                event_id=f"night:helm|{int(T0)}",
                                                now=T0))
             prompts = []
             result = night.process(
-                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                root, crew_dir=root / ".crew" / "runtime", helm="helm", idle_since=T0,
                 status="idle", message=MESSAGE,
                 prompt_fn=lambda h, m: prompts.append(m) or True, now=T0 + 1)
             self.assertEqual(result["action"], "wait-retry")
@@ -120,11 +122,11 @@ class NightGuardEngineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
             result = night.process(
-                root, crew_dir=root / ".crew", helm="helm", idle_since=T0,
+                root, crew_dir=root / ".crew" / "runtime", helm="helm", idle_since=T0,
                 status="done", message=MESSAGE,
                 prompt_fn=lambda h, m: False, now=T0)
             self.assertEqual(result["injected"], 0)
-            item = cw.WakeStore(root / ".crew" / "wake-state.json").get_item(
+            item = cw.WakeStore(root / ".crew" / "runtime" / "wake-state.json").get_item(
                 cw.state_key("helm", f"night:helm|{int(T0)}"))
             self.assertEqual(item.phase, "retry")
             self.assertEqual(item.attempts, 1)
@@ -133,10 +135,10 @@ class NightGuardEngineTest(unittest.TestCase):
     def test_approval_unavailable_is_audited(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
-            night.process(root, crew_dir=root / ".crew", helm="helm",
+            night.process(root, crew_dir=root / ".crew" / "runtime", helm="helm",
                           idle_since=T0, status="idle", message=MESSAGE,
                           prompt_fn=lambda h, m: True, now=T0)
-            audit = (root / ".crew" / "wake-decisions.jsonl").read_text("utf-8")
+            audit = (root / ".crew" / "runtime" / "wake-decisions.jsonl").read_text("utf-8")
             self.assertIn("approval_unavailable", audit)
             self.assertIn('"approval_unavailable": true', audit)
 
@@ -147,12 +149,12 @@ class NightGuardEngineTest(unittest.TestCase):
             import crew_paths
             expected = crew_paths.crew_dir(root)
             self.assertEqual(night_guard.resolve_crew_dir(root), expected)
-            self.assertEqual(expected, root / ".git" / "crew")
+            self.assertEqual(expected, root / ".crew" / "runtime")
 
     def test_notify_error_writes_inbox_with_ack(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
-            crew = root / ".crew"
+            crew = root / ".crew" / "runtime"
             night.notify_error(crew, "helm", T0, T0)
             inbox = list((crew / "inbox").glob("notify-*.json"))
             self.assertEqual(len(inbox), 1)
@@ -162,13 +164,13 @@ class NightGuardEngineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
             fn = lambda h, m: False
-            night.process(root, crew_dir=root / ".crew", helm="helm",
+            night.process(root, crew_dir=root / ".crew" / "runtime", helm="helm",
                           idle_since=T0, status="idle", message=MESSAGE,
                           prompt_fn=fn, now=T0)
-            night.process(root, crew_dir=root / ".crew", helm="helm",
+            night.process(root, crew_dir=root / ".crew" / "runtime", helm="helm",
                           idle_since=T0, status="idle", message=MESSAGE,
                           prompt_fn=fn, now=T0 + 10)
-            item = cw.WakeStore(root / ".crew" / "wake-state.json").get_item(
+            item = cw.WakeStore(root / ".crew" / "runtime" / "wake-state.json").get_item(
                 cw.state_key("helm", f"night:helm|{int(T0)}"))
             self.assertEqual(item.attempts, 2)
             self.assertEqual(item.first_failure_at, T0)
@@ -199,7 +201,7 @@ class NightGuardEngineTest(unittest.TestCase):
 class NightGuardMainTest(unittest.TestCase):
     def _run_main(self, tmp: str):
         root = make_root(tmp)
-        (root / ".crew").mkdir(parents=True, exist_ok=True)
+        (root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
         night_guard.ENGINE_STATE.update(
             {"error_streak": 0})
         done = mock.Mock()
@@ -233,7 +235,7 @@ class NightGuardMainTest(unittest.TestCase):
     def test_main_engine_exception_no_old_prompt_and_notify(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
-            (root / ".crew").mkdir(parents=True, exist_ok=True)
+            (root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
             done = mock.Mock()
             done.exists.side_effect = [False, False, True]
             agents = [{"name": night_guard.HELM, "agent_status": "idle",
@@ -247,7 +249,7 @@ class NightGuardMainTest(unittest.TestCase):
                                       side_effect=RuntimeError("boom")):
                 self.assertEqual(night_guard.main(), 0)
             self.assertEqual(prompts, [])  # 不回退旧 prompt_helm
-            inbox = list((root / ".crew" / "inbox").glob("notify-*.json"))
+            inbox = list((root / ".crew" / "runtime" / "inbox").glob("notify-*.json"))
             self.assertEqual(len(inbox), 1)
             self.assertTrue(json.loads(inbox[0].read_text())["receipt_required"])
 

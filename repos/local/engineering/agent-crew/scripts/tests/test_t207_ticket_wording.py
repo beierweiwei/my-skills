@@ -87,7 +87,8 @@ class TicketWordingTest(unittest.TestCase):
         ticket.write_text(text, encoding="utf-8")
         planning = self.root / ".planning"
         planning.mkdir(exist_ok=True)
-        (planning / "orchestration.json").write_text(
+        (planning.parent / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (planning.parent / ".crew" / "orchestration.json").write_text(
             json.dumps(config or {}), encoding="utf-8")
         env = {"PATH": str(self.bin), "HOME": str(self.tmp)}
         argv = [sys.executable, str(PREFLIGHT), "--root", str(self.root),

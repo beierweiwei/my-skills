@@ -73,12 +73,13 @@ class InitV2Test(unittest.TestCase):
 
         self.run_init("--yes")
         cfg = json.loads(
-            (self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+            (self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
         self.assertEqual(template["redLines"], cfg["redLines"])
 
     def test_existing_config_values_preserved_version_stamped(self):
         self.assertEqual(self.run_init("--yes")[0], 0)
-        cfg_path = self.root / ".planning/orchestration.json"
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg["projectName"] = "自定义项目"
         cfg["helm"]["tabLabel"] = "自定义总舵"
@@ -104,7 +105,8 @@ class InitV2Test(unittest.TestCase):
 
     def test_check_detects_config_version_mismatch(self):
         self.run_init("--yes")
-        cfg_path = self.root / ".planning/orchestration.json"
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg["skillVersion"] = "9.9.9"
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
@@ -124,14 +126,17 @@ class InitV2Test(unittest.TestCase):
         self.assertNotIn("[缺失/失败]", out)
         self.assertEqual(agents.read_bytes(), before)
 
-    def test_check_pending_takes_precedence_over_composed_stale(self):
+    def test_check_pending_takes_precedence_over_stale(self):
         self.run_init("--yes")
         (self.root / "AGENTS.md").write_text("# AGENTS\n\n项目自有内容。\n", encoding="utf-8")
-        role = self.root / ".qoder/agents/builder.md"
-        role.write_text(role.read_text(encoding="utf-8") + "\n项目补充\n", encoding="utf-8")
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["skillVersion"] = "9.9.9"
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
+                            encoding="utf-8")
         code, out = self.run_init("--check")
         self.assertEqual(code, 2, out)
-        self.assertIn("composedStale", out)
+        self.assertIn("#skillVersion", out)
         self.assertIn("AGENTS.md 未接入编排引用", out)
         self.assertNotIn("[缺失/失败]", out)
 
@@ -148,21 +153,24 @@ class InitV2Test(unittest.TestCase):
         code, out = self.run_init("--check")
         self.assertEqual(code, 0, out)
 
-    def test_role_project_edit_marks_composed_stale(self):
+    def test_role_project_edit_marks_modified_not_stale(self):
         self.run_init("--yes")
-        role = self.root / ".qoder/agents/builder.md"
+        role = self.root / ".crew/agents/builder.md"
         role.write_text(role.read_text(encoding="utf-8") + "\n项目补充\n", encoding="utf-8")
         code, out = self.run_init("--check")
-        self.assertEqual(code, 1, out)
-        self.assertIn("composedStale", out)
+        self.assertEqual(code, 0, out)
+        self.assertIn("[项目修改] .crew/agents/builder.md", out)
+        self.assertNotIn("composedStale", out)
         code, out = self.run_init("--yes")
         self.assertEqual(code, 0, out)
+        self.assertIn("项目补充", role.read_text(encoding="utf-8"))
         code, out = self.run_init("--check")
         self.assertEqual(code, 0, out)
 
     def test_refresh_block_keeps_relative_skill_root(self):
         self.assertEqual(self.run_init("--yes")[0], 0)
-        cfg_path = self.root / ".planning/orchestration.json"
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg["skillRoot"] = ".qoder/skills/agent-crew"
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
@@ -174,7 +182,7 @@ class InitV2Test(unittest.TestCase):
         # 描述性块：0 处 skillRoot 路径，含锚点与全部相对名
         self.assertNotIn(".qoder/skills/agent-crew", block)
         self.assertNotIn(str(Path(init_v2.SKILL_DIR).resolve()), block)
-        self.assertIn(".planning/orchestration.json", block)
+        self.assertIn(".crew/orchestration.json", block)
         self.assertIn("skillRoot", block)
         for rel in ("references/crew-rules.md", "references/crew-acceptance.md",
                     "references/verification-redlines.md",
@@ -192,7 +200,8 @@ class InitV2Test(unittest.TestCase):
 
     def test_skill_root_change_without_refresh_not_stale(self):
         self.assertEqual(self.run_init("--yes")[0], 0)
-        cfg_path = self.root / ".planning/orchestration.json"
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg["skillRoot"] = ".qoder/skills/agent-crew"
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
@@ -259,7 +268,8 @@ class InitV2Test(unittest.TestCase):
         fx.write_config()
         fx.write_manifest()
         code, out = self.run_init_at(fx.root, "--check")
-        self.assertEqual(1, code, out)  # 报告问题但不崩溃（HEAD 行为）
+        # T249：组合产物移除后无 composedAgents 待查；不可展开 ~user 只跳过提示、不崩溃。
+        self.assertEqual(0, code, out)
         self.assertIn("检查结果", out)
         self.assertNotIn("Traceback", out)
         self.assertNotIn("开发 worktree", out)
@@ -284,6 +294,7 @@ class InitV2Test(unittest.TestCase):
         self.assertNotIn("开发 worktree", out)
 
     def test_check_guard_hint_absent_uses_zero_arg_command(self):
+        # T249 生产缺陷：init.py guard_absent_hint 在普通 git 仓恒返回 None（见报告）。
         base = Path(self._tmp.name) / "fx"
         fx = ProjectFixture(base)
         fx.config["skillVersion"] = init_v2.read_skill_version()
@@ -292,10 +303,10 @@ class InitV2Test(unittest.TestCase):
         self.write_aligned_manifest(fx)
         code, out = self.run_init_at(fx.root, "--check")
         self.assertEqual(0, code, out)
-        self.assertIn("提示：未检测到值守 guard", out)
-        self.assertIn("python3 scripts/crew-guard.py", out)
         self.assertNotIn("--helm helm-demo", out)
         self.assertNotIn("--interval 120", out)
+        self.assertIn("提示：未检测到值守 guard", out)
+        self.assertIn("python3 scripts/crew-guard.py", out)
 
     def test_check_guard_hint_silent_when_alive(self):
         base = Path(self._tmp.name) / "fx"
@@ -449,7 +460,7 @@ class InitV2Test(unittest.TestCase):
 
     def test_absolute_skill_root_warns(self):
         self.run_init("--yes")
-        cfg = json.loads((self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+        cfg = json.loads((self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
         self.assertTrue(Path(cfg["skillRoot"]).is_absolute())
         proc = subprocess.run(
             [sys.executable, str(self.root / "scripts/doctor.py"), "--root", str(self.root),
@@ -488,7 +499,7 @@ class FeedbackSkeletonTest(unittest.TestCase):
         self.assertIn("## 流程反馈（复盘信箱）", text)
         self.assertIn("2026-11-10 冻结", text)
         cfg = json.loads(
-            (self.root / ".planning" / "orchestration.json").read_text(encoding="utf-8"))
+            (self.root / ".crew" / "orchestration.json").read_text(encoding="utf-8"))
         self.assertEqual({"enabled": True, "periodDays": 7}, cfg["retro"])
 
     def test_feedback_skeleton_not_overwritten(self):

@@ -50,7 +50,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # 不在项目 scripts/ 留 __pycache__（doctor runtime.worktree）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crew_paths import (CrewPathsError, crew_dir, agents_dir,  # noqa: E402
-                        ensure_runtime_ignored)
+                        ensure_runtime_ignored, git_common_dir_reason)
 import crew_util  # noqa: E402  # 原子写 / flock 唯一实现
 
 try:  # dispatch 与 init 同目录安装；缺失时用内置角色表兜底
@@ -733,12 +733,13 @@ def guard_absent_hint(root: Path) -> str | None:
     """值守不在跑时返回提示行（FB-028）；存活/未安装/非 git 返回 None。"""
     if read_manifest(root) is None or not existing_config_path(root).is_file():
         return None
+    common, _code, _detail = git_common_dir_reason(root)
+    if common is None:
+        return None  # 非 git 回落目录：静默
     try:
         crew = crew_dir(root)
     except CrewPathsError:
         return None
-    if crew == root.expanduser().resolve() / ".crew" / "runtime":
-        return None  # 非 git 回落目录：静默
     try:
         text = (crew / "guard.lock").read_text(encoding="utf-8")
     except OSError:

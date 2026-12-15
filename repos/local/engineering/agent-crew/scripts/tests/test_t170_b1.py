@@ -139,7 +139,8 @@ class T170B1CliTest(unittest.TestCase):
         config = {}
         if mode is not None:
             config = {"preflight": {"taskScope": {"mode": mode}}}
-        (planning / "orchestration.json").write_text(
+        (planning.parent / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (planning.parent / ".crew" / "orchestration.json").write_text(
             json.dumps(config), encoding="utf-8")
 
     def run_ticket(self, text: str, *, mode: str | None = None,

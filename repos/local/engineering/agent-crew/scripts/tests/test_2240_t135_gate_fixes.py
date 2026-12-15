@@ -70,8 +70,8 @@ class CrossRepoCommitTest(unittest.TestCase):
         git(self.project, "init", "-q", "-b", "master")
         (self.project / "f.txt").write_text("x\n", encoding="utf-8")
         self.main_sha = commit_all(self.project, "T900 main")
-        self.crew = self.project / ".crew"
-        self.crew.mkdir()
+        self.crew = self.project / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         # 同仓 linked worktree
         self.linked = self.base / "linked"
         git(self.project, "worktree", "add", "-q", str(self.linked), "-b", "feat")
@@ -193,7 +193,7 @@ class GateReviewRecordTest(unittest.TestCase):
         (self.root / "docs").mkdir()
         (self.root / "docs/review.md").write_text(
             "# 评审\n任务: x\n改了什么: y\n验证: z\n风险: 无\n", encoding="utf-8")
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         (self.crew / "inbox").mkdir(parents=True)
         self.config = {"mode": "warn", "templateVersion": "2.2.48",
                        "warnStartedAt": "2026-11-29", "warnUntil": "2099-12-31",
@@ -385,8 +385,8 @@ class FlushDedupeTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        self.crew = self.root / ".crew"
-        self.crew.mkdir()
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         (self.crew / "dispatch-agents.json").write_text(json.dumps({
             "w-1": {"role": "builder", "runtime": "claude", "agent": "w-1"},
         }), encoding="utf-8")
@@ -680,8 +680,8 @@ class PromptDigestChannelsTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        self.crew = self.root / ".crew"
-        self.crew.mkdir()
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         (self.crew / "dispatch-agents.json").write_text(json.dumps({
             "w-1": {"role": "builder", "runtime": "claude", "agent": "w-1"},
         }), encoding="utf-8")
@@ -715,7 +715,7 @@ class PromptDigestChannelsTest(unittest.TestCase):
             queued[-1]["message_digest"])
 
     def test_first_inject_logs_digest(self):
-        agent_rel = Path(".claude/agents/crew-reviewer.md")
+        agent_rel = Path(".crew/agents/reviewer.md")
         (self.root / agent_rel).parent.mkdir(parents=True)
         (self.root / agent_rel).write_text("body\n", encoding="utf-8")
         outcome = SimpleNamespace(root=self.root, role_id="reviewer",
@@ -738,8 +738,8 @@ class AgentLogCwdIsolationTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self.crew = self.root / ".crew"
-        self.crew.mkdir()
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.repo_ok = self.root / "repo_ok"
         self.repo_ok.mkdir()
         git(self.repo_ok, "init", "-q", "-b", "master")

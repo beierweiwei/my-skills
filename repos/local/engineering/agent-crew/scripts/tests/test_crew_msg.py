@@ -286,7 +286,7 @@ class RegistryTest(CrewDirTestBase):
         self.assertFalse(self.crew.exists())
 
     def test_invalid_route_reports_clear_error(self):
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
         cm.registry_path(self.crew).write_text(
             json.dumps(
                 {
@@ -308,7 +308,7 @@ class RegistryTest(CrewDirTestBase):
             self.assertIn(token, message)
 
     def test_unknown_runtime_and_fields_rejected(self):
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
         cm.registry_path(self.crew).write_text(
             json.dumps({"routes": {"x": {"runtime": "qoder", "pane": "w1:p1"}}}),
             encoding="utf-8",
@@ -323,7 +323,7 @@ class RegistryTest(CrewDirTestBase):
         self.assertFalse(self.crew.exists())
 
     def test_invalid_registry_does_not_prevent_receipt_file(self):
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
         cm.registry_path(self.crew).write_text('{"routes": []}', encoding="utf-8")
         with self.assertRaises(cm.RegistryError):
             cm.write_receipt(self.crew, make_receipt(), to="lead")

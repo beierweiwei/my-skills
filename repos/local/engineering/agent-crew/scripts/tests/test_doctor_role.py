@@ -8,6 +8,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -125,11 +126,12 @@ class DoctorRoleTest(unittest.TestCase):
         self.assertEqual(1, rc, report)
         self.assertIn("dispatch", self.fx.item(report, "role.gates")["detail"])
 
-    def test_role_names_duplicate_custom_core_fail(self):
-        self.fx.write_role("qoder", "builder", custom=True)
+    def test_role_names_single_source_unique_pass(self):
+        # T249：单份角色源按文件名唯一；自定义角色用独立 id 时合法。
+        self.fx.write_role("qoder", "process-auditor", base="reviewer", custom=True)
         rc, report = self.fx.doctor_json("--only", "role.names")
-        self.assertEqual(1, rc, report)
-        self.assertEqual("fail", self.fx.item(report, "role.names")["status"])
+        self.assertEqual(0, rc, report)
+        self.assertEqual("pass", self.fx.item(report, "role.names")["status"])
 
     def test_managed_false_overlay_drift_is_aggregated_not_noise(self):
         """S5：managed:false 覆盖层项目编辑是预期，roleStubs/role.inherit 合并为摘要。"""
@@ -146,24 +148,23 @@ class DoctorRoleTest(unittest.TestCase):
                 self.assertEqual("pass", item["status"], item)
                 self.assertIn("managed:false", item["detail"])
 
+    @staticmethod
+    def _now_ts() -> str:
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
     def test_role_delivery_skip_pass_and_fail(self):
         rc, report = self.fx.doctor_json("--only", "role.delivery")
         self.assertEqual(0, rc, report)
         self.assertEqual("skip", self.fx.item(report, "role.delivery")["status"])
 
         _, compose = self.fx.compose("builder", "qoder")
-        run_dir = self.fx.root / ".git/crew/compose/run-1"
-        run_dir.mkdir(parents=True)
-        prompt = run_dir / "qoder/composed.md"
-        prompt.parent.mkdir()
-        prompt.write_text("BASE_ONLY_MARKER\nPROJECT_ONLY_MARKER\n", encoding="utf-8")
         row = {
-            "ts": "2026-11-09T00:00:00Z", "action": "start", "role": "builder",
-            "runtime": "qoder", "agent": "proj-builder", "delivery": "composed-agent",
+            "ts": self._now_ts(), "action": "start", "role": "builder",
+            "runtime": "qoder", "agent": "proj-builder", "delivery": "inline-role",
             "baseRef": "2.1.0:templates/agents/qoder/builder.md",
             "composedSha256": compose["composedSha256"],
-            "composePath": str(run_dir), "promptPath": str(prompt),
-            "composedPath": str(prompt),
+            "roleFile": ".crew/agents/builder.md",
+            "composedPath": ".crew/agents/builder.md",
         }
         self.fx.write_agent_log([row])
         rc, report = self.fx.doctor_json("--only", "role.delivery")
@@ -174,74 +175,53 @@ class DoctorRoleTest(unittest.TestCase):
         self.fx.write_agent_log([bad])
         rc, report = self.fx.doctor_json("--only", "role.delivery")
         self.assertEqual(1, rc, report)
+        self.assertIn("composedSha256", self.fx.item(report, "role.delivery")["detail"])
 
         self.fx.write_agent_log([row])
-        leak = self.fx.root / ".qoder/agents/builder-composed.md"
-        leak.write_text("leak\n", encoding="utf-8")
-        rc, report = self.fx.doctor_json("--only", "role.delivery")
-        self.assertEqual(1, rc, report)
-        self.assertIn("composed", self.fx.item(report, "role.delivery")["detail"])
-
-        leak.unlink()
-        outside = dict(row, composePath="/tmp/not-crew-compose")
+        outside = dict(row, roleFile="/tmp/not-crew-role.md",
+                       composedPath="/tmp/not-crew-role.md")
         self.fx.write_agent_log([outside])
         rc, report = self.fx.doctor_json("--only", "role.delivery")
         self.assertEqual(1, rc, report)
-        self.assertIn("composePath", self.fx.item(report, "role.delivery")["detail"])
+        self.assertIn("位置非法", self.fx.item(report, "role.delivery")["detail"])
 
-    def test_role_delivery_agents_pointer_pass_and_missing_composed_fail(self):
-        _, compose = self.fx.compose("builder", "qoder")
-        run_dir = self.fx.root / ".git/crew/compose/run-pointer"
-        run_dir.mkdir(parents=True)
-        composed = run_dir / "builder.md"
-        composed.write_text("BASE_ONLY_MARKER\nPROJECT_ONLY_MARKER\n", encoding="utf-8")
+    def test_role_delivery_single_role_pointer_pass_and_missing_fail(self):
+        _, compose = self.fx.compose("builder", "claude")
         row = {
-            "ts": "2026-11-09T00:00:00Z", "action": "start", "role": "builder",
-            "runtime": "qoder", "agent": "proj-builder", "delivery": "composed-agent",
-            "baseRef": "2.1.0:templates/agents/qoder/builder.md",
+            "ts": self._now_ts(), "action": "start", "role": "builder",
+            "runtime": "claude", "agent": "proj-builder", "delivery": "single-role",
+            "baseRef": "2.1.0:templates/agents/claude/builder.md",
             "composedSha256": compose["composedSha256"],
-            "composePath": str(run_dir), "promptPath": str(composed),
-            "composedPath": str(composed),
+            "roleFile": ".crew/agents/builder.md",
+            "composedPath": ".crew/agents/builder.md",
         }
         self.fx.write_agent_log([row])
         rc, report = self.fx.doctor_json("--only", "role.delivery")
         self.assertEqual(0, rc, report)
         self.assertEqual("pass", self.fx.item(report, "role.delivery")["status"])
 
-        composed.unlink()
+        (self.fx.root / ".crew/agents/builder.md").unlink()
         rc, report = self.fx.doctor_json("--only", "role.delivery")
         self.assertEqual(1, rc, report)
-        self.assertIn("composedPath", self.fx.item(report, "role.delivery")["detail"])
+        self.assertIn("角色文件不存在", self.fx.item(report, "role.delivery")["detail"])
 
-    def test_role_delivery_claude_composed_path_legal(self):
-        """发布门修复：.claude/agents 组合产物落点入 doctor role.delivery 白名单。
-
-        T57 起 `dispatch start --runtime claude` 组合产物落
-        `.claude/agents/crew-*.md`；白名单此前缺该落点 → 本仓 4 条合法
-        claude 启动记录全报「composedPath 位置非法」。同表锁 qoder/opencode
-        落点不回归。
-        """
-        for runtime, rel in (
-                ("claude", ".claude/agents/crew-proj-builder.md"),
-                ("qoder", ".qoder/agents/crew/proj-builder.md"),
-                ("opencode", ".opencode/agent/proj-builder.md")):
+    def test_role_delivery_crew_agents_path_legal(self):
+        """T249：单份角色源 `.crew/agents/<role>.md` 入 role.delivery 白名单。"""
+        for runtime, delivery in (
+                ("qoder", "inline-role"),
+                ("opencode", "single-role"),
+                ("claude", "single-role")):
             with self.subTest(runtime=runtime):
                 self.fx.write_role(runtime, "builder")
                 _, compose = self.fx.compose("builder", runtime)
-                run_dir = self.fx.root / f".git/crew/compose/run-{runtime}"
-                run_dir.mkdir(parents=True)
-                composed = self.fx.root / rel
-                composed.parent.mkdir(parents=True, exist_ok=True)
-                composed.write_text("BASE_ONLY_MARKER\nPROJECT_ONLY_MARKER\n",
-                                    encoding="utf-8")
                 row = {
-                    "ts": "2026-11-09T00:00:00Z", "action": "start",
+                    "ts": self._now_ts(), "action": "start",
                     "role": "builder", "runtime": runtime,
-                    "agent": "proj-builder", "delivery": "composed-agent",
+                    "agent": "proj-builder", "delivery": delivery,
                     "baseRef": f"2.2.0:templates/agents/{runtime}/builder.md",
                     "composedSha256": compose["composedSha256"],
-                    "composePath": str(run_dir), "promptPath": str(composed),
-                    "composedPath": str(composed),
+                    "roleFile": ".crew/agents/builder.md",
+                    "composedPath": ".crew/agents/builder.md",
                 }
                 self.fx.write_agent_log([row])
                 rc, report = self.fx.doctor_json("--only", "role.delivery")

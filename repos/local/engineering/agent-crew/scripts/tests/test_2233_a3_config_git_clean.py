@@ -24,7 +24,7 @@ sys.modules["doctor_2233_mod"] = doctor_2233
 _SPEC.loader.exec_module(doctor_2233)
 
 PYTHON = sys.executable
-CONFIG_REL = ".planning/orchestration.json"
+CONFIG_REL = ".crew/orchestration.json"
 MANIFEST_REL = "docs/crew/manifest.json"
 
 

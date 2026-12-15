@@ -194,8 +194,8 @@ class IdentityP2Test(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        self.crew = self.root / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.registry = self.crew / "dispatch-agents.json"
 
     def _write(self, data: dict) -> None:

@@ -7,7 +7,7 @@
 ③ --replay 解析为人工放行；
 ④ dispatch close：worker 无 --by-owner --reason → rc=2；带则放行并留痕；
 ⑤ preflight closecheck：worker 自关 warn，helm/dispatch 不报；
-⑥ 首注入模板 ≤120B 且不含重复规则（2.2.108 P0-3）。
+⑥ 首注入模板精简（≤160B，含角色文件指针）且不含重复规则（2.2.108 P0-3/T249）。
 
 运行：python3 -m unittest discover -s scripts/tests -p 'test_t238_p0_worker_close_queue.py'
 """
@@ -158,7 +158,7 @@ class CloseCheckPreflightTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.crew = Path(self._tmp.name) / "crew"
-        self.crew.mkdir()
+        self.crew.mkdir(parents=True, exist_ok=True)
 
     def write_log(self, sender: str, **extra) -> None:
         row = {"ts": dispatch_mod.utc_now(), "action": "close",
@@ -189,6 +189,7 @@ class FirstInjectSlimTest(unittest.TestCase):
         template = dispatch_mod.CLAUDE_FIRST_INJECT_TEMPLATE.format(
             name="w1", role="builder")
         self.assertLessEqual(len(template.encode("utf-8")), 120)
+        self.assertIn(".crew/agents/builder.md", template)
         for phrase in ("首报只回", "首报后必须执行", "禁止使用交互式",
                        "crew-read.py 取段", "{read_entry}", "{dialog_rule}"):
             self.assertNotIn(phrase, template)

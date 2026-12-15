@@ -104,7 +104,7 @@ class WorktreeCreateBase(unittest.TestCase):
     def write_config(self, extra: dict) -> None:
         config = {"projectId": "j-test", "skillRoot": str(SKILL_DIR)}
         config.update(extra)
-        path = self.repo / ".planning/orchestration.json"
+        path = self.repo / ".crew/orchestration.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n",
                         encoding="utf-8")
@@ -137,7 +137,7 @@ class WorktreeCreateBase(unittest.TestCase):
         return [c for c in self.herdr_calls() if c[:2] == ["worktree", "create"]]
 
     def sidecar_path(self) -> Path:
-        return self.repo / ".git/crew/worktrees.json"
+        return self.repo / ".crew/runtime/worktrees.json"
 
     def sidecar_entries(self) -> list[dict]:
         if not self.sidecar_path().is_file():

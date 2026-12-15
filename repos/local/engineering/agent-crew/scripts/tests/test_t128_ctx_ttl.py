@@ -33,7 +33,7 @@ class CtxSnapshotTtlTest(unittest.TestCase):
         self.repo = Path(self._tmp.name) / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
-        self.folder = self.repo / ".git" / "crew" / "ctx"
+        self.folder = self.repo / ".crew" / "runtime" / "ctx"
         self.folder.mkdir(parents=True)
 
     def payload(self) -> dict:

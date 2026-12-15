@@ -63,7 +63,7 @@ class InitAgentsConfigTest(unittest.TestCase):
                        capture_output=True)
 
     def _write_config(self, data: dict) -> None:
-        path = self.root / ".planning/orchestration.json"
+        path = self.root / ".crew/orchestration.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
@@ -81,7 +81,7 @@ class InitAgentsConfigTest(unittest.TestCase):
             code = init_mod.run(["--root", str(self.root), "--yes"])
         self.assertEqual(0, code, out.getvalue())
         config = json.loads(
-            (self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+            (self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
         self.assertEqual("qoder", config["agents"]["default"]["backend"])
         self.assertEqual(set(EXPECTED_ROLES), set(config["agents"]["roles"]))
         self.assertEqual({}, config["agents"]["playbooks"])
@@ -133,12 +133,11 @@ class DeliverModelTest(unittest.TestCase):
         self.base = Path(self._tmp.name)
 
     def _root(self, runtime: str) -> Path:
+        _ = runtime
         root = self.base / "repo"
-        rel = (Path(".qoder/agents/crew") / "builder.md" if runtime == "qoder"
-               else Path(".opencode/agent") / "crew-builder.md")
-        path = root / rel
+        path = root / ".crew/agents/builder.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# composed\n", encoding="utf-8")
+        path.write_text("# 项目角色源\n", encoding="utf-8")
         return root
 
     def _deliver(self, runtime: str, model: str | None) -> list[str]:

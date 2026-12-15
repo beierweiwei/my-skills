@@ -36,7 +36,7 @@ def make_root(tmp: str) -> Path:
     (root / ".planning").mkdir()
     (root / ".planning" / "orchestration.json").write_text(json.dumps({
         "helm": {"agentName": "helm"}}), encoding="utf-8")
-    (root / ".crew" / "inbox").mkdir(parents=True)
+    (root / ".crew" / "runtime" / "inbox").mkdir(parents=True)
     return root
 
 
@@ -53,7 +53,7 @@ class CrewMsgEngineTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = make_root(self._tmp.name)
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         self.prompts: list[tuple[str, str]] = []
         self.verdicts: list[dict] = []
         self.focus = (False, "", True, "idle")

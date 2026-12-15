@@ -2,7 +2,7 @@
 """2.2.33 工单 01-A/A2：init/refresh-block 写前备份配置（FB-063 防复发）。
 
 `init.py`/`--refresh-block` 真正写入 `docs/crew/manifest.json` 或
-`.planning/orchestration.json` 前，用 `create_backup`（`<crew-dir>/backups/`，
+`.crew/orchestration.json` 前，用 `create_backup`（`<crew-dir>/backups/`，
 含 sha256 清单，可 `upgrade.py --rollback` 回滚）生成时间戳备份；保留同 action
 最近 5 份；无写入路径零备份；备份失败中止写入不静默。
 """
@@ -72,7 +72,8 @@ class InitBackupTest(unittest.TestCase):
 
     def bump_config_hash(self) -> None:
         """改 config 的非渲染键（helm.agentName），触发 configHash 变化。"""
-        cfg_path = self.root / ".planning/orchestration.json"
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg["helm"]["agentName"] = f"helm-{os.urandom(3).hex()}"
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
@@ -170,7 +171,8 @@ class InitBackupTest(unittest.TestCase):
     def test_config_backup_restorable_via_upgrade_rollback(self):
         """orchestration.json 备份可走 upgrade.py --rollback 逐字节还原。"""
         self.assertEqual(0, self.run_init("--yes")[0])
-        cfg_path = self.root / ".planning/orchestration.json"
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg["skillVersion"] = "0.0.1"
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
@@ -190,7 +192,8 @@ class InitBackupTest(unittest.TestCase):
 
     def test_init_yes_backs_up_existing_config(self):
         self.assertEqual(0, self.run_init("--yes")[0])
-        cfg_path = self.root / ".planning/orchestration.json"
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg["skillVersion"] = "0.0.1"
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
@@ -200,7 +203,8 @@ class InitBackupTest(unittest.TestCase):
         self.assertEqual(0, code, out)
         ids = self.backups("init-write")
         self.assertEqual(1, len(ids), out)
-        backed = self.crew() / "backups" / ids[0] / ".planning/orchestration.json"
+        backed = self.crew() / "backups" / ids[0] / ".crew/orchestration.json"
+        backed.parent.mkdir(parents=True, exist_ok=True)
         self.assertEqual(before, backed.read_bytes())
         updated = json.loads(cfg_path.read_text(encoding="utf-8"))
         self.assertNotEqual("0.0.1", updated["skillVersion"])

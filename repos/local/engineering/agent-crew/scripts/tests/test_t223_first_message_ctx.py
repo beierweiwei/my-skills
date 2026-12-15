@@ -39,8 +39,8 @@ class T223Base(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        self.crew = self.root / ".crew"
-        self.crew.mkdir()
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         (self.crew / "dispatch-agents.json").write_text(
             json.dumps({"w-1": {"role": "builder", "runtime": "claude",
                                 "agent": "w-1", "pane": "wX:p1"}}),

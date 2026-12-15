@@ -32,7 +32,8 @@ class TaskStateTest(unittest.TestCase):
         self.root = Path(self._tmp.name)
         planning = self.root / ".planning" / "portfolio"
         planning.mkdir(parents=True)
-        (self.root / ".planning" / "orchestration.json").write_text(
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(
             json.dumps({"portfolioMatch": "*portfolio*"}), encoding="utf-8")
         (planning / "task_plan.md").write_text(
             "# Portfolio\n\n## Backlog\n"
@@ -40,7 +41,7 @@ class TaskStateTest(unittest.TestCase):
             "| T1 | 在途任务 | P1 | - | - |\n"
             "| T9 | 已完成 | P1 | - | ✅ 已完成 |\n",
             encoding="utf-8")
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         (self.crew / "inbox").mkdir(parents=True)
         self.log = self.crew / "agent-log.jsonl"
         self.log.write_text("\n".join([

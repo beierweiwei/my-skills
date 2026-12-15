@@ -340,6 +340,29 @@ def _upgrade_alignment(root: Path, source_dir: Path, source_names: list[str],
     return mismatches
 
 
+def _upgrade_migrate_layout(root: Path, config_path: Path) -> Path:
+    """T249：升级时迁移旧配置/角色源/运行状态，返回迁移后的配置路径。"""
+    init_lib.migrate_legacy_config(root)
+    init_lib.migrate_legacy_roles(root)
+    init_lib.migrate_legacy_runtime(root)
+    init_lib.ensure_runtime_ignored(root)
+    new_config_path = root / init_lib.CONFIG_REL
+    return new_config_path if new_config_path.is_file() else config_path
+
+
+def _upgrade_sync_role_stubs(root: Path, manifest: dict) -> None:
+    """T249：manifest 只登记 `.crew/agents` 单份角色源，组合产物清空。"""
+    manifest["composedAgents"] = []
+    role_stubs: list[dict] = []
+    for role in init_lib.ROLE_ORDER:
+        rel = init_lib.role_stub_path("", role)
+        target = root / rel
+        if target.is_file():
+            role_stubs.append({"path": rel.as_posix(), "managed": False,
+                               "sha256": init_lib.sha256_file_raw(target)})
+    manifest["roleStubs"] = role_stubs
+
+
 def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
                           source_names: list[str], config_path: Path,
                           report: dict) -> tuple:
@@ -373,13 +396,7 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
             file=sys.stderr)
         return None, [], 1
     # T249：旧配置/角色/运行状态迁移到 `.crew/`（写入新配置前完成）
-    init_lib.migrate_legacy_config(root)
-    init_lib.migrate_legacy_roles(root)
-    init_lib.migrate_legacy_runtime(root)
-    init_lib.ensure_runtime_ignored(root)
-    new_config_path = root / init_lib.CONFIG_REL
-    if new_config_path.is_file():
-        config_path = new_config_path
+    config_path = _upgrade_migrate_layout(root, config_path)
     # 版本戳同步（值更新，不改其他配置）；回滚时按备份逐字节还原
     if config_path.is_file():
         try:
@@ -400,16 +417,7 @@ def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,
             "请运行 python3 scripts/init.py --yes 修复",
             file=sys.stderr,
         )
-    # T249：运行时角色组合改内存装配；manifest 只登记 `.crew/agents` 单份角色源
-    manifest["composedAgents"] = []
-    role_stubs: list[dict] = []
-    for role in init_lib.ROLE_ORDER:
-        rel = init_lib.role_stub_path("", role)
-        target = root / rel
-        if target.is_file():
-            role_stubs.append({"path": rel.as_posix(), "managed": False,
-                               "sha256": init_lib.sha256_file_raw(target)})
-    manifest["roleStubs"] = role_stubs
+    _upgrade_sync_role_stubs(root, manifest)
     registered = _sync_manifest_file_entries(root, manifest, source_names)
     _sync_manifest_block_entry(root, manifest, version)
     _refresh_manifest_hashes(root, manifest)

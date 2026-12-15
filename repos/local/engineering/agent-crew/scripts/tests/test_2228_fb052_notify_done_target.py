@@ -105,7 +105,7 @@ class Fb052NotifyDoneTargetTest(unittest.TestCase):
         self.assertEqual("helm-x-4", row["target"])
         self.assertEqual("done", row["prompt_skipped"])
         # 通知正文落收件方 inbox 文件（R1 文件真源）
-        inbox = self.root / ".git" / "crew" / "inbox"
+        inbox = self.root / ".crew" / "runtime" / "inbox"
         files = list(inbox.glob("notify-*.json"))
         self.assertEqual(1, len(files))
         data = json.loads(files[0].read_text(encoding="utf-8"))

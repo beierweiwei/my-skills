@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""2.2.18 / FB-043：dispatch compose/start 双 runtime 解析与拒绝指引。
+"""2.2.18 / FB-043 / T249：dispatch compose/start runtime 解析（单份角色源）。
 
 覆盖：
-① 双 runtime + 无 --runtime：按 `<crew-dir>/dispatch-agents.json` 同 role 最新
-   `startedAt` 的 runtime 唯一解析；JSON 与 human 输出注明
-   `runtimeResolvedFrom=registry`；
+① 多 runtime 注册表记录：按同 role 最新 `startedAt` 的 runtime 唯一解析；
+   JSON 与 human 输出注明 `runtimeResolvedFrom=registry`；
 ② 跨 runtime 取最新（opencode 记录更晚 → 解析 opencode，反之 qoder）；
-③ 无注册记录 → rc=1，指引列出 `--runtime qoder|opencode` 与判定方法；
-④ 多 runtime 最新记录并列（无法判定）→ rc=1 拒绝；
-⑤ 显式 `--runtime` 优先且不读注册表（注册表损坏仍按显式 runtime 组合）；
-⑥ 单 runtime 项目不读注册表、行为不变（runtimeResolvedFrom=single-runtime）；
-⑦ start 与 compose 同口径，start JSON 带 runtimeResolvedFrom；
-⑧ 无依据时 start 同样拒绝且不调用 herdr。
+③ 无配置/无注册表/注册表无该 role 记录 → 回落默认 qoder（default）；注册表
+   损坏/不可读/并列 → `registry_runtime_resolution` 报错，compose 回落默认；
+④ 显式 `--runtime` 优先且不读注册表（注册表损坏仍按显式 runtime 组合）；
+⑤ start 与 compose 同口径，start JSON 带 runtimeResolvedFrom；
+⑥ 角色源缺失时 start 拒绝且不调用 herdr；
+⑦ 配置 agents.roles/default backend 优先于 registry；
+⑧ 三栈配置映射 builder/helm/firstmate。
 
 运行：python3 -m unittest scripts/tests/test_2218_fb043_compose_runtime.py -v
 """
@@ -92,7 +92,7 @@ class ComposeRuntimeTest(unittest.TestCase):
             "hooks": {"gatePolicy": {"appendGates": []}, "customRoles": []},
         }
         self.write_config()
-        self.write_role("qoder", "builder")
+        self.write_role("builder")
 
         self.bin = self.base / "bin"
         self.bin.mkdir()
@@ -104,39 +104,31 @@ class ComposeRuntimeTest(unittest.TestCase):
     # ---------- fixture ----------
 
     def write_config(self) -> None:
-        path = self.root / ".planning/orchestration.json"
+        path = self.root / ".crew/orchestration.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.config, ensure_ascii=False, indent=2) + "\n",
                         encoding="utf-8")
 
-    def role_path(self, runtime: str, role_id: str) -> Path:
-        if runtime == "qoder":
-            rel = Path(".qoder/agents") / f"{role_id}.md"
-        elif runtime == "claude":
-            rel = Path(".claude/agents") / f"{role_id}.md"
-        else:
-            rel = Path(".opencode/agent") / f"{role_id}.md"
-        return self.root / rel
+    def role_path(self, role_id: str) -> Path:
+        return self.root / ".crew/agents" / f"{role_id}.md"
 
-    def write_role(self, runtime: str, role_id: str) -> Path:
-        path = self.role_path(runtime, role_id)
+    def write_role(self, role_id: str) -> Path:
+        path = self.role_path(role_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = {
             "id": role_id,
-            "runtime": runtime,
             "extends": f"skill:{role_id}",
             "managed": False,
             "capabilities": CORE_CAPS[role_id],
             "gates": [],
             "lifecycle": CORE_LIFECYCLE[role_id],
-            "prompt": path.relative_to(self.root).as_posix(),
+            "prompt": f".crew/agents/{role_id}.md",
         }
-        if runtime in ("qoder", "claude"):
-            frontmatter = f"name: {role_id}\ndescription: project {role_id} overlay"
-        else:
-            frontmatter = f"description: project {role_id} overlay\nmode: primary"
         path.write_text(
-            "---\n" + frontmatter + "\n---\n"
+            "---\n"
+            f"name: {role_id}\n"
+            f"description: project {role_id} overlay\n"
+            "---\n"
             + "<!-- crew-role\n" + json.dumps(descriptor, ensure_ascii=False) + "\n-->\n"
             + f"# {role_id.capitalize()}\n## 项目约定\nPROJECT_ONLY_MARKER\n",
             encoding="utf-8",
@@ -178,29 +170,6 @@ class ComposeRuntimeTest(unittest.TestCase):
                       f"stdout={proc.stdout}\nstderr={proc.stderr}")
         return proc.returncode, report, proc.stdout
 
-    def _write_composed(self, runtime: str, role: str) -> None:
-        outcome = dispatch_mod.build_compose(self.root, role, runtime)
-        self.assertTrue(outcome.ok, outcome.errors)
-        desc = dispatch_mod.scalar(
-            outcome.base_frontmatter["fields"].get("description", "")) or role
-        if runtime == "qoder":
-            rel = Path(".qoder/agents/crew") / f"{role}.md"
-            descriptor = {
-                "id": f"crew-{role}", "runtime": "qoder", "composed": True,
-                "managed": True, "source": outcome.report.get("baseSource"),
-                "override": outcome.role_path.relative_to(self.root).as_posix(),
-            }
-            text = ("---\n" f"name: crew-{role}\n"
-                    f"description: {json.dumps(desc, ensure_ascii=False)}\n---\n"
-                    "<!-- crew-role\n" f"{json.dumps(descriptor, ensure_ascii=False)}\n-->\n"
-                    f"{outcome.composed_body}")
-        else:
-            rel = Path(".opencode/agent") / f"crew-{role}.md"
-            text = f"---\n{outcome.base_frontmatter['raw'].strip()}\n---\n{outcome.composed_body}"
-        path = self.root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
     def herdr_calls(self) -> list[list[str]]:
         if not self.herdr_log.exists():
             return []
@@ -210,7 +179,6 @@ class ComposeRuntimeTest(unittest.TestCase):
     # ---------- ① ② 注册表唯一解析 / 取最新 ----------
 
     def test_dual_runtime_resolves_latest_registry_runtime(self):
-        self.write_role("opencode", "builder")
         self.write_registry({
             "proj-builder-q": {
                 "role": "builder", "runtime": "qoder",
@@ -227,7 +195,6 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual("registry", report["runtimeResolvedFrom"])
 
     def test_dual_runtime_latest_wins_in_either_direction(self):
-        self.write_role("opencode", "builder")
         self.write_registry({
             "proj-builder-o": {
                 "role": "builder", "runtime": "opencode",
@@ -244,7 +211,6 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual("registry", report["runtimeResolvedFrom"])
 
     def test_dual_runtime_human_output_notes_resolution_source(self):
-        self.write_role("opencode", "builder")
         self.write_registry({
             "proj-builder-q": {
                 "role": "builder", "runtime": "qoder",
@@ -255,43 +221,39 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("registry", proc.stdout)
 
-    # ---------- ③ ④ 无依据 / 冲突拒绝 ----------
+    # ---------- ③ 无依据 / 注册表异常回落 ----------
 
-    def test_no_registry_rejects_with_guidance(self):
-        self.write_role("opencode", "builder")
+    def test_no_config_or_registry_defaults_to_qoder(self):
         rc, report, _ = self.compose("builder")
-        self.assertEqual(1, rc)
-        self.assertIsNone(report["runtimeResolvedFrom"])
-        message = "\n".join(report["errors"])
-        self.assertIn("同时存在于多套 runtime", message)
-        self.assertIn("无 role=builder", message)
-        self.assertIn("--runtime qoder", message)
-        self.assertIn("--runtime opencode", message)
-        self.assertIn("现役总舵", message)
+        self.assertEqual(0, rc, report)
+        self.assertEqual("qoder", report["runtime"])
+        self.assertEqual("default", report["runtimeResolvedFrom"])
         self.assertFalse(dispatch_mod.registry_path(self.root).exists())
 
-    def test_corrupt_registry_rejects_with_guidance(self):
-        self.write_role("opencode", "builder")
-        self.write_corrupt_registry()
+    def test_registry_without_role_records_uses_default(self):
+        self.write_registry({
+            "proj-helm": {
+                "role": "helm", "runtime": "qoder",
+                "startedAt": "2026-11-11T00:00:00Z",
+            },
+        })
+        resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertIn("无 role=builder", resolution["error"])
         rc, report, _ = self.compose("builder")
-        self.assertEqual(1, rc)
-        message = "\n".join(report["errors"])
-        self.assertIn("注册表不可读/损坏", message)
-        self.assertIn("--runtime qoder", message)
-        self.assertIn("--runtime opencode", message)
-        self.assertIn("现役总舵", message)
-        # start 同口径：拒绝且不触 herdr
-        self._write_composed("qoder", "builder")
-        proc = self.run_dispatch("start", "--role", "builder", "--pane", "wX:p1", "--json")
-        self.assertEqual(1, proc.returncode)
-        start_errors = "\n".join(json.loads(proc.stdout)["errors"])
-        self.assertIn("注册表不可读/损坏", start_errors)
-        self.assertIn("--runtime qoder", start_errors)
-        self.assertEqual([], [c for c in self.herdr_calls() if c != ["agent", "list"]],
-                    "除容量门只读 agent list（07B）外不得有 herdr 调用")
+        self.assertEqual(0, rc, report)
+        self.assertEqual("qoder", report["runtime"])
+        self.assertEqual("default", report["runtimeResolvedFrom"])
 
-    def test_unreadable_registry_rejects_with_guidance(self):
-        self.write_role("opencode", "builder")
+    def test_corrupt_registry_helper_error_and_default_fallback(self):
+        self.write_corrupt_registry()
+        resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertIn("注册表不可读/损坏", resolution["error"])
+        rc, report, _ = self.compose("builder")
+        self.assertEqual(0, rc, report)
+        self.assertEqual("qoder", report["runtime"])
+        self.assertEqual("default", report["runtimeResolvedFrom"])
+
+    def test_unreadable_registry_helper_error_and_default_fallback(self):
         path = self.write_registry({
             "proj-builder-q": {
                 "role": "builder", "runtime": "qoder",
@@ -300,15 +262,14 @@ class ComposeRuntimeTest(unittest.TestCase):
         })
         path.chmod(0o000)
         self.addCleanup(path.chmod, 0o644)
+        resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertIn("注册表不可读/损坏", resolution["error"])
         rc, report, _ = self.compose("builder")
-        self.assertEqual(1, rc)
-        message = "\n".join(report["errors"])
-        self.assertIn("注册表不可读/损坏", message)
-        self.assertIn("--runtime qoder", message)
-        self.assertIn("--runtime opencode", message)
+        self.assertEqual(0, rc, report)
+        self.assertEqual("qoder", report["runtime"])
+        self.assertEqual("default", report["runtimeResolvedFrom"])
 
-    def test_conflicting_latest_records_reject_with_guidance(self):
-        self.write_role("opencode", "builder")
+    def test_conflicting_latest_records_helper_error_and_default_fallback(self):
         self.write_registry({
             "proj-builder-q": {
                 "role": "builder", "runtime": "qoder",
@@ -319,36 +280,25 @@ class ComposeRuntimeTest(unittest.TestCase):
                 "startedAt": "2026-11-11T00:00:00Z",
             },
         })
+        resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertIn("并列", resolution["error"])
         rc, report, _ = self.compose("builder")
-        self.assertEqual(1, rc)
-        message = "\n".join(report["errors"])
-        self.assertIn("并列", message)
-        self.assertIn("--runtime qoder", message)
-        self.assertIn("--runtime opencode", message)
+        self.assertEqual(0, rc, report)
+        self.assertEqual("qoder", report["runtime"])
+        self.assertEqual("default", report["runtimeResolvedFrom"])
 
-    # ---------- ⑤ 显式优先 ----------
+    # ---------- ④ 显式优先 ----------
 
     def test_explicit_runtime_takes_precedence_and_skips_registry(self):
-        self.write_role("opencode", "builder")
         self.write_corrupt_registry()
         rc, report, _ = self.compose("builder", "--runtime", "qoder")
         self.assertEqual(0, rc, report)
         self.assertEqual("qoder", report["runtime"])
         self.assertEqual("flag", report["runtimeResolvedFrom"])
 
-    # ---------- ⑥ 单 runtime 不变 ----------
-
-    def test_single_runtime_ignores_registry(self):
-        self.write_corrupt_registry()
-        rc, report, _ = self.compose("builder")
-        self.assertEqual(0, rc, report)
-        self.assertEqual("qoder", report["runtime"])
-        self.assertEqual("single-runtime", report["runtimeResolvedFrom"])
-
-    # ---------- ⑦ ⑧ start 同口径 ----------
+    # ---------- ⑤ ⑥ start 同口径 ----------
 
     def test_start_uses_same_resolution_and_reports_source(self):
-        self.write_role("opencode", "builder")
         self.write_registry({
             "proj-builder-q": {
                 "role": "builder", "runtime": "qoder",
@@ -360,7 +310,6 @@ class ComposeRuntimeTest(unittest.TestCase):
             },
         })
         _, compose_report, _ = self.compose("builder")
-        self._write_composed("qoder", "builder")
         proc = self.run_dispatch("start", "--role", "builder", "--pane", "wX:p1", "--json")
         self.assertEqual(0, proc.returncode, proc.stderr)
         payload = json.loads(proc.stdout)
@@ -371,18 +320,17 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual(1, len(starts), starts)
         self.assertIn("qodercli", starts[0])
 
-    def test_start_without_evidence_rejects_before_herdr(self):
-        self.write_role("opencode", "builder")
-        self._write_composed("qoder", "builder")
+    def test_start_missing_role_file_rejects_before_herdr(self):
+        self.role_path("builder").unlink()
         proc = self.run_dispatch("start", "--role", "builder", "--pane", "wX:p1", "--json")
         self.assertEqual(1, proc.returncode)
         payload = json.loads(proc.stdout)
         self.assertTrue(payload["errors"], payload)
-        self.assertIn("--runtime", "\n".join(payload["errors"]))
+        self.assertIn(".crew/agents/builder.md", "\n".join(payload["errors"]))
         self.assertEqual([], [c for c in self.herdr_calls() if c != ["agent", "list"]],
                     "除容量门只读 agent list（07B）外不得有 herdr 调用")
 
-    # ---------- ⑨ S0：配置 backend 优先于 registry ----------
+    # ---------- ⑦ S0：配置 backend 优先于 registry ----------
 
     def set_agents(self, roles: dict | None = None,
                    default: str | None = None) -> None:
@@ -395,8 +343,6 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.write_config()
 
     def test_config_role_backend_beats_newer_registry(self):
-        self.write_role("opencode", "builder")
-        self.write_role("claude", "builder")
         self.set_agents(roles={"builder": {"backend": "claude"}})
         self.write_registry({
             "proj-builder-o": {
@@ -410,7 +356,6 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual("config:roles.builder", report["runtimeResolvedFrom"])
 
     def test_config_default_backend_used_when_role_unset(self):
-        self.write_role("opencode", "builder")
         self.set_agents(default="opencode")
         self.write_registry({
             "proj-builder-q": {
@@ -423,17 +368,16 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual("opencode", report["runtime"])
         self.assertEqual("config:default", report["runtimeResolvedFrom"])
 
-    def test_config_backend_without_role_file_rejected(self):
+    def test_config_backend_missing_role_file_gives_layout_guidance(self):
+        self.role_path("builder").unlink()
         self.set_agents(roles={"builder": {"backend": "claude"}})
         rc, report, _ = self.compose("builder")
         self.assertEqual(1, rc)
         message = "\n".join(report["errors"])
-        self.assertIn("runtime=claude", message)
-        self.assertIn("config:roles.builder", message)
-        self.assertIn("无该 runtime 的角色文件", message)
+        self.assertIn(".crew/agents/builder.md", message)
+        self.assertIn("init.py --yes", message)
 
-    def test_explicit_runtime_beats_config_without_role_file(self):
-        self.write_role("opencode", "builder")
+    def test_explicit_runtime_beats_config_backend(self):
         self.set_agents(roles={"builder": {"backend": "claude"}})
         rc, report, _ = self.compose("builder", "--runtime", "opencode")
         self.assertEqual(0, rc, report)
@@ -441,7 +385,6 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual("flag", report["runtimeResolvedFrom"])
 
     def test_invalid_backend_falls_through_to_registry(self):
-        self.write_role("opencode", "builder")
         self.set_agents(roles={"builder": {"backend": "rust"}})
         self.write_registry({
             "proj-builder-q": {
@@ -455,9 +398,8 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual("registry", report["runtimeResolvedFrom"])
 
     def test_three_stack_config_maps_builder_helm_firstmate(self):
-        for role in ("builder", "helm", "firstmate"):
-            for runtime in ("qoder", "opencode", "claude"):
-                self.write_role(runtime, role)
+        for role in ("helm", "firstmate"):
+            self.write_role(role)
         self.set_agents(roles={
             "builder": {"backend": "claude"},
             "helm": {"backend": "qoder"},

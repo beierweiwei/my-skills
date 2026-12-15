@@ -69,7 +69,9 @@ class GuardBase(unittest.TestCase):
         plan = self.root / ".planning" / "portfolio" / "task_plan.md"
         plan.parent.mkdir(parents=True, exist_ok=True)
         plan.write_text(portfolio(rows), encoding="utf-8")
-        (self.root / ".planning" / "orchestration.json").write_text(
+        (self.root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(
             json.dumps({"guard": {"wakeMode": "interrupt",
                                   "helmMissingRounds": 60}}),
             encoding="utf-8")

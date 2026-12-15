@@ -127,8 +127,8 @@ class DigestFixture(unittest.TestCase):
             },
             progress="# Progress\n\n## 自动驾驶里程\n\n- 2026-11-28 切片落地。\n",
         )
-        self.crew = self.root / ".crew"
-        self.crew.mkdir()
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         (self.crew / "guard.handoff").write_text(
             "phase=done\nold=helm-1\nnew=helm-1-2\n", encoding="utf-8")
         (self.crew / "guard.lock").write_text("1641924\n", encoding="utf-8")

@@ -52,8 +52,8 @@ class DispatchRecordTest(unittest.TestCase):
     def test_list_stale_reads_without_delete(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            crew = root / ".crew"
-            crew.mkdir()
+            crew = root / ".crew" / "runtime"
+            crew.mkdir(parents=True, exist_ok=True)
             (crew / "dispatch-agents.json").write_text(json.dumps({
                 "alive": {"role": "builder", "runtime": "claude", "pane": "p1"},
                 "dead": {"role": "builder", "runtime": "claude", "pane": "p2"},
@@ -83,7 +83,7 @@ class DoctorRegistryRuntimeTest(unittest.TestCase):
         self.fx = ProjectFixture(Path(self._tmp.name))
 
     def write_registry(self, record: dict) -> None:
-        crew = self.fx.root / ".git/crew"
+        crew = self.fx.root / ".crew/runtime"
         crew.mkdir(parents=True, exist_ok=True)
         (crew / "dispatch-agents.json").write_text(
             json.dumps({"builder-x": record}), encoding="utf-8")

@@ -152,9 +152,10 @@ class WakeOnReceiptTest(unittest.TestCase):
         # 需要聚焦空输入放行的用例由 write_helm_config(focused_empty=True) 覆盖。
         planning = self.repo / ".planning"
         planning.mkdir(parents=True, exist_ok=True)
-        (planning / "orchestration.json").write_text(
+        (planning.parent / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (planning.parent / ".crew" / "orchestration.json").write_text(
             '{"guard": {"focusedEmptyInject": false}}', encoding="utf-8")
-        self.crew = self.repo / ".git" / "crew"
+        self.crew = self.repo / ".crew" / "runtime"
         self.notify_calls: list[tuple] = []
 
     def run_write(self, fake: FakeHerdr, *, receipt_id: str = "r-fb039-1",
@@ -182,7 +183,8 @@ class WakeOnReceiptTest(unittest.TestCase):
         """配置 helm.agentName（P0-1）+ guard.focusedEmptyInject（D7 开关）。"""
         planning = self.repo / ".planning"
         planning.mkdir(parents=True, exist_ok=True)
-        (planning / "orchestration.json").write_text(
+        (planning.parent / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (planning.parent / ".crew" / "orchestration.json").write_text(
             json.dumps({"helm": {"agentName": name},
                         "guard": {"focusedEmptyInject": focused_empty}}),
             encoding="utf-8")
@@ -251,7 +253,7 @@ class WakeOnReceiptTest(unittest.TestCase):
         self.assertEqual("notification", data["delivery"])
         # T28：回执副本落收件方 inbox
         peer_files = sorted(
-            (self.other / ".git" / "crew" / "inbox").glob("*.json"))
+            (self.other / ".crew" / "runtime" / "inbox").glob("*.json"))
         self.assertEqual(1, len(peer_files))
 
     def test_unreachable_target_is_unrouted(self):
@@ -591,7 +593,7 @@ class CursorTimestampTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.crew = Path(self._tmp.name) / ".git" / "crew"
+        self.crew = Path(self._tmp.name) / ".crew" / "runtime"
         self.cursor_file = self.crew / "inbox-read-cursor.json"
 
     def write_receipts(self, *receipt_ids: str) -> None:

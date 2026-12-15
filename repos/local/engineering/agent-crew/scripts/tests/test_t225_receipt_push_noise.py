@@ -58,7 +58,7 @@ class T225NoiseTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         root = Path(self._tmp.name)
         self.crew = root / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
         planning = root / ".planning"
         planning.mkdir()
         (planning / "orchestration.json").write_text(

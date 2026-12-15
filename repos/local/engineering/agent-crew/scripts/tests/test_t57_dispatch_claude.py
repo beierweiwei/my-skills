@@ -117,7 +117,7 @@ class DispatchClaudeHarness(unittest.TestCase):
     # ---------- fixture ----------
 
     def write_config(self) -> None:
-        path = self.root / ".planning/orchestration.json"
+        path = self.root / ".crew/orchestration.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.config, ensure_ascii=False, indent=2) + "\n",
                         encoding="utf-8")
@@ -130,7 +130,6 @@ class DispatchClaudeHarness(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = {
             "id": role_id,
-            "runtime": runtime,
             "extends": f"skill:{role_id}",
             "managed": False,
             "capabilities": CORE_CAPS[role_id],
@@ -138,45 +137,13 @@ class DispatchClaudeHarness(unittest.TestCase):
             "lifecycle": CORE_LIFECYCLE[role_id],
             "prompt": path.relative_to(self.root).as_posix(),
         }
-        if runtime == "opencode":
-            frontmatter = f"description: project {role_id} overlay\nmode: primary"
-        else:
-            frontmatter = f"name: {role_id}\ndescription: project {role_id} overlay"
+        frontmatter = f"name: {role_id}\ndescription: project {role_id} overlay"
         path.write_text(
             "---\n" + frontmatter + "\n---\n"
             + "<!-- crew-role\n" + json.dumps(descriptor, ensure_ascii=False) + "\n-->\n"
             + f"# {role_id.capitalize()}\n## 项目约定\nPROJECT_ONLY_MARKER\n",
             encoding="utf-8",
         )
-        return path
-
-    def write_composed(self, runtime: str, role: str, stale: bool = False) -> Path:
-        outcome = dispatch_mod.build_compose(self.root, role, runtime)
-        self.assertTrue(outcome.ok, outcome.errors)
-        desc = dispatch_mod.scalar(
-            outcome.base_frontmatter["fields"].get("description", "")) or role
-        if runtime == "opencode":
-            rel = Path(".opencode/agent") / f"crew-{role}.md"
-            text = f"---\n{outcome.base_frontmatter['raw'].strip()}\n---\n{outcome.composed_body}"
-        else:
-            if runtime == "qoder":
-                rel = Path(".qoder/agents/crew") / f"{role}.md"
-            else:
-                rel = Path(".claude/agents") / f"crew-{role}.md"
-            descriptor = {
-                "id": f"crew-{role}", "runtime": runtime, "composed": True,
-                "managed": True, "source": outcome.report.get("baseSource"),
-                "override": outcome.role_path.relative_to(self.root).as_posix(),
-            }
-            text = ("---\n" f"name: crew-{role}\n"
-                    f"description: {json.dumps(desc, ensure_ascii=False)}\n---\n"
-                    "<!-- crew-role\n" f"{json.dumps(descriptor, ensure_ascii=False)}\n-->\n"
-                    f"{outcome.composed_body}")
-        if stale:
-            text = text.replace("PROJECT_ONLY_MARKER", "STALE_MARKER")
-        path = self.root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
         return path
 
     def write_registry(self, records: dict) -> Path:
@@ -230,20 +197,25 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertEqual("claude", report["runtime"])
         self.assertEqual("flag", report["runtimeResolvedFrom"])
 
-    def test_locate_role_defaults_enumerate_three_runtimes(self):
+    def test_locate_role_resolves_from_config_single_role_path(self):
         self.write_role("claude", "builder")
+        self.config["agents"] = {"default": {"backend": "claude", "model": ""}}
+        self.write_config()
         resolved = dispatch_mod.locate_role(self.root, "builder", None)
         self.assertEqual("claude", resolved[0])
         self.assertFalse(resolved[1])
-        self.assertEqual(self.role_path("claude", "builder"), resolved[2])
+        self.assertEqual(self.root / ".crew/agents/builder.md", resolved[2])
+        self.assertEqual("config:default", resolved[3])
 
-    def test_role_file_path_claude_core_and_custom(self):
-        self.assertEqual(
-            self.root / ".claude/agents/builder.md",
-            dispatch_mod.role_file_path(self.root, "claude", "builder", False))
-        self.assertEqual(
-            self.root / ".claude/agents/custom-acme.md",
-            dispatch_mod.role_file_path(self.root, "claude", "acme", True))
+    def test_role_file_path_single_source_ignores_runtime_and_custom(self):
+        for runtime in ("qoder", "opencode", "claude"):
+            with self.subTest(runtime=runtime):
+                self.assertEqual(
+                    self.root / ".crew/agents/builder.md",
+                    dispatch_mod.role_file_path(self.root, runtime, "builder", False))
+                self.assertEqual(
+                    self.root / ".crew/agents/acme.md",
+                    dispatch_mod.role_file_path(self.root, runtime, "acme", True))
 
     # ---------- ③ ④ ⑤ registry 解析 / backwards / 并列 ----------
 
@@ -281,10 +253,11 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertEqual("claude", report["runtime"])
         self.assertEqual("registry", report["runtimeResolvedFrom"])
 
-    def test_legacy_resolution_without_claude_role_file_fails_cleanly(self):
-        """backwards 解析到 claude 但项目无 claude 角色文件 → 干净拒绝（不 IndexError）。"""
-        self.write_role("qoder", "builder")
-        self.write_role("opencode", "builder")
+    def test_missing_single_role_file_fails_with_layout_guidance(self):
+        """T249：解析 runtime 仍要求 `.crew/agents/<role>.md` 单份真源，缺失即干净拒绝。"""
+        legacy = self.root / ".qoder/agents/crew/builder.md"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("x", encoding="utf-8")
         self.write_registry({
             "proj-builder-9": {
                 "role": "builder", "runtime": "qoder", "actualRuntime": "claude",
@@ -294,11 +267,12 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         rc, report, _ = self.compose("builder")
         self.assertEqual(1, rc)
         message = "\n".join(report["errors"])
-        self.assertIn("runtime=claude", message)
-        self.assertIn("角色文件", message)
+        self.assertIn(".crew/agents/builder.md", message)
+        self.assertIn("角色文件不存在", message)
+        self.assertIn(".qoder/agents/crew/builder.md", message)
 
-    def test_conflicting_claude_and_qoder_latest_rejects(self):
-        self.write_role("qoder", "builder")
+    def test_conflicting_claude_and_qoder_latest_falls_back_default(self):
+        """T249：单份角色源下 registry 并列报错仍可观测，compose 回落默认后端 qoder。"""
         self.write_role("claude", "builder")
         self.write_registry({
             "proj-builder-c": {
@@ -310,12 +284,12 @@ class DispatchClaudeTest(DispatchClaudeHarness):
                 "startedAt": "2026-11-13T07:00:00Z",
             },
         })
+        resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertIn("并列", resolution["error"])
         rc, report, _ = self.compose("builder")
-        self.assertEqual(1, rc)
-        message = "\n".join(report["errors"])
-        self.assertIn("并列", message)
-        self.assertIn("--runtime claude", message)
-        self.assertIn("--runtime qoder", message)
+        self.assertEqual(0, rc, report)
+        self.assertEqual("qoder", report["runtime"])
+        self.assertEqual("default", report["runtimeResolvedFrom"])
 
     def test_effective_runtime_backwards_mapping(self):
         self.assertEqual(
@@ -358,19 +332,20 @@ class DispatchClaudeTest(DispatchClaudeHarness):
 
     # ---------- ⑧ discover_roles ----------
 
-    def test_discover_roles_finds_claude_entries(self):
+    def test_discover_roles_finds_single_source_entries(self):
         self.write_role("claude", "builder")
         entries = dispatch_mod.discover_roles(self.root)
-        claude = [e for e in entries if e["runtime"] == "claude"]
-        self.assertEqual(1, len(claude), entries)
-        self.assertEqual("builder", claude[0]["id"])
-        self.assertTrue(claude[0]["core"])
+        matched = [e for e in entries if e["id"] == "builder"]
+        self.assertEqual(1, len(matched), entries)
+        self.assertEqual(".crew/agents/builder.md", matched[0]["path"])
+        self.assertIsNone(matched[0]["runtime"])
+        self.assertTrue(matched[0]["core"])
 
-    def test_discover_roles_finds_claude_custom(self):
+    def test_discover_roles_finds_custom_entry_in_single_dir(self):
         path = self.role_path("claude", "acme", custom=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = {
-            "id": "acme", "runtime": "claude", "extends": "skill:builder",
+            "id": "acme", "extends": "skill:builder",
             "managed": False, "capabilities": ["read"], "gates": [],
             "lifecycle": "keep-until",
             "prompt": path.relative_to(self.root).as_posix(),
@@ -380,15 +355,16 @@ class DispatchClaudeTest(DispatchClaudeHarness):
             "<!-- crew-role\n" + json.dumps(descriptor) + "\n-->\n"
             "# Acme\n## 项目约定\nX\n", encoding="utf-8")
         entries = dispatch_mod.discover_roles(self.root)
-        claude = [e for e in entries if e["runtime"] == "claude"]
-        self.assertEqual(1, len(claude), entries)
-        self.assertTrue(claude[0]["core"] is False)
+        matched = [e for e in entries if e["id"] == "acme"]
+        self.assertEqual(1, len(matched), entries)
+        self.assertEqual(".crew/agents/acme.md", matched[0]["path"])
+        self.assertIsNone(matched[0]["runtime"])
+        self.assertTrue(matched[0]["core"] is False)
 
     # ---------- ⑨ ⑩ ⑪ ⑫ deliver_claude / start ----------
 
     def _start_claude(self, *extra: str) -> subprocess.CompletedProcess:
         self.write_role("claude", "builder")
-        self.write_composed("claude", "builder")
         return self.run_dispatch("start", "--role", "builder", "--runtime", "claude",
                                  "--pane", "wX:p1", "--json", *extra)
 
@@ -396,7 +372,6 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         """T139：start 不直投排队工单，留给首报后 guard `prompt --flush` 的
         首报/聚焦/审批门；启动只注入角色装配一条。"""
         self.write_role("claude", "builder")
-        self.write_composed("claude", "builder")
         queue = dispatch_mod.prompt_queue_path(self.root, "proj-builder")
         queue.parent.mkdir(parents=True, exist_ok=True)
         queue.write_text(json.dumps({
@@ -519,7 +494,6 @@ class DispatchClaudeTest(DispatchClaudeHarness):
                               ("opencode", "proj-opencode")):
             with self.subTest(runtime=runtime):
                 self.write_role(runtime, "builder")
-                self.write_composed(runtime, "builder")
                 proc = self.run_dispatch(
                     "start", "--role", "builder", "--runtime", runtime,
                     "--pane", "wX:p1", "--name", name, "--json")
@@ -560,24 +534,29 @@ class DispatchClaudeTest(DispatchClaudeHarness):
             self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
             self.assertIn("不再接受手传", proc.stderr)
 
-    def test_start_claude_rejects_when_composed_missing(self):
-        self.write_role("claude", "builder")
+    def test_start_claude_rejects_when_role_file_missing(self):
         proc = self.run_dispatch("start", "--role", "builder", "--runtime", "claude",
                                  "--pane", "wX:p1", "--json")
         self.assertEqual(1, proc.returncode)
-        self.assertIn("组合基础代理", proc.stderr)
+        self.assertIn(".crew/agents/builder.md", proc.stdout + proc.stderr)
         self.assertEqual([], [c for c in self.herdr_calls()
                               if c[:2] in (["agent", "start"], ["agent", "prompt"])])
 
-    def test_start_claude_rejects_when_composed_stale(self):
+    def test_start_claude_ignores_legacy_composed_artifact(self):
+        """T249：旧 `.claude/agents/crew-<role>.md` 残留不再被读取或重写。"""
         self.write_role("claude", "builder")
-        self.write_composed("claude", "builder", stale=True)
+        legacy = self.root / ".claude/agents/crew-builder.md"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("STALE_MARKER\n", encoding="utf-8")
+        before = legacy.read_text(encoding="utf-8")
         proc = self.run_dispatch("start", "--role", "builder", "--runtime", "claude",
                                  "--pane", "wX:p1", "--json")
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("组合基础代理", proc.stderr)
-        self.assertEqual([], [c for c in self.herdr_calls()
-                              if c[:2] in (["agent", "start"], ["agent", "prompt"])])
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        prompts = [c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
+        self.assertEqual(1, len(prompts))
+        self.assertIn(".crew/agents/builder.md", prompts[0][3])
+        self.assertNotIn("STALE_MARKER", prompts[0][3])
+        self.assertEqual(before, legacy.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

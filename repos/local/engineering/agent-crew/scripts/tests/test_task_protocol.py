@@ -49,7 +49,7 @@ class TempGit(unittest.TestCase):
         self.root = Path(self._tmp.name)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True,
                        capture_output=True)
-        self.crew = self.root / ".git" / "crew"
+        self.crew = self.root / ".crew" / "runtime"
         self.crew.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):

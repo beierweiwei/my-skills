@@ -98,7 +98,8 @@ class CrewConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".planning").mkdir()
-            (root / ".planning/orchestration.json").write_text(
+            (root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+            (root / ".crew/orchestration.json").write_text(
                 json.dumps({"guard": {"wakeCooldownMinutes": 3}}), encoding="utf-8")
             cfg = cc.load_config(root)
             self.assertEqual(3, cfg["guard"]["wakeCooldownMinutes"])
@@ -157,7 +158,8 @@ class PreflightRenderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".planning").mkdir()
-            (root / ".planning/orchestration.json").write_text(
+            (root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+            (root / ".crew/orchestration.json").write_text(
                 json.dumps({"helm": {"ctxWarn": 0.4}}), encoding="utf-8")
             checks = [{"id": "agents", "title": "agent 状态 + ctx", "available": True,
                        "ok": True, "value": "3 个本仓 agent", "source": "s",
@@ -174,7 +176,8 @@ class PreflightRenderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".planning").mkdir()
-            (root / ".planning/orchestration.json").write_text(
+            (root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+            (root / ".crew/orchestration.json").write_text(
                 json.dumps({"helm": {"ctxWarn": 0.4}}), encoding="utf-8")
             checks = [{"id": "agents", "title": "agent 状态 + ctx", "available": True,
                        "ok": True, "value": "1 个本仓 agent", "source": "s",
@@ -192,10 +195,11 @@ class PreflightJsonTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".planning").mkdir()
-            (root / ".planning/orchestration.json").write_text(
+            (root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+            (root / ".crew/orchestration.json").write_text(
                 json.dumps({"helm": {"ctxWarn": 0.4}}), encoding="utf-8")
-            crew = root / ".git" / "crew"
-            crew.mkdir(parents=True)
+            crew = root / ".crew" / "runtime"
+            crew.mkdir(parents=True, exist_ok=True)
             fresh = datetime.now(timezone.utc).replace(
                 microsecond=0).isoformat().replace("+00:00", "Z")
             (crew / "guard.wake").write_text(
@@ -281,7 +285,8 @@ class InstallCompletenessTest(unittest.TestCase):
                                    "reviewer", "runner", "scout"]},
             "hooks": {"gatePolicy": {"appendGates": []}, "customRoles": []},
         }
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps(cfg), encoding="utf-8")
         self.subprocess = subprocess
         self.assertEqual(0, init.run(["--root", str(self.root), "--yes"]))

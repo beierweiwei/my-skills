@@ -89,10 +89,11 @@ class RefreshBlockConfigHashTest(unittest.TestCase):
 
     def config(self) -> dict:
         return json.loads(
-            (self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+            (self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
 
     def write_config(self, data: dict) -> None:
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def install_log_lines(self) -> list[dict]:

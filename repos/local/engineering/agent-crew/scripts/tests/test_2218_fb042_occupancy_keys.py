@@ -68,11 +68,11 @@ class OccupancyKeysTest(unittest.TestCase):
         return path
 
     def occupancy(self) -> dict:
-        path = self.root / ".git" / "crew" / "occupancy.json"
+        path = self.root / ".crew" / "runtime" / "occupancy.json"
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
     def seed_occupancy(self, data: dict) -> None:
-        path = self.root / ".git" / "crew" / "occupancy.json"
+        path = self.root / ".crew" / "runtime" / "occupancy.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data), encoding="utf-8")
 

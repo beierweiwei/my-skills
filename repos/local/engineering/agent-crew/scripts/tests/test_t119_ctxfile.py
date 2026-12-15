@@ -50,7 +50,7 @@ class StatuslineCtxFileTest(unittest.TestCase):
         )
 
     def ctx_files(self) -> list[Path]:
-        folder = self.repo / ".git" / "crew" / "ctx"
+        folder = self.repo / ".crew" / "runtime" / "ctx"
         return sorted(folder.glob("*.json")) if folder.is_dir() else []
 
     def payload(self, **ctx) -> dict:

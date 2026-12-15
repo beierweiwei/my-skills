@@ -25,7 +25,7 @@ def _iso(now: float) -> str:
 
 
 def make_crew(root: Path, *, runtime: str = "qoder") -> Path:
-    crew = root / ".crew"
+    crew = root / ".crew" / "runtime"
     crew.mkdir(parents=True, exist_ok=True)
     (crew / "dispatch-agents.json").write_text(json.dumps({
         "helm-q": {"runtime": runtime},
@@ -125,7 +125,7 @@ class ClearInputTest(unittest.TestCase):
 class FailLoudTest(unittest.TestCase):
     def test_three_failures_escalate_and_success_resets(self):
         with tempfile.TemporaryDirectory() as tmp:
-            crew = Path(tmp) / ".crew"
+            crew = Path(tmp) / ".crew" / "runtime"
             with mock.patch.dict("os.environ", {"HERDR_ENV": ""}):
                 for index in range(3):
                     out = pa.record_inject_failure(
@@ -148,7 +148,7 @@ class FailLoudTest(unittest.TestCase):
 
     def test_failure_state_is_per_target(self):
         with tempfile.TemporaryDirectory() as tmp:
-            crew = Path(tmp) / ".crew"
+            crew = Path(tmp) / ".crew" / "runtime"
             pa.record_inject_failure(crew, "a", reason="x", now=1.0)
             pa.record_inject_failure(crew, "a", reason="x", now=2.0)
             pa.record_inject_failure(crew, "b", reason="y", now=3.0)
@@ -183,7 +183,7 @@ class EngineClearInjectTest(unittest.TestCase):
 class ReadCtxTest(unittest.TestCase):
     def test_statusline_file_is_single_source(self):
         with tempfile.TemporaryDirectory() as tmp:
-            crew = Path(tmp) / ".crew"
+            crew = Path(tmp) / ".crew" / "runtime"
             (crew / "ctx").mkdir(parents=True)
             now = datetime.now(timezone.utc).timestamp()
             (crew / "ctx" / "s1.json").write_text(json.dumps({
@@ -198,7 +198,7 @@ class ReadCtxTest(unittest.TestCase):
 
     def test_pane_fallback_reports_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
-            crew = Path(tmp) / ".crew"
+            crew = Path(tmp) / ".crew" / "runtime"
             failures: list[tuple] = []
             adapter = pa.ClaudePromptAdapter(crew_dir=crew)
             ctx_k, reason, _last = adapter.read_ctx(

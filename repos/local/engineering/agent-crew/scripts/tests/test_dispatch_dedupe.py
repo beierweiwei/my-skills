@@ -60,7 +60,7 @@ class DedupeCoreTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.crew = Path(self._tmp.name) / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
 
     def test_normalize_ignores_role_decorations(self):
         decorated = (HALT.rstrip("\n") + "\n"
@@ -176,8 +176,8 @@ class DedupeCoreTest(unittest.TestCase):
 
     def test_resource_conflict_blocks(self):
         root = Path(self._tmp.name) / "repo"
-        (root / ".git" / "crew").mkdir(parents=True)
-        (root / ".git" / "crew" / "occupancy.json").write_text(
+        (root / ".crew" / "runtime").mkdir(parents=True)
+        (root / ".crew" / "runtime" / "occupancy.json").write_text(
             json.dumps({"files": {"scripts/a.py": "other"}}), encoding="utf-8")
         decision = _reserve(self.crew, target="a", root=root,
                             task="T9", files=["scripts/a.py"])
@@ -189,7 +189,7 @@ class ConcurrencyTest(unittest.TestCase):
     def test_two_processes_only_one_intent(self):
         with tempfile.TemporaryDirectory() as tmp:
             crew = Path(tmp) / "crew"
-            crew.mkdir(parents=True)
+            crew.mkdir(parents=True, exist_ok=True)
             script = f"""
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location(
@@ -216,8 +216,8 @@ class OwnerConflictTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
             root.mkdir()
-            crew = root / ".crew"
-            crew.mkdir()
+            crew = root / ".crew" / "runtime"
+            crew.mkdir(parents=True, exist_ok=True)
             env = {"PYTHONPATH": str(SCRIPTS)}
             subprocess.run(
                 [sys.executable, str(SCRIPTS / "crew-task.py"), "--root",

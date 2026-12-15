@@ -123,11 +123,11 @@ class ManifestGuardCaseTest(unittest.TestCase):
 
     def config(self) -> dict:
         return json.loads(
-            (self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+            (self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
 
     def snapshot(self) -> dict[str, str]:
         rels = ["AGENTS.md", "docs/crew/AGENTS-orchestration.md",
-                ".planning/orchestration.json",
+                ".crew/orchestration.json",
                 "docs/crew/manifest.json", "docs/crew/install-log.jsonl"]
         rels += [f"scripts/{path.name}" for path in (self.root / "scripts").iterdir()]
         return {

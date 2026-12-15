@@ -43,8 +43,8 @@ class DoctorRuntimeTest(unittest.TestCase):
         )
         report = json.loads(proc.stdout)
         self.assertEqual(0, proc.returncode, report)
-        self.assertIn(str(main / ".git/crew"), self.fx.item(report, "runtime.dir")["detail"])
-        self.assertFalse((worktree / ".git/crew").exists())
+        self.assertIn(str(main / ".crew/runtime"), self.fx.item(report, "runtime.dir")["detail"])
+        self.assertFalse((worktree / ".crew/runtime").exists())
 
         non_git = self.base / "plain"
         non_git.mkdir()
@@ -55,11 +55,14 @@ class DoctorRuntimeTest(unittest.TestCase):
         )
         report = json.loads(proc.stdout)
         self.assertEqual(0, proc.returncode, report)
-        self.assertEqual("warn", self.fx.item(report, "runtime.dir")["status"])
+        item = self.fx.item(report, "runtime.dir")
+        # 非 git 项目回退 <root>/.crew/runtime；T250 修复 doctor 用 git_common_dir_reason 判定。
+        self.assertEqual("warn", item["status"], item)
+        self.assertIn(str(non_git / ".crew/runtime"), item["detail"])
 
     def test_runtime_lock_active_fail_stale_warn(self):
-        lock_dir = self.fx.root / ".git/crew"
-        lock_dir.mkdir(parents=True)
+        lock_dir = self.fx.root / ".crew/runtime"
+        lock_dir.mkdir(parents=True, exist_ok=True)
         lock = lock_dir / "init.lock"
         write_json(lock, {"pid": os.getpid()})
         rc, report = self.fx.doctor_json("--only", "runtime.lock")
@@ -72,8 +75,8 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertEqual("warn", self.fx.item(report, "runtime.lock")["status"])
 
     def test_runtime_lock_guard_pid_alive_pass_dead_or_missing_warn(self):
-        lock_dir = self.fx.root / ".git/crew"
-        lock_dir.mkdir(parents=True)
+        lock_dir = self.fx.root / ".crew/runtime"
+        lock_dir.mkdir(parents=True, exist_ok=True)
         guard = lock_dir / "guard.lock"
         guard.write_text(f"{os.getpid()}\n", encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "runtime.lock")
@@ -95,8 +98,8 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertIn("无法识别 pid", item["detail"])
 
     def test_runtime_lock_empty_occupancy_is_idle_not_stale(self):
-        lock_dir = self.fx.root / ".git/crew"
-        lock_dir.mkdir(parents=True)
+        lock_dir = self.fx.root / ".crew/runtime"
+        lock_dir.mkdir(parents=True, exist_ok=True)
         (lock_dir / "occupancy.lock").write_text("", encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "runtime.lock")
         self.assertEqual(0, rc, report)
@@ -106,8 +109,8 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertIn("occupancy.lock 为空闲锁文件", item["detail"])
 
     def test_runtime_lock_empty_occupancy_does_not_mask_other_stale(self):
-        lock_dir = self.fx.root / ".git/crew"
-        lock_dir.mkdir(parents=True)
+        lock_dir = self.fx.root / ".crew/runtime"
+        lock_dir.mkdir(parents=True, exist_ok=True)
         (lock_dir / "occupancy.lock").write_text("", encoding="utf-8")
         (lock_dir / "init.lock").write_text("", encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "runtime.lock")
@@ -118,8 +121,8 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertNotIn("occupancy.lock", item["detail"])
 
     def test_runtime_lock_guard_alive_with_empty_occupancy_reports_guard(self):
-        lock_dir = self.fx.root / ".git/crew"
-        lock_dir.mkdir(parents=True)
+        lock_dir = self.fx.root / ".crew/runtime"
+        lock_dir.mkdir(parents=True, exist_ok=True)
         (lock_dir / "guard.lock").write_text(f"{os.getpid()}\n", encoding="utf-8")
         (lock_dir / "occupancy.lock").write_text("", encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "runtime.lock")
@@ -129,8 +132,8 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertIn("guard 运行中（pid=", item["detail"])
 
     def test_runtime_lock_occupancy_directory_is_stale(self):
-        lock_dir = self.fx.root / ".git/crew"
-        lock_dir.mkdir(parents=True)
+        lock_dir = self.fx.root / ".crew/runtime"
+        lock_dir.mkdir(parents=True, exist_ok=True)
         (lock_dir / "occupancy.lock").mkdir()
         rc, report = self.fx.doctor_json("--only", "runtime.lock")
         self.assertEqual(0, rc, report)
@@ -139,8 +142,8 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertIn("occupancy.lock", item["detail"])
 
     def test_runtime_lock_occupancy_dangling_symlink_is_stale(self):
-        lock_dir = self.fx.root / ".git/crew"
-        lock_dir.mkdir(parents=True)
+        lock_dir = self.fx.root / ".crew/runtime"
+        lock_dir.mkdir(parents=True, exist_ok=True)
         os.symlink("/nonexistent-target", lock_dir / "occupancy.lock")
         rc, report = self.fx.doctor_json("--only", "runtime.lock")
         self.assertEqual(0, rc, report)
@@ -164,8 +167,8 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertEqual("warn", self.fx.item(report, "runtime.guard")["status"])
 
     def test_runtime_guard_alive_pid_pass(self):
-        lock_dir = self.fx.root / ".git/crew"
-        lock_dir.mkdir(parents=True)
+        lock_dir = self.fx.root / ".crew/runtime"
+        lock_dir.mkdir(parents=True, exist_ok=True)
         (lock_dir / "guard.lock").write_text(f"{os.getpid()}\n", encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "runtime.guard")
         self.assertEqual(0, rc, report)
@@ -174,8 +177,8 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertIn(f"pid={os.getpid()}", item["detail"])
 
     def test_runtime_guard_dead_and_unparsed_pid_warn(self):
-        lock_dir = self.fx.root / ".git/crew"
-        lock_dir.mkdir(parents=True)
+        lock_dir = self.fx.root / ".crew/runtime"
+        lock_dir.mkdir(parents=True, exist_ok=True)
         guard = lock_dir / "guard.lock"
         guard.write_text(f"{1 << 30}\n", encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "runtime.guard")
@@ -210,53 +213,57 @@ class DoctorRuntimeTest(unittest.TestCase):
         rc, report = self.fx.doctor_json("--only", "runtime.worktree")
         self.assertEqual(1, rc, report)
 
-    def test_role_discovery_stub_pass_nested_fail(self):
-        rc, report = self.fx.doctor_json("--only", "role.discovery.qoder")
-        self.assertEqual(0, rc, report)
-        self.assertEqual("pass", self.fx.item(report, "role.discovery.qoder")["status"])
-        rc, report = self.fx.doctor_json("--only", "role.discovery.opencode")
-        self.assertEqual(0, rc, report)
-        self.assertEqual("pass", self.fx.item(report, "role.discovery.opencode")["status"])
-
-        nested = self.fx.root / ".opencode/agent/custom/nested.md"
-        nested.parent.mkdir(parents=True)
-        nested.write_text("---\ndescription: nested\nmode: primary\n---\n# nested\n",
+    def test_role_discovery_unified_pass_and_legacy_residual_fail(self):
+        # T249：角色源统一在 .crew/agents，不依赖 runtime 注册文件/CLI。
+        for runtime in ("qoder", "opencode", "claude"):
+            item_id = f"role.discovery.{runtime}"
+            with self.subTest(runtime=runtime):
+                rc, report = self.fx.doctor_json("--only", item_id)
+                self.assertEqual(0, rc, report)
+                self.assertEqual("pass", self.fx.item(report, item_id)["status"])
+        legacy = self.fx.root / ".opencode/agent/crew-builder.md"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("---\ndescription: legacy\n---\n# legacy\n",
                           encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "role.discovery.opencode")
         self.assertEqual(1, rc, report)
-        self.assertIn("非规范落点", self.fx.item(report, "role.discovery.opencode")["detail"])
+        self.assertIn("旧 opencode 角色文件残留",
+                      self.fx.item(report, "role.discovery.opencode")["detail"])
 
-    def test_role_discovery_qoder_parses_inherit_and_paren_formats(self):
-        # 当前格式（fixture 默认）：`  builder · Inherit`
+    def test_role_discovery_nested_in_crew_agents_fails(self):
+        nested = self.fx.root / ".crew/agents/custom/nested.md"
+        nested.parent.mkdir(parents=True, exist_ok=True)
+        nested.write_text("---\nname: nested\ndescription: x\n---\nbody\n",
+                          encoding="utf-8")
+        for runtime in ("qoder", "opencode", "claude"):
+            item_id = f"role.discovery.{runtime}"
+            rc, report = self.fx.doctor_json("--only", item_id)
+            self.assertEqual(1, rc, report)
+            item = self.fx.item(report, item_id)
+            self.assertEqual("fail", item["status"], item)
+            self.assertIn("非规范落点", item["detail"])
+
+    def test_role_discovery_qoder_no_cli_dependency_and_legacy_fail(self):
+        # 当前格式与历史括号格式均无需 qodercli 探测；失败只看旧残留。
         rc, report = self.fx.doctor_json("--only", "role.discovery.qoder")
         self.assertEqual(0, rc, report)
         self.assertEqual("pass", self.fx.item(report, "role.discovery.qoder")["status"])
-
-        # 历史括号格式：`builder (Project)`
         self.fx.stub_cli(
             "qodercli",
-            "#!/usr/bin/env python3\nprint('2 active agents')\n\n"
-            "print('Project:')\nprint('builder (Project)')\n"
-            "print('reviewer (Project)')\n",
+            "#!/usr/bin/env python3\nimport sys\nsys.exit(1)\n",
         )
         rc, report = self.fx.doctor_json("--only", "role.discovery.qoder")
         self.assertEqual(0, rc, report)
-        self.assertEqual("pass", self.fx.item(report, "role.discovery.qoder")["status"])
-
-        # 缺角色 → FAIL，且 section/总量行不被当成角色
-        self.fx.stub_cli(
-            "qodercli",
-            "#!/usr/bin/env python3\nprint('12 active agents')\n\n"
-            "print('Project:')\nprint('  builder · Inherit')\n\n"
-            "print('Built-in:')\nprint('  Explore · Inherit')\n",
-        )
+        legacy = self.fx.root / ".qoder/agents/builder.md"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("---\nname: builder\n---\n# legacy\n", encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "role.discovery.qoder")
         self.assertEqual(1, rc, report)
         item = self.fx.item(report, "role.discovery.qoder")
         self.assertEqual("fail", item["status"])
-        self.assertIn("reviewer", item["detail"])
+        self.assertIn("旧 Qoder 角色文件残留", item["detail"])
 
-    def test_role_discovery_missing_cli_is_env(self):
+    def test_role_discovery_qoder_missing_cli_still_passes(self):
         (self.fx.bin / "qodercli").unlink()
         env = self.fx.env()
         env["PATH"] = str(self.fx.bin)
@@ -265,9 +272,9 @@ class DoctorRuntimeTest(unittest.TestCase):
              "--only", "role.discovery.qoder", "--json"],
             capture_output=True, text=True, env=env,
         )
-        self.assertEqual(3, proc.returncode, proc.stderr)
+        self.assertEqual(0, proc.returncode, proc.stderr)
         report = json.loads(proc.stdout)
-        self.assertEqual("env", self.fx.item(report, "role.discovery.qoder")["status"])
+        self.assertEqual("pass", self.fx.item(report, "role.discovery.qoder")["status"])
 
     def test_role_runtime_direct_fail_and_dispatcher_exempt(self):
         self.fx.script.write_text(
@@ -325,7 +332,7 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertEqual(1, rc, report)
         item = self.fx.item(report, "role.runtime-direct")
         self.assertEqual("fail", item["status"], item)
-        self.assertIn(".qoder/agents/builder.md", item["detail"])
+        self.assertIn(".crew/agents/builder.md", item["detail"])
 
     def test_role_runtime_direct_flags_custom_scripts(self):
         path = self.fx.root / "scripts/custom/ops.sh"
@@ -342,7 +349,7 @@ class DoctorRuntimeTest(unittest.TestCase):
         self.assertEqual(0, rc, report)
         self.assertEqual("warn", self.fx.item(report, "upgrade.scripts")["status"])
 
-        backup = self.fx.root / ".git/crew/backups/2026-11-09T00:00:00Z"
+        backup = self.fx.root / ".crew/runtime/backups/2026-11-09T00:00:00Z"
         backup.mkdir(parents=True)
         write_json(backup / "backup-manifest.json", {
             "backupId": "2026-11-09T00:00:00Z",

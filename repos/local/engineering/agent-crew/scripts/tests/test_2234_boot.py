@@ -60,8 +60,8 @@ class BootFixture(unittest.TestCase):
             },
             progress="# Progress\n\n## 自动驾驶里程\n\n- 2026-11-28 切片落地。\n",
         )
-        crew = self.root / ".crew"
-        crew.mkdir()
+        crew = self.root / ".crew" / "runtime"
+        crew.mkdir(parents=True, exist_ok=True)
         (crew / "guard.handoff").write_text(
             "phase=done\nold=helm-1\nnew=helm-1-2\n", encoding="utf-8")
         (crew / "guard.lock").write_text("1641924\n", encoding="utf-8")

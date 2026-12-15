@@ -133,7 +133,8 @@ class AgentsDriftTest(unittest.TestCase):
 
     def test_config_change_reports_drift(self):
         # 模板未变、仅项目配置渲染源变化（redLines 参与块渲染）也须报过期
-        config_path = self.root / ".planning/orchestration.json"
+        config_path = self.root / ".crew/orchestration.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
         config = json.loads(config_path.read_text(encoding="utf-8"))
         config["redLines"].append("T35 配置变更红线（模拟渲染配置升级）")
         config_path.write_text(

@@ -18,7 +18,7 @@ class EvidenceValidationTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         (self.crew / "inbox").mkdir(parents=True)
         self.evidence = self.root / "evidence.md"
         self.evidence.write_text("# 证据\n", encoding="utf-8")

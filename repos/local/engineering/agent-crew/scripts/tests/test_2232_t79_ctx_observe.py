@@ -33,7 +33,7 @@ class CtxObserveTest(unittest.TestCase):
         self.base = Path(self._tmp.name).resolve()
         self.root = self.base / "proj"
         self.crew = self.root / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.now = [datetime.now(timezone.utc).timestamp()]
         self.logs: list[str] = []
         self.prompt_calls: list[tuple] = []

@@ -60,11 +60,12 @@ class AddendumTestBase(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps({"portfolioMatch": "*portfolio*",
                         "backlog": {"agentPrefix": "T", "captainPrefix": "C"}}),
             encoding="utf-8")
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         self.inbox = self.crew / "inbox"
         self.inbox.mkdir(parents=True)
 
@@ -205,31 +206,49 @@ class TemplateAndRoleTest(AddendumTestBase):
                       dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
         # 2.2.108/P0：首注入不再复述读入口/首报；读取纪律由角色文件承担。
         self.assertNotIn("{read_entry}", dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
+        # T249：首注入模板增加 `.crew/agents/{role}.md` 角色真源指针。
         self.assertLessEqual(
-            len(dispatch.CLAUDE_FIRST_INJECT_TEMPLATE.encode("utf-8")), 120)
+            len(dispatch.CLAUDE_FIRST_INJECT_TEMPLATE.encode("utf-8")), 160)
         role_text = (shared / "builder.body.md").read_text(encoding="utf-8")
         self.assertIn("crew-read.py", role_text)
 
     def test_role_runtime_variant(self):
-        claude = self.root / ".claude/agents/crew-builder.md"
-        claude.parent.mkdir(parents=True)
-        claude.write_text("# C\n\n## 职责边界\n- CLAUDE_VARIANT\n",
-                          encoding="utf-8")
-        qoder = self.root / ".qoder/agents/crew/builder.md"
-        qoder.parent.mkdir(parents=True)
-        qoder.write_text("# Q\n\n## 职责边界\n- QODER_VARIANT\n",
-                         encoding="utf-8")
+        # T249：项目角色统一落 `.crew/agents/builder.md`（runtime 无关），
+        # runtime 差异由 `--runtime` 选择技能基类后内存装配。
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg.update({"skillRoot": str(SCRIPTS.parent), "projectId": "probe"})
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        role = self.root / ".crew/agents/builder.md"
+        role.parent.mkdir(parents=True)
+        role.write_text(
+            "---\nname: builder\ndescription: 测试 Builder\n---\n"
+            "<!-- crew-role\n"
+            + json.dumps({
+                "id": "builder", "extends": "skill:builder", "managed": False,
+                "capabilities": ["read", "write-code", "run-commands"],
+                "gates": [], "lifecycle": "keep-until",
+                "prompt": ".crew/agents/builder.md",
+            })
+            + "\n-->\n# Builder\n\n## 项目补充\n- PROJECT_VARIANT\n",
+            encoding="utf-8")
         code, out, err = _run_cr(["role", "builder", "--runtime", "qoder",
-                                  "--root", str(self.root), "--section", "职责边界"])
+                                  "--root", str(self.root), "--section", "运行时补充"])
         self.assertEqual(0, code, err)
-        self.assertIn("QODER_VARIANT", out)
+        self.assertIn("Qoder", out)
         code, out, err = _run_cr(["role", "builder", "--runtime", "claude",
-                                  "--root", str(self.root), "--section", "职责边界"])
+                                  "--root", str(self.root), "--section", "运行时补充"])
         self.assertEqual(0, code, err)
-        self.assertIn("CLAUDE_VARIANT", out)
+        self.assertIn("claude CLI", out)
+        for runtime in ("qoder", "claude"):
+            code, out, err = _run_cr(["role", "builder", "--runtime", runtime,
+                                      "--root", str(self.root),
+                                      "--section", "项目补充"])
+            self.assertEqual(0, code, err)
+            self.assertIn("PROJECT_VARIANT", out)
 
     def test_role_actions_prioritized_over_duties(self):
-        role = self.root / ".claude/agents/crew-builder.md"
+        role = self.root / ".crew/agents/builder.md"
         role.parent.mkdir(parents=True, exist_ok=True)
         role.write_text(
             "# B\n\n## 职责边界\n" + "\n".join("- 长职责" + "x" * 300 for _ in range(8))

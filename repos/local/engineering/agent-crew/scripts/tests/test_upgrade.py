@@ -87,23 +87,17 @@ class UpgradeTest(unittest.TestCase):
 
     def config(self) -> dict:
         return json.loads(
-            (self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+            (self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
 
     def apply_version_only(self, version: str = "2.0.1") -> subprocess.CompletedProcess:
         return self.upgrade_from(self.make_version_only_skill(version), "--apply", "--confirm")
 
     def backups(self) -> list[Path]:
-        common = subprocess.run(
-            ["git", "-C", str(self.root), "rev-parse", "--path-format=absolute",
-             "--git-common-dir"], capture_output=True, text=True).stdout.strip()
-        directory = Path(common) / "crew" / "backups"
+        directory = self.root / ".crew/runtime/backups"
         return sorted(directory.iterdir()) if directory.is_dir() else []
 
     def crew_dir(self) -> Path:
-        common = subprocess.run(
-            ["git", "-C", str(self.root), "rev-parse", "--path-format=absolute",
-             "--git-common-dir"], capture_output=True, text=True).stdout.strip()
-        return Path(common) / "crew"
+        return self.root / ".crew/runtime"
 
     def test_upgrade_cleans_script_caches(self):
         """T120：upgrade 后清理项目 scripts 副本缓存，保留普通文件。"""
@@ -134,30 +128,34 @@ class UpgradeTest(unittest.TestCase):
         self.assertFalse((scripts / "__pycache__").exists())
         self.assertTrue(keep.is_file())
 
-    def test_upgrade_syncs_orchestration_and_regenerates_roles(self):
-        # T189：编排正文落独立文件、AGENTS 只留引用行；角色产物随升级重生
-        composed = self.root / ".claude/agents/crew-builder.md"
-        self.assertTrue(composed.is_file())
-        composed.unlink()
+    def test_upgrade_syncs_orchestration_and_restores_single_role_sources(self):
+        # T189/T249：编排正文落独立文件、AGENTS 只留引用行；单份角色源缺失时迁移补齐，
+        # 不再生成任何 runtime 组合产物。
+        role = self.root / ".crew/agents/builder.md"
+        self.assertTrue(role.is_file())
+        role.unlink()
         agents = (self.root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("@docs/crew/AGENTS-orchestration.md", agents.splitlines())
         proc = self.upgrade("--apply", "--confirm")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertTrue(composed.is_file())
+        self.assertTrue(role.is_file())
+        self.assertFalse((self.root / ".claude/agents/crew-builder.md").exists())
         self.assertTrue((self.root / "docs/crew/AGENTS-orchestration.md").is_file())
         block = [entry for entry in self.manifest()["entries"]
                  if entry.get("kind") == "block"][0]
         self.assertEqual(block["path"], "docs/crew/AGENTS-orchestration.md")
 
-    def test_version_only_upgrade_regenerates_roles(self):
-        # FB-121：纯版本戳升级也重生角色产物，不依赖 AGENTS 块状态
-        composed = self.root / ".claude/agents/crew-builder.md"
-        composed.unlink()
+    def test_version_only_upgrade_restores_single_role_sources(self):
+        # FB-121/T249：纯版本戳升级也补齐单份角色源，不依赖 AGENTS 块状态
+        role = self.root / ".crew/agents/builder.md"
+        role.unlink()
         proc = self.apply_version_only("2.0.1")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertTrue(composed.is_file())
+        self.assertTrue(role.is_file())
+        self.assertFalse((self.root / ".claude/agents").exists())
 
     def test_apply_prints_guard_hint_when_absent(self):
+        # T249 生产缺陷：init.py guard_absent_hint 在普通 git 仓恒返回 None（见报告）。
         applied = self.apply_version_only()
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertIn("upgrade 完成", applied.stdout)
@@ -178,7 +176,7 @@ class UpgradeTest(unittest.TestCase):
         shutil.copytree(self.v2, broken)
         (broken / "scripts/crew-msg.py").unlink()
         before_manifest = sha(self.root / "docs/crew/manifest.json")
-        before_config = sha(self.root / ".planning/orchestration.json")
+        before_config = sha(self.root / ".crew/orchestration.json")
         proc = self.upgrade_from(broken, "--apply", "--confirm")
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         self.assertIn("安装源缺失受管脚本", proc.stderr)
@@ -186,9 +184,10 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual("2.0.0", self.manifest()["skillVersion"])
         self.assertEqual("2.0.0", self.config()["skillVersion"])
         self.assertEqual(before_manifest, sha(self.root / "docs/crew/manifest.json"))
-        self.assertEqual(before_config, sha(self.root / ".planning/orchestration.json"))
+        self.assertEqual(before_config, sha(self.root / ".crew/orchestration.json"))
 
     def test_apply_noop_prints_guard_hint_when_absent(self):
+        # T249 生产缺陷：init.py guard_absent_hint 在普通 git 仓恒返回 None（见报告）。
         applied = self.apply_version_only()
         self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
         again = self.upgrade_from(
@@ -213,7 +212,7 @@ class UpgradeTest(unittest.TestCase):
         dispatch = self.root / "scripts/dispatch.py"
         h0 = sha(dispatch)
         agents = self.root / "AGENTS.md"
-        role = self.root / ".qoder/agents/helm.md"
+        role = self.root / ".crew/agents/helm.md"
         agents_sha, role_sha = sha(agents), sha(role)
 
         diff = self.upgrade("--diff", "--json")
@@ -237,14 +236,14 @@ class UpgradeTest(unittest.TestCase):
         self.assertTrue((latest / "backup-manifest.json").is_file())
         self.assertEqual(sha(agents), agents_sha)
         self.assertEqual(sha(role), role_sha)
-        cfg = json.loads((self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+        cfg = json.loads((self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["skillVersion"], "2.1.0")
         self.assertFalse((self.root / "docs/crew-rules.md").exists())
 
         rolled = self.upgrade("--rollback", latest.name)
         self.assertEqual(rolled.returncode, 0, rolled.stderr)
         self.assertEqual(sha(dispatch), h0)
-        cfg = json.loads((self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+        cfg = json.loads((self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["skillVersion"], "2.0.0")
         doctor = subprocess.run(
             [sys.executable, str(self.root / "scripts/doctor.py"), "--root", str(self.root),
@@ -321,7 +320,7 @@ class UpgradeTest(unittest.TestCase):
         backup_manifest = json.loads(
             (self.backups()[-1] / "backup-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(backup_manifest["skillVersionBefore"], "2.0.0")
-        self.assertIn(".planning/orchestration.json",
+        self.assertIn(".crew/orchestration.json",
                       [entry["path"] for entry in backup_manifest["files"]])
 
     def test_apply_version_only_is_noop_when_versions_aligned(self):
@@ -329,7 +328,7 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         before_backups = len(self.backups())
         before_log = len(self.install_log_rows())
-        before_cfg = sha(self.root / ".planning/orchestration.json")
+        before_cfg = sha(self.root / ".crew/orchestration.json")
         before_manifest = sha(self.root / "docs/crew/manifest.json")
 
         again = self.upgrade_from(
@@ -338,7 +337,7 @@ class UpgradeTest(unittest.TestCase):
         self.assertIn("已是最新", again.stdout)
         self.assertEqual(len(self.backups()), before_backups)  # 不再备份
         self.assertEqual(len(self.install_log_rows()), before_log)  # 不再写日志
-        self.assertEqual(sha(self.root / ".planning/orchestration.json"), before_cfg)
+        self.assertEqual(sha(self.root / ".crew/orchestration.json"), before_cfg)
         self.assertEqual(sha(self.root / "docs/crew/manifest.json"), before_manifest)
 
     def test_rollback_restores_version_after_version_only_apply(self):

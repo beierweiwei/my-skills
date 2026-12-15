@@ -161,7 +161,7 @@ class SessionSummaryTest(unittest.TestCase):
     def test_inline_orchestration_query_warns(self):
         path = self.write([
             bash_use("q1", "python3 -c \"import glob;"
-                           "print(glob.glob('.git/crew/inbox/*'))\""),
+                           "print(glob.glob('.crew/runtime/inbox/*'))\""),
             tool_result("q1", "ok"),
         ])
         check = pf.check_session_budget(path)

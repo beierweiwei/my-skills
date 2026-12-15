@@ -75,7 +75,8 @@ class CrewReadTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps({"portfolioMatch": "*portfolio*",
                         "backlog": {"agentPrefix": "T", "captainPrefix": "C"}}),
             encoding="utf-8")
@@ -150,7 +151,7 @@ class CrewReadTest(unittest.TestCase):
         self.assertEqual("review.md", data["matches"][0]["file"])
 
     def test_receipt_summary_size(self):
-        inbox = self.root / ".crew/inbox"
+        inbox = self.root / ".crew/runtime/inbox"
         inbox.mkdir(parents=True)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         receipt = {

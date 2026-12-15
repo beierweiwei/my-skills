@@ -212,7 +212,7 @@ class CheckScopeTest(WorktreeWatchBase):
         self.assertEqual([], data["violations"])
 
     def _sidecar(self, wt: Path, **fields) -> Path:
-        side = self.repo / ".git/crew/worktrees.json"
+        side = self.repo / ".crew/runtime/worktrees.json"
         side.parent.mkdir(parents=True, exist_ok=True)
         entry = {"path": str(wt.resolve()), "branch": "task/foo", **fields}
         side.write_text(json.dumps({"worktrees": [entry]}), encoding="utf-8")
@@ -297,7 +297,7 @@ class StatusTest(WorktreeWatchBase):
         return wt
 
     def _sidecar(self, data: dict) -> Path:
-        path = self.repo / ".git" / "crew" / "worktrees.json"
+        path = self.repo / ".crew" / "runtime" / "worktrees.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
@@ -414,7 +414,7 @@ class WaiveTest(WorktreeWatchBase):
         return sha
 
     def _sidecar_data(self) -> dict:
-        path = self.repo / ".git" / "crew" / "worktrees.json"
+        path = self.repo / ".crew" / "runtime" / "worktrees.json"
         return json.loads(path.read_text(encoding="utf-8"))
 
     def test_abandon_existing_branch_keeps_branch(self):

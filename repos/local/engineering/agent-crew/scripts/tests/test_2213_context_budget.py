@@ -178,7 +178,7 @@ class DoctorBudgetTestBase(unittest.TestCase):
 
 
 class RoleOverlayBudgetTest(DoctorBudgetTestBase):
-    """H2（S9）：覆盖层 >1.5KB（helm/firstmate）/1KB（其他）或组合产物 >20KB → warn。"""
+    """H2（S9）：覆盖层 >1.5KB（helm/firstmate）/1KB（其他）或组合产物 >10KB → warn。"""
 
     def test_default_fixture_passes(self):
         rc, item = self.check("role.overlay_budget")
@@ -224,10 +224,7 @@ class RoleOverlayBudgetTest(DoctorBudgetTestBase):
         self.assertIn("role-ext", item["next"])
 
     def test_missing_overlay_dir_skips(self):
-        for rel in (".qoder/agents", ".opencode/agent", ".claude/agents"):
-            directory = self.fx.root / rel
-            if directory.is_dir():
-                shutil.rmtree(directory)
+        shutil.rmtree(self.fx.root / ".crew/agents")
         rc, item = self.check("role.overlay_budget")
         self.assertEqual(0, rc)
         self.assertEqual("skip", item["status"], item["detail"])
@@ -294,7 +291,7 @@ class ContextBaselineTest(DoctorBudgetTestBase):
         self.assertIn("无 .planning/flows", item["detail"])
 
     def test_no_sources_skips(self):
-        shutil.rmtree(self.fx.root / ".qoder/agents")
+        shutil.rmtree(self.fx.root / ".crew/agents")
         (self.fx.root / "AGENTS.md").unlink()
         shutil.rmtree(self.fx.root / ".planning/portfolio")
         rc, item = self.check("context.baseline")

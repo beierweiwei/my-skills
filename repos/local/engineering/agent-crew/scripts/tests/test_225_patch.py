@@ -84,7 +84,7 @@ class F4MissingSkillRootTest(unittest.TestCase):
 
     def test_missing_hint_has_actionable_next(self):
         text = read(INIT)
-        self.assertIn("修正 .planning/orchestration.json 的 skillRoot", text)
+        self.assertIn("修正 .crew/orchestration.json 的 skillRoot", text)
         self.assertIn("指向实际存在的技能目录", text)
 
 

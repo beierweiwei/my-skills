@@ -259,7 +259,7 @@ class ObserveReflogDefaultStateTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.root), "reset", "--hard", "HEAD~1"],
                        check=True, capture_output=True)
         self.crew = self.base / "crew"
-        self.crew.mkdir()
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.projects = self.base / "empty-projects"
         self.projects.mkdir()
 
@@ -324,7 +324,7 @@ class ObserveIntegrationTest(unittest.TestCase):
         self.jsonl = self.session_dir / "s1.jsonl"
         self.jsonl.write_text("", encoding="utf-8")
         self.crew = self.base / "crew"
-        self.crew.mkdir()
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.guard = FakeGuard(self.root, self.crew)
 
     def observe(self) -> None:

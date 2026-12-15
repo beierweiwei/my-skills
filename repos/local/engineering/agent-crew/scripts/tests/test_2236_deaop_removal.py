@@ -44,9 +44,12 @@ RECORD_FILES = (
     "CHANGELOG.md",               # 历史发布记录（工单明确排除）
     "docs/crew/install-log.jsonl",  # 安装日志流水
 )
-PLANNING_WHITELIST = (".planning/orchestration.json", ".planning/playbooks")
+CONFIG_RELS = (".crew/orchestration.json", ".planning/orchestration.json")
+PLANNING_WHITELIST = (".crew/orchestration.json", ".planning/orchestration.json",
+                      ".planning/playbooks")
 PROJECT_ENTRY_DOCS = ("AGENTS.md", "CLAUDE.md", "CONTEXT.md")
-PROJECT_AGENT_DIRS = (".claude/agents", ".qoder/agents", ".opencode/agent")
+PROJECT_AGENT_DIRS = (".crew/agents", ".claude/agents", ".qoder/agents",
+                      ".opencode/agent")
 PROJECT_SKILL_DIRS = (".qoder/skills", ".opencode/skills", ".claude/skills")
 
 
@@ -72,9 +75,20 @@ def skill_files(skill_root: Path) -> list[Path]:
     return files
 
 
+def _config_path(project_root: Path) -> Path | None:
+    """T249：配置优先 `.crew/orchestration.json`，旧 `.planning` 只读兼容。"""
+    for rel in CONFIG_RELS:
+        path = project_root / rel
+        if path.is_file():
+            return path
+    return None
+
+
 def _board_path(project_root: Path) -> Path:
-    config = json.loads((project_root / ".planning/orchestration.json")
-                        .read_text(encoding="utf-8"))
+    config_path = _config_path(project_root)
+    if config_path is None:
+        raise KeyError("缺少 orchestration.json")
+    config = json.loads(config_path.read_text(encoding="utf-8"))
     board = config.get("board") or {}
     return project_root / str(board.get("path") or "docs/进度追踪.md")
 
@@ -96,8 +110,8 @@ def _scripts_live(project_root: Path) -> list[Path]:
 
 
 def _planning_live(project_root: Path) -> list[Path]:
-    files = [project_root / ".planning/orchestration.json"]
-    files = [path for path in files if path.is_file()]
+    config_path = _config_path(project_root)
+    files = [config_path] if config_path is not None else []
     files.extend(_files(project_root / ".planning/playbooks", {".md", ".json"}))
     return files
 
@@ -156,7 +170,7 @@ def resolve_project(start: Path) -> Path | None:
     current = Path(start).resolve()
     for candidate in (current, *current.parents):
         if ((candidate / "AGENTS.md").is_file()
-                and (candidate / ".planning/orchestration.json").is_file()):
+                and _config_path(candidate) is not None):
             return candidate
     return None
 
@@ -172,7 +186,7 @@ def _collect_files(args: argparse.Namespace) -> list[Path] | None:
     project = (Path(args.project).expanduser().resolve() if args.project
                else resolve_project(skill_root))
     if (project is None or not project.is_dir()
-            or not (project / ".planning/orchestration.json").is_file()):
+            or _config_path(project) is None):
         print("无法解析项目根：请显式 --project 或用 --skill-only 跳过", file=sys.stderr)
         return None
     try:
@@ -248,6 +262,10 @@ class ProjectLiveSurfaceTest(unittest.TestCase):
                 self.assertTrue(rel == ".planning/orchestration.json"
                                 or rel.startswith(".planning/playbooks/"),
                                 f".planning 只放行白名单：{rel}")
+            if rel.startswith(".crew/"):
+                self.assertTrue(rel == ".crew/orchestration.json"
+                                or rel.startswith(".crew/agents/"),
+                                f".crew 只放行配置与角色源：{rel}")
 
     def test_project_root_fail_closed(self):
         script = Path(__file__).resolve()
@@ -270,15 +288,41 @@ class ManagedSurfaceTest(unittest.TestCase):
                       "entries 的 file 项必须进受管集")
 
     def test_managed_covers_composed(self):
-        managed = {path.resolve() for path in managed_files(PROJECT_ROOT)}
-        self.assertIn((PROJECT_ROOT / ".qoder/agents/crew/planner.md").resolve(), managed,
-                      "composedAgents managed:true 必须进受管集")
+        manifest = json.loads(
+            (PROJECT_ROOT / "docs/crew/manifest.json").read_text(encoding="utf-8"))
+        composed = [entry["path"] for entry in manifest.get("composedAgents", [])
+                    if entry.get("managed") is True and entry.get("path")]
+        if composed:
+            managed = {path.resolve() for path in managed_files(PROJECT_ROOT)}
+            for rel in composed:
+                self.assertIn((PROJECT_ROOT / rel).resolve(), managed,
+                              "composedAgents managed:true 必须进受管集")
+            return
+        # T249：新布局角色为 `.crew/agents/*.md`（roleStubs managed:false），
+        # 无组合产物；用临时 manifest 验证 managed_files 的 composed 语义。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            role = root / ".crew/agents/planner.md"
+            role.parent.mkdir(parents=True)
+            role.write_text("x", encoding="utf-8")
+            (root / "docs/crew").mkdir(parents=True)
+            (root / "docs/crew/manifest.json").write_text(json.dumps({
+                "composedAgents": [{"path": ".crew/agents/planner.md",
+                                    "managed": True}],
+                "entries": [], "roleStubs": [],
+            }), encoding="utf-8")
+            managed = {path.resolve() for path in managed_files(root)}
+            self.assertIn(role.resolve(), managed)
 
     def test_managed_excludes_role_stubs(self):
         managed = {path.resolve() for path in managed_files(PROJECT_ROOT)}
-        self.assertNotIn((PROJECT_ROOT / ".qoder/agents/planner.md").resolve(), managed,
+        self.assertNotIn((PROJECT_ROOT / ".crew/agents/planner.md").resolve(), managed,
                          "roleStubs managed:false 不得进受管集")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    CLI_FLAGS = {"--scan", "--skill", "--project", "--project-mode",
+                 "--skill-only", "-h", "--help"}
+    if any(arg.split("=", 1)[0] in CLI_FLAGS for arg in sys.argv[1:]):
+        raise SystemExit(main())
+    unittest.main()

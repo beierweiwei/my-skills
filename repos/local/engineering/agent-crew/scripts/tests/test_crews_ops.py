@@ -197,7 +197,7 @@ class TaskShowFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             crew = root / ".git" / "crew"
-            crew.mkdir(parents=True)
+            crew.mkdir(parents=True, exist_ok=True)
             with mock.patch.object(ops, "_tasks",
                                    return_value={"T9": {"state": "done"}}), \
                     mock.patch.object(ops, "_crew_dir", return_value=crew):

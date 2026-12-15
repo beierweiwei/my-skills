@@ -55,7 +55,8 @@ def make_guard(tmp: str, helm: str = "helm-old"):
 
 
 def write_config(guard, agent_name: str) -> Path:
-    path = guard.root / ".planning" / "orchestration.json"
+    path = guard.root / ".crew" / "orchestration.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
         "projectId": "proj",
         "helm": {"agentName": agent_name},
@@ -183,12 +184,13 @@ class InternalPromptGateScanTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        (self.root / ".crew").mkdir()
-        (self.root / ".planning" / "orchestration.json").write_text(json.dumps({
+        (self.root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(json.dumps({
             "projectId": "proj",
             "dispatchDedupe": {"mode": "enforce", "requireDedupeKey": True},
         }), encoding="utf-8")
-        (self.root / ".crew" / "dispatch-agents.json").write_text(
+        (self.root / ".crew" / "runtime" / "dispatch-agents.json").write_text(
             json.dumps({"helm-x": {"role": "helm", "runtime": "claude",
                                    "agent": "helm-x"}}), encoding="utf-8")
 

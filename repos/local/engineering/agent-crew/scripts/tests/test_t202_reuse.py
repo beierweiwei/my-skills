@@ -37,10 +37,11 @@ class ReuseFixture(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        (self.root / ".planning" / "orchestration.json").write_text(
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(
             json.dumps({"helm": {"ctxWarn": 0.4}}), encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        self.crew = self.root / ".git" / "crew"
+        self.crew = self.root / ".crew" / "runtime"
         (self.crew / "inbox").mkdir(parents=True)
         self.registry = {}
         self.agents = []

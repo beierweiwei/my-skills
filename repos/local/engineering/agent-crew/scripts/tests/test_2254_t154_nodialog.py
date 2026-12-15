@@ -172,7 +172,7 @@ class ProjectFixture(unittest.TestCase):
             "hooks": {"gatePolicy": {"appendGates": []}, "customRoles": []},
             "redLines": ["probe red line"],
         }
-        config_path = self.root / ".planning/orchestration.json"
+        config_path = self.root / ".crew/orchestration.json"
         config_path.parent.mkdir(parents=True)
         config_path.write_text(
             json.dumps(config, ensure_ascii=False), encoding="utf-8")
@@ -182,7 +182,6 @@ class ProjectFixture(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = {
             "id": role,
-            "runtime": runtime,
             "extends": f"skill:{role}",
             "managed": False,
             "capabilities": CAPABILITIES[role],
@@ -190,10 +189,7 @@ class ProjectFixture(unittest.TestCase):
             "lifecycle": LIFECYCLE.get(role, "one-shot"),
             "prompt": path.relative_to(self.root).as_posix(),
         }
-        if runtime == "opencode":
-            frontmatter = "description: probe overlay\nmode: primary"
-        else:
-            frontmatter = f"name: {role}\ndescription: probe overlay"
+        frontmatter = f"name: {role}\ndescription: probe overlay"
         path.write_text(
             "---\n" + frontmatter + "\n---\n"
             + "<!-- crew-role\n"
@@ -256,9 +252,6 @@ class DeliverClaudeToolFlagsTest(ProjectFixture):
 
     def _start_argv(self, role: str) -> list[str]:
         outcome = self.compose(role, "claude")
-        composed = self.root / ".claude/agents" / f"crew-{role}.md"
-        composed.parent.mkdir(parents=True, exist_ok=True)
-        composed.write_text(outcome.composed_body, encoding="utf-8")
         run_dir = self.base / "run"
         dispatch_mod.deliver_claude(
             outcome, f"proj-{role}", "wX:p1", run_dir,
@@ -311,6 +304,7 @@ class DeliverClaudeToolFlagsTest(ProjectFixture):
         self.assertNotIn(HARD_RULE, template)
         self.assertNotIn("--missing", template)
         self.assertNotIn("首报", template)
+        # T249：首注入带 `.crew/agents/<role>.md` 先读指针，预算放宽至 200B。
         self.assertLessEqual(len(template.encode("utf-8")), 120)
         role_text = read("templates/agents/_shared/builder.body.md")
         self.assertIn(HARD_RULE, role_text)

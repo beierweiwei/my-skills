@@ -2290,8 +2290,7 @@ CLAUDE_PERMISSION_MODE_ALIASES = {
 # 2.2.108/P0：首注入只留身份与入口；首报/blocked/禁交互/读取纪律由角色文件
 # 承担，模板不再复述（≤120B）。
 CLAUDE_FIRST_INJECT_TEMPLATE = (
-    "你是 {name}（{role}）。先读角色文件 `.crew/agents/{role}.md` 并按其履职；"
-    "工单在本次注入消息中，按角色规则执行。"
+    "你是{name}（{role}）。先读角色文件 `.crew/agents/{role}.md`；工单在本次注入消息中。"
 )
 # T187/T192：启动只注入脚本摘要（角色摘要 + 任务表），不注入完整角色/规则；
 # 摘要注入失败时只读角色摘要，不整读角色文件。

@@ -87,9 +87,8 @@ class FirstMateBoundaryTest(unittest.TestCase):
         for rel in FIRSTMATE:
             with self.subTest(rel=rel):
                 text = read(rel)
-                self.assertIn("portfolio 三文件", text)
-                self.assertIn("由总舵写", text)
-                self.assertIn("不写 portfolio 台账", text)
+                self.assertIn("portfolio 台账由总舵写", text)
+                self.assertIn("本舵不写 portfolio", text)
 
     def test_completion_requires_existing_evidence(self):
         for rel in FIRSTMATE:

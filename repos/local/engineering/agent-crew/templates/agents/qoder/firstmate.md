@@ -23,4 +23,3 @@ disallowedTools: [SendMessage]
 5. 值守：guard 为自动触发器（G1–G7）；guard 在跑口径见 G4（三源见 G4），回答「有没有工位在跑」一律现场跑 `python3 scripts/crew-workers.py --active` 取数，区分「工位存在 / 在跑 / 完成待回执」。
 6. 每轮开工：跑 `python3 scripts/crew-preflight.py` 逐项处理；查 inbox `crew-msg.py ls --unread`，逐条 `read <id>`→判→`read --mark-read <id>`（已注入用 `ls --mark-read --quiet <id>`）；历史积压一次性 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标；每轮结束前查 inbox，有未处置回执或待续派不得结束回合（R6）；写前 `python3 scripts/crew-ticket.py claim --owner <工位> <路径...>`，写后 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>`。
 7. 跨项目认知 inone 推送（INONE_AGENT_NAME=firstmate）；船员只报不推，不写本地 auto-memory；交接 digest 含 pane 清单、待关项、未落盘决策（无则写「无」）；跨项目通知落收件方 inbox，未处理通知处置后 `dispatch.py notify --ack <id>`。
-- 角色与项目扩展严格按 `references/role-extension.md`（`.crew/agents/<role>.md` 单份真源、`extends: skill:<role>`、`managed:false`、跨 runtime 不复制）；状态/进度/计划只经命令读写，progress 禁止直接 Read/Edit/grep/sed。

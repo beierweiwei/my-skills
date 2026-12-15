@@ -9,7 +9,7 @@ B. 失败分型：no-pane / registry-unavailable / unregistered / ambiguous /
    herdr-unavailable / herdr-mismatch / claim-mismatch / role-missing。
 C. role 缺失时按 agent 名推导（crew-builder-* → builder），推导不出则拒绝。
 D. 默认登记路径 = <git-common-dir>/crew/dispatch-agents.json，非 git 目录
-   回退 <root>/.git/crew/dispatch-agents.json。
+   回退 <root>/.crew/runtime/dispatch-agents.json。
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ PANE = "wR:p18"
 
 
 def registry(tmp: Path, entries: dict) -> Path:
-    path = tmp / ".git" / "crew" / "dispatch-agents.json"
+    path = tmp / ".crew" / "runtime" / "dispatch-agents.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
     return path
@@ -93,7 +93,7 @@ class ResolveIdentityTest(unittest.TestCase):
         self.assertEqual(result.reason, "registry-unavailable")
 
     def test_registry_bad_json(self):
-        path = self.root / ".git" / "crew" / "dispatch-agents.json"
+        path = self.root / ".crew" / "runtime" / "dispatch-agents.json"
         path.parent.mkdir(parents=True)
         path.write_text("{oops", encoding="utf-8")
         result = self.resolve({}, registry_path=path)
@@ -174,7 +174,7 @@ class RegistryPathTest(unittest.TestCase):
             root = Path(name)
             self.assertEqual(
                 cid.default_registry_path(root),
-                root / ".git" / "crew" / "dispatch-agents.json")
+                root / ".crew" / "runtime" / "dispatch-agents.json")
 
     def test_first_mate_role(self):
         with tempfile.TemporaryDirectory() as name:

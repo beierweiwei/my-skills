@@ -38,7 +38,7 @@ class DoctorAgentsTest(unittest.TestCase):
     def test_descriptive_block_pass_anchor_missing_and_skill_root_change(self):
         block = "\n".join([
             "## 协作编排",
-            "- 技能根：`.planning/orchestration.json` 的 `skillRoot`。",
+            "- 技能根：`.crew/orchestration.json` 的 `skillRoot`。",
             "- 规则：`references/crew-rules.md`（D1–D6）。",
             "- 验收：`references/crew-acceptance.md`（A1–A5）。",
         ])
@@ -75,7 +75,7 @@ class DoctorAgentsTest(unittest.TestCase):
         # S2：描述性块（含锚点）出现任何绝对路径 → stale，即使恰为当前 skillRoot
         baseline = [
             "## 协作编排",
-            "- 技能根：`.planning/orchestration.json` 的 `skillRoot`。",
+            "- 技能根：`.crew/orchestration.json` 的 `skillRoot`。",
             "- 规则：`references/crew-rules.md`（D1–D6）。",
         ]
         cases = (
@@ -131,13 +131,12 @@ class DoctorAgentsTest(unittest.TestCase):
         self.assertEqual("fail", item["status"])
         self.assertIn("project-ext", item["detail"])
 
-    def test_docs_duplicate_skips_role_file_cross_compare(self):
-        """S5：三栈角色文件同构，互比不判重复；与项目扩展文档重复仍判。"""
-        line = "- 这是一条长度超过三十个字符的角色同构规则句，用来验证三栈角色互比跳过的口径。"
-        for rel in (".qoder/agents/builder.md", ".opencode/agent/firstmate.md"):
-            path = self.fx.root / rel
-            path.write_text(path.read_text(encoding="utf-8") + line + "\n",
-                            encoding="utf-8")
+    def test_docs_duplicate_flags_role_file_project_ext_duplicate(self):
+        """T249：项目角色源单份；与项目扩展文档重复仍判，未重复时 pass。"""
+        line = "- 这是一条长度超过三十个字符的项目角色规则句，用来验证角色源与扩展文档重复检测。"
+        role = self.fx.role_path("qoder", "builder")
+        role.write_text(role.read_text(encoding="utf-8") + line + "\n",
+                        encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "docs.duplicate")
         self.assertEqual(0, rc, report)
         self.assertEqual("pass", self.fx.item(report, "docs.duplicate")["status"])
@@ -230,7 +229,7 @@ class DoctorAgentsTest(unittest.TestCase):
         self.assertEqual(1, rc, report)
         item = self.fx.item(report, "docs.pointers")
         self.assertEqual("fail", item["status"])
-        self.assertIn(".qoder/agents/builder.md", item["detail"])
+        self.assertIn(".crew/agents/builder.md", item["detail"])
         self.assertIn("docs/crew/project-ext/", item["detail"])
         self.assertIn("python3 scripts/init.py --yes", item["next"])
 

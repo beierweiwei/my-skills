@@ -440,7 +440,7 @@ class _MainTest(unittest.TestCase):
              empty_panes: set[str] | None = None) -> tuple[int, str, str, dict]:
         # T122：占用回收读写 crew-dir；测试用空临时目录隔离，避免触碰真实占用。
         crew = self.tmp / "crew"
-        crew.mkdir(exist_ok=True)
+        crew.mkdir(parents=True, exist_ok=True)
         extra = list(extra or []) + ["--crew-dir", str(crew)]
         path = self.tmp / "snapshot.json"
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -1028,7 +1028,7 @@ class ApplyRealProcessFixtureTest(unittest.TestCase):
             closed: list[str] = []
             out = io.StringIO()
             crew = Path(tmp) / "crew"
-            crew.mkdir()
+            crew.mkdir(parents=True, exist_ok=True)
             with mock.patch.object(pa, "herdr_json", lambda _args: payload), \
                     mock.patch.object(pa, "close_pane",
                                       lambda pane_id: closed.append(pane_id) or True), \
@@ -1066,7 +1066,7 @@ class ApplyReprobeTest(unittest.TestCase):
 
             out = io.StringIO()
             crew = tmp_path / "crew"
-            crew.mkdir()
+            crew.mkdir(parents=True, exist_ok=True)
             with mock.patch.object(pa, "probe_empty_pane", flaky_probe), \
                     mock.patch.object(pa, "close_pane",
                                       lambda pane_id: closed.append(pane_id) or True), \
@@ -1176,7 +1176,7 @@ class T45MainApplyTest(unittest.TestCase):
              empty_panes: set[str] | None = None) -> tuple[int, str, str, dict]:
         # T122：占用回收读写 crew-dir；测试用空临时目录隔离。
         crew = self.tmp / "crew"
-        crew.mkdir(exist_ok=True)
+        crew.mkdir(parents=True, exist_ok=True)
         extra = list(extra or []) + ["--crew-dir", str(crew)]
         path = self.tmp / "snapshot.json"
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")

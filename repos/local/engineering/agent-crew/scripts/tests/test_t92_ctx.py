@@ -501,7 +501,7 @@ class DoctorCtxHelmTest(unittest.TestCase):
         self.assertTrue(result.next, "warn 必须给 next")
 
     def test_shows_guard_handoff_phase(self):
-        crew = Path(self.fx.root) / ".git" / "crew"
+        crew = Path(self.fx.root) / ".crew" / "runtime"
         crew.mkdir(parents=True, exist_ok=True)
         (crew / "guard.handoff").write_text(
             "phase=warn\nold=helm-x\n", encoding="utf-8")

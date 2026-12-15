@@ -46,7 +46,7 @@ class FakeGuard:
         self.kind = kind
         self.status = status
         self.root = root
-        self.crew_dir = root / ".crew"
+        self.crew_dir = root / ".crew" / "runtime"
         self.crew_dir.mkdir(parents=True, exist_ok=True)
         self.helm = "helm"
         self.focused_empty_inject = True
@@ -148,7 +148,7 @@ class ContentEngineTest(unittest.TestCase):
             self.assertEqual(result["action"], "inject")
             self.assertEqual(result["injected"], 1)
             self.assertEqual(len(fake.injections), 1)
-            item = cw.WakeStore(root / ".crew" / "wake-state.json").get_item(
+            item = cw.WakeStore(root / ".crew" / "runtime" / "wake-state.json").get_item(
                 cw.state_key("helm", "receipt:r-1"))
             self.assertEqual(item.phase, "resolved")
             self.assertEqual(item.delivered_outcome, "episode")
@@ -305,7 +305,7 @@ class ContentEngineTest(unittest.TestCase):
             fake = FakeGuard(root, [{"verdict": "empty"}])
             content.process(fake, ctx={}, agents=[], reason="r",
                             ctx_alerts=[], now=T0, guard_cfg=CFG)
-            store = cw.WakeStore(root / ".crew" / "wake-state.json")
+            store = cw.WakeStore(root / ".crew" / "runtime" / "wake-state.json")
             view = store.pending_view(cw.state_key("helm", "receipt:r-1"))
             decision = cw.decide_wake(
                 "helm", "unconsumed-receipt", channel="unconsumed",
@@ -425,7 +425,7 @@ class UnconsumedDeferScopeTest(unittest.TestCase):
 
             def __init__(self):
                 self.root = root
-                self.crew_dir = root / ".crew"
+                self.crew_dir = root / ".crew" / "runtime"
                 self.crew_dir.mkdir(parents=True, exist_ok=True)
                 self.content_guard_cfg = dict(CFG)
                 self.verdict = verdict

@@ -123,7 +123,7 @@ class TicketSkeletonTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="t176-ticket-"))
         self.crew = self.tmp / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.ticket = self.tmp / "ticket.json"
         self.ticket.write_text(json.dumps({
             "task": "T-9", "files": ["scripts/a.py", "scripts/b.py"],

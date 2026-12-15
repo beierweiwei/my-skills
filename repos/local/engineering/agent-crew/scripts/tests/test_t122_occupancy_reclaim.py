@@ -56,7 +56,7 @@ class OccupancyCliBase(unittest.TestCase):
         return proc
 
     def crew(self) -> Path:
-        return self.root / ".git" / "crew"
+        return self.root / ".crew" / "runtime"
 
     def occupancy(self) -> dict:
         path = self.crew() / "occupancy.json"
@@ -216,7 +216,7 @@ class PaneAuditReleaseTest(unittest.TestCase):
             "# Task Plan: flow-a\n\n### Phase 0\n**Status:** complete\n"
             "\n### Phase 1\n**Status:** complete\n", encoding="utf-8")
         crew = self.tmp / "crew"
-        crew.mkdir()
+        crew.mkdir(parents=True, exist_ok=True)
         (crew / "occupancy.json").write_text(
             json.dumps({"files": {"a.py": "flow-a-builder"}}), encoding="utf-8")
         (crew / "occupancy-heartbeat.json").write_text(json.dumps(

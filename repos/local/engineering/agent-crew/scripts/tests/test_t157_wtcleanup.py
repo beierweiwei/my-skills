@@ -453,7 +453,7 @@ class DryRunTest(T157Base):
         self.assertEqual([], self.close_calls())
 
     def test_dry_run_does_not_write_sidecar(self):
-        side = self.repo / ".git/crew/worktrees.json"
+        side = self.repo / ".crew/runtime/worktrees.json"
         side.parent.mkdir(parents=True, exist_ok=True)
         side.write_text(json.dumps({
             "repo_key": str((self.repo / ".git").resolve()),

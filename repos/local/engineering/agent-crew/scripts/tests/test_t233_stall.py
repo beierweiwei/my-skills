@@ -38,7 +38,7 @@ def make_root(tmp: str) -> Path:
 class FakeGuard:
     def __init__(self, root: Path):
         self.root = root
-        self.crew_dir = root / ".crew"
+        self.crew_dir = root / ".crew" / "runtime"
         self.crew_dir.mkdir(parents=True, exist_ok=True)
         self.prompts: list[str] = []
         self.notifications: list[tuple] = []

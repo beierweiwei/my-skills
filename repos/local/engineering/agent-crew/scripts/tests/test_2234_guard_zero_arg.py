@@ -53,12 +53,13 @@ class ZeroArgHelmResolutionTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         (self.root / ".planning").mkdir()
-        self.crew.mkdir()
+        self.crew.mkdir(parents=True, exist_ok=True)
 
     def write_config(self, agent_name: str) -> None:
-        (self.root / ".planning" / "orchestration.json").write_text(
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(
             json.dumps({"helm": {"agentName": agent_name}}), encoding="utf-8")
 
     def write_handoff(self, lines: str) -> None:
@@ -102,9 +103,10 @@ class ZeroArgMainTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         (self.root / ".planning").mkdir()
-        (self.root / ".planning" / "orchestration.json").write_text(
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(
             json.dumps({"helm": {"agentName": "helm-cfg"}}), encoding="utf-8")
         (self.root / ".planning" / "empty").mkdir()
         (self.root / ".planning" / "empty" / "task_plan.md").write_text(
@@ -244,8 +246,8 @@ class StartHelmGuardTest(unittest.TestCase):
             "root = Path(__file__).resolve().parent.parent\n"
             "with open(root / 'guard-spawns.txt', 'a', encoding='utf-8') as fh:\n"
             "    fh.write(f'{os.getpid()}\\n')\n"
-            "crew = root / '.crew'\n"
-            "crew.mkdir(exist_ok=True)\n"
+            "crew = root / '.crew' / 'runtime'\n"
+            "crew.mkdir(parents=True, exist_ok=True)\n"
             "(crew / 'guard.lock').write_text(f'{os.getpid()}\\n', encoding='utf-8')\n"
             "time.sleep(120)\n"))
         self.bin = self.root / "bin"
@@ -262,7 +264,7 @@ class StartHelmGuardTest(unittest.TestCase):
         self.env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
 
     def tearDown(self):
-        lock = self.root / ".crew" / "guard.lock"
+        lock = self.root / ".crew" / "runtime" / "guard.lock"
         try:
             pid = int(lock.read_text(encoding="utf-8").strip())
             os.kill(pid, 15)

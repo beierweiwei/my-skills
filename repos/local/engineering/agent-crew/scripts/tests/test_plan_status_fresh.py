@@ -40,7 +40,8 @@ def make_repo(tmp: Path, plans: dict[str, str], config: dict | None = None) -> P
         d.mkdir()
         (d / "task_plan.md").write_text(body, encoding="utf-8")
     if config is not None:
-        (planning / "orchestration.json").write_text(
+        (planning.parent / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (planning.parent / ".crew" / "orchestration.json").write_text(
             json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
         )
     return root
@@ -145,12 +146,13 @@ class CheckFreshTest(_TmpRepoTest):
     def test_stale_when_config_changed(self):
         root = self._repo()
         self._write(root)
-        (root / ".planning/orchestration.json").write_text(
+        (root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (root / ".crew/orchestration.json").write_text(
             '{"board": {"title": "改过的标题"}}', encoding="utf-8"
         )
         rc, _out, err = self._check(root)
         self.assertEqual(rc, 1)
-        self.assertIn("配置已更新：.planning/orchestration.json", err)
+        self.assertIn("配置已更新：.crew/orchestration.json", err)
 
     def test_missing_board_is_stale(self):
         root = self._repo()

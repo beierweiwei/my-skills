@@ -51,7 +51,8 @@ class CrewPathsIntegrationTest(unittest.TestCase):
             ["git", "-C", str(self.worktree), "rev-parse", "--path-format=absolute",
              "--git-common-dir"], capture_output=True, text=True,
             check=True).stdout.strip())
-        self.crew = self.common / "crew"
+        # T249 统一布局：运行时状态落主仓根 `.crew/runtime`（worktree 共享主仓状态）。
+        self.crew = self.main / ".crew" / "runtime"
 
     def test_worktree_state_msg_ticket_share_common_crew(self):
         run(self.worktree / "scripts/crew-state.py", "--root", str(self.worktree), "status")
@@ -65,7 +66,10 @@ class CrewPathsIntegrationTest(unittest.TestCase):
             "close", "--task", "T1")
         self.assertTrue((self.crew / "events.jsonl").is_file())
         self.assertTrue((self.crew / "inbox").is_dir())
+        # worktree 不创建独立运行时目录；旧 `.git/crew` 也不再使用/生成。
+        self.assertFalse((self.worktree / ".crew/runtime").exists())
         self.assertFalse((self.worktree / ".git/crew").exists())
+        self.assertFalse((self.main / ".git/crew").exists())
 
     def test_guard_once_json_reads_worktree_plan(self):
         proc = run(self.worktree / "scripts/crew-guard.py", "--root", str(self.worktree),
@@ -75,13 +79,14 @@ class CrewPathsIntegrationTest(unittest.TestCase):
         self.assertEqual(payload["planPath"], str((self.worktree / ".planning/flow/task_plan.md").resolve()))
         self.assertGreaterEqual(payload["pending"], 1)
         self.assertIn("wake", payload)
+        self.assertFalse((self.worktree / ".crew/runtime").exists())
         self.assertFalse((self.worktree / ".git/crew").exists())
 
     def test_non_git_falls_back_to_dot_crew(self):
         plain = self.base / "plain"
         plain.mkdir()
         run(SKILL / "scripts/crew-state.py", "--root", str(plain), "status")
-        self.assertTrue((plain / ".crew").is_dir())
+        self.assertTrue((plain / ".crew" / "runtime").is_dir())
         self.assertFalse((plain / ".git").exists())
 
 

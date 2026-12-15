@@ -84,7 +84,7 @@ class ClaudeRunsRegistrationTest(unittest.TestCase):
         self.out = self.base / "evidence"
         self.prompt = self.base / "prompt.md"
         self.prompt.write_text("只读任务：输出 pwd。\n", encoding="utf-8")
-        self.config = self.root / ".planning/orchestration.json"
+        self.config = self.root / ".crew/orchestration.json"
         self.config.parent.mkdir(parents=True, exist_ok=True)
         self.config.write_text(json.dumps({"agents": {
             "roles": {"adversary": {"backend": "claude", "model": "glm-5.3"}},
@@ -92,7 +92,7 @@ class ClaudeRunsRegistrationTest(unittest.TestCase):
         self.stub = self.base / "claude-stub"
         self.stub.write_text(CLAUDE_STUB, encoding="utf-8")
         self.stub.chmod(0o755)
-        self.runs = self.root / ".crew/runs"
+        self.runs = self.root / ".crew/runtime/runs"
 
     def start_run(self, *extra: str, env: dict | None = None) -> subprocess.Popen:
         argv = [
@@ -197,7 +197,7 @@ class ClaudeRunsRegistrationTest(unittest.TestCase):
     # ---------- 注册失败不阻断 ----------
 
     def test_registry_failure_warns_but_run_continues(self):
-        (self.root / ".crew").write_text("not-a-dir\n", encoding="utf-8")
+        (self.root / ".crew/runtime").write_text("not-a-dir\n", encoding="utf-8")
         proc = self.start_run(env={"FB040_MODE": "ok"})
         code, _, err = self.finish(proc)
         self.assertEqual(0, code, err)
@@ -219,7 +219,8 @@ class GuardClaudeRunsTest(unittest.TestCase):
         plan.write_text(PLAN, encoding="utf-8")
         # 2.2.34/10-B：叫醒统一 interrupt（T208）；本用例回归注入通道，
         # 夹具钉 interrupt 档（缺省/silent/notify 见 test_2234_wakemode.py）。
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps({"guard": {"wakeMode": "interrupt",
                                   "wakeDigestMinutes": 0}}), encoding="utf-8")
         self.runs = self.crew / "runs"

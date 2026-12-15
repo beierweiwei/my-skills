@@ -38,7 +38,7 @@ class DigestWindowTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="t176-digest-"))
         self.crew = self.tmp / "crew"
-        self.crew.mkdir()
+        self.crew.mkdir(parents=True, exist_ok=True)
 
     def test_holds_until_window_then_merges_once(self):
         self.assertIsNone(gwd.hold(self.crew, [("k1", "事件一")], NOW, 300))
@@ -95,7 +95,7 @@ class GuardWiringTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="t176-digest-guard-"))
         self.root = self.tmp / "proj"
         self.crew = self.root / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.now = [NOW]
         self.notify_calls: list[tuple[str, str]] = []
         self.prompt_calls: list[tuple[str, str]] = []

@@ -344,7 +344,7 @@ class CappedHonestyTest(_TmpRepoTest):
                 "".join(f"- 待复盘 {i:02d} " + "f" * (feedback_line_bytes - 16) + "\n"
                         for i in range(feedback_lines)), encoding="utf-8")
         if handoff_bytes:
-            handoff = repo / ".crew/guard.handoff"
+            handoff = repo / ".crew/runtime/guard.handoff"
             handoff.parent.mkdir(parents=True, exist_ok=True)
             handoff.write_bytes(b"h" * handoff_bytes)
         return repo

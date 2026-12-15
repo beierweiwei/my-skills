@@ -111,7 +111,7 @@ class UpgradeNewScriptTest(unittest.TestCase):
 
     def config(self) -> dict:
         return json.loads(
-            (self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+            (self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
 
     def file_entries(self) -> dict[str, dict]:
         return {
@@ -128,10 +128,7 @@ class UpgradeNewScriptTest(unittest.TestCase):
         ]
 
     def backups(self) -> list[Path]:
-        common = subprocess.run(
-            ["git", "-C", str(self.root), "rev-parse", "--path-format=absolute",
-             "--git-common-dir"], capture_output=True, text=True).stdout.strip()
-        directory = Path(common) / "crew" / "backups"
+        directory = self.root / ".crew/runtime/backups"
         return sorted(directory.iterdir()) if directory.is_dir() else []
 
     def doctor_scripts_source(self, *extra: str) -> subprocess.CompletedProcess:
@@ -190,7 +187,7 @@ class UpgradeNewScriptTest(unittest.TestCase):
         first = self.upgrade("--apply", "--confirm")
         self.assertEqual(0, first.returncode, first.stdout + first.stderr)
         manifest_before = sha_file(self.root / "docs/crew/manifest.json")
-        config_before = sha_file(self.root / ".planning/orchestration.json")
+        config_before = sha_file(self.root / ".crew/orchestration.json")
         backups_before = len(self.backups())
         installed_sha = sha_text(self.root / "scripts" / NEW_SCRIPT)
 
@@ -200,7 +197,7 @@ class UpgradeNewScriptTest(unittest.TestCase):
         self.assertEqual(manifest_before,
                          sha_file(self.root / "docs/crew/manifest.json"))
         self.assertEqual(config_before,
-                         sha_file(self.root / ".planning/orchestration.json"))
+                         sha_file(self.root / ".crew/orchestration.json"))
         self.assertEqual(backups_before, len(self.backups()))
         self.assertEqual(installed_sha, sha_text(self.root / "scripts" / NEW_SCRIPT))
         # 重复升级后 doctor 状态自洽
@@ -211,7 +208,7 @@ class UpgradeNewScriptTest(unittest.TestCase):
     def test_diff_lists_new_script_missing_and_writes_nothing(self):
         activate_new_source(self.skill)
         before_manifest = sha_file(self.root / "docs/crew/manifest.json")
-        before_config = sha_file(self.root / ".planning/orchestration.json")
+        before_config = sha_file(self.root / ".crew/orchestration.json")
         proc = self.upgrade("--diff", "--json")
         self.assertEqual(0, proc.returncode, proc.stderr)
         report = json.loads(proc.stdout)
@@ -222,7 +219,7 @@ class UpgradeNewScriptTest(unittest.TestCase):
         self.assertFalse((self.root / "scripts" / NEW_SCRIPT).exists())
         self.assertEqual(before_manifest, sha_file(self.root / "docs/crew/manifest.json"))
         self.assertEqual(before_config,
-                         sha_file(self.root / ".planning/orchestration.json"))
+                         sha_file(self.root / ".crew/orchestration.json"))
 
     def test_rollback_removes_new_script_entry_and_restores_version(self):
         dispatch_before = sha_text(self.root / "scripts/dispatch.py")

@@ -40,13 +40,13 @@ class CrewStateTest(unittest.TestCase):
         return json.loads(self.cli("status", "--json").stdout)
 
     def log_lines(self) -> list[dict]:
-        path = self.root / ".git" / "crew" / "events.jsonl"
+        path = self.root / ".crew" / "runtime" / "events.jsonl"
         if not path.exists():
             return []
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
     def add_ticket(self, ident: str, **overrides) -> Path:
-        path = self.root / ".git" / "crew" / "tickets" / f"{ident}.json"
+        path = self.root / ".crew" / "runtime" / "tickets" / f"{ident}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"goal": "测试目标", "acceptance": ["验收断言"], "boundary": ["边界规则"]}
         payload.update(overrides)
@@ -54,7 +54,7 @@ class CrewStateTest(unittest.TestCase):
         return path
 
     def add_receipt(self, receipt_id: str, **payload) -> Path:
-        path = self.root / ".git" / "crew" / "inbox" / f"{receipt_id}.json"
+        path = self.root / ".crew" / "runtime" / "inbox" / f"{receipt_id}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload), encoding="utf-8")
         return path
@@ -146,7 +146,7 @@ class CrewStateTest(unittest.TestCase):
         )
         self.cli("transition", "slot", "s1", "done", "--revision", "r1")
 
-        registry = self.root / ".git" / "crew" / "registry.json"
+        registry = self.root / ".crew" / "runtime" / "registry.json"
         registry.write_text(
             json.dumps({"slots": {"s1": {"kind": "qoder"}, "s2": {}}}), encoding="utf-8"
         )
@@ -206,7 +206,7 @@ class CrewStateTest(unittest.TestCase):
         self.drive_task("T-1", "running")
         before = self.status()
 
-        crew_dir = self.root / ".git" / "crew"
+        crew_dir = self.root / ".crew" / "runtime"
         for path in sorted(crew_dir.iterdir()):
             if path.name == "events.jsonl":
                 continue
@@ -274,7 +274,7 @@ class CrewStateTest(unittest.TestCase):
     def test_recover_handles_partial_and_corrupt_lines(self):
         self.add_ticket("T-1")
         self.create_task("T-1")
-        log = self.root / ".git" / "crew" / "events.jsonl"
+        log = self.root / ".crew" / "runtime" / "events.jsonl"
         with open(log, "a", encoding="utf-8") as fh:
             fh.write("this is not json\n")
             fh.write('{"seq": 99, "kind": "task"')
@@ -304,14 +304,14 @@ class CrewStateTest(unittest.TestCase):
         self.add_ticket("T-1", acceptance=[])
         rejected = self.create_task(
             "T-1", check=False,
-            ticket_file=str(self.root / ".git/crew/tickets/T-1.json"))
+            ticket_file=str(self.root / ".crew/runtime/tickets/T-1.json"))
         self.assertEqual(rejected.returncode, 2)
         self.assertIn("acceptance", rejected.stderr)
 
         self.add_ticket("T-1")
-        self.create_task("T-1", ticket_file=str(self.root / ".git/crew/tickets/T-1.json"))
+        self.create_task("T-1", ticket_file=str(self.root / ".crew/runtime/tickets/T-1.json"))
 
-        occupancy = self.root / ".git" / "crew" / "occupancy.json"
+        occupancy = self.root / ".crew" / "runtime" / "occupancy.json"
         occupancy.write_text(json.dumps({"files": {"shared.py": "other"}}), encoding="utf-8")
         rejected = self.cli(
             "transition", "task", "T-1", "running", "--revision", "r1",
@@ -346,7 +346,7 @@ class CrewStateTest(unittest.TestCase):
     def test_validate_flags_semantically_illegal_event(self):
         self.add_ticket("T-1")
         self.create_task("T-1")
-        log = self.root / ".git" / "crew" / "events.jsonl"
+        log = self.root / ".crew" / "runtime" / "events.jsonl"
         bad_event = {
             "seq": 2, "ts": "2026-11-09T00:00:00Z", "kind": "task", "id": "T-1",
             "action": "running", "from": "cancelled", "to": "running",

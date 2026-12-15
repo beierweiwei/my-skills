@@ -6,7 +6,7 @@ worker pane；排除总舵（helm 名/Captain 前缀）、Captain·/流程优化
 （按 agent 名；tab label 不作判定）、无 name 个人 TUI；跨 workspace 不误计；
 headless crew-claude.py run 不占 pane 不计入。B1 helm 豁免拒建门；B2
 registry.lock 独立锁（第三方持 guard.lock 不影响）+ 锁内 live 计数 + 并发
-start 只 0/1 成功。/tmp fixture + fake herdr，真实 .git/crew 只读。
+start 只 0/1 成功。/tmp fixture + fake herdr，真实 .crew/runtime 只读。
 （python3 scripts/tests/test_231_capacity.py）
 """
 
@@ -66,7 +66,8 @@ def write_config(root: Path, capacity: dict | None) -> None:
         capture_output=True, text=True, timeout=120)
     assert init_rc.returncode == 0, f"init 夹具失败：{init_rc.stderr[-600:]}"
     # init 可能重写配置：读改写（补 helm.agentName/skillRoot，保留其余键）
-    cfg_path = root / ".planning" / "orchestration.json"
+    cfg_path = root / ".crew" / "orchestration.json"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
     data = json.loads(cfg_path.read_text(encoding="utf-8")) \
         if cfg_path.is_file() else {}
     data.setdefault("helm", {})["agentName"] = "helm-main"
@@ -76,7 +77,8 @@ def write_config(root: Path, capacity: dict | None) -> None:
             "skillRoot": str(_SCRIPTS.parent)}
     if capacity is not None:
         data["capacity"] = capacity
-    (planning / "orchestration.json").write_text(
+    (planning.parent / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+    (planning.parent / ".crew" / "orchestration.json").write_text(
         json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
@@ -275,7 +277,8 @@ class CapacityHelpersTest(unittest.TestCase):
         planning.mkdir(parents=True)
         config = {"projectId": "x", "skillRoot": "/tmp", "skillVersion": "1",
                   "capacity": {"warn": 0, "hard": 3}}
-        (planning / "orchestration.json").write_text(json.dumps(config),
+        (planning.parent / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (planning.parent / ".crew" / "orchestration.json").write_text(json.dumps(config),
                                                      encoding="utf-8")
         spec = importlib.util.spec_from_file_location("doctor_ut", doctor)
         mod = importlib.util.module_from_spec(spec)
@@ -362,7 +365,8 @@ class PreflightCapacityTest(unittest.TestCase):
         (self.root / ".git").mkdir()
         planning = self.root / ".planning"
         planning.mkdir()
-        (planning / "orchestration.json").write_text(json.dumps(
+        (planning.parent / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (planning.parent / ".crew" / "orchestration.json").write_text(json.dumps(
             {"projectId": "repo", "helm": {"agentName": "helm-main"}},
             ensure_ascii=False), encoding="utf-8")
         self.bin = self.root / "bin"
@@ -458,8 +462,8 @@ class GuardCapacityCheckTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".git").mkdir()
-        self.crew = self.root / ".git" / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew = self.root / ".crew" / "runtime"
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.agents_file = self.bin / "agents.json"
@@ -587,7 +591,8 @@ class DoctorRuntimeCapacityTest(unittest.TestCase):
         self.root = Path(self._tmp.name)
         planning = self.root / ".planning"
         planning.mkdir(parents=True)
-        (planning / "orchestration.json").write_text(json.dumps(
+        (planning.parent / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (planning.parent / ".crew" / "orchestration.json").write_text(json.dumps(
             {"projectId": "t", "helm": {"agentName": "helm-main"}},
             ensure_ascii=False), encoding="utf-8")
         self.bin = self.root / "bin"

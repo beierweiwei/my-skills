@@ -77,8 +77,8 @@ class HelmTabHelperTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "proj"
         self.root.mkdir()
-        (self.root / ".planning").mkdir()
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew").mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps({"helm": {"agentName": "proj-helm"}}), encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         self.config = {"helm": {"agentName": "proj-helm"}}
@@ -268,8 +268,8 @@ class SharedHelmTabSemanticsTest(unittest.TestCase):
         self.root = Path(self._tmp.name)
 
     def write_config(self, label: str) -> None:
-        (self.root / ".planning").mkdir(exist_ok=True)
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew").mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps({"helm": {"tabLabel": label}}, ensure_ascii=False),
             encoding="utf-8")
 
@@ -356,7 +356,8 @@ class _HerdrProjectCase(unittest.TestCase):
         stub.chmod(0o755)
 
     def write_config(self, *, agent_name: str, tab_label: str) -> None:
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew").mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps({
                 "projectId": "t118",
                 "projectName": "t118",
@@ -365,7 +366,7 @@ class _HerdrProjectCase(unittest.TestCase):
             encoding="utf-8")
 
     def write_registry(self, helm_name: str) -> None:
-        path = self.root / ".git/crew/dispatch-agents.json"
+        path = self.root / ".crew/runtime/dispatch-agents.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({helm_name: {"role": "helm"}}),
                         encoding="utf-8")
@@ -413,7 +414,6 @@ class _HerdrProjectCase(unittest.TestCase):
         return env
 
 
-class PreflightHelmTabTest(_HerdrProjectCase):
     def run_preflight(self, *, herdr_fail: bool = False) -> dict:
         proc = subprocess.run(
             [sys.executable, str(PREFLIGHT), "--root", str(self.root), "--json"],

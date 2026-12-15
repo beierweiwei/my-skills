@@ -91,7 +91,8 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
         (self.root / ".planning" / "portfolio").mkdir(parents=True)
         (self.root / ".planning" / "portfolio" / "task_plan.md").write_text(
             "# Task Plan: 总览\n\n## Phases\n", encoding="utf-8")
-        (self.root / ".planning" / "orchestration.json").write_text(
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(
             json.dumps({"helm": {"agentName": "helm-1", "ctxWarn": 0.4,
                                  "ctxHandoff": 0.6},
                         "guard": {"wakeMode": "interrupt",
@@ -288,7 +289,7 @@ class CtxAlertVisibilityTest(unittest.TestCase):
             encoding="utf-8")
 
     def test_preflight_lists_ctxalert(self):
-        crew = self.tmp / ".crew"
+        crew = self.tmp / ".crew" / "runtime"
         self.write_alert(crew)
         check = PF.check_ctxalert(crew)
         self.assertTrue(check["available"])
@@ -304,7 +305,7 @@ class CtxAlertVisibilityTest(unittest.TestCase):
             "portfolio": portfolio_body([".planning/stream-a/task_plan.md"]),
             "stream-a": stream_body([("阶段一", "in_progress")]),
         })
-        self.write_alert(root / ".crew")
+        self.write_alert(root / ".crew" / "runtime")
         rc, out, err = run_digest(root, "--digest", "--boot")
         self.assertEqual(0, rc, err)
         self.assertIn("- guard.ctxalert：待处理", out)

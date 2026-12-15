@@ -35,7 +35,7 @@ class RecipientFixture(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "proj"
-        self.crew = self.root / ".git" / "crew"
+        self.crew = self.root / ".crew" / "runtime"
         (self.crew / "inbox").mkdir(parents=True)
         (self.root / ".planning").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)

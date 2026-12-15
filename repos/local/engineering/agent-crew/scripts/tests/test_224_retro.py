@@ -69,15 +69,17 @@ class TemplateLayerTest(unittest.TestCase):
         self.assertIn("\n9. 复盘：大收口必跑", qoder)
         self.assertIn("\n10. 每轮开工先检查", qoder)
         for phrase in ("版本发布/升级", "交付验收或里程碑确认", "≥3 条流或 ≥5 切片",
-                       "最高优先级阻断解除", "四路归类", "retro-<日期>.md",
+                       "最高优先级阻断解除", "四路归类",
+                       "复盘报告落盘由 owner 按统一脚本/命令写入",
+                       "角色文件不硬编码路径",
                        "INONE_AGENT_NAME=helm", "信箱只进不出"):
             self.assertIn(phrase, qoder)
         opencode = read(HELM_OPENCODE)
         self.assertIn("references/receipts.md", opencode)
         self.assertIn("\n8. 自学习分诊与复盘（R5）", opencode)
-        for phrase in ("四路归类", "retro-<日期>.md", "INONE_AGENT_NAME=helm",
-                       "预判去向", "单 agent 读 feedback", "收口 gap",
-                       "转_correct", "归档+原因", "待复盘未清零=未完成"):
+        for phrase in ("四路归类", "复盘报告落盘由 owner 按统一脚本/命令写入",
+                       "INONE_AGENT_NAME=helm", "预判去向", "单 agent 读 feedback",
+                       "收口 gap", "转_correct", "归档+原因", "待复盘未清零=未完成"):
             self.assertIn(phrase, opencode)
 
     def test_firstmate_templates_have_inone_boundary(self):

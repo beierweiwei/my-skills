@@ -97,7 +97,7 @@ class GateFixture(unittest.TestCase):
             PLAN_BODY, encoding="utf-8")
         (self.root / "evidence-ok.md").write_text(GOOD_EVIDENCE, encoding="utf-8")
         (self.root / "raw.txt").write_text("id | old\nT1 | a\n", encoding="utf-8")
-        self.crew_dir = self.root / ".crew"
+        self.crew_dir = self.root / ".crew" / "runtime"
         (self.crew_dir / "inbox").mkdir(parents=True)
         self.config = receipt_gate.load_gate_config(self.root)
         self._identity = mock.patch.object(

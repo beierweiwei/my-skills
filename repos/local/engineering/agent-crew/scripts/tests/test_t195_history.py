@@ -46,7 +46,7 @@ class HistoryCLITest(unittest.TestCase):
         (self.root / "README.md").write_text("询价技能\n", encoding="utf-8")
         self._git("add", "-A")
         self._git("commit", "-q", "-m", "feat: 询价技能初版")
-        inbox = self.root / ".git/crew/inbox"
+        inbox = self.root / ".crew/runtime/inbox"
         inbox.mkdir(parents=True)
         (inbox / "r1.json").write_text(json.dumps({
             "receipt_id": "20261206T000000Z-builder-abc",
@@ -143,7 +143,8 @@ class PreflightHistoryWarnTest(unittest.TestCase):
     def test_config_off_disables_warn(self):
         root = Path(self._tmp.name)
         (root / ".planning").mkdir()
-        (root / ".planning/orchestration.json").write_text(
+        (root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (root / ".crew/orchestration.json").write_text(
             json.dumps({"history": {"pickupWarn": False}}), encoding="utf-8")
         self.assertFalse(preflight._history_warn_enabled(root))
 
@@ -154,9 +155,10 @@ class DoctorHistoryPickupTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps({"skillRoot": str(SKILL)}), encoding="utf-8")
-        self.inbox = self.root / ".crew/inbox"
+        self.inbox = self.root / ".crew/runtime/inbox"
         self.inbox.mkdir(parents=True)
         self.doctor = doctor_mod.Doctor(self.root, "dev", False)
 
@@ -194,7 +196,8 @@ class DoctorHistoryPickupTest(unittest.TestCase):
 
     def test_config_off_skips(self):
         self._receipt("新舵接手")
-        (self.root / ".planning/orchestration.json").write_text(
+        (self.root / ".crew/orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew/orchestration.json").write_text(
             json.dumps({"skillRoot": str(SKILL),
                         "history": {"pickupWarn": False}}), encoding="utf-8")
         doctor = doctor_mod.Doctor(self.root, "dev", False)

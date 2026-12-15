@@ -663,7 +663,7 @@ class CliContractTest(ReaperCliBase):
         project = self.tmp / "project"
         crew = self.tmp / "crew"
         project.mkdir()
-        crew.mkdir()
+        crew.mkdir(parents=True, exist_ok=True)
         (crew / "dispatch-agents.json").write_text("{bad json", encoding="utf-8")
         snap = self.tmp / "snapshot.json"
         write_json(snap, snapshot(CASE_TABS, CASE_PANES, CASE_AGENTS))
@@ -717,7 +717,7 @@ class SnapshotApplyMutexTest(ReaperCliBase):
         project = self.tmp / "project"
         crew = self.tmp / "crew"
         project.mkdir()
-        crew.mkdir()
+        crew.mkdir(parents=True, exist_ok=True)
         write_json(crew / "dispatch-agents.json", CASE_REGISTRY)
         (crew / "guard.handoff").write_text(
             handoff_text(CASE_HANDOFF), encoding="utf-8")

@@ -31,36 +31,32 @@ class DoctorClaudeRoleEntriesTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.fx = ProjectFixture(Path(self._tmp.name))
 
-    def test_role_entries_recognizes_claude_core(self):
+    def test_role_entries_recognizes_single_source_core(self):
         self.fx.write_role("claude", "builder")
         entries = self._entries()
-        claude = [e for e in entries if e["runtime"] == "claude"]
-        self.assertEqual(1, len(claude), entries)
-        self.assertEqual("builder", claude[0]["id"])
-        self.assertFalse(claude[0]["custom"])
+        builders = [e for e in entries if e["id"] == "builder"]
+        self.assertEqual(1, len(builders), entries)
+        self.assertFalse(builders[0]["custom"])
+        self.assertIsNone(builders[0]["runtime"])
+        self.assertEqual(self.fx.root / ".crew/agents/builder.md", builders[0]["path"])
 
-    def test_role_entries_skips_claude_composed_and_marks_custom(self):
+    def test_role_entries_marks_custom_and_ignores_legacy_composed(self):
         self.fx.write_role("claude", "builder")
-        custom = self.fx.role_path("claude", "acme", custom=True)
-        custom.parent.mkdir(parents=True, exist_ok=True)
-        custom.write_text(
-            "---\nname: acme\ndescription: custom\n---\n"
-            "<!-- crew-role\n" + json.dumps({
-                "id": "acme", "runtime": "claude", "extends": "skill:builder",
-                "managed": False, "capabilities": ["read"], "gates": [],
-                "lifecycle": "keep-until",
-                "prompt": custom.relative_to(self.fx.root).as_posix()}) + "\n-->\n"
-            "# Acme\n## X\nY\n", encoding="utf-8")
+        self.fx.write_role("claude", "acme", base="builder", custom=True)
         composed = self.fx.root / ".claude/agents/crew-builder.md"
         composed.parent.mkdir(parents=True, exist_ok=True)
         composed.write_text("---\nname: crew-builder\ndescription: managed\n---\nbody\n",
                             encoding="utf-8")
         entries = self._entries()
-        claude = [e for e in entries if e["runtime"] == "claude"]
-        ids = {e["path"].name for e in claude}
-        self.assertIn("builder.md", ids)
-        self.assertIn("custom-acme.md", ids)
-        self.assertNotIn("crew-builder.md", ids)
+        by_id = {e["id"]: e for e in entries}
+        self.assertIn("builder", by_id)
+        self.assertIn("acme", by_id)
+        self.assertTrue(by_id["acme"]["custom"])
+        self.assertTrue(all(e["runtime"] is None for e in entries))
+        names = {e["path"].name for e in entries}
+        self.assertIn("builder.md", names)
+        self.assertIn("acme.md", names)
+        self.assertNotIn("crew-builder.md", names)
 
     def _entries(self) -> list[dict]:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
@@ -82,37 +78,40 @@ class DoctorClaudeChecksTest(unittest.TestCase):
         item = self.fx.item(report, "role.discovery.claude")
         self.assertEqual("pass", item["status"], item)
 
-    def test_discovery_claude_fails_on_nested_role(self):
-        nested = self.fx.root / ".claude/agents/custom/deep.md"
-        nested.parent.mkdir(parents=True, exist_ok=True)
-        nested.write_text("---\nname: deep\ndescription: x\n---\nbody\n",
+    def test_discovery_claude_fails_on_legacy_role_file(self):
+        legacy = self.fx.root / ".claude/agents/crew-builder.md"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text("---\nname: crew-builder\ndescription: x\n---\nbody\n",
                           encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "role.discovery.claude")
         item = self.fx.item(report, "role.discovery.claude")
         self.assertEqual("fail", item["status"], item)
+        self.assertIn(".claude/agents/crew-builder.md", item["detail"])
 
-    def test_role_composed_fails_when_claude_product_missing(self):
+    def test_role_composed_fails_on_legacy_role_residue(self):
+        legacy = self.fx.root / ".claude/agents/crew-builder.md"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text("---\nname: crew-builder\ndescription: managed\n---\nbody\n",
+                          encoding="utf-8")
         rc, report = self.fx.doctor_json("--only", "role.composed")
         item = self.fx.item(report, "role.composed")
         self.assertEqual("fail", item["status"], item)
         self.assertIn(".claude/agents/crew-builder.md", item["detail"])
 
-    def test_role_composed_passes_with_claude_product_registered(self):
-        self.fx.composed_entries = self.fx.write_composed_agents()
-        self.fx.write_manifest()
+    def test_role_composed_passes_single_source(self):
         rc, report = self.fx.doctor_json("--only", "role.composed")
         item = self.fx.item(report, "role.composed")
         self.assertEqual("pass", item["status"], item)
+        self.assertIn(".crew/agents", item["detail"])
 
-    def test_role_names_detects_claude_custom_core_name_clash(self):
-        self.fx.write_role("claude", "helm", custom=True)
+    def test_role_names_accepts_unique_single_source(self):
+        self.fx.write_role("claude", "acme", base="builder", custom=True)
         rc, report = self.fx.doctor_json("--only", "role.names")
         item = self.fx.item(report, "role.names")
-        self.assertEqual("fail", item["status"], item)
-        self.assertIn("helm", item["detail"])
+        self.assertEqual("pass", item["status"], item)
 
     def test_legacy_registry_warns_on_transition_record(self):
-        registry = self.fx.root / ".git/crew/dispatch-agents.json"
+        registry = self.fx.root / ".crew/runtime/dispatch-agents.json"
         registry.parent.mkdir(parents=True, exist_ok=True)
         registry.write_text(json.dumps({
             "proj-helm-9": {"role": "helm", "runtime": "qoder",

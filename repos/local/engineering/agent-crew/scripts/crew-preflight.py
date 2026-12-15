@@ -110,6 +110,7 @@ TITLES = {
     "repo": "跨仓工位（T236，附项）",
     "taskclass": "同类单工位/事项类别（T237，附项）",
     "closecheck": "worker 自关工位（T238，附项）",
+    "layout": "统一布局（T249）",
 }
 
 PARALLEL_HEADING_RE = re.compile(r"^##\s+并行依赖分析\b.*$", re.MULTILINE)

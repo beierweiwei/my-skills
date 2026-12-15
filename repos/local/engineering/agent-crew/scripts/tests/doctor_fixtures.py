@@ -230,7 +230,7 @@ class ProjectFixture:
         self.write_role("qoder", "builder")
         self.write_role("qoder", "reviewer")
         self.write_role("opencode", "firstmate")
-        self.composed_entries = self.write_composed_agents()
+        self.composed_entries = []
         self.write_agents()
         self.script = self.root / "scripts/dispatch.py"
         self.script.parent.mkdir(parents=True)
@@ -262,18 +262,12 @@ class ProjectFixture:
     # ---------- 写 fixture ----------
 
     def write_config(self) -> None:
-        write_json(self.root / ".planning/orchestration.json", self.config)
+        (self.root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
+        write_json(self.root / ".crew/orchestration.json", self.config)
 
     def role_path(self, runtime: str, role_id: str, custom: bool = False) -> Path:
-        if runtime == "qoder":
-            rel = Path(".qoder/agents") / ("custom" if custom else "") / f"{role_id}.md"
-        elif runtime == "claude":
-            name = f"custom-{role_id}" if custom else role_id
-            rel = Path(".claude/agents") / f"{name}.md"
-        else:
-            name = f"custom-{role_id}" if custom else role_id
-            rel = Path(".opencode/agent") / f"{name}.md"
-        return self.root / rel
+        _ = (runtime, custom)
+        return self.root / ".crew/agents" / f"{role_id}.md"
 
     def write_role(self, runtime: str, role_id: str, base: str | None = None,
                    custom: bool = False, capabilities: list[str] | None = None,
@@ -284,7 +278,7 @@ class ProjectFixture:
         path = self.role_path(runtime, role_id, custom)
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = {
-            "id": role_id, "runtime": runtime, "extends": f"skill:{base}",
+            "id": role_id, "extends": f"skill:{base}",
             "managed": False,
             "capabilities": capabilities or CORE_CAPS[base],
             "gates": gates or [],
@@ -293,12 +287,7 @@ class ProjectFixture:
         }
         if descriptor_extra:
             descriptor.update(descriptor_extra)
-        if runtime == "qoder":
-            frontmatter = f"name: {role_id}\ndescription: project {role_id} overlay"
-        elif runtime == "claude":
-            frontmatter = f"name: {role_id}\ndescription: project {role_id} overlay"
-        else:
-            frontmatter = f"description: project {role_id} overlay\nmode: primary"
+        frontmatter = f"name: {role_id}\ndescription: project {role_id} overlay"
         if frontmatter_extra:
             frontmatter += "\n" + frontmatter_extra
         default_body = f"# {base.capitalize()}\n## 项目补充\nPROJECT_ONLY_MARKER：项目补充。\n"
@@ -311,38 +300,7 @@ class ProjectFixture:
         return path
 
     def write_composed_agents(self) -> list[dict]:
-        entries: list[dict] = []
-        for runtime, role in (("qoder", "builder"), ("qoder", "reviewer"),
-                              ("opencode", "firstmate"), ("claude", "builder")):
-            outcome = dispatch_mod.build_compose(self.root, role, runtime)
-            if not outcome.ok:
-                continue  # T57 前无 claude 栈支持；缺失时 fixture 宽容跳过
-            desc = dispatch_mod.scalar(
-                outcome.base_frontmatter["fields"].get("description", "")) or role
-            if runtime == "opencode":
-                rel = Path(".opencode/agent") / f"crew-{role}.md"
-                text = f"---\n{outcome.base_frontmatter['raw'].strip()}\n---\n{outcome.composed_body}"
-            else:
-                if runtime == "qoder":
-                    rel = Path(".qoder/agents/crew") / f"{role}.md"
-                else:
-                    rel = Path(".claude/agents") / f"crew-{role}.md"
-                descriptor = {
-                    "id": f"crew-{role}", "runtime": runtime, "composed": True,
-                    "managed": True, "source": outcome.report.get("baseSource"),
-                    "override": outcome.role_path.relative_to(self.root).as_posix(),
-                }
-                text = ("---\n" f"name: crew-{role}\n"
-                        f"description: {json.dumps(desc, ensure_ascii=False)}\n---\n"
-                        "<!-- crew-role\n"
-                        f"{json.dumps(descriptor, ensure_ascii=False)}\n-->\n"
-                        f"{outcome.composed_body}")
-            path = self.root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-            entries.append({"path": rel.as_posix(), "runtime": runtime, "role": role,
-                            "managed": True, "sha256": text_sha(path)})
-        return entries
+        return []
 
     def write_agents(self, block: str | None = None, outside: str = "# AGENTS\n\n项目自有内容。\n") -> None:
         if block is None:
@@ -425,7 +383,7 @@ class ProjectFixture:
         return proc.returncode, json.loads(proc.stdout)
 
     def write_agent_log(self, rows: list[dict]) -> Path:
-        path = self.root / ".git/crew/agent-log.jsonl"
+        path = self.root / ".crew/runtime/agent-log.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
                         encoding="utf-8")

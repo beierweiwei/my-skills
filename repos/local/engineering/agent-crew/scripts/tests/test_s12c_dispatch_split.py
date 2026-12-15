@@ -62,7 +62,7 @@ class SplitBudgetTest(unittest.TestCase):
 class ValidateDescriptorSplitTest(unittest.TestCase):
     def _parsed(self, **overrides):
         descriptor = {
-            "id": "builder-x", "runtime": "claude", "extends": "skill:builder",
+            "id": "builder-x", "extends": "skill:builder",
             "managed": False,
             "capabilities": list(dm.CORE_ROLES["builder"]["capabilities"]),
             "gates": ["proj-gate"], "lifecycle": "keep-until",

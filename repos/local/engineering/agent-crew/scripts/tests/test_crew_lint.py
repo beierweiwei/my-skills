@@ -121,7 +121,7 @@ class CrewLintTest(unittest.TestCase):
     def portable_agents(self, rules: str = "D1–D6", accept: str = "A1–A5") -> str:
         return (
             "# AGENTS\n\n"
-            "技能根见 `.planning/orchestration.json` 的 `skillRoot`。\n"
+            "技能根见 `.crew/orchestration.json` 的 `skillRoot`。\n"
             f"规则见 `references/crew-rules.md`（{rules}）与 "
             f"`references/crew-acceptance.md`（{accept}）。\n"
         )
@@ -364,7 +364,7 @@ class CrewLintTest(unittest.TestCase):
         sentence = "跨文档重复句子检查需要至少三十个字符才能被脚本报出来用于验证。"
         self.write(
             "templates/AGENTS-编排节.md",
-            "# AGENTS\n\n技能根见 `.planning/orchestration.json` 的 `skillRoot`。\n"
+            "# AGENTS\n\n技能根见 `.crew/orchestration.json` 的 `skillRoot`。\n"
             f"{sentence}\n",
         )
         self.write("templates/_templates/ticket.md", f"# 工单\n\n{sentence}\n")
@@ -537,7 +537,7 @@ class CrewLintTest(unittest.TestCase):
         long_heading = "# 相同标题相同标题相同标题相同标题相同标题相同标题"
         table = "|---|---|"
         code_line = "这是代码块内的长句子不会参与跨文档重复检查因为围栏内容被跳过。"
-        anchors = "技能根见 `.planning/orchestration.json` 的 `skillRoot`。\n"
+        anchors = "技能根见 `.crew/orchestration.json` 的 `skillRoot`。\n"
         for rel in ("templates/AGENTS-编排节.md", "templates/_templates/ticket.md"):
             head = anchors if rel == "templates/AGENTS-编排节.md" else ""
             self.write(rel, f"{long_heading}\n{head}{table}\n```\n{code_line}\n```\n")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """2.2.33 工单 01-A/A1：release-check 配置全文快照（FB-063 防复发）。
 
-`release-check.py --snapshot-dir <dir>`：把项目编排配置（`.planning/orchestration.json`
+`release-check.py --snapshot-dir <dir>`：把项目编排配置（`.crew/orchestration.json`
 与 `docs/crew/manifest.json`）按字节复制到证据目录并写 sha256/时间戳清单；
 缺配置文件 skip 不崩；不传参数时输出与 rc 与现状一致（零副作用）。
 """
@@ -88,13 +88,13 @@ class ConfigSnapshotTest(unittest.TestCase):
             "skillVersion": "2.2.33",
             "helm": {"agentName": "crew-orchestrator-helm"},
         }
-        self.write(self.root / ".planning/orchestration.json",
+        self.write(self.root / ".crew/orchestration.json",
                    json.dumps(config, ensure_ascii=False, indent=2) + "\n")
         self.write(self.root / "docs/crew/manifest.json",
                    json.dumps({"skillVersion": "2.2.33", "entries": []},
                               ensure_ascii=False, indent=2) + "\n")
         shutil.copytree(self.source / "scripts", self.root / "scripts")
-        self.write(self.root / ".crew/guard.lock", f"{os.getpid()}\n")
+        self.write(self.root / ".crew/runtime/guard.lock", f"{os.getpid()}\n")
 
     def run_check(self, *args: str) -> subprocess.CompletedProcess:
         env = {key: value for key, value in os.environ.items()
@@ -114,7 +114,7 @@ class ConfigSnapshotTest(unittest.TestCase):
             self.assertTrue(copied.is_file(), f"缺快照文件：{copied}")
         # 字节一致（cmp 语义）
         self.assertEqual(
-            (self.root / ".planning/orchestration.json").read_bytes(),
+            (self.root / ".crew/orchestration.json").read_bytes(),
             (self.snapshot / "orchestration.json").read_bytes())
         self.assertEqual(
             (self.root / "docs/crew/manifest.json").read_bytes(),
@@ -125,7 +125,7 @@ class ConfigSnapshotTest(unittest.TestCase):
         self.assertIn("ts", listing)
         by_name = {entry["file"]: entry for entry in listing["files"]}
         for name, source in (
-                ("orchestration.json", self.root / ".planning/orchestration.json"),
+                ("orchestration.json", self.root / ".crew/orchestration.json"),
                 ("manifest.json", self.root / "docs/crew/manifest.json")):
             entry = by_name[name]
             self.assertEqual("copied", entry["status"])
@@ -135,7 +135,7 @@ class ConfigSnapshotTest(unittest.TestCase):
         # 表格输出含 snapshot 行与 sha256
         self.assertIn("snapshot:", proc.stdout)
         self.assertIn(hashlib.sha256(
-            (self.root / ".planning/orchestration.json").read_bytes()
+            (self.root / ".crew/orchestration.json").read_bytes()
         ).hexdigest()[:12], proc.stdout)
 
     def test_snapshot_json_mode_includes_field(self):
@@ -164,7 +164,7 @@ class ConfigSnapshotTest(unittest.TestCase):
     # ---------- 缺配置：skip 不崩 ----------
 
     def test_snapshot_missing_configs_skip(self):
-        (self.root / ".planning/orchestration.json").unlink()
+        (self.root / ".crew/orchestration.json").unlink()
         (self.root / "docs/crew/manifest.json").unlink()
         proc = self.run_check("--snapshot-dir", str(self.snapshot))
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)

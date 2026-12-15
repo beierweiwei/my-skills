@@ -22,7 +22,8 @@ class HandoffPackTest(unittest.TestCase):
         self.root = Path(self._tmp.name)
         planning = self.root / ".planning" / "portfolio"
         planning.mkdir(parents=True)
-        (self.root / ".planning" / "orchestration.json").write_text(
+        (self.root / ".crew" / "orchestration.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ".crew" / "orchestration.json").write_text(
             json.dumps({"portfolioMatch": "*portfolio*"}), encoding="utf-8")
         (planning / "task_plan.md").write_text(
             "# Portfolio\n\n## Goal\n演示\n\n## Phases\n\n"
@@ -31,8 +32,8 @@ class HandoffPackTest(unittest.TestCase):
             "| # | 目标 | P | 依赖 | 阻塞 |\n|---|---|---|---|---|\n"
             "| T1 | 演示待办 | P1 | - | - |\n",
             encoding="utf-8")
-        crew = self.root / ".crew"
-        crew.mkdir(parents=True)
+        crew = self.root / ".crew" / "runtime"
+        crew.mkdir(parents=True, exist_ok=True)
         (crew / "guard.handoff").write_text(
             "phase=done\nresult=ok\nnew=helm-2\n", encoding="utf-8")
         (crew / "inbox").mkdir()

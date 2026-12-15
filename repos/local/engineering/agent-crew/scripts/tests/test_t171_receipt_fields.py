@@ -106,7 +106,7 @@ class WorkFieldsGateTest(unittest.TestCase):
         (self.root / ".planning/portfolio/task_plan.md").write_text(
             BACKLOG, encoding="utf-8")
         (self.root / "evidence-ok.md").write_text("# 证据\n", encoding="utf-8")
-        self.crew_dir = self.root / ".crew"
+        self.crew_dir = self.root / ".crew" / "runtime"
         (self.crew_dir / "inbox").mkdir(parents=True)
         self.config = receipt_gate.load_gate_config(self.root)
         self._identity = mock.patch.object(

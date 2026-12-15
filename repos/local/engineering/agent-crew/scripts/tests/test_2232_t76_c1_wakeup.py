@@ -103,8 +103,8 @@ class SameProjectInjectTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name).resolve()
         self.repo = self.base / "proj"
-        (self.repo / ".git" / "crew").mkdir(parents=True)
-        self.crew = self.repo / ".git" / "crew"
+        (self.repo / ".crew" / "runtime").mkdir(parents=True)
+        self.crew = self.repo / ".crew" / "runtime"
 
     def _agent(self, cwd: Path | None = None) -> dict:
         return {"name": TARGET, "cwd": str(cwd or self.repo), "pane_id": "wQ:p1"}
@@ -141,7 +141,7 @@ class SameProjectInjectTest(unittest.TestCase):
 
     def test_cross_project_stays_notification(self):
         other = self.base / "other-proj"
-        (other / ".git" / "crew").mkdir(parents=True)
+        (other / ".crew" / "runtime").mkdir(parents=True)
         fake = FakeHerdr([self._agent(cwd=other)])
         result = self._push(fake, make_receipt())
         self.assertEqual("notification", result["delivery"])
@@ -202,7 +202,7 @@ class UnconsumedWakeTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name).resolve()
         self.root = self.base / "proj"
-        self.crew = self.root / ".git" / "crew"
+        self.crew = self.root / ".crew" / "runtime"
         self.inbox = self.crew / "inbox"
         self.inbox.mkdir(parents=True)
         self.now = [1_000_000.0]

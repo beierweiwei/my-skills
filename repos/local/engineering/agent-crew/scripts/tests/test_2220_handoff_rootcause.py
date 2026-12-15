@@ -67,7 +67,7 @@ class GuardFixture(unittest.TestCase):
         self.base = Path(self._tmp.name)
         self.root = self.base / "repo"
         self.crew = self.base / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
         self.now = [0.0]
         self.agents: list[dict] = []
         self.panes: list[dict] = []
@@ -533,7 +533,7 @@ class PaneAuditHelmReclaimTest(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.project = self.tmp / "proj"
         self.crew = self.tmp / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
 
     def write_handoff(self, **fields: str) -> None:
         order = ("phase", "old", "oldPane", "oldTab", "new", "newPane", "newTab",
@@ -810,7 +810,7 @@ class PaneAuditHelmContextTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "proj"
         self.crew = Path(self._tmp.name) / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
 
     def test_handoff_new_wins(self):
         write_file(
@@ -902,7 +902,7 @@ class HelmResolutionParityTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "proj"
         self.crew = Path(self._tmp.name) / "crew"
-        self.crew.mkdir(parents=True)
+        self.crew.mkdir(parents=True, exist_ok=True)
 
     def _write_inputs(self, handoff_text: str | None, registry: dict):
         handoff_path = self.crew / "guard.handoff"

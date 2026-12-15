@@ -57,7 +57,7 @@ def make_repo(root: Path, flows: dict[str, str]) -> None:
 def receipt(root: Path, rid: str, *, task: str = "f1", status: str = "done",
             ts: str = "2026-12-11T00:00:00Z", required: bool = False,
             summary: str = "回执") -> None:
-    folder = root / ".crew" / "inbox"
+    folder = root / ".crew" / "runtime" / "inbox"
     folder.mkdir(parents=True, exist_ok=True)
     data = {"receipt_id": rid, "from": "worker", "runtime": "claude",
             "task": task, "status": status, "summary": summary, "ts": ts}
@@ -68,7 +68,7 @@ def receipt(root: Path, rid: str, *, task: str = "f1", status: str = "done",
 
 
 def handoff_event(root: Path, value: str, sep: str = "=") -> None:
-    folder = root / ".crew"
+    folder = root / ".crew" / "runtime"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "guard.handoff").write_text(
         f"phase=done\nfirstReportAt{sep}{value}\n", encoding="utf-8")
@@ -305,7 +305,7 @@ class ReadBudgetTest(unittest.TestCase):
             fourth = h.read_pickup(root, runtime="claude", ctx=22000, strict=True)
             self.assertTrue(fourth["degraded"]["fail_closed"])
             self.assertTrue(fourth["degraded"]["block"])
-            path = root / ".crew" / "handoff-degraded.json"
+            path = root / ".crew" / "runtime" / "handoff-degraded.json"
             row = json.loads(path.read_text(encoding="utf-8"))["helm"]
             self.assertEqual(row["count"], 2)
             self.assertIsNotNone(h.parse_iso(row["first_at"]))
@@ -362,7 +362,7 @@ class ReadBudgetTest(unittest.TestCase):
             handoff_event(root, "2026-12-11T00:00:00Z")
             h.record_degraded_for_current_state(root)
             h.record_degraded_for_current_state(root)
-            path = root / ".crew" / "handoff-degraded.json"
+            path = root / ".crew" / "runtime" / "handoff-degraded.json"
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))
                              ["helm"]["count"], 1)
             handoff_event(root, "2026-12-11T00:10:00Z")
@@ -376,14 +376,14 @@ class ReadBudgetTest(unittest.TestCase):
             handoff_event(root, "2026-12-11T00:00:00Z", sep=":")
             h.record_degraded_for_current_state(root)
             h.record_degraded_for_current_state(root)
-            row = json.loads((root / ".crew" / "handoff-degraded.json")
+            row = json.loads((root / ".crew" / "runtime" / "handoff-degraded.json")
                              .read_text(encoding="utf-8"))["helm"]
             self.assertEqual(row["count"], 1)
 
     def test_event_falls_back_to_agent_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            log = root / ".crew" / "agent-log.jsonl"
+            log = root / ".crew" / "runtime" / "agent-log.jsonl"
             log.parent.mkdir(parents=True)
             log.write_text(json.dumps({
                 "action": "handoff-first-report",
@@ -391,7 +391,7 @@ class ReadBudgetTest(unittest.TestCase):
                 encoding="utf-8")
             h.record_degraded_for_current_state(root)
             h.record_degraded_for_current_state(root)
-            path = root / ".crew" / "handoff-degraded.json"
+            path = root / ".crew" / "runtime" / "handoff-degraded.json"
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))
                              ["helm"]["count"], 1)
             with log.open("a", encoding="utf-8") as handle:
@@ -408,7 +408,7 @@ class ReadBudgetTest(unittest.TestCase):
             (root / ".planning").mkdir()
             h.record_degraded_for_current_state(root)
             h.record_degraded_for_current_state(root)
-            row = json.loads((root / ".crew" / "handoff-degraded.json")
+            row = json.loads((root / ".crew" / "runtime" / "handoff-degraded.json")
                              .read_text(encoding="utf-8"))["helm"]
             self.assertEqual(row["count"], 1)
             self.assertEqual(row["event"], "event-missing")
@@ -418,7 +418,7 @@ class ReadBudgetTest(unittest.TestCase):
             root = Path(tmp)
             (root / ".planning").mkdir()
             h.record_degraded_for_current_state(root)
-            path = root / ".crew" / "handoff-degraded.json"
+            path = root / ".crew" / "runtime" / "handoff-degraded.json"
             self.assertTrue(path.is_file())
             make_repo(root, {"f1": body("F1")})
             h.write_all(root)

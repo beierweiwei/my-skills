@@ -73,7 +73,7 @@ class FakeHerdr:
 
 def make_crew(tmp: Path) -> Path:
     repo = tmp / "repo"
-    crew = repo / ".git" / "crew"
+    crew = repo / ".crew" / "runtime"
     crew.mkdir(parents=True, exist_ok=True)
     return crew
 
@@ -264,7 +264,7 @@ class ReportsFixture(unittest.TestCase):
             "flow-a": stream_body([("阶段一", "complete"), ("阶段二", "in_progress")]),
             "flow-b": stream_body([("阶段一", "pending")]),
         })
-        self.crew = self.root / ".crew"
+        self.crew = self.root / ".crew" / "runtime"
         write_receipts(self.crew, [
             {"receipt_id": "r-a-old", "status": "done", "from": "builder-a",
              "task": "flow-a/01", "summary": "旧回执", "ts": "2026-11-27T00:00:00Z"},

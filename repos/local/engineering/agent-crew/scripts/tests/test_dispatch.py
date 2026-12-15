@@ -170,18 +170,14 @@ class DispatchTest(unittest.TestCase):
         )
 
     def write_config(self) -> None:
-        path = self.root / ".planning/orchestration.json"
+        path = self.root / ".crew/orchestration.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.config, ensure_ascii=False, indent=2) + "\n",
                         encoding="utf-8")
 
     def role_path(self, runtime: str, role_id: str, custom: bool = False) -> Path:
-        if runtime == "qoder":
-            rel = Path(".qoder/agents") / ("custom" if custom else "") / f"{role_id}.md"
-        else:
-            name = f"custom-{role_id}" if custom else role_id
-            rel = Path(".opencode/agent") / f"{name}.md"
-        return self.root / rel
+        _ = (runtime, custom)
+        return self.root / ".crew/agents" / f"{role_id}.md"
 
     def write_role(self, runtime: str, role_id: str, base: str | None = None,
                    custom: bool = False, capabilities: list[str] | None = None,
@@ -195,7 +191,6 @@ class DispatchTest(unittest.TestCase):
         life = lifecycle or CORE_LIFECYCLE[base]
         descriptor = {
             "id": role_id,
-            "runtime": runtime,
             "extends": f"skill:{base}",
             "managed": False,
             "capabilities": caps,
@@ -205,10 +200,7 @@ class DispatchTest(unittest.TestCase):
         }
         if descriptor_extra:
             descriptor.update(descriptor_extra)
-        if runtime == "qoder":
-            frontmatter = f"name: {role_id}\ndescription: project {role_id} overlay"
-        else:
-            frontmatter = f"description: project {role_id} overlay\nmode: primary"
+        frontmatter = f"name: {role_id}\ndescription: project {role_id} overlay"
         if frontmatter_extra:
             frontmatter += "\n" + frontmatter_extra
         default_body = f"# {base.capitalize()}\n## 项目约定\nPROJECT_ONLY_MARKER：项目追加动作。\n"
@@ -246,34 +238,9 @@ class DispatchTest(unittest.TestCase):
                       f"stdout={proc.stdout}\nstderr={proc.stderr}")
         return proc.returncode, report
 
-    def _write_composed(self, runtime: str, role: str) -> None:
-        outcome = dispatch_mod.build_compose(self.root, role, runtime)
-        if not outcome.ok:
-            return
-        desc = dispatch_mod.scalar(
-            outcome.base_frontmatter["fields"].get("description", "")) or role
-        if runtime == "qoder":
-            rel = Path(".qoder/agents/crew") / f"{role}.md"
-            descriptor = {
-                "id": f"crew-{role}", "runtime": "qoder", "composed": True,
-                "managed": True, "source": outcome.report.get("baseSource"),
-                "override": outcome.role_path.relative_to(self.root).as_posix(),
-            }
-            text = ("---\n" f"name: crew-{role}\n"
-                    f"description: {json.dumps(desc, ensure_ascii=False)}\n---\n"
-                    "<!-- crew-role\n" f"{json.dumps(descriptor, ensure_ascii=False)}\n-->\n"
-                    f"{outcome.composed_body}")
-        else:
-            rel = Path(".opencode/agent") / f"crew-{role}.md"
-            text = f"---\n{outcome.base_frontmatter['raw'].strip()}\n---\n{outcome.composed_body}"
-        path = self.root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
     def start(self, role: str, runtime: str, pane: str = "wX:p1",
               name: str | None = None,
               allow_helm_tab: bool = False) -> subprocess.CompletedProcess:
-        self._write_composed(runtime, role)
         args = ["start", "--role", role, "--runtime", runtime, "--pane", pane, "--json"]
         if name is not None:
             args.extend(["--name", name])
@@ -306,7 +273,7 @@ class DispatchTest(unittest.TestCase):
                 self.herdr_log.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def agent_log(self) -> list[dict]:
-        path = self.root / ".git/crew/agent-log.jsonl"
+        path = self.root / ".crew/runtime/agent-log.jsonl"
         return [json.loads(line) for line in
                 path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
@@ -325,7 +292,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(0, rc, report)
         # compose 是 dry-run：不写项目、不写 agent-log
         self.assertEqual(before, self.project_snapshot())
-        self.assertFalse((self.root / ".git/crew/agent-log.jsonl").exists())
+        self.assertFalse((self.root / ".crew/runtime/agent-log.jsonl").exists())
         self.assertIn("Builder", report["baseHeadings"])
         self.assertIn("引用", report["baseHeadings"])
         self.assertIn("职责边界", report["baseHeadings"])
@@ -342,8 +309,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(0, rc)
         start = self.start("builder", "qoder")
         self.assertEqual(0, start.returncode, start.stderr)
-        row = self.agent_log()[-1]
-        composed = Path(row["composedPath"]).read_text(encoding="utf-8")
+        composed = self._system_prompt()
         # H1 各一个、均交付：base 的 # Builder 未被项目同名根标题吞掉
         self.assertEqual(2, composed.count("# Builder"))
         # base 全文在前，项目追加在后（不做 section 合并）
@@ -375,7 +341,7 @@ class DispatchTest(unittest.TestCase):
     def test_tokens_render_to_real_paths_without_residue(self):
         start = self.start("builder", "qoder")
         self.assertEqual(0, start.returncode, start.stderr)
-        composed = Path(self.agent_log()[-1]["composedPath"]).read_text(encoding="utf-8")
+        composed = self._system_prompt()
         self.assertNotIn("{{", composed)
         self.assertIn(str(self.skill / "references/crew-rules.md"), composed)
         self.assertIn(str(self.skill / "references/crew-acceptance.md"), composed)
@@ -389,7 +355,7 @@ class DispatchTest(unittest.TestCase):
                         + "\n规划纪律：`{{plan_discipline}}`\n", encoding="utf-8")
         start = self.start("builder", "qoder")
         self.assertEqual(0, start.returncode, start.stderr)
-        composed = Path(self.agent_log()[-1]["composedPath"]).read_text(encoding="utf-8")
+        composed = self._system_prompt()
         self.assertIn(str(self.skill / "references/plan-discipline.md"), composed)
         self.assertNotIn("{{", composed)
 
@@ -486,7 +452,7 @@ class DispatchTest(unittest.TestCase):
     # ---------- ⑦ Qoder 命令构造 + 交付 + agent-log ----------
 
     def test_start_rejects_invalid_config_paths_before_herdr(self):
-        cfg_path = self.root / ".planning/orchestration.json"
+        cfg_path = self.root / ".crew/orchestration.json"
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg["hooks"]["paths"] = {"topology": "docs/orchestration/missing.md"}
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
@@ -498,7 +464,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual([], [c for c in self.herdr_calls() if c != ["agent", "list"]],
                     "除容量门只读 agent list（07B）外不得有 herdr 调用")
 
-    def test_list_discovers_opencode_custom_agent(self):
+    def test_list_discovers_custom_role_in_single_dir(self):
         self.write_role("opencode", "process-auditor", base="reviewer", custom=True,
                         capabilities=["read", "report"])
         proc = self.run_dispatch("list", "--json")
@@ -506,7 +472,8 @@ class DispatchTest(unittest.TestCase):
         roles = json.loads(proc.stdout)["roles"]
         entries = [r for r in roles if r.get("id") == "process-auditor"]
         self.assertEqual(1, len(entries), entries)
-        self.assertEqual("opencode", entries[0]["runtime"])
+        self.assertIsNone(entries[0]["runtime"])
+        self.assertEqual(".crew/agents/process-auditor.md", entries[0]["path"])
 
     def test_qoder_command_delivery_and_agent_log(self):
         _, compose_report = self.compose("builder", "qoder")
@@ -520,45 +487,47 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("--kind", argv)
         self.assertEqual("qodercli", argv[argv.index("--kind") + 1])
         self.assertEqual("wX:p1", argv[argv.index("--pane") + 1])
-        self.assertNotIn("--append-system-prompt", argv)
+        self.assertIn("--append-system-prompt", argv)
         self.assertNotIn("--plugin-dir", argv)
         self.assertNotIn("--agents", argv)
-        self.assertEqual("crew-builder", argv[argv.index("--agent") + 1])
+        self.assertNotIn("--agent", argv)
         # Qoder 会话名与 Herdr/dispatch 启动名一致，且位于 `--` 之后（runtime 参数）
         self.assertIn("--name", argv)
         self.assertEqual(argv[2], argv[argv.index("--name") + 1])
         self.assertLess(argv.index("--"), argv.index("--name"))
-        agent_path = self.root / ".qoder/agents/crew/builder.md"
-        self.assertTrue(agent_path.is_file())
-        agent_text = agent_path.read_text(encoding="utf-8")
-        self.assertIn("name: crew-builder", agent_text)
-        self.assertIn("BASE_ONLY_MARKER", agent_text)
+        system_prompt = argv[argv.index("--append-system-prompt") + 1]
+        self.assertIn(".crew/agents/builder.md", system_prompt)
+        self.assertIn("BASE_ONLY_MARKER", system_prompt)
+        self.assertIn("PROJECT_ONLY_MARKER", system_prompt)
+        self.assertIn("## 职责边界", system_prompt)
+        self.assertIn("## 项目约定", system_prompt)
+        self.assertNotIn("{{", system_prompt)
+        self.assertFalse((self.root / ".qoder/agents").exists())
+
+        role_path = self.root / ".crew/agents/builder.md"
+        self.assertTrue(role_path.is_file())
+        agent_text = role_path.read_text(encoding="utf-8")
+        self.assertIn("name: builder", agent_text)
         self.assertIn("PROJECT_ONLY_MARKER", agent_text)
-        self.assertIn("## 职责边界", agent_text)
-        self.assertIn("## 项目约定", agent_text)
 
         row = self.agent_log()[-1]
         self.assertEqual("start", row["action"])
         self.assertEqual("builder", row["role"])
         self.assertEqual("qoder", row["runtime"])
-        self.assertEqual("composed-agent", row["delivery"])
-        self.assertEqual(str(agent_path), row["composedPath"])
+        self.assertEqual("inline-role", row["delivery"])
+        self.assertEqual(str(role_path), row["composedPath"])
+        self.assertEqual(str(role_path), row["agentFile"])
         self.assertEqual("base", row["policySource"])
         self.assertIn("templates/agents/qoder/builder.md", row["baseRef"])
         self.assertIn("2.1.0", row["baseRef"])
         self.assertEqual(compose_report["composedSha256"], row["composedSha256"])
         self.assertEqual(sha256_file(self.role_path("qoder", "builder")),
                          row["overlaySha256"])
-        self.assertNotIn("composePath", row)  # T242：启动不再写 compose 快照
+        self.assertNotIn("composePath", row)
         self.assertNotIn("promptPath", row)
-        composed_path = Path(row["composedPath"])
-        self.assertTrue(composed_path.is_file())
-        composed = composed_path.read_text(encoding="utf-8")
-        self.assertIn("BASE_ONLY_MARKER", composed)
-        self.assertIn("PROJECT_ONLY_MARKER", composed)
-        self.assertIn("## 职责边界", composed)
-        self.assertIn("## 项目约定", composed)
-        self.assertNotIn("{{", composed)
+        prompts = [c for c in calls if c[:2] == ["agent", "prompt"]]
+        self.assertEqual(1, len(prompts), calls)
+        self.assertIn(".crew/agents/builder.md", prompts[0][3])
 
     def test_start_explicit_name_used_for_herdr_and_registry(self):
         proc = self.start("builder", "qoder", name="custom-builder")
@@ -567,7 +536,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(1, len(starts), starts)
         self.assertEqual("custom-builder", starts[0][2])
         registry = json.loads(
-            (self.root / ".git/crew/dispatch-agents.json").read_text(encoding="utf-8")
+            (self.root / ".crew/runtime/dispatch-agents.json").read_text(encoding="utf-8")
         )
         self.assertIn("custom-builder", registry)
         self.assertNotIn("proj-builder", registry)
@@ -578,14 +547,18 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(1, len(starts), self.herdr_calls())
         return starts[0]
 
+    def _system_prompt(self) -> str:
+        argv = self._start_argv()
+        self.assertIn("--append-system-prompt", argv)
+        return argv[argv.index("--append-system-prompt") + 1]
+
     def _registry(self) -> dict:
         return json.loads(
-            (self.root / ".git/crew/dispatch-agents.json").read_text(encoding="utf-8")
+            (self.root / ".crew/runtime/dispatch-agents.json").read_text(encoding="utf-8")
         )
 
     def test_start_rejects_explicit_permission_mode(self):
         # 2.2.32/T76/C2：生命周期参数只从配置解析，手传一律 rc=2 拒绝
-        self._write_composed("qoder", "builder")
         proc = self.run_dispatch(
             "start", "--role", "builder", "--runtime", "qoder",
             "--pane", "wX:p1", "--name", "yolo-builder",
@@ -594,7 +567,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("不再接受手传 --permission-mode", proc.stderr)
         self.assertFalse(
             [c for c in self.herdr_calls() if c[:2] == ["agent", "start"]])
-        self.assertFalse((self.root / ".git/crew/registry.json").exists())
+        self.assertFalse((self.root / ".crew/runtime/registry.json").exists())
 
     def test_start_uses_config_default_permission_mode(self):
         self.config["agents"] = {"permissionMode": "bypass_permissions"}
@@ -616,7 +589,6 @@ class DispatchTest(unittest.TestCase):
         # 配置存在也不接受手传覆盖（有配置走 config-default，无配置走空）
         self.config["agents"] = {"permissionMode": "bypass_permissions"}
         self.write_config()
-        self._write_composed("qoder", "builder")
         proc = self.run_dispatch(
             "start", "--role", "builder", "--runtime", "qoder",
             "--pane", "wX:p1", "--permission-mode", "default", "--json")
@@ -633,7 +605,6 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("", self._registry()["proj-builder"]["permissionMode"])
 
     def test_start_opencode_rejects_permission_mode_before_herdr(self):
-        self._write_composed("opencode", "firstmate")
         proc = self.run_dispatch(
             "start", "--role", "firstmate", "--runtime", "opencode",
             "--pane", "wX:pSRC", "--permission-mode", "bypass_permissions",
@@ -642,7 +613,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("角色模板", proc.stderr)
         self.assertFalse(
             [c for c in self.herdr_calls() if c[:2] == ["agent", "start"]])
-        self.assertFalse((self.root / ".git/crew/agent-log.jsonl").exists())
+        self.assertFalse((self.root / ".crew/runtime/agent-log.jsonl").exists())
 
     def test_start_opencode_records_template_mechanism(self):
         proc = self.start("firstmate", "opencode")
@@ -719,7 +690,7 @@ class DispatchTest(unittest.TestCase):
 
     # ---------- ⑧ opencode 命令构造 + 交付 ----------
 
-    def test_opencode_composed_agent_delivery(self):
+    def test_opencode_single_role_delivery_and_shim(self):
         _, compose_report = self.compose("firstmate", "opencode")
         proc = self.start("firstmate", "opencode", pane="wX:pSRC")
         self.assertEqual(0, proc.returncode, proc.stderr)
@@ -734,21 +705,29 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("--name", argv)
 
         row = self.agent_log()[-1]
-        self.assertEqual("composed-agent", row["delivery"])
+        self.assertEqual("single-role", row["delivery"])
         self.assertEqual(compose_report["composedSha256"], row["composedSha256"])
-        agent_file = self.root / ".opencode/agent/crew-firstmate.md"
-        self.assertTrue(agent_file.is_file())
-        text = agent_file.read_text(encoding="utf-8")
+        role_file = self.root / ".crew/agents/firstmate.md"
+        self.assertTrue(role_file.is_file())
+        role_text = role_file.read_text(encoding="utf-8")
+        self.assertIn("PROJECT_ONLY_MARKER", role_text)
+        outcome = dispatch_mod.build_compose(self.root, "firstmate", "opencode")
+        self.assertTrue(outcome.ok, outcome.errors)
+        self.assertIn("BASE_ONLY_MARKER", outcome.composed_body)
+        self.assertIn("PROJECT_ONLY_MARKER", outcome.composed_body)
+        self.assertEqual(str(role_file), row["composedPath"])
+        self.assertEqual(str(role_file), row["agentFile"])
+
+        shim = self.root / ".crew/runtime/opencode/agents/crew-firstmate.md"
+        self.assertTrue(shim.is_file())
+        text = shim.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\n"))
         frontmatter = text.split("---\n", 2)[1]
-        self.assertIn("permission:", frontmatter)
-        self.assertIn("SendMessage: false", frontmatter)
-        self.assertIn("BASE_ONLY_MARKER", text)
-        self.assertIn("PROJECT_ONLY_MARKER", text)
-        self.assertLess(text.index("BASE_ONLY_MARKER"), text.index("PROJECT_ONLY_MARKER"))
-        self.assertNotIn("{{", text)
-        self.assertFalse(list((self.root / ".opencode/agent").rglob("*composed*")))
-        self.assertEqual(str(agent_file), row["composedPath"])
+        self.assertIn("mode: primary", frontmatter)
+        self.assertIn(".crew/agents/firstmate.md", text)
+        self.assertNotIn("BASE_ONLY_MARKER", text)
+        self.assertNotIn("PROJECT_ONLY_MARKER", text)
+        self.assertFalse((self.root / ".opencode/agent").exists())
 
     # ---------- ⑩ 项目零写入 / 不生成第二份 ----------
 
@@ -927,18 +906,24 @@ class DispatchTest(unittest.TestCase):
             [c for c in self.herdr_calls() if c[:2] == ["agent", "start"]])
 
     def test_project_role_file_zero_write_and_no_second_copy(self):
-        self._write_composed("qoder", "builder")
-        self._write_composed("opencode", "firstmate")
-        before = self.project_snapshot()
+        before = {
+            rel: sha for rel, sha in self.project_snapshot().items()
+            if not rel.startswith(".crew/runtime/")
+        }
         self.assertEqual(0, self.start("builder", "qoder").returncode)
         self.assertEqual(0, self.start("firstmate", "opencode", pane="wX:pS").returncode)
-        after = self.project_snapshot()
+        after = {
+            rel: sha for rel, sha in self.project_snapshot().items()
+            if not rel.startswith(".crew/runtime/")
+        }
         self.assertEqual(before, after)
-        self.assertEqual(1, len(list((self.root / ".qoder/agents").glob("builder*.md"))))
-        self.assertFalse(list((self.root / ".qoder/agents").rglob("*composed*")))
+        self.assertEqual(1, len(list((self.root / ".crew/agents").glob("builder*.md"))))
+        for legacy in (".qoder/agents", ".claude/agents", ".opencode/agent"):
+            self.assertFalse((self.root / legacy).exists(), legacy)
         leaked = [
             path for path in self.root.rglob("*composed*")
             if ".git/" not in path.relative_to(self.root).as_posix()
+            and not path.relative_to(self.root).as_posix().startswith(".crew/runtime/")
         ]
         self.assertEqual([], leaked)
 

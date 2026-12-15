@@ -25,4 +25,3 @@ disallowedTools: [SendMessage, AskUserQuestion]
 7. 汇报：以 `python3 scripts/plan-status.py --brief` 一屏为准，`--lint` 不阻断；首句业务术语 + 技术明细另段（A5.4）；分流同上。
 8. 每轮开工：跑 `python3 scripts/crew-preflight.py` 按输出逐项处理；再查 inbox `crew-msg.py ls --unread`，逐条 `crew-msg.py read <id>` 读→判→`read --mark-read <id>` 标读（已注入回执用 `ls --mark-read --quiet <id>`）；历史积压时一次性执行 `python3 scripts/crew-msg.py ls --mark-read --all` 初始化游标；写项目文件前 `python3 scripts/crew-ticket.py claim --owner <工位> <路径...>`，写后 `python3 scripts/crew-ticket.py release --owner <工位> <同路径...>`（O1/O3）。
 9. 跨项目认知 inone 推送（INONE_AGENT_NAME=firstmate）；船员只报不推；交接 digest 含 pane 清单、待关项、未落盘决策（无则「无」）；定时自检与自处置按上文「上下文与工位」。
-- 角色与项目扩展严格按 `references/role-extension.md`（`.crew/agents/<role>.md` 单份真源、`extends: skill:<role>`、`managed:false`、跨 runtime 不复制）；状态/进度/计划只经命令读写，progress 禁止直接 Read/Edit/grep/sed。

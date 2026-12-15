@@ -1995,8 +1995,7 @@ class Doctor:
         return proc.returncode, proc.stdout, proc.stderr
 
     def check_role_discovery_qoder(self) -> Result:
-        nested = [path for path in self.nested_role_files()
-                  if ".qoder/agents" in path.as_posix()]
+        nested = self.nested_role_files()
         if nested:
             return Result("role.discovery.qoder", "fail",
                           f"非规范落点：{[p.relative_to(self.root).as_posix() for p in nested]}")
@@ -2009,8 +2008,7 @@ class Doctor:
                       "角色源统一在 .crew/agents，不依赖 Qoder 注册文件")
 
     def check_role_discovery_opencode(self) -> Result:
-        nested = [path for path in self.nested_role_files()
-                  if ".opencode/agent" in path.as_posix()]
+        nested = self.nested_role_files()
         if nested:
             return Result("role.discovery.opencode", "fail",
                           "非规范落点："
@@ -2025,8 +2023,7 @@ class Doctor:
 
     def check_role_discovery_claude(self) -> Result:
         """claude 栈不再使用 `.claude/agents` 角色文件。"""
-        nested = [path for path in self.nested_role_files()
-                  if ".claude/agents" in path.as_posix()]
+        nested = self.nested_role_files()
         if nested:
             return Result("role.discovery.claude", "fail",
                           "非规范落点："
@@ -2170,7 +2167,12 @@ class Doctor:
         if (self.root / ".git").is_file() and (self.root / ".git/crew").exists():
             return Result("runtime.dir", "fail",
                           f"worktree 内出现本地状态目录：{self.root / '.git/crew'}")
-        mode = "non-git" if crew.name == ".crew" and crew.parent == self.root else "git"
+        try:
+            import crew_paths
+            _common, code, _detail = crew_paths.git_common_dir_reason(self.root)
+            mode = "non-git" if code == "not_git" else "git"
+        except Exception:  # noqa: BLE001 - 解析失败按 non-git 保守告警
+            mode = "non-git" if not (self.root / ".git").exists() else "git"
         if mode == "non-git":
             return Result("runtime.dir", "warn", f"非 git 项目，降级 {crew}（mode=non-git）")
         return Result("runtime.dir", "pass", f"crewDir={crew}")

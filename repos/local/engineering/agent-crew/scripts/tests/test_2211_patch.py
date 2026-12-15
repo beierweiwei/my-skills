@@ -68,11 +68,12 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
             with self.subTest(runtime=runtime):
                 text = read(path)
                 for phrase in (
-                    "口头决策当轮落盘",
+                    "口头决策当轮经统一命令落盘",
                     "Captain 口头/会话决策",
                     "当轮",
                     "progress.md",
-                    "已落盘：<文件>/<条目>",
+                    "crew-ops.py progress append --flow portfolio",
+                    "已落盘条目",
                     "生效口径与时间",
                     "未落盘不得当作已决执行",
                 ):
@@ -102,7 +103,8 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
         self.assertIn("G6 口头决策落盘", g6_line)
         for phrase in (
             "当轮",
-            "已落盘：",
+            "progress append --flow portfolio",
+            "已落盘条目",
             "未落盘不得当作已决执行",
             "未落盘决策",
         ):

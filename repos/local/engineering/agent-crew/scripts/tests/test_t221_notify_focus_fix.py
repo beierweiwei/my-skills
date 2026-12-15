@@ -40,7 +40,7 @@ class T221NotifyFocusFixTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".planning").mkdir()
-        (self.root / ".crew").mkdir()
+        (self.root / ".crew" / "runtime").mkdir(parents=True, exist_ok=True)
         (self.root / ".planning" / "orchestration.json").write_text(
             '{"guard": {"focusedEmptyInject": true}}', encoding="utf-8")
 

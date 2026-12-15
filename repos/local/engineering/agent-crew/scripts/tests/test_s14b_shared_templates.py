@@ -75,22 +75,20 @@ class SharedBodyTest(unittest.TestCase):
         (self.root / ".planning/portfolio").mkdir(parents=True)
         self.config = dict(CONFIG, skillRoot=str(self.skill))
         self.write_config()
-        self.write_role("qoder", "builder")
-        self.write_role("claude", "builder")
+        self.write_role("builder")
 
     def write_config(self) -> None:
-        path = self.root / ".planning/orchestration.json"
+        path = self.root / ".crew/orchestration.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.config, ensure_ascii=False, indent=2) + "\n",
                         encoding="utf-8")
 
-    def write_role(self, runtime: str, role: str) -> None:
-        rel = (Path(".qoder/agents") if runtime == "qoder"
-               else Path(".claude/agents")) / f"{role}.md"
+    def write_role(self, role: str) -> None:
+        rel = Path(".crew/agents") / f"{role}.md"
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = {
-            "id": role, "runtime": runtime, "extends": f"skill:{role}",
+            "id": role, "extends": f"skill:{role}",
             "managed": False, "capabilities": BUILDER_CAPS, "gates": [],
             "lifecycle": "keep-until", "prompt": rel.as_posix(),
         }

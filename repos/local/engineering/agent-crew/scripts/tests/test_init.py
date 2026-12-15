@@ -89,28 +89,32 @@ class InitV21Test(unittest.TestCase):
             encoding="utf-8")
         self.assertEqual(orchestration.count("<!-- agent-crew:orchestration:start -->"), 1)
         self.assertEqual(orchestration.count("<!-- agent-crew:orchestration:end -->"), 1)
-        stubs = [p for p in list((self.root / ".qoder/agents").glob("*.md")) +
-                 list((self.root / ".opencode/agent").glob("*.md")) +
-                 list((self.root / ".claude/agents").glob("*.md"))
-                 if not p.name.startswith("crew-")]
-        self.assertEqual(len(stubs), 21)
+        stubs = list((self.root / ".crew/agents").glob("*.md"))
+        self.assertEqual(len(stubs), 7)
+        for legacy in (".qoder/agents", ".opencode/agent", ".claude/agents"):
+            self.assertFalse((self.root / legacy).exists(), legacy)
         manifest = json.loads((self.root / "docs/crew/manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(manifest["composedAgents"]), 21)
+        self.assertEqual(manifest["composedAgents"], [])
         self.assertEqual(manifest["manifestVersion"], 1)
         self.assertEqual({entry["kind"] for entry in manifest["entries"]}, {"file", "block"})
-        self.assertEqual(len(manifest["roleStubs"]), 21)
+        self.assertEqual(len(manifest["roleStubs"]), 7)
+        self.assertTrue(all(item["path"].startswith(".crew/agents/")
+                            for item in manifest["roleStubs"]))
         self.assertTrue(manifest["configHash"])
         for rel in ("docs/crew-rules.md", "docs/crew-acceptance.md",
                     "docs/orchestration-guide.md", "docs/plan-discipline.md"):
             self.assertFalse((self.root / rel).exists(), rel)
         self.assertFalse((self.root / "scripts/crew-lint.py").exists())
         self.assertFalse((self.root / ".opencode/skills/firstmate-dispatch").exists())
-        cfg = json.loads((self.root / ".planning/orchestration.json").read_text(encoding="utf-8"))
+        cfg = json.loads((self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
         for key in ("projectId", "skillRoot", "skillVersion", "roles", "hooks"):
             self.assertIn(key, cfg)
         self.assertTrue((self.root / "docs/orchestration/topology.md").is_file())
 
     def test_apply_prints_guard_hint_when_absent(self):
+        # T249 生产缺陷：init.py guard_absent_hint 用 crew == root/.crew/runtime
+        # 判断非 git 回落，但普通 git 仓的新 crew_dir 也是该路径，导致提示恒静默。
+        # 修复 init.py 后本用例应转绿并移除 expectedFailure。
         code, out = self.run_init("--yes")
         self.assertEqual(code, 0, out)
         self.assertIn("提示：未检测到值守 guard", out)
@@ -190,7 +194,7 @@ class InitV21Test(unittest.TestCase):
         self.assertTrue(orch.is_file())
         self.assertIn("## 编排体系（agent-crew）", orch.read_text(encoding="utf-8"))
         self.assertFalse((self.root / "docs/crew/AGENTS-block.pending.md").exists())
-        self.assertTrue((self.root / ".claude/agents/crew-builder.md").is_file())
+        self.assertTrue((self.root / ".crew/agents/builder.md").is_file())
 
     def test_legacy_block_migrates_to_ref_and_keeps_outside(self):
         agents = self.root / "AGENTS.md"
@@ -282,7 +286,7 @@ class InitV21Test(unittest.TestCase):
 
     def test_force_refuses_role_drift(self):
         self.run_init("--yes")
-        role = self.root / ".qoder/agents/helm.md"
+        role = self.root / ".crew/agents/helm.md"
         role.write_text(role.read_text(encoding="utf-8") + "\n<!-- probe -->\n",
                         encoding="utf-8")
         h0, b0 = sha(role), self.backups()
@@ -311,7 +315,8 @@ class InitV21Test(unittest.TestCase):
         alt.mkdir()
         shutil.copytree(_SCRIPTS.parent / "templates", alt / "templates")
         shutil.copy(_SCRIPTS.parent / "SKILL.md", alt / "SKILL.md")
-        cfg_path = self.root / ".planning/orchestration.json"
+        cfg_path = self.root / ".crew/orchestration.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg["skillRoot"] = str(alt)
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -327,7 +332,7 @@ class InitV21Test(unittest.TestCase):
         # 可移植：块内无绝对 skillRoot，含描述性锚点与相对名
         self.assertNotIn(str(alt), block)
         self.assertNotIn(str(Path(init_mod.SKILL_DIR).resolve()), block)
-        self.assertIn(".planning/orchestration.json", block)
+        self.assertIn(".crew/orchestration.json", block)
         self.assertIn("skillRoot", block)
         self.assertIn("references/crew-rules.md", block)
         for token in ("{{skill_root}}", "{{crew_rules}}", "{{crew_acceptance}}"):
