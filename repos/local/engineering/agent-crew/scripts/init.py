@@ -64,7 +64,7 @@ TEMPLATES = SKILL_DIR / "templates"
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
 MARK_PREFIX = "<!-- agent-crew:orchestration:"
-SKILL_VERSION_FALLBACK = "2.2.114"
+SKILL_VERSION_FALLBACK = "2.2.115"
 
 CONFIG_REL = Path(".crew/orchestration.json")
 LEGACY_CONFIG_REL = Path(".planning/orchestration.json")

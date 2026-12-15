@@ -1,25 +1,43 @@
 # Changelog
 
-## 未发布 — T256 角色文件减法 + 项目规则优先级措辞统一
+## 2.2.115 — 2026-12-16
+
+本版汇总 T249/T250/T251/T252/T253/T254 与 T256：`.crew` 角色单源统一布局与单测迁移、crew-ops plan next-step 写命令、dispatch list 容错、ctx 单源 statusline 文件、registry fail-closed、角色文件减法与项目规则优先口径。项目侧同步 `verify-crew` 适配（项目 `44d1fd2`）与 playbooks 同步（`9a9427e`）。
+
+### T256 角色文件减法 + 项目规则优先级措辞统一
 
 - 优先级口径统一：角色模板（`templates/agents/_shared/*.body.md` 与 opencode 独立模板）`## 引用` 首条统一为「项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；细节用 `grep -n` + Read offset+limit 定向取段。」；旧「项目 AGENTS.md 与 doc_context 优先」等误导措辞清零。
 - 规则正文同步：`references/plan-discipline.md`、`references/crew-acceptance.md`（保留 A4.1 实质规则）、`templates/skills/firstmate-dispatch/SKILL.md` 统一为项目规则优先口径。
 - 角色文件减法：删除 `references/role-details.md` 过时旧模板摘录（117KB→889B，仅留真源指针）；合并 T242 提交/回执、progress/Next Step 写入、F4 工位处置、角色扩展等重复段落；去掉脚本已默认校验/阈值细节（回执证据拒收、默认值复述等）；三栈 21 个角色组合产物体量全部不增（前后对比见 `.planning/evidence/t256/slim-audit.md`）。
 - 回归：新增 `scripts/tests/test_t256_role_priority_slim.py`（三栈全角色引用首条、旧措辞生产目录清零、规则正文口径、体量不增、脚本默认校验不复述）；更新 `test_s1_consistency.py` A4.1 断言。
 
-## 未发布 — T251 plan Next Step 专用写命令（crew-ops）+ 暴露面同步
+### T249 角色单一真源与 `.crew` 统一布局 + progress 统一写入
+
+- 项目角色单一真源 `.crew/agents/<role>.md`（技能基类 + 项目增量，`extends: skill:<role>`、`managed:false`、runtime 无关）；配置 `.crew/orchestration.json`；运行状态 `.crew/runtime/`（原 `.git/crew/`，默认 gitignore）。
+- statusline ctx 快照迁 `.crew/runtime/ctx`；新增 `crew-ops.py progress append --flow <流> --entry "<单行>"` 统一写 progress；迁移门禁与 `references/role-extension.md` 角色扩展正文。
+
+### T250 迁移旧布局单测并修复 T249 遗留缺陷
+
+- 271 个测试文件迁移到 `.crew/agents` + `.crew/orchestration.json` + `.crew/runtime` 新布局，全量 271/271 通过。
+- 修复 8 类 T249 遗留缺陷：preflight `check_layout` 缺 `TITLES["layout"]` 崩溃、`crew-msg._project_root_from_crew` 未识别 `.crew/runtime`、`crew_identity.default_registry_path` 旧路径、`init.guard_absent_hint` 非 git 判定、doctor 嵌套角色过滤与 `runtime.dir` 判定、`upgrade._upgrade_apply_locked` 超长拆分、首注入模板与角色组合正文超预算压缩。
+
+### T252 dispatch list 容错 + doctor overlay any 标签
+
+- `dispatch.py list` 容忍 `.crew/agents` 单源角色 `runtime=None`（文本展示 `-`，保持 8 列宽与 `--json` 结构不变）；`doctor role.overlay_budget` 在 `runtime=None` 时显示 `any`；`test_t249_layout` 补 7 角色 list 文本/JSON 与 overlay 标签回归。
+
+### T251 plan Next Step 专用写命令（crew-ops）+ 暴露面同步
 
 - `crew-ops.py plan next-step --flow <流> (--append "<单行>" | --remove "<整条或唯一子串>" | --set "<单行>" [--set ...])`：只改 `## Next Step` 节并原子写（保留其余章节与文件格式），写后回显条目；复用 `plan show` 的 flow/文件解析（`task_plan.md`/`plan.md`）。校验单行、≤10 条、≤200 字、禁止 ✅/[x]；超限/非法/匹配不到/多条歧义 rc≠0 且不写盘；文件或章节缺失报错附可执行下一步。
 - 文档/暴露面同步（脚本能力↔说明）：`references/plan-discipline.md`、`references/role-extension.md`（删「暂无专用 Next Step 命令」缺口，写用法与口径）、`references/receipts.md`（T186 写入口补 `plan next-step`/`progress append`）、`references/role-details.md`、`SKILL.md`、CHANGELOG；`templates/agents/_shared/*.body.md`（helm/firstmate/builder/planner/reviewer/runner/scout）与 `templates/agents/opencode/firstmate.md` 写明何时调用。
 - 回归：新增 `scripts/tests/test_t251_plan_next_step.py`（追加/移除/整体设置、flow 路径、非法输入 rc≠0 不写盘、原子写、其余章节保留、`plan show`/`plan-status --brief` 回读一致）；更新 `test_t243_ops.py` L0 地图命令暴露断言。
 
-## 未发布 — T254 registry 损坏/并列 fail-closed（不回落 default qoder）
+### T254 registry 损坏/并列 fail-closed（不回落 default qoder）
 
 - `dispatch.py::locate_role`：未显式 `--runtime` 且配置未指定 backend 时，registry 损坏/不可读/顶层非 JSON 对象/最新记录并列歧义 → 直接报错（compose/start rc=1，不回落 default qoder）；错误文案区分「损坏」与「并列/歧义」，附文件路径、异常摘要与修复命令（`doctor.py --only registry.runtime` / 重建注册表 / 显式 `--runtime`）。无现役记录仍按既有默认 qoder 回落；显式 `--runtime` 优先且不读 registry。
 - `registry_runtime_resolution` 返回 `errorKind`（`corrupt` / `ambiguous` / `no_records`）；`load_registry` 顶层非 JSON 对象按损坏报错；`compose/start --runtime` help 与 `references/dispatch.md`、`templates/playbooks/release.md` 同步 fail-closed 口径。
 - 回归：`test_2218_fb043_compose_runtime.py` / `test_t57_dispatch_claude.py` 并列回落用例迁移为 fail-closed 断言；新增 registry JSON 损坏/不可读/顶层非对象/并列歧义及 start 失败不触 herdr 回归。
 
-## 未发布 — T253 ctx 单一 statusline 文件源（不读屏）
+### T253 ctx 单一 statusline 文件源（不读屏）
 
 - ctx 读取统一走 statusline 文件（`<crew-dir>/ctx/*.json`，session/pane 精确匹配 + TTL，`used_percentage` 优先、`current_usage` 兜底）：dispatch 门禁、guard、doctor、preflight、crew-ops 共用同一入口 `crew_util.read_ctx_file` / `crew_prompt_adapters.read_ctx`。
 - 删除屏幕抓取 ctx 路径：`parse_ctx_k`/`read_ctx_k`/多源重试计划与 guard 失败快照；文件缺失/过期/schema 非法/不匹配一律未知（dispatch 未知放行 + `ctx_unknown_allowed=1` 审计；guard/doctor 只记录/告警、不自动动作）。
