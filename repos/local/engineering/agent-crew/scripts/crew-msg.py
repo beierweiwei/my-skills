@@ -56,7 +56,7 @@
 示例：
   python3 scripts/crew-msg.py write --from builder-1 --runtime opencode --task T-1 \\
       --status done --summary "切片完成" --commit abc123 \\
-      --changed-file scripts/foo.py --evidence "python3 -m unittest ..." \\
+      --branch main --evidence "python3 -m unittest ..." \\
       --work-slot "builder·T-1" --to helm
   python3 scripts/crew-msg.py ls --status blocked
   python3 scripts/crew-msg.py ls --unread
@@ -156,6 +156,8 @@ DIGEST_MAX_LINES = 10
 DIGEST_MAX_BYTES = 2048
 # T191：单条回执落盘 JSON 硬上限；超限拒收并提示精简（不静默截断，schema 不变）。
 RECEIPT_MAX_BYTES = 4096
+# T242：回执精简——worker 自行提交，新回执只带 commit（+可选 worktree/branch），
+# 不再要求/发送 changed_files[]；旧回执含 changed_files 仍原样可读。
 RECEIPT_FIELDS = (
     "receipt_id",
     "from",
@@ -163,7 +165,6 @@ RECEIPT_FIELDS = (
     "task",
     "status",
     "commit",
-    "changed_files",
     "evidence",
     "work_slot",
     "findings",
@@ -254,7 +255,9 @@ def build_receipt(
     status: str,
     summary: str,
     commit: str = "",
-    changed_files: list[str] | None = None,
+    worktree: str = "",
+    branch: str = "",
+    changed_files: list[str] | None = None,  # 旧回执/夹具兼容；新流程不写
     evidence: list[str] | None = None,
     work_slot: str = "",
     findings: list[str] | None = None,
@@ -281,15 +284,7 @@ def build_receipt(
     for field, value in (("from", from_), ("task", task), ("summary", summary)):
         if not isinstance(value, str) or not value.strip():
             raise CrewMsgError(f"--{field} 不能为空")
-    # S6：可选字段，非负 int；bool 是 int 子类需显式排除；非法即拒绝、不落文件。
-    if handoff_read_bytes is not None and (
-        isinstance(handoff_read_bytes, bool)
-        or not isinstance(handoff_read_bytes, int)
-        or handoff_read_bytes < 0
-    ):
-        raise CrewMsgError(
-            f"--handoff-read-bytes 须为非负整数，收到: {handoff_read_bytes!r}"
-        )
+    _validate_handoff_read_bytes(handoff_read_bytes)
     rid = receipt_id or make_receipt_id(from_)
     validate_receipt_id(rid)
     missing_items = _optional_report_fields(decisions_needed, phase, missing, status)
@@ -300,15 +295,46 @@ def build_receipt(
         "task": task,
         "status": status,
         "commit": commit,
-        "changed_files": list(changed_files or []),
         "evidence": list(evidence or []),
         "work_slot": work_slot,
         "findings": list(findings or []),
         "summary": summary,
         "ts": ts or utc_now(),
     }
-    # 2.2.32/T76/B2：可选收件方字段（--to 的回执留存）——guard 兜底桶据此精确
-    # 归属（旧回执无该字段回退 work_slot/task 正文匹配，向后兼容不强制）。
+    _attach_optional_receipt_fields(
+        receipt, worktree=worktree, branch=branch,
+        changed_files=changed_files, to=to,
+        handoff_read_bytes=handoff_read_bytes,
+        decisions_needed=decisions_needed, phase=phase,
+        missing_items=missing_items, review_commit=review_commit)
+    _attach_gate_fields(receipt, task_refs, completion, remaining, kind,
+                        change_type, evidence_type, evidence_level)
+    return receipt
+
+
+def _validate_handoff_read_bytes(value: int | None) -> None:
+    """S6：可选字段，非负 int；bool 是 int 子类需显式排除；非法即拒绝、不落文件。"""
+    if value is not None and (
+        isinstance(value, bool) or not isinstance(value, int) or value < 0
+    ):
+        raise CrewMsgError(
+            f"--handoff-read-bytes 须为非负整数，收到: {value!r}")
+
+
+def _attach_optional_receipt_fields(receipt: dict, *, worktree: str,
+                                    branch: str, changed_files: list[str] | None,
+                                    to: str, handoff_read_bytes: int | None,
+                                    decisions_needed: list[str] | None,
+                                    phase: str,
+                                    missing_items: list[str],
+                                    review_commit: str) -> None:
+    """可选字段落盘：worktree/branch、兼容 changed_files、to/派生字段/评审对象。"""
+    if isinstance(worktree, str) and worktree.strip():
+        receipt["worktree"] = worktree.strip()
+    if isinstance(branch, str) and branch.strip():
+        receipt["branch"] = branch.strip()
+    if changed_files is not None:
+        receipt["changed_files"] = list(changed_files)
     if isinstance(to, str) and to.strip():
         receipt["to"] = to.strip()
     if handoff_read_bytes is not None:
@@ -319,12 +345,8 @@ def build_receipt(
         receipt["phase"] = phase.strip()
     if missing_items:
         receipt["missing"] = missing_items
-    # T135：评审对象固定 commit（kind=review 可选；缺失由闸门记录）。
     if isinstance(review_commit, str) and review_commit.strip():
         receipt["review_commit"] = review_commit.strip()
-    _attach_gate_fields(receipt, task_refs, completion, remaining, kind,
-                        change_type, evidence_type, evidence_level)
-    return receipt
 
 
 def _attach_gate_fields(receipt: dict, task_refs, completion, remaining,
@@ -421,7 +443,7 @@ def receipt_size_bytes(receipt: dict) -> int:
 def _receipt_field_bytes(receipt: dict) -> str:
     """超限提示用：列出主要字段（含闸门 gate）的 JSON 字节占用。"""
     parts = []
-    for key in ("summary", "changed_files", "findings", "evidence",
+    for key in ("summary", "findings", "evidence",
                 "missing", "remaining", "gate"):
         value = receipt.get(key)
         if value is None:
@@ -439,9 +461,9 @@ def _enforce_receipt_size(receipt: dict) -> None:
         return
     raise CrewMsgError(
         f"回执体积 {size} 字节 > 上限 {RECEIPT_MAX_BYTES} 字节（T191），未写入。\n"
-        "精简：summary 只写结论/下一步；长文、全量文件清单与命令原始输出放报告"
-        "文件，evidence 用 report:<path> / commit:<sha> 指针；changed_files 只列"
-        "关键文件。\n"
+        "精简：summary 只写结论/下一步；长文与命令原始输出放报告"
+        "文件，evidence 用 report:<path> / commit:<sha> 指针；提交定位只写 "
+        "commit（可选 worktree/branch）。\n"
         f"字段占用（字节）：{_receipt_field_bytes(receipt)}")
 
 
@@ -749,7 +771,12 @@ def format_message(receipt: dict) -> str:
     ]
     if receipt.get("commit"):
         lines.append(f"commit: {receipt['commit']}")
+    if receipt.get("worktree"):
+        lines.append(f"worktree: {receipt['worktree']}")
+    if receipt.get("branch"):
+        lines.append(f"branch: {receipt['branch']}")
     if receipt.get("changed_files"):
+        # 旧回执兼容只读
         lines.append("changed_files: " + ", ".join(map(str, receipt["changed_files"])))
     if receipt.get("evidence"):
         lines.append("evidence: " + " | ".join(map(str, receipt["evidence"])))
@@ -1829,8 +1856,7 @@ def _cmd_write(args, crew_dir: Path) -> int:
         raise CrewMsgError("缺少 --task（或 --ticket 内 task）")
     if not summary:
         raise CrewMsgError("缺少 --summary")
-    changed_files = list(args.changed_file)
-    changed_files += [item for item in ticket_files if item not in changed_files]
+    _ = ticket_files  # T242：回执不再写 changed_files；--ticket 只补 task
     evidence = validate_evidence_refs(list(args.evidence), Path.cwd(), crew_dir)
     receipt = build_receipt(
         from_=args.from_,
@@ -1839,7 +1865,8 @@ def _cmd_write(args, crew_dir: Path) -> int:
         status=args.status,
         summary=summary,
         commit=args.commit,
-        changed_files=changed_files,
+        worktree=getattr(args, "worktree", "") or "",
+        branch=getattr(args, "branch", "") or "",
         evidence=evidence,
         work_slot=args.work_slot,
         findings=args.finding,
@@ -2832,7 +2859,8 @@ def _common_parser() -> argparse.ArgumentParser:
 
 _BUILD_PARSER_EPILOG = """\
 回执字段：receipt_id / from / runtime / task / status(done|blocked|captain) / commit /
-changed_files[] / evidence[] / work_slot / findings[] / summary / ts；to（可选，2.2.32/T76：
+evidence[] / work_slot / findings[] / summary / ts；worktree / branch（可选，T242：worker
+自行提交定位；旧回执 changed_files[] 仍可读）；to（可选，2.2.32/T76：
 --to 落进回执留存，guard 兜底桶据此精确归属收件工位）；phase / decisions_needed[]
 （可选，2.2.34：旧回执无该字段同样可读，供 plan-status --reports 派生）。
 status=captain 表示 ⏸ 待 Captain。回执先原子落盘，推送失败不影响回执成立。
@@ -2877,10 +2905,16 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
 
 
 def _add_work_fields_args(write) -> None:
-    """T171：kind=work 的改动类型/证据类型/证据层级参数（枚举真源 receipt_gate）。"""
+    """T171/T242：工单补全/改动类型/证据类型/证据层级 + 提交定位参数。"""
+    write.add_argument(
+        "--worktree", default="", help="可选：worktree 路径（可省略）"
+    )
+    write.add_argument(
+        "--branch", default="", help="可选：分支名（可省略或写主线）"
+    )
     write.add_argument(
         "--ticket", default=None, metavar="PATH",
-        help="T176：从工单 JSON 补齐 task/changed_files；summary 缺省写占位，"
+        help="T176：从工单 JSON 补齐 task；summary 缺省写占位，"
              "不臆造结论")
     write.add_argument(
         "--change-type", default="", choices=CHANGE_TYPES or None,
@@ -2905,9 +2939,6 @@ def _add_write_parser(subparsers, common) -> None:
     )
     write.add_argument("--summary", default="", help="一句话结论（--ticket 未给时写占位）")
     write.add_argument("--commit", default="", help="commit hash（可空）")
-    write.add_argument(
-        "--changed-file", action="append", default=[], metavar="PATH", help="改动文件（可重复）"
-    )
     write.add_argument(
         "--evidence", action="append", default=[], metavar="REF", help="证据指针（可重复）"
     )

@@ -4,7 +4,7 @@
 B1 plan-status --write：Phase 全部 todo 勾选且非终态 → 回填 complete；
 有条目未勾选/⏸ 或已 complete → 不动；portfolio 不改；Next Step 全为终态措辞
 但阶段未完成 → 只 stderr 提醒，不改人工文本。
-B2 crew-msg write --ticket：从工单生成回执骨架（task/changed_files 补齐、
+B2 crew-msg write --ticket：从工单生成回执骨架（task 补齐、
 summary 占位、不臆造结论）。
 """
 
@@ -141,20 +141,26 @@ class TicketSkeletonTest(unittest.TestCase):
         files = sorted((self.crew / "inbox").glob("*.json"))
         return json.loads(files[-1].read_text(encoding="utf-8"))
 
-    def test_ticket_fills_task_and_files(self):
+    def test_ticket_fills_task_only(self):
+        # T242：--ticket 只补 task；回执不再写 changed_files。
         code, _out, err = self._write()
         self.assertEqual(0, code, err)
         receipt = self._receipt()
         self.assertEqual("T-9", receipt["task"])
-        self.assertEqual(["scripts/a.py", "scripts/b.py"],
-                         receipt["changed_files"])
+        self.assertNotIn("changed_files", receipt)
         self.assertEqual("<待填写>", receipt["summary"])
         self.assertEqual("done", receipt["status"])
 
-    def test_cli_changed_file_merges(self):
-        self._write("--changed-file", "scripts/c.py")
-        self.assertEqual(["scripts/c.py", "scripts/a.py", "scripts/b.py"],
-                         self._receipt()["changed_files"])
+    def test_cli_worktree_branch_written(self):
+        # T242：提交定位只写 commit + 可选 worktree/branch。
+        code, _out, err = self._write("--commit", "abc1234",
+                                      "--worktree", "/tmp/wt", "--branch", "main")
+        self.assertEqual(0, code, err)
+        receipt = self._receipt()
+        self.assertEqual("abc1234", receipt["commit"])
+        self.assertEqual("/tmp/wt", receipt["worktree"])
+        self.assertEqual("main", receipt["branch"])
+        self.assertNotIn("changed_files", receipt)
 
     def test_missing_ticket_rc1(self):
         code, _out, err = run_main(crew_msg_module, [

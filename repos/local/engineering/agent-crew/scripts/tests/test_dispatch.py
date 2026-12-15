@@ -343,7 +343,7 @@ class DispatchTest(unittest.TestCase):
         start = self.start("builder", "qoder")
         self.assertEqual(0, start.returncode, start.stderr)
         row = self.agent_log()[-1]
-        composed = Path(row["promptPath"]).read_text(encoding="utf-8")
+        composed = Path(row["composedPath"]).read_text(encoding="utf-8")
         # H1 各一个、均交付：base 的 # Builder 未被项目同名根标题吞掉
         self.assertEqual(2, composed.count("# Builder"))
         # base 全文在前，项目追加在后（不做 section 合并）
@@ -375,7 +375,7 @@ class DispatchTest(unittest.TestCase):
     def test_tokens_render_to_real_paths_without_residue(self):
         start = self.start("builder", "qoder")
         self.assertEqual(0, start.returncode, start.stderr)
-        composed = Path(self.agent_log()[-1]["promptPath"]).read_text(encoding="utf-8")
+        composed = Path(self.agent_log()[-1]["composedPath"]).read_text(encoding="utf-8")
         self.assertNotIn("{{", composed)
         self.assertIn(str(self.skill / "references/crew-rules.md"), composed)
         self.assertIn(str(self.skill / "references/crew-acceptance.md"), composed)
@@ -389,7 +389,7 @@ class DispatchTest(unittest.TestCase):
                         + "\n规划纪律：`{{plan_discipline}}`\n", encoding="utf-8")
         start = self.start("builder", "qoder")
         self.assertEqual(0, start.returncode, start.stderr)
-        composed = Path(self.agent_log()[-1]["promptPath"]).read_text(encoding="utf-8")
+        composed = Path(self.agent_log()[-1]["composedPath"]).read_text(encoding="utf-8")
         self.assertIn(str(self.skill / "references/plan-discipline.md"), composed)
         self.assertNotIn("{{", composed)
 
@@ -549,8 +549,9 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(compose_report["composedSha256"], row["composedSha256"])
         self.assertEqual(sha256_file(self.role_path("qoder", "builder")),
                          row["overlaySha256"])
-        self.assertIn(str(self.root / ".git/crew/compose"), row["composePath"])
-        composed_path = Path(row["promptPath"])
+        self.assertNotIn("composePath", row)  # T242：启动不再写 compose 快照
+        self.assertNotIn("promptPath", row)
+        composed_path = Path(row["composedPath"])
         self.assertTrue(composed_path.is_file())
         composed = composed_path.read_text(encoding="utf-8")
         self.assertIn("BASE_ONLY_MARKER", composed)

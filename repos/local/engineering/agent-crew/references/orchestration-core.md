@@ -27,7 +27,7 @@
 | 状态 | `.planning/<task>/` 三文件 | 任务状态唯一真源；看板只是派生视图 |
 | 路由 | `<git-common-dir>/crew/registry.json` | 只存 Herdr 不知道的路由，默认不创建；Herdr 目标默认直推收件方 pane |
 | 回执 | `<git-common-dir>/crew/inbox/` | crew → 编排者的文件回执；是触发器，不是状态 |
-| 组合产物 | `<git-common-dir>/crew/compose/<run-id>/` | dispatch 启动时一次性产物，可丢弃 |
+| 组合产物 | 项目 runtime 目录（`.qoder/agents/crew/`、`.claude/agents/`、`.opencode/agent/`） | init/升级生成；T242 起启动不再写 `<crew-dir>/compose/` 快照（旧目录仅由清理工具回收） |
 | 正文 | 需求文档 `{{doc_req}}`（含『落地要点』） | 唯一需求真源 |
 | 技能正文 | `skillRoot/references/**`、`skillRoot/SKILL.md` | 规则/验收/机制/plan 纪律唯一落点；项目只留指针 |
 | 代码 | Git worktree + 分支/MR | 隔离、评审、合并 |
@@ -35,6 +35,12 @@
 为什么这样分：运行时信息变化快、无历史价值，交给 Herdr；任务信息要跨会话、跨重启存活，必须落仓库文件；回执是瞬时事件，落文件即可触发，不承担状态。回执与 plan 冲突时以 plan 为准（R4）；状态机按 S1–S4 从工单、回执、占用、registry、plan 派生，事件日志只作审计与恢复。
 
 **工具边界**：Herdr 管运行时、互调与 worktree，不管拆解/正文/验收；编码 Agent CLI 管单会话执行与权限，不管跨 tab 调度与验收拍板；工作流技能管单工位流程纪律；`dispatch.py` 是唯一派单与生命周期入口；init/upgrade/doctor 管安装、升级与只读体检；仓库文档是需求/进度/决策真源。验收口径由项目/需求文档定义，编排工具不替代；业务目标与验收项仍须写进需求文档（含『落地要点』）。
+
+## 会话按工作单元轮换（T242）
+
+- **触发（流程约束，不新增固定 token 阈值）**：换交接/换舵、开始新的 Captain 主题或独立工作单元、每个值守班次（每日/每班）开工时，起新会话或交接到新舵，不把长会话滚成多主题混用；调查/多源核实放子工位，只回 ≤2KB 摘要。
+- **状态连续性**：靠现有交接快照 `.planning/<flow>/handoff-state.md` / `handoff.md` + 流 plan，不靠聊天记忆；轮换前落盘状态、对话决策、下一步与指针。
+- **与 55%/60% 交接阈值的关系**：`helm.ctxWarn`（默认 0.55）与 `helm.ctxHandoff`（默认 0.60）只管上下文容量的极端兜底（到线预警/强制换舵），不是唯一轮换触发，也不得替代按工作单元/主题/班次的主动轮换；轮换规则不设固定 token 数值，不改模型/思考档位。
 
 ## 阶段唯一重点（T134）
 

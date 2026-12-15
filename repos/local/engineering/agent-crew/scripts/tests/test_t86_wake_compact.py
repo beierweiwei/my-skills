@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""T86（含 2026-11-29 追加）：唤醒正文恰好一句话 + 完成边沿去重。
+"""T86 + T242：唤醒首行保留原因，后附现状/口径/动作/命令；完成边沿去重。
 
-金标：
-- `guard 叫醒：<一句话原因>` 恰好一行；完成只报计数「（N 条）」；
-- 不出现回执编号、read 指示、「看板新鲜」「请接手编排」等尾巴；
-- ctx 告警也只留原因（不带 compact 清单/操作建议）；
+金标（T242 修订）：
+- 首行仍是 `guard 叫醒：<一句话原因>`；完成只报计数「（N 条）」；
+- 首行不出现回执编号、「看板新鲜」「请接手编排」等尾巴；
+- ctx 告警在后续行给口径区别（worker 开工前 40% vs helm 55%/60%）与动作/命令，
+  避免总舵翻源码确认阈值；
 - 同一 completion_seq 已叫且回执已标读不重复叫。
 """
 
@@ -32,38 +33,44 @@ class WakeTextGoldenTest(GuardTestBase):
         base.update(overrides)
         return base
 
-    def assert_one_line(self, message: str, expected: str) -> None:
-        self.assertEqual([expected], message.splitlines())
-        for token in ("receipt=", "read --mark-read", "看板", "请接手编排",
-                      "please", "ls --unread", "worker="):
+    def assert_first_line(self, message: str, expected: str) -> list[str]:
+        lines = message.splitlines()
+        self.assertEqual(expected, lines[0])
+        self.assertGreaterEqual(len(lines), 2, "T242：叫醒需带可执行信息行")
+        for token in ("receipt=", "看板", "请接手编排", "please", "worker="):
             self.assertNotIn(token, message, f"正文不得含 {token!r}")
+        return lines
 
     def test_completion_reports_count_only(self):
         message = self.guard._wake_message(
             self.ctx(finished={"w-1", "w-2"}, fast_wake=True),
             "worker 完成待核收（2 条）", [], 0)
-        self.assert_one_line(message, "guard 叫醒：worker 完成待核收（2 条）")
+        self.assert_first_line(message, "guard 叫醒：worker 完成待核收（2 条）")
 
-    def test_ctx_alert_is_reason_only(self):
-        alerts = [{"name": "w-1", "ratio": 0.45}]
+    def test_ctx_alert_explains_threshold_and_action(self):
+        alerts = [{"name": "w-1", "ratio": 0.45, "role": "worker"}]
         message = self.guard._wake_message(
             self.ctx(finished={"w-1"}, fast_wake=True),
             "worker ctx 超阈值：w-1 45%", alerts, 0)
-        self.assert_one_line(message, "guard 叫醒：worker ctx 超阈值：w-1 45%")
+        lines = self.assert_first_line(message, "guard 叫醒：worker ctx 超阈值：w-1 45%")
+        body = "\n".join(lines[1:])
+        self.assertIn("开工前预警线", body)
+        self.assertIn("不是总舵交接线", body)
+        self.assertIn("crew-ops.py task", body)
 
     def test_pending_and_blocked_details_are_not_attached(self):
         pending = [SimpleNamespace(label=".planning/a/task_plan.md · 待办A")]
         message = self.guard._wake_message(
             self.ctx(pending=pending, blocked=[{"name": "w-1"}]),
             "worker 卡住（blocked）：w-1", [], 0)
-        self.assert_one_line(message, "guard 叫醒：worker 卡住（blocked）：w-1")
+        self.assert_first_line(message, "guard 叫醒：worker 卡住（blocked）：w-1")
 
     def test_stale_board_is_not_appended(self):
         self.status_result = (1, "plan 已变更：flow-a")
         message = self.guard._wake_message(
             self.ctx(finished={"w-1"}, fast_wake=True),
             "worker 完成待核收（1 条）", [], 0)
-        self.assert_one_line(message, "guard 叫醒：worker 完成待核收（1 条）")
+        self.assert_first_line(message, "guard 叫醒：worker 完成待核收（1 条）")
 
 
 class CompletionDedupTest(GuardTestBase):
@@ -96,8 +103,10 @@ class CompletionDedupTest(GuardTestBase):
         self.assertEqual(1, len(self.prompt_calls))
         # T226 契约更新：focused 不再决定注入通道，统一走输入区注入并加
         # `[guard 叫醒]` 前缀（原未聚焦直投路径已移除）。
-        self.assertEqual("[guard 叫醒] guard 叫醒：完成边沿待核收（1 条）：w-1#7",
-                         self.prompt_calls[0][1])
+        self.assertTrue(self.prompt_calls[0][1].startswith(
+            "[guard 叫醒] guard 叫醒：完成边沿待核收（1 条）：w-1#7"),
+            self.prompt_calls[0][1])
+        self.assertIn("待核收", self.prompt_calls[0][1])
         self.assertEqual(7, guard.woken_completion["w-1"]["seq"])
 
         # 回执已标读 + 同一 completion_seq 再次出现完成边沿 → 不重复叫

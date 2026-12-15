@@ -32,7 +32,7 @@
 |---|---|
 | 身份与时间 | `receipt_id`、`from`、`runtime`、`task`、`ts` |
 | 状态 | `status`（`done\|blocked\|captain`） |
-| 改动与证据 | `commit`、`changed_files[]`、`evidence[]` |
+| 改动与证据 | `commit`（worker 自行提交的提交号；T242 起必填给提交定位）、`evidence[]`；可选 `worktree`（worktree 路径）、`branch`（分支名，可省略或写主线）；`changed_files[]` 已退出新回执（旧回执仍可读，不追溯改写） |
 | 工位与内容 | `work_slot`、`findings[]`、`summary` |
 | blocked 必填 | `missing[]`（缺的事实/授权/数据/环境） |
 
@@ -55,7 +55,7 @@
 - **待验断言一行（deferred 验证登记，仅交付类回执）**：`kind=work` 且交付中含 defer 时，回执 `summary` 固定写 `待验断言：无`，或 `待验断言：backlog:<ID>[；backlog:<ID>]`（自由文本，不新增 JSON 字段，**不写进 `task_refs`**——`task_refs` 只指向本单实际完成对象，避免闸门把待验项判成本单已完成）。非交付类（review/investigation/design）不要求。helm 核对命令（必须 `-E`，否则 `|` 按字面量匹配不到）：对回执 `summary` 及 `evidence` 中 `report:` 指向的报告执行 `grep -nE '随下一批|另立单|后续|待 e2e|暂不验' <文件>`，命中且 `待验断言：无` → 打回。存量回执不追溯。
 - **写入口脚本化与证据校验（T186）**：回执/证据/任务状态/plan 段落等关键写入一律走脚本入口（`crew-msg.py write`、`crew-write.py`、`crew-claude.py`、`plan-status.py`），直写不合规。`crew-msg.py write` 校验 `evidence[]`：必须是文件/命令/`commit:`/`receipt:`/`report:`/`changelog:` 指针；标准写法另含 `cross:<项目>:<ID>`、`review-commit:<sha>`、`fingerprint:<值>`、`<path>`、`<命令 -> 结果>`（如 `test_x 9 OK`），`commit:` 后可附说明；空值、公式化（无/待补/同上等）拒收；重复项自动去重；路径不存在或 commit/receipt 非法拒收。
 
-- **回执体积硬上限（T191）**：单条回执落盘 JSON（indent=2）≤4096 字节，`crew-msg.py write` 超限拒收（rc=1，不静默截断，schema 不变）；投递审计字段也不得把回执推过上限。回执只写「结论 + 指针」：summary 写结论/下一步；长文、全量文件清单、命令原始输出放 `.planning/<task>/evidence/` 等报告文件，evidence 用 `report:<path>` / `commit:<sha>` 指针；changed_files 只列关键文件；findings/evidence 每项一行。超限提示会列出主要字段（含闸门 gate）字节占用与精简方向；存量历史回执不追溯。
+- **回执体积硬上限（T191/T242）**：单条回执落盘 JSON（indent=2）≤4096 字节，`crew-msg.py write` 超限拒收（rc=1，不静默截断，schema 不变）；投递审计字段也不得把回执推过上限。回执只写「结论 + 指针」：summary 写结论/下一步；长文、命令原始输出放 `.planning/<task>/evidence/` 等报告文件，evidence 用 `report:<path>` / `commit:<sha>` 指针；**T242 起回执不传 `changed_files[]`，只写 `commit` + 可选 `worktree`/`branch`**（worker 自行提交，总舵不再代收文件清单）；findings/evidence 每项一行。超限提示会列出主要字段（含闸门 gate）字节占用与精简方向；存量历史回执不追溯。
 
 ## 状态语义与判定表摘要
 
@@ -90,7 +90,7 @@
 - **P1 单写者**：同一文件/资产同一时刻只有一个写者。plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - **P2 锁**：占用变更、回执入库、状态迁移等互斥动作串行执行；锁只保护临界区，不跨长任务持有。
 - **P3 原子写**：回执、占用、注册表、事件日志等共享状态文件原子替换写入；读者不得看到半份内容。
-- **提交显式路径**（FB-071）：`git add/commit -- <路径>` 或独立 worktree；禁止把他人暂存的改动卷入提交。
+- **提交显式路径**（FB-071/T242）：worker 自行提交：`git add/commit -- <路径>` 或独立 worktree；禁止把他人暂存的改动卷入提交；回执写 commit（+可选 worktree/branch）。
 - **报告落盘统一口径**：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `crew-write.py --from-transcript`，claude 走 `crew-claude.py` stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底；审批等待不自救，检测归 guard 卡死检测。
 
 ## worker 交付纪律（D3–D6、S4.3）
@@ -100,7 +100,8 @@
 - **D5 扩围先 AMEND**：扩围先提交 AMEND（原因/文件/风险）并获确认，禁止静默扩围。
 - **D6 发现清单**：范围外问题只报不修；`findings[]` 必须写，无发现写「无」。
 - **不弹框、走 blocked（T154）**：非总舵角色禁用交互式选择框、提问工具与「请确认后继续」式等待；需要人工决策、授权或权限时立即停止当前动作，以 `blocked` 回执（`missing[]` 写清事实/授权/数据/环境）上报总舵——blocked 回执是唯一上报通道。
-- **S4.3 不假完成**：`status=done` 必须带 `changed_files[]` 与可复验 `evidence[]`；缺证据不得报完成。
+- **S4.3 不假完成（T242）**：`status=done` 必须带可复验 `evidence[]`；工作/交付类回执须带 worker 自行提交的 `commit`（可选 `worktree`/`branch`），不再以 `changed_files[]` 作判据；旧回执无 `commit` 时兼容读 `changed_files[]`；缺证据不得报完成。
+- **T242 自行提交**：每个工单完成后由 worker 在对应仓/worktree 内自行 commit（显式路径 `git add/commit -- <路径>`，遵循仓库提交约定/独立 worktree，禁卷他人暂存改动）；回执只传 `commit`（+ 可选 `worktree`/`branch`），不传 `changed_files[]`；总舵/大副核收 commit 与边界，不再代收文件清单。
 - **worktree 切片**：开工前跑 `worktree-watch.py --whereami --expect-path <树> --expect-branch <分支>`；只写工单指定路径；不写 `.planning/**`；回执在任意树内执行都落 common-dir。
 - **红线优先（硬，T207）**：工单要求与 `references/` 红线（如 `login.md` 禁跨会话复用/复制 cookie）或项目数据安全冲突时，**红线优先**：停止执行，按 `blocked` 回执引用条款与冲突事实，不得照单执行。
 - **首报后执行已收工单**：首报后必须执行已收工单；工单要素已明确则直接实施，不等待二次确认；不明确时立即 blocked 回执上报，不原地提问/等待（红线/不可逆/范围变更按 D5 AMEND）。

@@ -3,6 +3,7 @@
 
 用法:
     python3 scripts/crew-read.py role <角色|路径> [--runtime <栈>] [--section <标题|序号>]
+    python3 scripts/crew-read.py roles      # 可调用角色清单（名 + 一句话描述，≤2KB）
     python3 scripts/crew-read.py rule <D7|R2|VR5|关键词>
     python3 scripts/crew-read.py receipt [--since 24h] [--agent NAME]
     python3 scripts/crew-read.py evidence <path|task>
@@ -43,6 +44,7 @@ RULE_MAX_BYTES = 1024
 RECEIPT_MAX_BYTES = 2048
 EVIDENCE_MAX_BYTES = 2048
 AGENTS_MAX_BYTES = 1024
+ROLES_MAX_BYTES = 2048
 TASK_MAX_BYTES = 2048
 SECTION_MAX_BYTES = 8192
 TASK_MAX_ITEMS = 10
@@ -54,6 +56,7 @@ RULE_POINTER = "〔已截断：`crew-read.py rule <编号|关键词>` 或按 pat
 RECEIPT_POINTER = "〔已截断：`crew-msg.py ls` 看摘要；全量用 `crew-msg.py ls --all` 分页〕"
 EVIDENCE_POINTER = "〔已截断：直接查看原文件或缩小 --task 范围〕"
 AGENTS_POINTER = "〔已截断：`crew-read.py agents --json` 或 `crew-workers.py --active`〕"
+ROLES_POINTER = "〔已截断：`crew-read.py roles --json` 看全量角色清单〕"
 TASK_POINTER = "〔已截断：`plan-status.py --brief` 或各流 plan 取全量〕"
 
 ROLE_SECTIONS = ("动作清单", "职责边界", "回复格式", "上下文与工位", "引用")
@@ -274,6 +277,64 @@ def _cmd_role(args, root: Path) -> int:
     if args.json:
         payload["text"] = text
         print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def _role_catalog_entries(root: Path) -> list[tuple[str, str]]:
+    """扫描技能模板与项目角色文件，产出 (role, 一行 description) 清单（去重）。
+
+    description 只取 frontmatter 的 description 字段并折叠为一行；不读取/返回
+    其他角色正文，避免启动上下文夹带角色文档内容。
+    """
+    found: dict[str, str] = {}
+    skill_root = None
+    try:
+        configured = crew_config.load_config(root).get("skillRoot")
+        if isinstance(configured, str) and configured.strip():
+            skill_root = Path(configured).expanduser()
+    except (OSError, ValueError):
+        skill_root = None
+    candidates: list[Path] = []
+    if skill_root is not None and skill_root.is_dir():
+        candidates.extend(sorted((skill_root / "templates/agents/claude").glob("*.md")))
+    else:
+        candidates.extend(sorted((SCRIPT_DIR.parent / "templates/agents/claude").glob("*.md")))
+    for pattern in (".claude/agents/crew-*.md", ".qoder/agents/crew/*.md",
+                    ".opencode/agent/crew-*.md"):
+        candidates.extend(sorted(root.glob(pattern)))
+    for path in candidates:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        _offset, meta = _strip_frontmatter(lines)
+        name = meta.get("name") or (
+            path.stem.removeprefix("crew-") if path.stem.startswith("crew-")
+            else path.stem)
+        if not name or name in found:
+            continue
+        desc = " ".join(str(meta.get("description") or "").split())
+        found[name] = desc or "（无 description）"
+    return sorted(found.items())
+
+
+def _cmd_roles(args, root: Path) -> int:
+    entries = _role_catalog_entries(root)
+    lines = ["# 可调用角色清单（名 + 一句话描述；按需派单，不读其他角色正文）"]
+    lines.extend(
+        f"- {name}: {_clip_chars(desc, ROLE_LINE_CHARS)}"
+        for name, desc in entries)
+    lines.append("〔派单/查角色清单用 `crew-read.py roles`；按需取段用 `crew-read.py role <本角色>`〕")
+    text, truncated = _cap_lines(lines, ROLES_MAX_BYTES, ROLES_POINTER)
+    if args.json:
+        print(json.dumps({
+            "kind": "roles", "roles": [
+                {"name": name, "description": _clip_chars(desc, ROLE_LINE_CHARS)}
+                for name, desc in entries],
+            "output_bytes": _text_bytes(text), "truncated": truncated,
+            "text": text}, ensure_ascii=False, indent=2))
     else:
         sys.stdout.write(text)
     return 0
@@ -828,7 +889,8 @@ def _history_receipts(root: Path, query: str, limit: int | None) -> list[str]:
             continue
         text = " ".join(
             json.dumps(data.get(key, ""), ensure_ascii=False)
-            for key in ("task", "summary", "findings", "evidence", "changed_files"))
+            for key in ("task", "summary", "findings", "evidence",
+                        "changed_files", "commit", "worktree", "branch"))
         if needle not in text.casefold():
             continue
         hits.append(
@@ -896,6 +958,10 @@ def build_parser() -> argparse.ArgumentParser:
     role.add_argument("--runtime", choices=ROLE_RUNTIMES,
                       help="按运行时选角色变体（缺省按身份解析，失败按 claude 优先）")
     role.set_defaults(func=_cmd_role)
+
+    roles = sub.add_parser("roles", parents=[common],
+                           help="可调用角色清单（名 + 一句话描述，≤2KB）")
+    roles.set_defaults(func=_cmd_roles)
 
     rule = sub.add_parser("rule", parents=[common], help="规则编号/关键词检索")
     rule.add_argument("query", help="规则编号（R2/D7/VR5）或关键词")

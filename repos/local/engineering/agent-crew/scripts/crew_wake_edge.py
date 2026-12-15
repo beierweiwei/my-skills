@@ -43,7 +43,10 @@ def _summary(edge: dict) -> str:
 def _message(edges: list[dict], forced: bool) -> str:
     detail = "、".join(_summary(edge) for edge in edges)
     suffix = "（强制补发）" if forced else ""
-    return f"guard 叫醒：完成边沿待核收（{len(edges)} 条）{suffix}：{detail}"
+    return (f"guard 叫醒：完成边沿待核收（{len(edges)} 条）{suffix}：{detail}\n"
+            "现状：worker 已完成离开 working，回执/产物待核收；"
+            "该做什么：按回执摘要核收（`python3 scripts/crew-msg.py read <id>` 后标读；"
+            "`python3 scripts/crew-ops.py task show <id>`）；无需翻源码或进度文件。")
 
 
 def _rebuild_state(guard) -> dict:

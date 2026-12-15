@@ -121,3 +121,34 @@ def hold(crew_dir: Path, events: list[tuple[str, str]], now: float,
     except FileNotFoundError:
         pass
     return digest
+
+def merge(messages: list[str]) -> str:
+    """T242：同轮多条 wake 合并为一条摘要（去重、不丢关键项）。
+
+    单条原样返回；多条生成统一首行 + 每条依次缩进保留全部行。
+    """
+    unique: list[str] = []
+    for message in messages:
+        text = str(message or "").strip()
+        if text and text not in unique:
+            unique.append(text)
+    if not unique:
+        return ""
+    if len(unique) == 1:
+        return unique[0]
+    lines = [f"guard 叫醒（本轮合并 {len(unique)} 条）："]
+    for text in unique:
+        for index, line in enumerate(text.splitlines()):
+            lines.append(f"- {line}" if index == 0 else f"  {line}")
+    return "\n".join(lines)
+
+
+def merge_events(events: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], bool]:
+    """同轮事件去重（同 key 保留首次；空文本丢弃）→ (合并列表, 是否发生合并)。"""
+    merged: dict[str, str] = {}
+    for key, text in events:
+        key_text = str(key or "").strip()
+        body = str(text or "").strip()
+        if key_text and body and key_text not in merged:
+            merged[key_text] = body
+    return list(merged.items()), len(merged) > 1

@@ -266,7 +266,8 @@ def _registered_worktree_seeds(crew_dir: Path | None, config: dict,
 def _receipt_abs_paths(receipt: dict) -> list[Path]:
     """回执正文（证据/改动文件/发现/摘要）里的绝对路径。"""
     parts: list[str] = []
-    for key in ("evidence", "changed_files", "findings", "summary"):
+    for key in ("evidence", "changed_files", "findings", "summary",
+                "commit", "worktree", "branch"):
         value = receipt.get(key)
         if isinstance(value, list):
             parts.extend(str(item) for item in value)

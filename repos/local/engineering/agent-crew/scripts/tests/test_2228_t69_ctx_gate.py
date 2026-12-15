@@ -735,12 +735,13 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.assertTrue(result["woke"], "纯 ctx 告警也必须独立触发叫醒（不静默）")
         self.assertIn("worker ctx 超阈值", result["reason"])
         self.assertIn("builder-1 45%", result["reason"])
-        # 2026-11-29：唤醒只留一句话，不再附 compact 指令/清单
+        # T242：首行仍是原因；后续行给口径区别与动作（不再要求恰好一句话）
         message = self.prompt_calls[0][1]
         self.assertIn(
             "worker ctx 超阈值（开工前口径，按 ctx）："
             "builder-1 45%（pane pane-builder-1）", message)
-        self.assertNotIn("/compact", message)
+        self.assertIn("开工前预警线", message)
+        self.assertIn("不是总舵交接线", message)
         self.assertNotIn("保真清单", message)
 
     def test_over_60_worker_reported_in_reason(self):

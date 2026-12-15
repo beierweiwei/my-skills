@@ -1730,6 +1730,8 @@ class Guard:
     content_guard_cfg: dict | None = field(default=None, init=False)
     # T233 M3：本轮已真实注入的主动唤醒 event（同轮单决策源，不跨轮）。
     round_wake_owner: dict | None = field(default=None, init=False)
+    # T242：同轮多条 wake 写 guard.wake 时合并为一条摘要（run_once 内有效）。
+    _round_wake_file_parts: list[str] | None = field(default=None, init=False)
     # P1-1：延后日志节流（key=状态指纹，value=上次记录时间）。
     wake_defer_logged: dict[str, float] = field(default_factory=dict, init=False)
     # D7 2026-11-28 / T132：聚焦且输入区空才注入（每轮从配置热读；默认开）。
@@ -2371,10 +2373,12 @@ class Guard:
                          or str(receipt.get("commit") or "").strip()))
 
     def _is_first_report_delivery(self, receipt: dict) -> bool:
-        """T143/P1-1：首注入后第一条回执＝首报，只认 commit/非证据 changed_files。
+        """T143/P1-1/T242：首注入后第一条回执＝首报，只认 commit（新回执口径）。
 
-        仅 evidence 路径（含报告类 kind）不能让首报计交付——真实首报常把首报
-        文件写进证据目录且 evidence 指向它。报告类交付只在首报之后成立。
+        新回执 worker 自行提交，commit 为主判据；旧回执无 commit 时兼容读
+        非证据 changed_files。仅 evidence 路径（含报告类 kind）不能让首报计
+        交付——真实首报常把首报文件写进证据目录且 evidence 指向它。报告类
+        交付只在首报之后成立。
         """
         if not self._receipt_is_done(receipt):
             return False
@@ -2388,12 +2392,12 @@ class Guard:
 
     def _is_work_receipt(self, receipt: dict,
                          cwd: str | None = None) -> bool:
-        """T143 新派单判据：status=done 且（commit 或非证据路径 changed_files）。
+        """T143/T242 新派单判据：status=done 且（commit，或旧回执非证据 changed_files）。
 
         `evidence[]` 与 `evidence/` 目录段路径不算交付（p2 两工位首报带证据
         路径被当成已交付、停住后不催）。报告类回执（review/audit/scout/
         investigation/ops）的交付物就是报告本身，evidence 指向存在的文件时
-        计交付；work/design 仍须 commit/changed_files。
+        计交付；work/design 仍须 commit（T242 新回执）或旧 changed_files。
         """
         if not self._receipt_is_done(receipt):
             return False
@@ -4318,6 +4322,8 @@ class Guard:
         base = ctx["base"]
         message = (
             f"交接接手：原总舵 {self.helm} 的 ctx 已达 {ctx['ctx_k']:g}k/1M（{ctx['pct']:.0%}）。\n"
+            "口径：ctxWarn/ctxHandoff（默认 55%/60%）是极端兜底，换舵按工作单元/主题/班次轮换；\n"
+            "该做什么：按下列入口接手，无需翻源码确认阈值；\n"
             "首报前 ≤2 命令：`python3 scripts/crew-handoff.py read --json --strict`"
             "（读快照 .planning/<flow>/handoff-state.md；>1 活跃流同批读 portfolio + ≤2 快照，"
             "单流不读 portfolio）；仅当快照缺 pending_receipts 时读指定回执前 ≤3 条。"
@@ -5439,11 +5445,13 @@ class Guard:
                 warnCtx=f"{ctx_k:g}", warnAtEpoch=f"{now_epoch:.0f}",
             )
         body = (f"总舵 {self.helm} ctx 已达 {ctx_k:g}k/1M（{ratio:.0%}）。"
-                f"请立即带文档交接：用 `python3 scripts/crew-ops.py handoff "
+                f"口径：预警线 {cfg['ctxWarn']:.0%}、强制换舵线 {cfg['ctxHandoff']:.0%}"
+                "（1M 窗口；两线只是极端兜底，按工作单元/主题/班次可主动轮换）。"
+                f"该做什么：立即带文档交接——用 `python3 scripts/crew-ops.py handoff "
                 f"write --flow <flow>` 整份写 .planning/<flow>/handoff.md"
-                f"（状态/对话决策/下一步/阻塞/指针，≤2KB），确保下任只读文档即可接手；"
-                f"guard 不解析、不覆盖正文。到 {cfg['ctxHandoff']:.0%} "
-                f"未完成将强制换舵。")
+                f"（状态/对话决策/下一步/阻塞/指针，≤2KB），下任只读文档即可接手；"
+                f"guard 不解析、不覆盖正文；无需翻 crew-guard.py 源码确认阈值。"
+                f"到 {cfg['ctxHandoff']:.0%} 未完成将强制换舵。")
         self._notify_logged("guard 交接预警", body, "交接预警")
         # P0-1：与 _wake 同口径——审批未闭合或输入区非空只落 guard.wake，
         # 绝不 herdr agent prompt（对话框会把注入消费成「批准」/覆盖草稿）。
@@ -6209,9 +6217,17 @@ class Guard:
         return f"看板已过期（--check-fresh）{('：' + detail) if detail else ''}"
 
     def _write_wake_file(self, message: str) -> None:
+        parts = self._round_wake_file_parts
+        if parts is not None:
+            if message not in parts:
+                parts.append(message)
+            body = (guard_wake_digest.merge(parts) if len(parts) > 1
+                    else message)
+        else:
+            body = message
         atomic_write_text(
             self.crew_dir / WAKE_FILE_NAME,
-            f"generated_at: {utc_now()}\n{message}\n",
+            f"generated_at: {utc_now()}\n{body}\n",
         )
 
     # —— T47：叫醒可靠性（待发队列 / 过期升级 / inbox 兜底）——
@@ -7914,44 +7930,110 @@ class Guard:
             "wakeDigestMinutes", DEFAULT_WAKE_DIGEST_MINUTES))
         if window <= 0:
             return self._wake_message(ctx, reason, ctx_alerts, now)
-        digest = self._digest_hold(ctx, reason, now, guard_cfg)
+        digest = self._digest_hold(ctx, reason, ctx_alerts, now, guard_cfg)
         if digest is None:
             self.log(f"叫醒聚合窗口内，暂不叫：{reason}")
         return digest
 
-    def _digest_hold(self, ctx: dict, reason: str, now: float,
-                     guard_cfg: dict) -> str | None:
-        """T176 A1：普通叫醒入聚合缓冲；窗口未满返回 None，满返回 digest 正文。
+    def _round_wake_events(self, reason: str,
+                           ctx_alerts: list[dict]) -> list[tuple[str, str]]:
+        """T242 P1 wake merge：同一轮多条 wake 事件拆项保留（不丢关键项）。
 
-        窗口内各轮的 finished_seqs 累积到 digest_finished_seqs，flush 时回写
-        woken_completion（保持 T86 同 completion_seq 去重）。
+        reason 以「；」分隔多因（blocked/stuck/fast_wake/ctx 告警等），逐项
+        入聚合缓冲；ctx 告警正文未出现在 reason 时补入。同轮同 key 去重。
+        """
+        events: list[tuple[str, str]] = []
+        parts = [part.strip() for part in str(reason or "").split("；")
+                 if part.strip()] or [str(reason or "").strip()]
+        for part in parts:
+            events.append((f"reason:{part[:60]}", part))
+        for alert in ctx_alerts or []:
+            name = str(alert.get("name") or "")
+            role = str(alert.get("role") or "worker")
+            ratio = float(alert.get("ratio") or 0)
+            line = f"{role} ctx 告警：{name} {ratio:.0%}"
+            if not any(line in text for _key, text in events):
+                events.append((f"ctx:{role}:{name}", line))
+        merged, _ = guard_wake_digest.merge_events(events)
+        return merged
+
+    def _digest_hold(self, ctx: dict, reason: str, ctx_alerts: list[dict],
+                     now: float, guard_cfg: dict) -> str | None:
+        """T176 A1 + T242：普通叫醒入聚合缓冲；同轮多条事件合并为一条摘要。
+
+        窗口未满返回 None，满返回 digest 正文；窗口内各轮的 finished_seqs
+        累积到 digest_finished_seqs，flush 时回写 woken_completion。
         """
         window = int(guard_cfg.get(
             "wakeDigestMinutes", DEFAULT_WAKE_DIGEST_MINUTES)) * 60
         for key, seq in (ctx.get("finished_seqs") or {}).items():
             if isinstance(seq, int):
                 self.digest_finished_seqs[key] = seq
-        digest = guard_wake_digest.hold(
-            self.crew_dir, [(reason, reason)], now, window)
+        events = self._round_wake_events(reason, ctx_alerts)
+        digest = guard_wake_digest.hold(self.crew_dir, events, now, window)
         if digest is not None:
             self._digest_consume_seqs = dict(self.digest_finished_seqs)
             self.digest_finished_seqs.clear()
         return digest
 
+    def _wake_guidance(self, reason: str,
+                       ctx_alerts: list[dict]) -> list[str]:
+        """T242：叫醒文案给现状/口径/动作/命令，避免总舵翻源码确认阈值。"""
+        lines: list[str] = []
+        roles = {str(item.get("role") or "") for item in ctx_alerts or []}
+        try:
+            pre_edit = float(load_config(self.root)["guard"]["preEditCtxWarn"])
+        except Exception:  # noqa: BLE001 - 配置不可读用默认口径
+            pre_edit = DEFAULT_PRE_EDIT_CTX_WARN
+        if "worker" in roles:
+            lines.append(
+                f"口径：worker ctx 告警是开工前预警线 {pre_edit:.0%}（按 ctx 占比），"
+                "不是总舵交接线；该做什么：视需要让该工位 /compact 或继续，"
+                "无需交接/翻源码。")
+        if "firstmate" in roles:
+            try:
+                helm_cfg = load_config(self.root)["helm"]
+                warn, handoff = helm_cfg["ctxWarn"], helm_cfg["ctxHandoff"]
+            except Exception:  # noqa: BLE001
+                warn, handoff = 0.55, 0.60
+            lines.append(
+                f"口径：firstmate 预警线 {warn:.0%} / 交接线 {handoff:.0%}；"
+                "该做什么：达预警线停止接新切片并准备 compact/交接，达交接线"
+                "执行 `python3 scripts/crew-ops.py handoff write --flow <flow>` "
+                "后换副舵；无需翻源码。")
+        if "blocked" in reason or "卡住" in reason or "审批" in reason:
+            lines.append(
+                "该做什么：按 blocked/审批项处置（`python3 scripts/crew-ops.py "
+                "task show <id>` / pane read），处置后回报；处置前不派新活。")
+        elif "完成待核收" in reason or "完成边沿" in reason:
+            lines.append(
+                "该做什么：按 inbox 回执核收（`python3 scripts/crew-msg.py read "
+                "<id>` 后标读），核产物/commit；无需翻源码或进度文件。")
+        else:
+            lines.append(
+                "该做什么：按 plan Next Step / `python3 scripts/crew-ops.py task "
+                "open` 推进；无待办则无需动作；无需翻源码或进度文件。")
+        lines.append(
+            "命令：`python3 scripts/crew-preflight.py`；"
+            "`python3 scripts/crew-ops.py task running|open|ready`")
+        return lines
+
     def _wake_message(self, ctx: dict, reason: str,
                       ctx_alerts: list[dict], now: float) -> str:
-        """T86 追加（Captain 2026-11-29）：正文**恰好一句话**。
+        """T242：首行保留 `guard 叫醒：<原因>`，后附现状/口径/动作/命令。
 
-        只留 `guard 叫醒：<一句话原因>`；回执编号、操作指示、看板新鲜、
-        「请接手编排」等固定尾巴一律删除，细节去 inbox（`ls --unread`）查。
+        原因行聚合全部当轮事件（不丢关键项）；说明行让总舵无需翻源码确认阈值。
         """
-        return f"guard 叫醒：{reason}"
+        lines = [f"guard 叫醒：{reason}"]
+        lines.extend(self._wake_guidance(reason, ctx_alerts))
+        return "\n".join(lines)
 
     def run_once(self) -> dict:
         now = self.clock()
         self.wake_prompt_this_round = False
         self.wake_input_verdict = None
         self.round_wake_owner = None
+        self._round_wake_file_parts = []
         guard_cfg, rework, promises, agents, error = self._round_prelude(now)
         if error is not None:
             return error

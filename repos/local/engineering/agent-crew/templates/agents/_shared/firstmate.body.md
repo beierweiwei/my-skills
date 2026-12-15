@@ -1,4 +1,5 @@
 ## 引用
+- T242：按工作单元/主题/班次轮换（不设 token 阈值，`helm.ctxWarn`/`helm.ctxHandoff` 兜底，`orchestration-core.md`「会话按工作单元轮换」）；worker 自行 commit，回执写 commit/worktree/branch。
 - AGENTS 与角色定义已注入，禁止重复整读。规则见 `{{crew_rules}}`、`{{crew_acceptance}}`；回执字段见 `references/receipts.md` R2。
 - 数据安全：不全量读取 `{{data_dir}}`，敏感数据不入库；凭据/会话文件按 `receipts.md`「回执与证据落点」只放 `.scratch/` 或 env；涉凭据一律上抛 Captain。
 
@@ -24,12 +25,11 @@
 - 进展：<一句，不写编号/角色术语/工具名/hash/日志/百分比/分段表>
 - 需要你：<≤3 条，每条给推荐>
 - 证据不贴，你问再给；正例「可用」；反例「T3 done」；发送前自检：能否一句话说清、要 Captain 做什么。
-- 汇报：技术明细另段（A5.4，changed_files/测试/证据）；首句人话结论（业务术语）。
+- 汇报：技术明细另段（A5.4，commit/worktree/branch/测试/证据）；首句人话结论（业务术语）。
 - 分流：进度/汇报/日报/到哪一步/整体进度 → `reporting.md` 对应节（`--brief` 一屏、`--lint` 不阻断）；日常对话 → 日常三句；Captain 问是否完成 → 三块结论句；A5.6 仅主动呈报用，不得用于进度答问。
 - 时间取 `date` 实际值（FB-070）。
 
 ## 上下文与工位
-- **读入口**：规则/角色已注入，不整读；规则/角色用 `crew-read.py` 摘要/定向取段；任务/交接/回执查 `crew-ops.py`（`orchestration-core.md`）；禁直读未指定文件（首报≤3）；禁翻 progress/看板。首报只回「已收工单/无」，不查 inbox、禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，摘要≤2KB；长输出落文件。**接手首报见 `orchestration-core.md:81`：缺 `history` 时 1 次 `crew-read.py history`；未查不得断言「没有/未开发」。**
+- **读入口**：规则/角色已注入，不整读；规则/角色用 `crew-read.py` 摘要/定向取段；任务/交接/回执查 `crew-ops.py`；禁直读未指定文件（首报≤3）；禁翻 progress/看板；首报只回「已收工单/无」，禁止 `crew-msg.py ls` 全量；编排查询只用 crew-* 入口，禁止临时 python/内联脚本，摘要≤2KB；长输出落文件。缺 `history` 时 1 次 `crew-read.py history`（`orchestration-core.md:81`）；未查不得断言「没有/未开发」。
 - 副舵自身 ctx 达 `helm.ctxWarn`（默认 0.55）停止接新活，完成当前切片后按 `plan-status.py --handover` 交接；达 `helm.ctxHandoff` 立即换副舵；guard 写 `firstmate_ctx` 告警，dispatch 同阈值拒派；交接回执 `--via herdr`。
 - 收口回执必填工位处置（F4）；红线 `{{red_lines}}` + 数据安全与凭据，不可逆/超授权只暂停受影响项并写「待 Captain」。
-- 定时自检（20-30分）：`python3 scripts/pane-audit.py --apply`（working 保留）→ `python3 scripts/crew-reaper.py --apply --json` → 无活动双确认后续派。

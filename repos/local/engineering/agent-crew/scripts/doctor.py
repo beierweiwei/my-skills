@@ -1943,21 +1943,23 @@ class Doctor:
             problems.append(f"delivery 非法：{row.get('delivery')!r}")
         if not row.get("composedSha256"):
             problems.append("缺 composedSha256")
+        # T242：启动不再写 <crew>/compose/<run-id>/ 快照；新记录无 composePath
+        # 属正常。历史记录若带 composePath/promptPath 也不再要求其仍存在
+        # （清理/归档后不得误报）；仅当历史 composePath 显式指向错误位置时才报。
         compose_path = row.get("composePath")
-        if not compose_path:
-            problems.append("缺 composePath")
-        else:
+        if compose_path:
             path = Path(str(compose_path))
             compose_root = crew / "compose"
             if not is_inside(path, compose_root):
                 problems.append(f"composePath 不在 {compose_root}：{compose_path}")
-            elif not path.exists():
-                problems.append(f"composePath 不存在：{compose_path}")
-            prompt = row.get("promptPath")
-            if prompt and not Path(str(prompt)).exists():
-                problems.append(f"promptPath 不存在：{prompt}")
         if row.get("delivery") == "composed-agent":
-            composed = row.get("composedPath") or row.get("promptPath")
+            composed = row.get("composedPath")
+            if not composed:
+                # 历史日志兼容：仅当 promptPath 指向项目 runtime 落点时视同
+                # composedPath；旧 compose 快照路径（可能已被清理）不再核验。
+                prompt = str(row.get("promptPath") or "")
+                if prompt and not is_inside(Path(prompt), crew / "compose"):
+                    composed = prompt
             if not composed:
                 problems.append("缺 composedPath")
             else:

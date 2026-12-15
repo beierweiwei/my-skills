@@ -367,7 +367,7 @@ class StartSplitTest(unittest.TestCase):
         outcome = compose_outcome(
             gates=["g"], report={"runtimeResolvedFrom": "config",
                                  "composedSha256": "cs"})
-        delivery = {"delivery": "d", "composePath": "cp"}
+        delivery = {"delivery": "d", "composedPath": "cp"}
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             dm._start_print_result(start_args(json=True), "n", "qoder", outcome,
@@ -380,7 +380,7 @@ class StartSplitTest(unittest.TestCase):
             dm._start_print_result(start_args(json=False), "n", "qoder", outcome,
                                    delivery, "m", "src")
         self.assertIn("已启动 n", out.getvalue())
-        self.assertIn("组合产物：cp", out.getvalue())
+        self.assertIn("角色文件：cp", out.getvalue())
 
 
 if __name__ == "__main__":

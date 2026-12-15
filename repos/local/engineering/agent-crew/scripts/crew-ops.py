@@ -278,7 +278,7 @@ def _task_files(root: Path, task_id: str, rec: dict) -> list[Path]:
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        for key in ("changed_files", "evidence"):
+        for key in ("changed_files", "evidence", "worktree"):
             for item in receipt.get(key) or []:
                 if isinstance(item, str):
                     found = _evidence_path(root, item)

@@ -31,7 +31,8 @@ def make_receipt(**overrides) -> dict:
         status="done",
         summary="切片完成",
         commit="abc123",
-        changed_files=["scripts/foo.py"],
+        worktree="/tmp/wt-1",
+        branch="main",
         evidence=["python3 -m unittest"],
         work_slot="builder·T-1",
         findings=[],
@@ -76,7 +77,7 @@ class ReceiptWriteTest(CrewDirTestBase):
         # W3：闸门观测字段 `gate` 可选附带（mode=off/不可判定时不写）
         self.assertTrue(set(cm.RECEIPT_FIELDS) | {"missing"} <= set(data))
         self.assertLessEqual(set(data) - set(cm.RECEIPT_FIELDS),
-                             {"missing", "gate"})
+                             {"missing", "gate", "worktree", "branch"})
         for field in cm.RECEIPT_FIELDS:
             self.assertEqual(data[field], receipt[field])
         self.assertFalse(result["duplicate"])

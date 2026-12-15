@@ -1,4 +1,5 @@
 ## 引用
+- **T242 提交/回执**：工单完成后自行 commit（显式路径/独立 worktree）；回执只写 commit + 可选 worktree/branch，不传 changed_files；细则见 `references/role-details.md`。
 - 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O1–O3、P1–P3、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`。
 - 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，见 `references/orchestration-core.md`）。
 - 验收与呈报：`{{crew_acceptance}}`（A3/A4/A5；完成声明按 A3，汇报按 A5）。

@@ -16,7 +16,7 @@
 
 工件约定（均在 <git-common-dir>/crew/，由 crew_paths.crew_dir 解析）：
   tickets/<id>.json   工单：goal|目标、acceptance|验收断言、boundary|边界规则（非空）
-  inbox/*.json        回执：task、status(done|blocked|captain)、changed_files[]、
+  inbox/*.json        回执：task、status(done|blocked|captain)、commit（+可选 worktree/branch；旧 changed_files[] 可读）、
                       evidence[]、work_slot
   occupancy.json      文件占用：{<path>: <slot>} 或 {"files": {...}}
   registry.json       工位路由瘦表：{<slot>: {...}} 或 {"slots": {...}}
@@ -228,7 +228,9 @@ def find_receipt(
             continue
         if statuses is not None and data.get("status") not in statuses:
             continue
-        if require_done_payload and not (data.get("changed_files") and data.get("evidence")):
+        if require_done_payload and not (
+                (str(data.get("commit") or "").strip()
+                 or data.get("changed_files")) and data.get("evidence")):
             continue
         return True
     return False

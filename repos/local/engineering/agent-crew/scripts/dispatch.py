@@ -28,7 +28,7 @@
 - token 组合时全部渲染为实际路径，残留任何 `{{...}}` → rc=1；
 - 受保护标题（`## 引用` 及含规则指针的 H2–H6）与项目同名 → rc=1；
 - gates = 基类 ∪ gatePolicy.appendGates 的项目追加项；项目列核心 gate → rc=1；
-- 组合产物只落 <git-common-dir>/crew/compose/<run-id>/，不写项目发现目录。
+- 组合产物落项目 runtime 目录（init/升级生成）；T242 起启动不再写 <git-common-dir>/crew/compose 快照。
 
 退出码：0=成功；1=校验/授权拒绝；2=待人工；3=环境缺失（herdr/CLI/权限）。
 """
@@ -2227,15 +2227,9 @@ def _log_first_inject(root: Path, name: str, role_id: str, runtime: str,
 def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,
                   run_dir: Path, permission_mode: str | None,
                   model: str | None = None) -> dict:
-    run_dir.mkdir(parents=True, exist_ok=True)
-    qoder_dir = run_dir / "qoder"
-    qoder_dir.mkdir(parents=True, exist_ok=True)
-    composed_path = run_dir / f"{outcome.role_id}.md"
-    base_path = qoder_dir / "base.md"
-    overlay_path = qoder_dir / "overlay.md"
-    composed_path.write_text(outcome.composed_body, encoding="utf-8")
-    base_path.write_text(outcome.rendered_base_body, encoding="utf-8")
-    overlay_path.write_text(outcome.rendered_overlay_body, encoding="utf-8")
+    # T242：不再写 <crew-dir>/compose/<run-id>/ 快照；最终角色文件在项目
+    # runtime 目录（init/升级生成），启动只校验其存在与内容一致。
+    _ = run_dir
     agent_rel = composed_agent_rel("qoder", outcome.role_id)
     agent_path = outcome.root / agent_rel
     if not agent_path.is_file() or outcome.composed_body not in agent_path.read_text(encoding="utf-8"):
@@ -2262,8 +2256,6 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,
     _log_first_inject(outcome.root, name, outcome.role_id, "qoder")
     return {
         "delivery": "composed-agent",
-        "composePath": str(run_dir),
-        "promptPath": str(composed_path),
         "composedPath": str(agent_path),
         "agentFile": str(agent_path),
     }
@@ -2271,9 +2263,8 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,
 
 def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Path,
                      model: str | None = None) -> dict:
-    run_dir.mkdir(parents=True, exist_ok=True)
-    composed_path = run_dir / f"{outcome.role_id}.md"
-    composed_path.write_text(outcome.composed_body, encoding="utf-8")
+    # T242：同 qoder，不再写 compose 快照。
+    _ = run_dir
     agent_rel = composed_agent_rel("opencode", outcome.role_id)
     agent_path = outcome.root / agent_rel
     if not agent_path.is_file() or outcome.composed_body not in agent_path.read_text(encoding="utf-8"):
@@ -2290,8 +2281,6 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
     _log_first_inject(outcome.root, name, outcome.role_id, "opencode")
     return {
         "delivery": "composed-agent",
-        "composePath": str(run_dir),
-        "promptPath": str(composed_path),
         "composedPath": str(agent_path),
         "agentFile": str(agent_path),
     }
@@ -2840,7 +2829,13 @@ def first_inject_summary(root: Path, role: str, runtime: str = "claude") -> str:
     script = root / "scripts" / "crew-read.py"
     if not script.is_file():
         return ""
-    commands = (("role", role, "--runtime", runtime), ("task",))
+    commands: list[tuple[str, ...]] = [
+        ("role", role, "--runtime", runtime)]
+    # T242：主/副舵启动只注入自己的角色内容 + 可调用角色清单（名+一句话），
+    # 不注入/不引导读其他角色文档正文。
+    if role in ("helm", "firstmate"):
+        commands.append(("roles",))
+    commands.append(("task",))
     parts: list[str] = []
     for args in commands:
         try:
@@ -2867,9 +2862,8 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     首注入不查聚焦/审批守卫：工位为 dispatch 刚创建的新 pane（不聚焦），
     新工位不存在审批对话框；注入失败不回滚启动（agent 已在运行），显式报错
     给出人工补注入命令（不静默）。"""
-    run_dir.mkdir(parents=True, exist_ok=True)
-    composed_path = run_dir / f"{outcome.role_id}.md"
-    composed_path.write_text(outcome.composed_body, encoding="utf-8")
+    # T242：不再写 compose 快照（run_dir 参数保留签名兼容，不使用）。
+    _ = run_dir
     agent_rel = composed_agent_rel("claude", outcome.role_id)
     agent_path = outcome.root / agent_rel
     if not agent_path.is_file() or outcome.composed_body not in agent_path.read_text(encoding="utf-8"):
@@ -2922,8 +2916,6 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,
     # 直投——启动直投会绕过首报/聚焦/审批门，且无锁读改写会吞并发 enqueue。
     return {
         "delivery": "composed-agent",
-        "composePath": str(run_dir),
-        "promptPath": str(composed_path),
         "composedPath": str(agent_path),
         "agentFile": str(agent_path),
         "firstInject": agent_rel.as_posix(),
@@ -3336,7 +3328,6 @@ def _start_save_registry(root: Path, args: argparse.Namespace,
         "runtimeSource": outcome.report.get("runtimeResolvedFrom"),
         "agent": name,
         "pane": delivery.get("pane", args.pane),
-        "composePath": delivery["composePath"],
         "composedSha256": outcome.report["composedSha256"],
         "model": model,
         "modelSource": model_source,
@@ -3377,8 +3368,6 @@ def _start_log_row(args: argparse.Namespace, outcome: ComposeOutcome,
         "overlayPath": outcome.report["overlayPath"],
         "overlaySha256": outcome.report["overlaySha256"],
         "composedSha256": outcome.report["composedSha256"],
-        "composePath": delivery["composePath"],
-        "promptPath": delivery.get("promptPath"),
         "composedPath": delivery.get("composedPath"),
         "agentFile": delivery.get("agentFile"),
         "capabilities": outcome.capabilities,
@@ -3639,7 +3628,7 @@ def _start_print_result(args: argparse.Namespace, name: str, runtime: str,
         "delivery": delivery["delivery"],
         "firstMessage": first_message,
         "composedSha256": outcome.report["composedSha256"],
-        "composePath": delivery["composePath"],
+        "composedPath": delivery.get("composedPath", ""),
         "gates": outcome.gates,
     }
     if args.json:
@@ -3647,7 +3636,7 @@ def _start_print_result(args: argparse.Namespace, name: str, runtime: str,
     else:
         print(f"已启动 {name}（{runtime}，delivery={delivery['delivery']}）")
         print_runtime_resolution_human(outcome.report)
-        print(f"组合产物：{delivery['composePath']}")
+        print(f"角色文件：{delivery.get('composedPath', '')}")
 
 
 def _wait_agent_ready(name: str,
@@ -3820,7 +3809,7 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:
     # T137：外部 worktree 工位 cwd 没有项目根的 .claude/.qoder/.opencode 角色
     # 产物，先按目标 pane cwd 同步；写失败在此拒启（工位尚未创建）。
     sync_info = _start_sync_role_for_station(args, outcome, runtime)
-    run_dir = crew_dir(root) / "compose" / run_id()
+    run_dir = None  # T242：启动不再生成 compose 快照；参数保留兼容
     # 2.2.32/T76/C2：模型按配置级联解析（roles.<role> > default；三栈通用），
     # registry/agent-log 记 modelSource 保审计链（手传已在上方拒绝）。
     model, model_source = resolve_model_from_config(config, args.role)

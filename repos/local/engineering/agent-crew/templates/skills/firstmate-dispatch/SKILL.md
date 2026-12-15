@@ -136,7 +136,7 @@ python3 scripts/agent-watch.py --interval 15
 ## 5. 收口
 
 - 不采信口头「完成」；核对 diff、测试结果（命令 → 通过/失败）与回执四要素；不可复跑场景看现场或落盘入口。
-- 完成报告必须含：改动文件、执行命令、测试结果、未决问题、下一步。
+- 完成报告必须含：commit（worker 自行提交；+可选 worktree/branch）、执行命令、测试结果、未决问题、下一步（T242 不再要求文件清单）。
 - 每次状态变化改对应 plan 的阶段 Status 并刷新 Next Step；看板由 `scripts/plan-status.py --write` 重新生成。
 - Builder 的自检 `code-review` 不能替代独立 Reviewer。
 - 评审报告按 reviewer 三态（PASS / BLOCK / 可延后）+ 证据验收；同根因合并、「无发现」合法；两流择一开工前声明盲审开关（默认关）。
@@ -190,7 +190,7 @@ python3 scripts/agent-watch.py --interval 15
 
 ```text
 状态：<完成 / 阻塞 / 待确认>
-事实：<改动文件 / 测试命令 → 结果 / 不可复跑现场入口>
+事实：<commit / 测试命令 → 结果 / 不可复跑现场入口>
 红线/授权：<待 Captain 事项 / 是否可推进>
 阻塞：<谁 / 何时 / 需要什么>
 下一步：<一个动作>

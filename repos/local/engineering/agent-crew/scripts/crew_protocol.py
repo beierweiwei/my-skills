@@ -694,12 +694,14 @@ def done_judgement(receipt: dict, protocol_start_ts: str | None = None) -> dict:
     """统一模型：done 回执有证据即可完成；kind/evidence_type 仅元数据。"""
     evidence = [str(item) for item in (receipt.get("evidence") or []) if str(item).strip()]
     changed = [str(item) for item in (receipt.get("changed_files") or []) if str(item).strip()]
+    commit = str(receipt.get("commit") or "").strip()
     window_legacy = bool(
         protocol_start_ts
         and (parse_ts(receipt.get("ts")) or 0) < (parse_ts(protocol_start_ts) or 0))
     result = {
         "ok": False, "reason": "", "kind": receipt_kind(receipt),
         "evidence_type": derive_evidence_type(receipt), "changed_files": len(changed),
+        "commit": commit,
         "legacy_window": window_legacy,
     }
     if not evidence:
