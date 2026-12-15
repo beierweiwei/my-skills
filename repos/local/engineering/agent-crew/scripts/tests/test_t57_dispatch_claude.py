@@ -271,8 +271,8 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertIn("角色文件不存在", message)
         self.assertIn(".qoder/agents/crew/builder.md", message)
 
-    def test_conflicting_claude_and_qoder_latest_falls_back_default(self):
-        """T249：单份角色源下 registry 并列报错仍可观测，compose 回落默认后端 qoder。"""
+    def test_conflicting_claude_and_qoder_latest_fails_closed(self):
+        """T254：registry 并列 fail-closed 报错并可修复，不回落默认后端 qoder。"""
         self.write_role("claude", "builder")
         self.write_registry({
             "proj-builder-c": {
@@ -285,11 +285,16 @@ class DispatchClaudeTest(DispatchClaudeHarness):
             },
         })
         resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertEqual("ambiguous", resolution["errorKind"])
         self.assertIn("并列", resolution["error"])
+        self.assertIn("doctor.py --only registry.runtime", resolution["error"])
         rc, report, _ = self.compose("builder")
-        self.assertEqual(0, rc, report)
-        self.assertEqual("qoder", report["runtime"])
-        self.assertEqual("default", report["runtimeResolvedFrom"])
+        self.assertEqual(1, rc, report)
+        message = "\n".join(report["errors"])
+        self.assertIn("并列", message)
+        self.assertIn("doctor.py --only registry.runtime", message)
+        self.assertIsNone(report["runtime"])
+        self.assertIsNone(report["runtimeResolvedFrom"])
 
     def test_effective_runtime_backwards_mapping(self):
         self.assertEqual(

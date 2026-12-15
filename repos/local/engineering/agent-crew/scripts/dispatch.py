@@ -463,18 +463,32 @@ def custom_role_path(root: Path, runtime: str, role_id: str) -> Path:
     return role_file_path(root, runtime, role_id, custom=True)
 
 
+REGISTRY_REPAIR_HINT = (
+    "修复：先运行 `python3 scripts/doctor.py --only registry.runtime` 核对；"
+    "清理/修正损坏或并列记录后重新 `python3 scripts/dispatch.py start --role <role>` "
+    "重建注册表（角色/配置缺失先 `python3 scripts/init.py --yes`），"
+    "或显式指定 `--runtime qoder|opencode|claude`"
+)
+
+
+def _registry_error(kind: str, message: str) -> dict:
+    return {"error": f"{message}；{REGISTRY_REPAIR_HINT}", "errorKind": kind}
+
+
 def registry_runtime_resolution(root: Path, role_id: str) -> dict:
     """按托管注册表现役记录解析 role 的唯一 runtime。
 
     同 role 记录按 runtime 分组取各自最新 startedAt；整体最新唯一 → 解析，
-    返回 {"runtime", "source": "registry"}；无记录、最新并列
-    （多 runtime 无更晚可判定记录）或注册表损坏/不可读 → 返回 {"error": <原因>}，
-    由调用方统一包装 --runtime 指引。
+    返回 {"runtime", "source": "registry"}；无记录 → {"error", "errorKind":
+    "no_records"}；注册表损坏/不可读 → errorKind="corrupt"；最新并列
+    （多 runtime 无更晚可判定记录）→ errorKind="ambiguous"。后两类
+    由 locate_role fail-closed 上报（不回落默认 runtime），文案含路径与修复指引。
     """
+    path = registry_path(root)
     try:
         registry = load_registry(root)
     except DispatchError as exc:
-        return {"error": f"注册表不可读/损坏：{exc}"}
+        return _registry_error("corrupt", f"注册表不可读/损坏（{path}）：{exc}")
     latest: dict[str, tuple[str, str]] = {}
     for agent, info in registry.items():
         if not isinstance(info, dict) or info.get("role") != role_id:
@@ -488,7 +502,8 @@ def registry_runtime_resolution(root: Path, role_id: str) -> dict:
         if best is None or stamp > best[0]:
             latest[candidate_runtime] = (stamp, agent)
     if not latest:
-        return {"error": f"dispatch-agents.json 无 role={role_id} 的现役启动记录"}
+        return {"error": f"dispatch-agents.json 无 role={role_id} 的现役启动记录"
+                         f"（{path}）", "errorKind": "no_records"}
     top = max(stamp for stamp, _ in latest.values())
     winners = sorted(
         (candidate_runtime, agent)
@@ -497,7 +512,11 @@ def registry_runtime_resolution(root: Path, role_id: str) -> dict:
     )
     if len(winners) > 1:
         detail = "、".join(f"{item[0]}:{item[1]}" for item in winners)
-        return {"error": f"同 role 多 runtime 最新记录并列，无法判定（{detail}）"}
+        return _registry_error(
+            "ambiguous",
+            f"注册表并列/歧义：同 role={role_id} 多 runtime 最新记录并列，"
+            f"无法判定（{detail}；文件 {path}）",
+        )
     resolved_runtime, _agent = winners[0]
     return {"runtime": resolved_runtime, "source": "registry"}
 
@@ -532,7 +551,9 @@ def locate_role(root: Path, role_id: str,
     """定位 `.crew/agents/<role_id>.md` 并解析 runtime（基类选择）。
 
     runtime 解析顺序：显式 --runtime > 配置 agents.roles/default > 注册表现役记录 >
-    配置缺失时回落 qoder（init 默认后端）。项目角色文件不再按 runtime 分目录。
+    无现役记录时回落 qoder（init 默认后端）。注册表损坏/不可读/并列直接报错
+    （fail-closed，不回落默认 runtime）；显式 --runtime 不读注册表。
+    项目角色文件不再按 runtime 分目录。
     """
     if not ROLE_ID_RE.match(role_id):
         raise DispatchError(f"非法角色 id：{role_id!r}（要求 {ROLE_ID_RE.pattern}）")
@@ -552,7 +573,11 @@ def locate_role(root: Path, role_id: str,
     resolution = registry_runtime_resolution(root, role_id)
     if "runtime" in resolution:
         return str(resolution["runtime"]), custom, path, "registry"
-    # 无配置/注册表时回落默认后端（init 默认 qoder），避免无谓阻断
+    if resolution.get("errorKind") in ("corrupt", "ambiguous"):
+        raise DispatchError(
+            f"无法解析角色 {role_id} 的 runtime（fail-closed，不回落默认 backend）："
+            f"{resolution['error']}")
+    # 无现役记录（新项目/未启动）保持既有默认后端（init 默认 qoder）回落
     return "qoder", custom, path, "default"
 
 
@@ -2017,7 +2042,10 @@ def load_registry(root: Path) -> dict:
         data = load_json(path)
     except (OSError, ValueError) as exc:
         raise DispatchError(f"托管注册表损坏：{path}：{exc}") from exc
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        raise DispatchError(
+            f"托管注册表损坏：{path}：顶层必须是 JSON 对象（实际 {type(data).__name__}）")
+    return data
 
 
 def save_registry(root: Path, registry: dict) -> None:
@@ -6551,9 +6579,14 @@ def cmd_reuse(args: argparse.Namespace, root: Path) -> int:
 # ---------------------------------------------------------------------------
 
 def _add_compose_parser(sub) -> None:
-    compose_p = sub.add_parser("compose", help="组合 dry-run（不启动、不写项目）")
+    compose_p = sub.add_parser(
+        "compose", help="组合 dry-run（不启动、不写项目）",
+        description="组合 dry-run：runtime 按 显式 --runtime > agents 配置 > registry 解析；"
+                    "registry 损坏/并列直接报错不回落 default（修复见错误提示）。")
     compose_p.add_argument("--role", required=True)
-    compose_p.add_argument("--runtime", choices=list(RUNTIMES))
+    compose_p.add_argument(
+        "--runtime", choices=list(RUNTIMES),
+        help="显式指定 runtime（优先且不读 registry；未指定时按 agents 配置 > registry 解析）")
     compose_p.add_argument("--json", action="store_true")
     compose_p.set_defaults(func=cmd_compose)
 
@@ -6603,7 +6636,10 @@ def _add_start_parser(sub) -> None:
                     "在总舵 agent 所在 tab 启动会被拒绝（rc=2，仅 "
                     "--allow-helm-tab 显式放行并留痕，T118/FB-087）。")
     start_p.add_argument("--role", required=True)
-    start_p.add_argument("--runtime", choices=list(RUNTIMES))
+    start_p.add_argument(
+        "--runtime", choices=list(RUNTIMES),
+        help="显式指定 runtime（优先且不读 registry；未指定时按 agents 配置 > registry 解析，"
+             "registry 损坏/并列直接报错不回落 default）")
     start_p.add_argument("--pane", help="Qoder/claude 目标 pane；opencode 为 split 源 pane")
     start_p.add_argument("--name", help="显式 Herdr/dispatch 实例名（默认 helm 用配置 helm.agentName，其余派生）")
     start_p.add_argument("--instance", type=int, help="同角色多实例编号（Herdr 名后缀）")

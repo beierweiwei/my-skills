@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布 — T254 registry 损坏/并列 fail-closed（不回落 default qoder）
+
+- `dispatch.py::locate_role`：未显式 `--runtime` 且配置未指定 backend 时，registry 损坏/不可读/顶层非 JSON 对象/最新记录并列歧义 → 直接报错（compose/start rc=1，不回落 default qoder）；错误文案区分「损坏」与「并列/歧义」，附文件路径、异常摘要与修复命令（`doctor.py --only registry.runtime` / 重建注册表 / 显式 `--runtime`）。无现役记录仍按既有默认 qoder 回落；显式 `--runtime` 优先且不读 registry。
+- `registry_runtime_resolution` 返回 `errorKind`（`corrupt` / `ambiguous` / `no_records`）；`load_registry` 顶层非 JSON 对象按损坏报错；`compose/start --runtime` help 与 `references/dispatch.md`、`templates/playbooks/release.md` 同步 fail-closed 口径。
+- 回归：`test_2218_fb043_compose_runtime.py` / `test_t57_dispatch_claude.py` 并列回落用例迁移为 fail-closed 断言；新增 registry JSON 损坏/不可读/顶层非对象/并列歧义及 start 失败不触 herdr 回归。
+
 ## 未发布 — T253 ctx 单一 statusline 文件源（不读屏）
 
 - ctx 读取统一走 statusline 文件（`<crew-dir>/ctx/*.json`，session/pane 精确匹配 + TTL，`used_percentage` 优先、`current_usage` 兜底）：dispatch 门禁、guard、doctor、preflight、crew-ops 共用同一入口 `crew_util.read_ctx_file` / `crew_prompt_adapters.read_ctx`。

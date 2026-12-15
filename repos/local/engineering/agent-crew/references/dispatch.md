@@ -24,6 +24,7 @@
 
 - 配置位置：`.crew/orchestration.json` 顶层 `agents`（`default` / `roles` / `playbooks`）；backend ∈ {qoder,opencode,claude}；默认 roles＝builder/planner/reviewer/adversary/scout/runner；init 默认生成，存量缺键按默认回落。
 - 优先级：剧本级角色 > 全局角色（`agents.roles.<role>`）> `agents.default`；`model` 为空＝该通道默认模型（派单不传 `--model`）；缺配置回落 `default`，默认 backend 为 `qoder`。
+- runtime 解析与 fail-closed（T254）：`dispatch.py compose/start` 未显式 `--runtime` 时按 `agents.roles.<role>` > `agents.default` > `<crew-dir>/dispatch-agents.json` 同 role 最新 `startedAt` 记录解析现役 runtime；无现役记录回落默认 `qoder`。registry 损坏/不可读/顶层非 JSON 对象或最新记录并列歧义时 **直接报错（rc≠0，不回落 default qoder）**，错误文案区分「损坏」与「并列/歧义」并附文件路径、异常摘要与修复命令：先 `python3 scripts/doctor.py --only registry.runtime` 核对，修正/移走损坏或并列记录后重新 `python3 scripts/dispatch.py start --role <role>` 重建注册表（角色/配置缺失先 `python3 scripts/init.py --yes`），或显式补 `--runtime qoder|opencode|claude`；显式 `--runtime` 优先且不读 registry。
 - 透传：派单时把选出的 model 传给 `python3 scripts/dispatch.py start --model <model>`；空 model 不传（走通道默认）。
 - 切换/切回只改 1–2 行：改 `agents.roles.<role>` 或 `agents.playbooks.<playbook>.roles.<role>` 的 `backend`/`model`，不改剧本与派单命令。
 - 剧本正文只声明 owner 角色，不写模型/后端；派单方按上述优先级解析，实际 backend/model 记录到回执/工位（summary/findings 或工位标签）。

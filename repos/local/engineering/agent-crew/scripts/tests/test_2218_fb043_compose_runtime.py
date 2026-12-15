@@ -6,7 +6,8 @@
    JSON 与 human 输出注明 `runtimeResolvedFrom=registry`；
 ② 跨 runtime 取最新（opencode 记录更晚 → 解析 opencode，反之 qoder）；
 ③ 无配置/无注册表/注册表无该 role 记录 → 回落默认 qoder（default）；注册表
-   损坏/不可读/并列 → `registry_runtime_resolution` 报错，compose 回落默认；
+   损坏/不可读/非 JSON 对象/最新并列 → fail-closed 报错（rc≠0 + 修复指引，不回落
+   default qoder）；
 ④ 显式 `--runtime` 优先且不读注册表（注册表损坏仍按显式 runtime 组合）；
 ⑤ start 与 compose 同口径，start JSON 带 runtimeResolvedFrom；
 ⑥ 角色源缺失时 start 拒绝且不调用 herdr；
@@ -221,7 +222,7 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("registry", proc.stdout)
 
-    # ---------- ③ 无依据 / 注册表异常回落 ----------
+    # ---------- ③ 无依据回落 / 注册表异常 fail-closed ----------
 
     def test_no_config_or_registry_defaults_to_qoder(self):
         rc, report, _ = self.compose("builder")
@@ -239,21 +240,30 @@ class ComposeRuntimeTest(unittest.TestCase):
         })
         resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
         self.assertIn("无 role=builder", resolution["error"])
+        self.assertEqual("no_records", resolution["errorKind"])
         rc, report, _ = self.compose("builder")
         self.assertEqual(0, rc, report)
         self.assertEqual("qoder", report["runtime"])
         self.assertEqual("default", report["runtimeResolvedFrom"])
 
-    def test_corrupt_registry_helper_error_and_default_fallback(self):
-        self.write_corrupt_registry()
+    def test_corrupt_registry_fails_closed_with_repair_guidance(self):
+        path = self.write_corrupt_registry()
         resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertEqual("corrupt", resolution["errorKind"])
         self.assertIn("注册表不可读/损坏", resolution["error"])
+        self.assertIn(str(path), resolution["error"])
+        self.assertIn("doctor.py --only registry.runtime", resolution["error"])
+        self.assertIn("--runtime", resolution["error"])
         rc, report, _ = self.compose("builder")
-        self.assertEqual(0, rc, report)
-        self.assertEqual("qoder", report["runtime"])
-        self.assertEqual("default", report["runtimeResolvedFrom"])
+        self.assertEqual(1, rc, report)
+        message = "\n".join(report["errors"])
+        self.assertIn("注册表不可读/损坏", message)
+        self.assertIn(str(path), message)
+        self.assertIn("doctor.py --only registry.runtime", message)
+        self.assertIsNone(report["runtime"])
+        self.assertIsNone(report["runtimeResolvedFrom"])
 
-    def test_unreadable_registry_helper_error_and_default_fallback(self):
+    def test_unreadable_registry_fails_closed(self):
         path = self.write_registry({
             "proj-builder-q": {
                 "role": "builder", "runtime": "qoder",
@@ -263,13 +273,29 @@ class ComposeRuntimeTest(unittest.TestCase):
         path.chmod(0o000)
         self.addCleanup(path.chmod, 0o644)
         resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertEqual("corrupt", resolution["errorKind"])
         self.assertIn("注册表不可读/损坏", resolution["error"])
+        self.assertIn(str(path), resolution["error"])
         rc, report, _ = self.compose("builder")
-        self.assertEqual(0, rc, report)
-        self.assertEqual("qoder", report["runtime"])
-        self.assertEqual("default", report["runtimeResolvedFrom"])
+        self.assertEqual(1, rc, report)
+        message = "\n".join(report["errors"])
+        self.assertIn("注册表不可读/损坏", message)
+        self.assertIn(str(path), message)
+        self.assertIsNone(report["runtime"])
 
-    def test_conflicting_latest_records_helper_error_and_default_fallback(self):
+    def test_registry_non_object_json_fails_closed(self):
+        path = self.write_registry([])
+        resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertEqual("corrupt", resolution["errorKind"])
+        self.assertIn("顶层必须是 JSON 对象", resolution["error"])
+        rc, report, _ = self.compose("builder")
+        self.assertEqual(1, rc, report)
+        message = "\n".join(report["errors"])
+        self.assertIn(str(path), message)
+        self.assertIn("顶层必须是 JSON 对象", message)
+        self.assertIsNone(report["runtime"])
+
+    def test_conflicting_latest_records_fails_closed_no_silent_pick(self):
         self.write_registry({
             "proj-builder-q": {
                 "role": "builder", "runtime": "qoder",
@@ -281,11 +307,24 @@ class ComposeRuntimeTest(unittest.TestCase):
             },
         })
         resolution = dispatch_mod.registry_runtime_resolution(self.root, "builder")
+        self.assertEqual("ambiguous", resolution["errorKind"])
         self.assertIn("并列", resolution["error"])
+        self.assertIn("歧义", resolution["error"])
+        self.assertIn("proj-builder-q", resolution["error"])
+        self.assertIn("proj-builder-o", resolution["error"])
         rc, report, _ = self.compose("builder")
-        self.assertEqual(0, rc, report)
-        self.assertEqual("qoder", report["runtime"])
-        self.assertEqual("default", report["runtimeResolvedFrom"])
+        self.assertEqual(1, rc, report)
+        message = "\n".join(report["errors"])
+        self.assertIn("并列", message)
+        self.assertIn("歧义", message)
+        self.assertIn("doctor.py --only registry.runtime", message)
+        self.assertIsNone(report["runtime"])
+        self.assertIsNone(report["runtimeResolvedFrom"])
+        # 显式 --runtime 优先且不读注册表，不被 registry 异常覆盖
+        rc2, report2, _ = self.compose("builder", "--runtime", "opencode")
+        self.assertEqual(0, rc2, report2)
+        self.assertEqual("opencode", report2["runtime"])
+        self.assertEqual("flag", report2["runtimeResolvedFrom"])
 
     # ---------- ④ 显式优先 ----------
 
@@ -329,6 +368,20 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertIn(".crew/agents/builder.md", "\n".join(payload["errors"]))
         self.assertEqual([], [c for c in self.herdr_calls() if c != ["agent", "list"]],
                     "除容量门只读 agent list（07B）外不得有 herdr 调用")
+
+    def test_start_corrupt_registry_fails_closed_before_herdr_start(self):
+        path = self.write_corrupt_registry()
+        proc = self.run_dispatch("start", "--role", "builder", "--pane", "wX:p1", "--json")
+        self.assertEqual(1, proc.returncode, proc.stderr)
+        payload = json.loads(proc.stdout)
+        message = "\n".join(payload.get("errors") or [])
+        self.assertIn("注册表不可读/损坏", message)
+        self.assertIn(str(path), message)
+        self.assertIn("doctor.py --only registry.runtime", message)
+        self.assertIsNone(payload.get("runtime"))
+        self.assertEqual(
+            [], [c for c in self.herdr_calls() if c[:2] == ["agent", "start"]],
+            "registry 损坏时 start 必须 fail-closed，不投递、不回落 qoder")
 
     # ---------- ⑦ S0：配置 backend 优先于 registry ----------
 
