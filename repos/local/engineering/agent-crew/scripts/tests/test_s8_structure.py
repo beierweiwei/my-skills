@@ -44,7 +44,10 @@ cm = load("crew_msg_s8", "crew-msg.py")
 
 class DispatchRecordTest(unittest.TestCase):
     def test_start_write_contains_runtime_source(self):
-        text = (SCRIPTS / "dispatch.py").read_text(encoding="utf-8")
+        # T267：实现在 crew_cli/dispatch/ 包，按包内模块拼接检查
+        pkg = SCRIPTS.parent / "crew_cli" / "dispatch"
+        text = "".join(path.read_text(encoding="utf-8")
+                       for path in sorted(pkg.glob("*.py")))
         # registry 写入段与 agent-log 段都应带 runtimeSource
         self.assertGreaterEqual(text.count('"runtimeSource": outcome.report.get('
                                            '"runtimeResolvedFrom")'), 2)

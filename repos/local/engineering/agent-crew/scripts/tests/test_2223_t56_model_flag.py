@@ -42,7 +42,8 @@ def make_skill(target: Path) -> Path:
 
 class ModelFlagStaticTest(unittest.TestCase):
     def test_crew_claude_uses_model_flag_not_env(self):
-        text = (_SCRIPTS / "crew-claude.py").read_text(encoding="utf-8")
+        # T267：实现在 crew_cli/dispatch/claude.py（旧入口为薄委托）
+        text = (SKILL / "crew_cli" / "dispatch" / "claude.py").read_text(encoding="utf-8")
         self.assertIn('argv.extend(["--model", model])', text)
         self.assertNotIn('env["ANTHROPIC_MODEL"] = model', text)
         self.assertNotIn('"ANTHROPIC_MODEL"] = model', text)

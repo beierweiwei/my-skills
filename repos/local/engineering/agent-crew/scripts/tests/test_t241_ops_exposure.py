@@ -112,7 +112,10 @@ class SingleSourceTest(unittest.TestCase):
         self.assertIn("`crew-read.py task` 仅作启动摘要失败 fallback", text)
 
     def test_read_task_kept_as_fallback_only(self):
-        dispatch_text = _read("scripts/dispatch.py")
+        # T267：dispatch 实现在 crew_cli/dispatch/ 包，拼接包内模块检查
+        pkg = SKILL / "crew_cli" / "dispatch"
+        dispatch_text = "".join(path.read_text(encoding="utf-8")
+                                for path in sorted(pkg.glob("*.py")))
         read_text = _read("scripts/crew-read.py")
         self.assertIn("（fallback）", dispatch_text)
         self.assertIn("常规任务查询用", dispatch_text)

@@ -1,0 +1,340 @@
+"""组合输出与 runtime 投递（qoder/opencode/claude）及首注入摘要。"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+from ..core.paths import CrewPathsError, crew_dir
+from .base import (
+    CLAUDE_FIRST_INJECT_TEMPLATE,
+    CLAUDE_PERMISSION_MODE_ALIASES,
+    FIRST_INJECT_SUMMARY_MAX_BYTES,
+    FIRST_INJECT_SUMMARY_TIMEOUT,
+    HERDR_LOCKED_TIMEOUT,
+    ROLE_DIR_REL,
+    DispatchError,
+    append_log,
+    composed_agent_rel,
+    parse_list,
+    print_json,
+    utc_now,
+)
+from .compose import ComposeOutcome, build_compose
+from .herdr import run_herdr, sender_agent_name
+from .prompt_queue import message_digest
+
+
+def print_runtime_resolution_human(report: dict) -> None:
+    source = report.get("runtimeResolvedFrom")
+    if source == "flag":
+        print("runtime 来源：--runtime 显式指定")
+    elif source == "single-runtime":
+        print("runtime 来源：仅一套 runtime 存在该角色（未指定 --runtime）")
+    elif source == "registry":
+        print("runtime 自动解析：registry（未指定 --runtime，配置未指定 backend，"
+              "按注册表最新启动记录）")
+    elif isinstance(source, str) and source.startswith("config:roles."):
+        print(f"runtime 自动解析：{source}（未指定 --runtime，按 agents.roles 配置 backend）")
+    elif source == "config:default":
+        print("runtime 自动解析：config:default（未指定 --runtime，"
+              "按 agents.default 配置 backend）")
+
+
+
+def print_compose_human(report: dict) -> None:
+    print(f"组合角色：{report['role']}（{report['runtime']}，delivery={report['delivery']}）")
+    print_runtime_resolution_human(report)
+    if report["baseSource"]:
+        print(f"基类：{report['baseSource']} sha256={report['baseSha256']}")
+    print(f"项目覆盖：{report['overlayPath']} sha256={report['overlaySha256']}")
+    print(f"组合 sha256：{report['composedSha256']}")
+    print(f"base 标题：{', '.join(report['baseHeadings'])}")
+    print(f"追加标题：{', '.join(report['appendedHeadings'])}")
+    print(f"组合 gates：{report['composedGates']}")
+    if report["duplicateHeadings"]:
+        print(f"重复标题（H2–H6）：{report['duplicateHeadings']}")
+    for warning in report.get("warnings", []):
+        print(f"[警告] {warning}")
+    if report["protectedHeadingConflicts"]:
+        print(f"受保护标题冲突：{report['protectedHeadingConflicts']}")
+    for error in report["errors"]:
+        print(f"[拒绝] {error}")
+
+
+
+def cmd_compose(args: argparse.Namespace, root: Path) -> int:
+    outcome = build_compose(root, args.role, args.runtime)
+    if args.json:
+        print_json(outcome.report)
+    else:
+        print_compose_human(outcome.report)
+    return 0 if outcome.ok else 1
+
+
+
+def _log_first_inject(root: Path, name: str, role_id: str, runtime: str,
+                      digest: str | None = None) -> None:
+    """T143：首注入标记行（guard 据此切新判据；claude 额外带 digest 对账）。"""
+    row = {
+        "ts": utc_now(),
+        "action": "prompt",
+        "agent": name,
+        "role": role_id,
+        "runtime": runtime,
+        "delivery": "composed-agent",
+        "focus": "first-inject",
+        "kind": "first-report",
+        "sender": sender_agent_name(),
+        "task": None,
+        "result": "ok",
+    }
+    if digest:
+        row["message_digest"] = digest
+    append_log(root, row)
+
+
+
+def _append_system_prompt(outcome: ComposeOutcome) -> str:
+    """qoder/claude 内联角色系统提示：角色文件指针 + 基类/项目装配正文。"""
+    role_rel = f"{ROLE_DIR_REL}/{outcome.role_id}.md"
+    return (
+        f"【角色真源】先读 `{role_rel}` 并按其履职（技能基类 + 项目扩展装配如下）：\n\n"
+        f"{outcome.composed_body}"
+    )
+
+
+
+def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR0913
+                  run_dir: Path, permission_mode: str | None,
+                  model: str | None = None) -> dict:
+    # T249：不再依赖 `.qoder/agents/crew*` 注册文件；角色基类+项目扩展经
+    # --append-system-prompt 内联注入，首注入给出 `.crew/agents/<role>.md` 指针。
+    _ = run_dir
+    agent_rel = composed_agent_rel("qoder", outcome.role_id)
+    agent_path = outcome.root / agent_rel
+    if not agent_path.is_file():
+        raise DispatchError(
+            f"角色文件缺失：{agent_rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+    argv = [
+        "herdr", "agent", "start", name,
+        "--kind", "qodercli",
+        "--pane", pane,
+        "--",
+        "--append-system-prompt", _append_system_prompt(outcome),
+    ]
+    for tool in outcome.disallowed_tools:
+        argv.extend(["--disallowed-tools", tool])
+    if model:
+        argv.extend(["-m", model])
+    if permission_mode:
+        argv.extend(["--permission-mode", permission_mode])
+    argv.extend(["--name", name])
+    run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)
+    first_message = _build_first_message(outcome.root, name, outcome.role_id)
+    try:
+        run_herdr(["herdr", "agent", "prompt", name, first_message],
+                  timeout=HERDR_LOCKED_TIMEOUT)
+    except DispatchError as exc:
+        raise DispatchError(
+            f"{name} 已启动但首注入失败：{exc}；人工补注入：herdr agent prompt {name} "
+            f"'先读 .crew/agents/{outcome.role_id}.md 角色文件并按其履职'") from exc
+    _log_first_inject(outcome.root, name, outcome.role_id, "qoder",
+                      message_digest(first_message))
+    return {
+        "delivery": "inline-role",
+        "roleFile": agent_rel.as_posix(),
+        "composedPath": str(agent_path),
+        "agentFile": str(agent_path),
+        "firstInject": agent_rel.as_posix(),
+    }
+
+
+
+def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Path,
+                     model: str | None = None) -> dict:
+    # T249：不生成 `.opencode/agent/crew-*.md` 角色文件。opencode CLI 仍强制
+    # 按名字发现 agent，边界：在 `.crew/runtime/opencode/agents/` 生成仅含指针
+    # 的注册 shim（不复制角色正文），项目根 `.crew/agents/<role>.md` 唯一真源。
+    _ = run_dir
+    agent_rel = composed_agent_rel("opencode", outcome.role_id)
+    agent_path = outcome.root / agent_rel
+    if not agent_path.is_file():
+        raise DispatchError(
+            f"角色文件缺失：{agent_rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+    try:
+        runtime_root = crew_dir(outcome.root)
+    except CrewPathsError as exc:
+        raise DispatchError(f"运行时目录解析失败：{exc}", 3) from exc
+    shim = runtime_root / "opencode" / "agents" / f"crew-{outcome.role_id}.md"
+    shim.parent.mkdir(parents=True, exist_ok=True)
+    shim_text = (
+        "---\n"
+        f"description: {outcome.role_id}（注册 shim；角色正文见 .crew/agents/{outcome.role_id}.md）\n"  # noqa: E501
+        "mode: primary\n"
+        "---\n"
+        f"先读 `.crew/agents/{outcome.role_id}.md` 并按它履职；"
+        "角色基类与项目扩展装配用 `python3 scripts/crew-read.py role "
+        f"{outcome.role_id} --runtime opencode` 取原文。\n"
+    )
+    shim.write_text(shim_text, encoding="utf-8")
+    run_herdr([
+        "herdr", "agent", "start", name,
+        "--kind", "opencode",
+        "--pane", pane,
+        "--",
+        "--agent", f"crew-{outcome.role_id}",
+        *(["-m", model] if model else []),
+    ], timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
+    _log_first_inject(outcome.root, name, outcome.role_id, "opencode")
+    return {
+        "delivery": "single-role",
+        "roleFile": agent_rel.as_posix(),
+        "composedPath": str(agent_path),
+        "agentFile": str(agent_path),
+        "registrationShim": shim.relative_to(outcome.root).as_posix(),
+    }
+
+
+
+def first_inject_summary(root: Path, role: str, runtime: str = "claude") -> str:
+    """T187：首注入前生成脚本摘要（角色摘要 + 任务表，≤6KB）；失败返回空串降级。"""
+    script = root / "scripts" / "crew-read.py"
+    if not script.is_file():
+        return ""
+    commands: list[tuple[str, ...]] = [
+        ("role", role, "--runtime", runtime)]
+    # T242：主/副舵启动只注入自己的角色内容 + 可调用角色清单（名+一句话），
+    # 不注入/不引导读其他角色文档正文。
+    if role in ("helm", "firstmate"):
+        commands.append(("roles",))
+    commands.append(("task",))
+    parts: list[str] = []
+    for args in commands:
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [sys.executable, str(script), *args, "--root", str(root)],
+                cwd=str(root), capture_output=True, text=True,
+                timeout=FIRST_INJECT_SUMMARY_TIMEOUT, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0 and proc.stdout.strip():
+            parts.append(proc.stdout.strip())
+    data = "\n\n".join(parts).encode("utf-8")
+    if len(data) > FIRST_INJECT_SUMMARY_MAX_BYTES:
+        data = data[:FIRST_INJECT_SUMMARY_MAX_BYTES]
+    return data.decode("utf-8", errors="ignore")
+
+
+
+def _build_first_message(root: Path, name: str, role: str) -> str:
+    summary = first_inject_summary(root, role)
+    first_message = CLAUDE_FIRST_INJECT_TEMPLATE.format(name=name, role=role)
+    if summary:
+        first_message = f"【启动摘要（脚本生成，≤6KB）】\n{summary}\n\n{first_message}"
+    return first_message
+
+
+
+def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR0913
+                   run_dir: Path, permission_mode: str | None,
+                   model: str | None = None) -> dict:
+    """claude 交互工位交付：herdr `--kind claude` 短参数启动 + 首条消息注入
+    `.claude/agents/crew-<role>.md` 角色装配（R5：沿 helm-9 过渡验证路径）。
+
+    首注入不查聚焦/审批守卫：工位为 dispatch 刚创建的新 pane（不聚焦），
+    新工位不存在审批对话框；注入失败不回滚启动（agent 已在运行），显式报错
+    给出人工补注入命令（不静默）。"""
+    # T242/T249：不写快照/runtime 组合产物；唯一角色源 `.crew/agents/<role>.md`。
+    _ = run_dir
+    agent_rel = composed_agent_rel("claude", outcome.role_id)
+    agent_path = outcome.root / agent_rel
+    if not agent_path.is_file():
+        raise DispatchError(
+            f"角色文件缺失：{agent_rel.as_posix()}；先运行 init --yes 或 upgrade --apply")
+    argv = [
+        "herdr", "agent", "start", name,
+        "--kind", "claude",
+        "--pane", pane,
+    ]
+    tail: list[str] = []
+    # T154 工具层：把角色 frontmatter 的 disallowedTools 真正下发到交互工位
+    # （首注入只让 agent 读角色文件，frontmatter 本身不生效）。
+    disallowed = parse_list(
+        getattr(outcome, "base_frontmatter", None) or {}, "disallowedTools")
+    # T154：非总舵角色工具层兜底——自定义角色即使未声明也禁用交互式选择框。
+    if outcome.role_id != "helm" and "AskUserQuestion" not in disallowed:
+        disallowed.append("AskUserQuestion")
+    if disallowed:
+        tail.extend(["--disallowedTools", *disallowed])
+    mode = (permission_mode or "").strip()
+    if mode:
+        tail.extend(["--permission-mode",
+                     CLAUDE_PERMISSION_MODE_ALIASES.get(mode, mode)])
+    if model:
+        tail.extend(["--model", model])
+    if tail:
+        argv.extend(["--"] + tail)
+    run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
+    first_message = _build_first_message(outcome.root, name, outcome.role_id)
+    try:
+        run_herdr(["herdr", "agent", "prompt", name, first_message],
+                  timeout=HERDR_LOCKED_TIMEOUT)
+    except DispatchError:
+        raise DispatchError(  # noqa: B904
+            f"{name} 已启动但角色装配未注入（herdr prompt 失败）；人工补注入："
+            f"herdr agent prompt {name} '先跑 python3 scripts/crew-read.py role "
+            f"{outcome.role_id} --json 读角色摘要，再按其履职'")
+    # T135/P2-3：首注入也记 digest，供队列 flush 跨渠道对账（不只认 _prompt_deliver）。
+    # T143：kind=first-report 为首报识别标记（新旧判据切换）。
+    _log_first_inject(outcome.root, name, outcome.role_id, "claude",
+                      message_digest(first_message))
+    # T139：排队工单一律等首报后由 guard `prompt --flush` 重投，不在启动路径
+    # 直投——启动直投会绕过首报/聚焦/审批门，且无锁读改写会吞并发 enqueue。
+    return {
+        "delivery": "single-role",
+        "roleFile": agent_rel.as_posix(),
+        "composedPath": str(agent_path),
+        "agentFile": str(agent_path),
+        "firstInject": agent_rel.as_posix(),
+    }
+
+
+
+def resolve_permission_mode(config: dict, explicit: str | None) -> tuple[str, str]:
+    """qoder/claude 权限模式解析：显式 > 配置 agents.permissionMode > 空（通道默认）。
+
+    2.2.32/T76/C2 起 dispatch start 拒绝手传 --permission-mode（cmd_start 入口
+    rc=2），explicit 实参恒为 None——保留参数仅供既有调用方/测试直调。"""
+    explicit = (explicit or "").strip()
+    if explicit:
+        return explicit, "explicit"
+    agents = config.get("agents")
+    if isinstance(agents, dict):
+        configured = agents.get("permissionMode")
+        if isinstance(configured, str) and configured.strip():
+            return configured.strip(), "config-default"
+    return "", ""
+
+
+
+def resolve_model_from_config(config: dict, role: str) -> tuple[str, str]:
+    """模型按 agents 配置级联解析（2.2.32/T76/C2；级联范式复用 crew-claude）：
+    `agents.roles.<role>` > `agents.default`，三栈 backend 通用（backend 校验归
+    compose/角色模板，此处不硬校验 backend==claude）。返回 (model, source)；
+    model 空串合法（通道默认，不传 --model/-m）；无 agents 配置回落空串。"""
+    agents = config.get("agents")
+    if not isinstance(agents, dict):
+        return "", "default"
+    roles = agents.get("roles")
+    entry = roles.get(role) if isinstance(roles, dict) else None
+    if isinstance(entry, dict) and isinstance(entry.get("model"), str):
+        model = entry["model"].strip()
+        if model:
+            return model, f"roles.{role}"
+    default = agents.get("default")
+    if isinstance(default, dict) and isinstance(default.get("model"), str):
+        return default["model"].strip(), "default"
+    return "", "default"

@@ -82,6 +82,10 @@ class InstallSimulationTest(unittest.TestCase):
         base = Path(cls._tmp.name)
         cls.install = base / "install"
         cls.install.mkdir()
+        # T267：dispatch 旧入口为 crew_cli 薄委托；过渡期安装模拟把包放到上级目录
+        import shutil
+        shutil.copytree(SCRIPTS.parent / "crew_cli", base / "crew_cli",
+                        ignore=shutil.ignore_patterns("__pycache__"))
         for name in manifest():
             source = SCRIPTS / name
             if source.is_file():

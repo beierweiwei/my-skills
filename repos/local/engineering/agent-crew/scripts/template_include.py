@@ -1,55 +1,85 @@
 #!/usr/bin/env python3
-"""模板 include 展开唯一实现（R4）。
-
-`{{include:<技能根相对路径>}}` 仅技能源模板使用；路径须为技能根内已存在文件，
-绝对路径/越界/缺失/循环/嵌套过深一律抛 `IncludeError`，不静默。
-
-调用方（dispatch 组合、crew-lint 静态校验）共用本模块，不得各自实现一套语义。
-"""
+"""template_include.py — 兼容薄委托：实现已迁至 crew_cli.core.template_include（T267 P2）；参数/输出/退出码不变。"""
 
 from __future__ import annotations
 
-import re
+import sys
+import types
 from pathlib import Path
 
-INCLUDE_LINE_RE = re.compile(
-    r"^\{\{include:(?P<path>[^{}\n]+)\}\}[ \t]*$", re.MULTILINE)
-INCLUDE_MAX_DEPTH = 5
+
+def _locate_pkg_root() -> Path | None:
+    """定位 crew_cli 包根：技能源布局、cwd 向上、项目配置 skillRoot。"""
+    import json
+
+    def _ok(cand: Path | None) -> Path | None:
+        if cand is not None and (cand / "crew_cli" / "dispatch" / "__init__.py").is_file():
+            return cand.resolve()
+        return None
+
+    here = Path(__file__).resolve()
+    found = _ok(here.parent.parent)
+    if found is not None:
+        return found
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        found = _ok(cand)
+        if found is not None:
+            return found
+    for base in (cwd, *cwd.parents):
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            cfg_path = base / rel
+            if not cfg_path.is_file():
+                continue
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            skill_root = cfg.get("skillRoot") if isinstance(cfg, dict) else None
+            if isinstance(skill_root, str) and skill_root.strip():
+                found = _ok(Path(skill_root).expanduser())
+                if found is not None:
+                    return found
+    return None
 
 
-class IncludeError(ValueError):
-    """include 路径非法、缺失、越界、循环或嵌套过深。"""
+_ROOT = _locate_pkg_root()
+if _ROOT is not None and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from crew_cli.core import template_include as _impl
 
 
-def expand_includes(text: str, skill_root: Path, _depth: int = 0,
-                    _stack: tuple[str, ...] = ()) -> str:
-    """展开文本中的 include 行；递归展开并被调用方计数校验。"""
-    if _depth > INCLUDE_MAX_DEPTH:
-        raise IncludeError(
-            f"include 嵌套过深（>{INCLUDE_MAX_DEPTH}）：{list(_stack)}")
-    root = Path(skill_root).resolve()
+def __getattr__(name):
+    """未注册模块（spec 加载）同样转发属性读取。"""
+    return getattr(_impl, name)
 
-    def replace(match: re.Match) -> str:
-        rel = match.group("path").strip()
-        if not rel:
-            raise IncludeError("include 路径为空")
-        candidate = Path(rel)
-        if candidate.is_absolute():
-            raise IncludeError(f"include 不允许绝对路径：{rel}")
-        target = (root / candidate).resolve()
-        try:
-            target.relative_to(root)
-        except ValueError as exc:
-            raise IncludeError(f"include 越出技能根：{rel}") from exc
-        if not target.is_file():
-            raise IncludeError(f"include 文件不存在：{rel}（技能根 {root}）")
-        if target.as_posix() in _stack:
-            raise IncludeError(f"include 循环引用：{rel}")
-        try:
-            inner = target.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise IncludeError(f"include 读取失败：{rel}：{exc}") from exc
-        return expand_includes(inner.rstrip("\n"), root, _depth=_depth + 1,
-                               _stack=_stack + (target.as_posix(),))
 
-    return INCLUDE_LINE_RE.sub(replace, text)
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))
+
+
+class _CompatModule(types.ModuleType):
+    """按旧单模块语义转发属性读写与打桩（T267 过渡薄壳，P4/P5 删除）。"""
+
+    def __getattr__(self, name):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("__") and name.endswith("__"):
+            super().__setattr__(name, value)
+            return
+        setattr(_impl, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+            return
+        delattr(_impl, name)
+
+
+if __name__ != "__main__":
+    _self = sys.modules.get(__name__)
+    if (_self is not None and type(_self) is types.ModuleType
+            and Path(getattr(_self, "__file__", "")).resolve() == Path(__file__).resolve()):
+        _self.__class__ = _CompatModule

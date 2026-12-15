@@ -27,11 +27,18 @@ sys.modules["dispatch_s12c"] = dm
 _spec.loader.exec_module(dm)
 
 
+_DISPATCH_PKG = _SCRIPTS.parent / "crew_cli" / "dispatch"
+
+
 def line_counts(filename: str) -> dict[str, int]:
-    tree = ast.parse((_SCRIPTS / filename).read_text(encoding="utf-8"))
-    return {node.name: node.end_lineno - node.lineno + 1
-            for node in ast.walk(tree)
-            if isinstance(node, ast.FunctionDef)}
+    """T267：dispatch 已拆入 crew_cli/dispatch/ 包；统计包内全部模块函数行数。"""
+    counts: dict[str, int] = {}
+    for path in sorted(_DISPATCH_PKG.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                counts.setdefault(node.name, node.end_lineno - node.lineno + 1)
+    return counts
 
 
 class SplitBudgetTest(unittest.TestCase):

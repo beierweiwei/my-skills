@@ -186,9 +186,10 @@ class CliTest(unittest.TestCase):
         self.assertIn("usage: crew", out)
 
     def test_placeholder_returns_env_code(self) -> None:
-        rc, _, err = self._capture(["dispatch", "compose", "--role", "helm"])
-        self.assertEqual(rc, cli.EXIT_ENV)
-        self.assertIn("crew dispatch compose", err)
+        # T267：dispatch 域与 claude/model 已接线；其余域/命令仍为占位
+        rc, out, _ = self._capture(["dispatch", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("compose", out)
         rc, _, err = self._capture(["guard"])
         self.assertEqual(rc, cli.EXIT_ENV)
         self.assertIn("crew guard", err)

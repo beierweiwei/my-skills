@@ -1,8 +1,9 @@
-"""crew CLI 顶层入口：域注册、统一错误与退出码框架（P1 占位，P2/P3 逐域接线）。
+"""crew CLI 顶层入口：域注册、统一错误与退出码框架（P2：dispatch 域已接线）。
 
 命令映射依据 `.planning/cli-refactor/proposal.md` §4：旧 33 CLI + 3 壳脚本 →
-`crew <域> <命令>`，参数/输出/退出码在 P2/P3 接线时原样保留。P1 仅提供
-`crew --help` 与 `crew --version`；其余命令返回 rc=3「尚未接线」。
+`crew <域> <命令>`，参数/输出/退出码在 P2/P3 接线时原样保留。已接线：
+`crew dispatch <旧 dispatch.py 全部参数/子命令>`、`crew claude`、`crew model`；
+其余命令返回 rc=3「尚未接线」。
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ EXIT_ENV = 3
 GROUPS: dict[str, tuple[str, ...]] = {
     "dispatch": (
         "compose", "start", "prompt", "notify", "close", "status",
-        "capacity", "list", "tab", "pane", "reuse", "worktree", "create", "split",
+        "capacity", "list", "tab", "pane", "reuse", "worktree",
     ),
     "guard": ("night", "watch", "events", "watchdog"),
     "plan": ("status", "archive"),
@@ -34,7 +35,10 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "handoff": ("write", "read", "check", "degraded", "observe"),
 }
 
-# 单命令映射（新命令 → 旧入口脚本），P1 仅占位
+# 已接线命令：原始参数直接透传到域实现（参数/输出/退出码与旧入口等价）
+WIRED_DISPATCH_COMMANDS = ("dispatch", "claude", "model")
+
+# 单命令映射（新命令 → 旧入口脚本），未接线占位
 SIMPLE_COMMANDS: dict[str, str] = {
     "reaper": "crew-reaper.py",
     "pane-audit": "pane-audit.py",
@@ -76,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     """构建顶层 `crew` 解析器（域分组 + 占位命令）。"""
     parser = argparse.ArgumentParser(
         prog="crew",
-        description="agent-crew 单 CLI（P1 骨架：顶层帮助/版本可用，业务命令待 P2/P3 接线）",
+        description="agent-crew 单 CLI（P2：dispatch 域与 claude/model 已接线，其余待 P2/P3）",
         epilog="旧入口映射见技能 references/ 与 docs/architecture/cli-mapping.md（P4 落盘）。",
     )
     parser.add_argument("--version", action="version",
@@ -84,21 +88,25 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", metavar="<domain|command>")
 
     for group, subs in GROUPS.items():
+        wired_group = group == "dispatch"
+        suffix = "已接线" if wired_group else "待接线"
         group_parser = subparsers.add_parser(
-            group, help=f"{group} 域命令（{len(subs)} 个）")
+            group, help=f"{group} 域命令（{len(subs)} 个，{suffix}）")
         group_parser.set_defaults(handler=_not_wired, dest=f"crew {group}")
         group_subs = group_parser.add_subparsers(dest="subcommand", metavar="<command>")
         for sub in subs:
             _add_placeholder_leaf(group_subs, sub,
-                                  f"crew {group} {sub}（待接线）",
+                                  f"crew {group} {sub}（{suffix}）",
                                   f"crew {group} {sub}")
 
     simple_sub = subparsers
     for command, legacy in SIMPLE_COMMANDS.items():
+        wired = command in WIRED_DISPATCH_COMMANDS
+        suffix = "已接线" if wired else "待接线"
         leaf = simple_sub.add_parser(
             command,
-            help=f"{command}（对应旧 scripts/{legacy}，待接线）",
-            description=f"crew {command}：对应旧 scripts/{legacy}，P2/P3 接线后可用（P1 占位）。")
+            help=f"{command}（对应旧 scripts/{legacy}，{suffix}）",
+            description=f"crew {command}：对应旧 scripts/{legacy}（{suffix}）。")
         leaf.add_argument("args", nargs=argparse.REMAINDER)
         leaf.set_defaults(handler=_not_wired, dest=f"crew {command}")
     return parser
@@ -118,10 +126,25 @@ def _dest_from_namespace(args: argparse.Namespace) -> str:
     return f"crew {command} {sub}".strip() if sub else f"crew {command}".strip()
 
 
+def _run_wired(command: str, rest: list[str]) -> int:
+    """已接线命令透传：保持旧入口全部参数/输出/退出码等价。"""
+    if command == "dispatch":
+        from .dispatch import cli as dispatch_cli
+        return int(dispatch_cli.main(rest))
+    if command == "claude":
+        from .dispatch import claude as claude_cli
+        return int(claude_cli.main(rest))
+    from .dispatch import model as model_cli
+    return int(model_cli.main(rest))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI 主函数：顶层解析 → 分发 handler；未接线命令 rc=3。"""
+    """CLI 主函数：已接线命令透传；其余顶层解析 → 分发 handler（未接线 rc=3）。"""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in WIRED_DISPATCH_COMMANDS:
+        return _run_wired(raw[0], raw[1:])
     parser = build_parser()
-    args, unknown = parser.parse_known_args(list(argv) if argv is not None else None)
+    args, unknown = parser.parse_known_args(raw)
     if not getattr(args, "command", None):
         if unknown:
             parser.error("unrecognized arguments: " + " ".join(unknown))

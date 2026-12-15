@@ -10,6 +10,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -96,3 +97,239 @@ def file_lock(path: Path, *, exclusive: bool = True,
             yield
         finally:
             funlock(handle)
+
+
+def pid_alive(pid: int) -> bool:
+    """pid 存活：ProcessLookupError/OverflowError=死；PermissionError=活；
+    其余 OSError 按死处理（值守/体检不因坏 pid 崩溃）。"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OverflowError:
+        return False
+    except OSError:
+        return False
+    return True
+
+
+def lock_text_pid(text: str) -> int | None:
+    """锁文件 pid 解析：JSON 对象取 pid 字段，否则取首行首列；失败返回 None。"""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        data = None
+    if isinstance(data, dict):
+        try:
+            return int(data.get("pid"))
+        except (ValueError, TypeError):
+            return None
+    try:
+        return int(text.strip().split()[0])
+    except (ValueError, IndexError):
+        return None
+
+
+def _agent_str(agent: dict, keys: tuple[str, ...]) -> str:
+    for key in keys:
+        value = agent.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def agent_ctx_keys(agent) -> tuple[str, str, str]:
+    """从 herdr/worker 记录取 ctx 文件匹配键：(pane, cwd, session)。"""
+    if not isinstance(agent, dict):
+        return "", "", ""
+    pane = _agent_str(agent, ("pane_id", "pane"))
+    cwd = _agent_str(agent, ("cwd", "foreground_cwd"))
+    session = ""
+    info = agent.get("agent_session")
+    if isinstance(info, dict):
+        value = info.get("value")
+        if isinstance(value, str) and value.strip():
+            session = value.strip()
+    if not session:
+        session = _agent_str(agent, ("session_id", "sessionId"))
+    return pane, cwd, session
+
+
+CTX_DIR_NAME = "ctx"
+
+
+CTX_FILE_TTL_SECONDS = 600  # 10 分钟无渲染即认为过期（空闲会话 ctx 不变，10 分钟足够新）
+
+
+CTX_FILE_MAX_K = 2000.0  # 每 1M 的 k 值上限，超限视为异常数据
+
+
+def parse_iso_epoch(value) -> float | None:
+    """ISO 时间戳（`YYYY-MM-DDTHH:MM:SSZ` 或 `+00:00`）→ epoch 秒；非法返回 None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
+
+
+def ctx_k_from_file(record) -> float | None:
+    """statusline ctx 文件 → 每 1M 的 k 值（ctx 口径：k/1M）。
+
+    `used_percentage` 为官方预计算（input + cache 读写），优先使用；缺失时用
+    `current_usage` 三项和 ÷ `context_window_size`。无有效信号返回 None。
+    """
+    if not isinstance(record, dict):
+        return None
+    try:
+        pct = float(record.get("used_percentage"))
+    except (TypeError, ValueError):
+        pct = None
+    if pct is not None and pct > 0:
+        return pct * 10.0
+    cu = record.get("current_usage")
+    if not isinstance(cu, dict):
+        return None
+    try:
+        size = float(record.get("context_window_size"))
+        used = sum(float(cu.get(key) or 0) for key in (
+            "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    except (TypeError, ValueError):
+        return None
+    if size <= 0 or used <= 0:
+        return None
+    return used / size * 1000.0
+
+
+def read_ctx_file(crew_dir, *, pane: str = "", cwd: str = "",  # noqa: C901, PLR0912, PLR0913
+                  session: str = "", now: float | None = None,
+                  ttl: float = CTX_FILE_TTL_SECONDS) -> tuple[float | None, str]:
+    """读 statusline 原子写的 ctx 快照：返回 (ctx_k|None, 说明)。
+
+    匹配优先级（P1-1/P1-2 复核修复）：
+    1. `session` 精确匹配文件 `session_id`（herdr `agent_session.value`，最可靠）；
+    2. `pane` 精确匹配文件 `pane`（statusline 写 HERDR_PANE_ID）——仅当文件
+       `session_id` 为空或等于当前 `session` 时采用；同 pane 但 session 不同
+       视为会话重启前的旧快照，不采用（P1-2：否则重启后会误读旧值并误触发交接）；
+    3. `cwd` 兜底——**仅限文件 `pane` 为空且候选唯一**（旧数据兼容）。同 cwd
+       下带非空 pane 的其它会话快照一律不采用，宁可返回未知，也不把别人的
+       ctx 当目标读数。
+
+    会话 id 口径：Claude Code 的 herdr `agent_session.value` 与 statusline
+    stdin `session_id` 实测一致；Qoder 的 transcript `sessionId` 与 herdr
+    `agent_session.value` 实测一致（如进程 resume id），statusline 共用同一
+    schema，按同一口径处理。若某 runtime 未来不一致，pane 分支会因 session
+    不匹配返回未知——安全侧，不会误读。
+
+    ts 过期、schema 非法、无有效 ctx 信号一律忽略，原因写进说明。没有可用
+    匹配返回 `(None, 原因)`，调用方按 ctx 未知处理（不读屏）。
+    """
+    folder = Path(crew_dir) / CTX_DIR_NAME
+    if not folder.is_dir():
+        return None, "ctx 文件目录不存在"
+    current = time.time() if now is None else now
+    stale: list[str] = []
+    bad: list[str] = []
+    cwd_others: list[str] = []
+    buckets: dict[int, list[tuple[float, float, str]]] = {}  # priority → [(ts, ctx_k, name)]
+    cwd_key = str(cwd).rstrip("/") if cwd else ""
+    session_key = str(session).strip()
+    for path in sorted(folder.glob("*.json")):
+        if not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            bad.append(f"{path.name}（{type(exc).__name__}）")
+            continue
+        if not isinstance(record, dict):
+            bad.append(f"{path.name}（非对象）")
+            continue
+        ts = parse_iso_epoch(record.get("ts"))
+        if ts is None:
+            bad.append(f"{path.name}（缺 ts）")
+            continue
+        if current - ts > ttl or ts - current > 60:
+            stale.append(path.name)
+            continue
+        rec_pane = str(record.get("pane") or "").strip()
+        rec_cwd = str(record.get("cwd") or "").rstrip("/")
+        rec_session = str(record.get("session_id") or "").strip()
+        priority = None
+        if session_key and rec_session == session_key:
+            priority = 0
+        elif pane and rec_pane == pane:
+            if session_key and rec_session and rec_session != session_key:
+                # P1-2：同 pane 的旧会话快照（会话重启前），不采用。
+                stale.append(f"{path.name}（pane 同、session 旧）")
+                continue
+            priority = 1
+        elif cwd_key and rec_cwd == cwd_key and not rec_pane:
+            priority = 2  # cwd 兜底只认 pane 为空的记录
+        elif cwd_key and rec_cwd == cwd_key:
+            cwd_others.append(path.name)
+            continue
+        if priority is None:
+            continue
+        ctx_k = ctx_k_from_file(record)
+        if ctx_k is None or ctx_k <= 0 or ctx_k > CTX_FILE_MAX_K:
+            bad.append(f"{path.name}（无有效 ctx）")
+            continue
+        buckets.setdefault(priority, []).append((ts, ctx_k, path.name))
+    return _pick_ctx_candidate(buckets, stale, bad, cwd_others)
+
+
+def _pick_ctx_candidate(buckets, stale: list[str], bad: list[str],
+                        cwd_others: list[str]) -> tuple[float | None, str]:
+    """按 session → pane → 无 pane 的 cwd（唯一）选一个候选并给出来源/回退原因。"""
+    for priority in (0, 1, 2):
+        items = buckets.get(priority)
+        if not items:
+            continue
+        if priority == 2 and len(items) > 1:
+            stale.append(f"cwd 候选不唯一（{len(items)} 个）")
+            continue
+        ts, ctx_k, name = max(items, key=lambda item: item[0])
+        return ctx_k, f"statusline 文件 {name}"
+    notes: list[str] = []
+    if stale:
+        notes.append(f"过期/不采用 {len(stale)} 个：{'；'.join(stale[:3])}")
+    if cwd_others:
+        notes.append(f"同 cwd 其它会话 {len(cwd_others)} 个"
+                     "（pane 非空，不采用）")
+    if bad:
+        notes.append(f"忽略 {len(bad)} 个：{'；'.join(bad[:3])}")
+    if not notes:
+        notes.append("无匹配的 session/pane/cwd")
+    return None, "；".join(notes)
+
+
+def lock_held(path: Path) -> tuple[bool, str]:
+    """非阻塞探测文件是否被 flock 持有；返回 (held, error)。
+
+    只读打开：锁文件在 is_file 与 open 之间被删时返回 (False, 原因)，
+    不会留下空锁文件污染后续判断。
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            try:
+                flock(handle, blocking=False)
+            except OSError:
+                return True, ""
+            funlock(handle)
+            return False, ""
+    except OSError as exc:
+        return False, str(exc)
