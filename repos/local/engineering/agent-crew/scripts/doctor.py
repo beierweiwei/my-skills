@@ -2579,8 +2579,8 @@ class Doctor:
                       next=next_step)
 
     def check_ctx_helm(self) -> Result:
-        """T92/T114：helm pane ctx 可观测（多源长窗口重试，读不到 warn；展示
-        guard.handoff phase 与最近 ctx）。"""
+        """T253：helm ctx 可观测（唯一来源 statusline ctx 文件，不读屏；读不到
+        warn 且不动作；展示 guard.handoff phase 与最近 ctx）。"""
         config = self.config()
         if config is None:
             return Result("ctx.helm", "fail", self._config_error)
@@ -2606,24 +2606,21 @@ class Doctor:
             return Result("ctx.helm", "warn", "总舵 ctx 不可观测：crew 目录缺失",
                           next="确认项目 .crew/runtime 存在后重跑 doctor")
         session = str((agent.get("agent_session") or {}).get("value") or "")
-        notes: list[str] = []
         adapter = crew_prompt_adapters.adapter_for(
             name, crew_dir=crew, agents=agents,
             runtime=str(agent.get("agent") or ""))
         ctx_k, reason, _last_text = adapter.read_ctx(
             name, crew_dir=crew, pane=pane, cwd=str(agent.get("cwd") or ""),
-            session=session, now=time.time(),
-            source_read=self._ctx_source_read, sleep=time.sleep,
-            on_file_note=notes.append)
-        ctx_source = "适配器（statusline 文件 → pane 抓屏）"
+            session=session, now=time.time())
+        ctx_source = "statusline 文件"
         if ctx_k is None:
-            note = f"；文件源：{notes[0]}" if notes else ""
             return Result("ctx.helm", "warn",
                           f"总舵 ctx 不可观测（{pane}）："
-                          f"{reason or '状态行不可解析'}{note}",
+                          f"{reason or 'statusline 文件不可用'}",
                           evidence={"pane": pane},
-                          next="面板重绘瞬间可能缺状态行；重跑 doctor；持续不可读查"
-                               "总舵 pane 状态行与 herdr 版本")
+                          next="确认 statusline 正在写 .crew/runtime/ctx/<session>.json"
+                               "（缺文件/过期/schema 非法均为未知）；重跑 doctor；"
+                               "ctx 只读文件源，不读屏")
         detail = f"总舵 ctx 可观测：{ctx_k / 10:.0f}%（{pane}；{ctx_source}）"
         phase = self._guard_handoff().get("phase", "")
         if phase:
@@ -2633,14 +2630,6 @@ class Doctor:
         if summary:
             detail += f"；{summary}"
         return Result("ctx.helm", "pass", detail)
-
-    @staticmethod
-    def _ctx_source_read(source: str, pane: str) -> str:
-        if source == "visible":
-            return herdr_cli.pane_read_visible(pane, 40)
-        if source == "detection":
-            return herdr_cli.pane_read_detection(pane, 80)
-        return herdr_cli.pane_read(pane, 80)
 
     def _ctxalert_summary(self) -> str:
         """T117：ctx 告警可见性（新鲜/过期条数）；无告警返回空串。

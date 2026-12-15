@@ -391,7 +391,6 @@ class GuardHarness(unittest.TestCase):
             ),
             run_rotate=lambda root: (0, ""),
             run_reaper=lambda root, crew: (0, "ok"),
-            pane_read=lambda pane, lines: "",
             pause=lambda _seconds: None,
             dispatch=lambda root, args: (0, "", ""),
             log_fn=self.logs.append,

@@ -123,7 +123,7 @@ class GuardHandoffClaudeRuntimeTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "workspace_id": "wX", "agent_status": "working"}
         ]
-        self.pane_outputs[self.OLD_PANE] = f"status line ctx ({ctx_k}k/1M) tail"
+        self.set_ctx(self.OLD_PANE, f"status line ctx ({ctx_k}k/1M) tail")
         self.crew.mkdir(parents=True, exist_ok=True)
         if registry is not None:
             (self.crew / "dispatch-agents.json").write_text(

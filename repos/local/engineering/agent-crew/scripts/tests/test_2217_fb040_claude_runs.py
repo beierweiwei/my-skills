@@ -242,7 +242,6 @@ class GuardClaudeRunsTest(unittest.TestCase):
                 self.prompt_calls.append((name, message)) or True),
             notify=lambda title, body: (
                 self.notify_calls.append((title, body)) or True),
-            pane_read=lambda pane, lines=80: "",
             pause=lambda _seconds: None,
             dispatch=lambda root, args: (0, "", ""),
             run_status=lambda root, flag: (0, "看板新鲜"),

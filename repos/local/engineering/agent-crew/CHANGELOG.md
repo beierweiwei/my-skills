@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布 — T253 ctx 单一 statusline 文件源（不读屏）
+
+- ctx 读取统一走 statusline 文件（`<crew-dir>/ctx/*.json`，session/pane 精确匹配 + TTL，`used_percentage` 优先、`current_usage` 兜底）：dispatch 门禁、guard、doctor、preflight、crew-ops 共用同一入口 `crew_util.read_ctx_file` / `crew_prompt_adapters.read_ctx`。
+- 删除屏幕抓取 ctx 路径：`parse_ctx_k`/`read_ctx_k`/多源重试计划与 guard 失败快照；文件缺失/过期/schema 非法/不匹配一律未知（dispatch 未知放行 + `ctx_unknown_allowed=1` 审计；guard/doctor 只记录/告警、不自动动作）。
+- crew-ops `agent show` ctx 保持 statusline 源（移除 agent-log ctx 兜底，满足单源）；preflight agents 巡检与 guard 继任观测改读 statusline 文件。
+
 ## 2.2.114 — 2026-12-15
 
 批次一/二收口发布：T242 角色/唤醒/回执瘦身 + T243 crew-ops 命令覆盖补齐 + T244 红线与评审必查（文档逐行对齐/playbooks 路径迁移/残余 lint 留待下一版）：

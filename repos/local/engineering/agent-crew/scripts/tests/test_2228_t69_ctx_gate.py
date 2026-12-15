@@ -23,7 +23,9 @@ import json
 import re
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -46,6 +48,36 @@ sys.modules["crew_guard_t69"] = cg
 _GUARD_SPEC.loader.exec_module(cg)
 
 CTX_TEXT = "ctx 420k/1M\t一些终端输出"
+_CTX_TEXT_RE = re.compile(
+    r"ctx\s*\(?\s*(?:(\d+(?:\.\d+)?)\s*k\s*/\s*\d+(?:\.\d+)?\s*[kKmM]"
+    r"|(\d+(?:\.\d+)?)\s*%)\s*\)?", re.IGNORECASE)
+_PANES = ("wX:p0", "wX:p1", "wX:p2")
+
+
+def _ctx_percent(text: str) -> float | None:
+    match = _CTX_TEXT_RE.search(str(text or ""))
+    if not match:
+        return None
+    if match.group(2) is not None:
+        return float(match.group(2))
+    return float(match.group(1)) / 10.0
+
+
+def _write_ctx_files(crew: Path, panes, text: str, now: float) -> None:
+    folder = crew / "ctx"
+    stamp = datetime.fromtimestamp(now, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+    pct = _ctx_percent(text)
+    for pane in panes:
+        path = folder / f"{pane.replace(':', '_')}.json"
+        if pct is None:
+            if path.exists():
+                path.unlink()
+            continue
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "session_id": f"s-{pane}", "pane": pane,
+            "used_percentage": pct, "ts": stamp}), encoding="utf-8")
 
 
 class CtxGateHarness(unittest.TestCase):
@@ -62,7 +94,22 @@ class CtxGateHarness(unittest.TestCase):
             "t69-fm": {"role": "firstmate", "runtime": "qoder"},
         }), encoding="utf-8")
         self.calls: list[list[str]] = []
+        self._pane_text = CTX_TEXT
+        self._sync_ctx()
         self.pane_text = CTX_TEXT
+
+    @property
+    def pane_text(self) -> str:
+        return self._pane_text
+
+    @pane_text.setter
+    def pane_text(self, value: str) -> None:
+        self._pane_text = value
+        self._sync_ctx()
+
+    def _sync_ctx(self) -> None:
+        _write_ctx_files(dispatch_mod.crew_dir(self.root), _PANES,
+                         self._pane_text, time.time())
 
     def fake_herdr(self, argv: list[str]) -> str:
         self.calls.append(list(argv))
@@ -89,6 +136,9 @@ class CtxGateHarness(unittest.TestCase):
                 mock.patch.object(dispatch_mod, "run_herdr", side_effect=self.fake_herdr):
             with redirect_stdout(out), redirect_stderr(err):
                 code = dispatch_mod.main(["--root", str(self.root), *args])
+        self.assertFalse(
+            [call for call in self.calls if call[:3] == ["herdr", "pane", "read"]],
+            f"ctx 不得读屏：{self.calls}")
         return code, out.getvalue(), err.getvalue()
 
     def _prompt_messages(self) -> list[str]:
@@ -223,49 +273,34 @@ class CtxGateTest(CtxGateHarness):
         row = self.agent_log()[-1]
         self.assertIn("跳过 worker 门", row["ctx"])
 
-    def test_pane_read_error_allowed_not_rc3(self):
-        """T223：pane read 异常归一 (None, reason) → 未知放行并审计（不再 rc=1）。
-
-        旧实现 run_herdr 异常直接抛 rc=3；4b③ 归一为未知，T223 起未知放行。
-        """
-        def broken_read(argv):
-            self.calls.append(list(argv))
-            if argv[:3] == ["herdr", "pane", "read"]:
-                raise dispatch_mod.DispatchError("herdr 命令失败（rc=1）", 1)
-            return self.fake_herdr(argv)
-
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(dispatch_mod, "_precheck_dispatch",
-                return_value=None), \
-                mock.patch.object(dispatch_mod, "run_herdr", side_effect=broken_read):
-            with redirect_stdout(out), redirect_stderr(err):
-                code = dispatch_mod.main([
-                    "--root", str(self.root), "prompt",
-                    "--agent", "t69-builder", "--message-file", self._write_msg("hi")])
-        self.assertEqual(0, code, err.getvalue())
+    def test_missing_ctx_file_allowed_without_pane_read(self):
+        """T253：文件缺失→未知放行+审计；不触发任何 herdr pane read。"""
+        self.pane_text = ""
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--message-file", self._write_msg("hi"))
+        self.assertEqual(0, code, err)
         rows = [row for row in self.agent_log()
                 if row.get("ctx_unknown_allowed") == 1]
         self.assertEqual(1, len(rows))
-        self.assertIn("pane read 调用失败", rows[0]["reason"])
+        self.assertIn("ctx 未知", rows[0]["reason"])
+        self.assertIn("无匹配", rows[0]["reason"])
 
-    def test_pane_read_error_escape_hatch_passes(self):
-        """4b③：pane read 异常路径逃生门同样有效。"""
-        def broken_read(argv):
-            self.calls.append(list(argv))
-            if argv[:3] == ["herdr", "pane", "read"]:
-                raise dispatch_mod.DispatchError("herdr 命令失败（rc=1）", 1)
-            return self.fake_herdr(argv)
-
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(dispatch_mod, "_precheck_dispatch",
-                return_value=None), \
-                mock.patch.object(dispatch_mod, "run_herdr", side_effect=broken_read):
-            with redirect_stdout(out), redirect_stderr(err):
-                code = dispatch_mod.main([
-                    "--root", str(self.root), "prompt",
-                    "--agent", "t69-builder", "--message-file", self._write_msg("hi"),
-                    "--allow-unknown-ctx", "--json"])
+    def test_stale_ctx_file_allowed_without_pane_read(self):
+        """T253：文件过期→未知；逃生门同样有效且不读屏。"""
+        self.pane_text = ""
+        folder = dispatch_mod.crew_dir(self.root) / "ctx"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "old.json").write_text(json.dumps({
+            "session_id": "old", "pane": "wX:p1", "used_percentage": 80,
+            "ts": "2020-01-01T00:00:00Z"}), encoding="utf-8")
+        code, _, err = self.dispatch_main(
+            "prompt", "--agent", "t69-builder", "--message-file", self._write_msg("hi"),
+            "--allow-unknown-ctx", "--json")
         self.assertEqual(0, code, err)
+        rows = [row for row in self.agent_log()
+                if row.get("ctx_unknown_allowed") == 1]
+        self.assertEqual(1, len(rows))
+        self.assertIn("过期", rows[0]["reason"])
 
     def _write_ctx_config(self, warn: float, handoff: float) -> None:
         path = self.root / ".planning" / "orchestration.json"
@@ -671,12 +706,25 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.root.mkdir()
         self.now = [1_700_000_000.0]
         self.agents: list[dict] = []
-        self.pane_text = ""
+        self._pane_text = ""
         self.prompt_calls: list[tuple[str, str]] = []
         self.notify_calls: list[tuple[str, str]] = []
         self.logs: list[str] = []
-        self.reads: list[str] = []
         self._write_plans()
+
+    @property
+    def pane_text(self) -> str:
+        return self._pane_text
+
+    @pane_text.setter
+    def pane_text(self, value: str) -> None:
+        self._pane_text = value
+        self._sync_ctx()
+
+    def _sync_ctx(self) -> None:
+        panes = [a.get("pane_id") or f"pane-{a.get('name')}"
+                 for a in self.agents]
+        _write_ctx_files(self.crew, panes, self._pane_text, self.now[0])
 
     def _write(self, path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -692,11 +740,8 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self._write(self.root / ".planning" / "orchestration.json",
                     json.dumps({"guard": {"wakeMode": "interrupt", "wakeDigestMinutes": 0}}))
 
-    def _pane_read(self, pane: str, lines: int = 80) -> str:
-        self.reads.append(pane)
-        return self.pane_text
-
     def make_guard(self, helm_name: str = "helm-1"):
+        self._sync_ctx()
         return cg.Guard(
             root=self.root,
             crew_dir=self.crew,
@@ -716,7 +761,6 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
             run_status=lambda root, flag: (0, "ok"),
             run_rotate=lambda root: (0, ""),
             run_reaper=lambda root, crew: (0, "ok"),
-            pane_read=self._pane_read,
             pause=lambda _seconds: None,
             dispatch=lambda root, args: (0, "", ""),
             log_fn=self.logs.append,
@@ -797,9 +841,7 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         guard = self.make_guard()
         result = guard.run_once()
         self.assertNotIn("worker ctx 超阈值", result["reason"])
-        # 唯一的 read 来自 guard 自身 helm ctx 检查（30% warn / 50% 交接机制）；
-        # worker ctx 扫描不读 helm。
-        self.assertEqual(["pane-helm-1"], self.reads)
+        # worker ctx 扫描不读 helm；ctx 只来自 statusline 文件。
 
     def test_unreadable_ctx_not_reported(self):
         self.agents = [{"name": "builder-1", "agent_status": "working"}]
@@ -815,7 +857,6 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         guard = self.make_guard()
         result = guard.run_once()
         self.assertNotIn("worker ctx 超阈值", result["reason"])
-        self.assertEqual([], self.reads)
 
     def test_no_injection_into_worker_pane(self):
         """守卫：ctx 告醒只发 helm，绝不向 worker pane 注入（聚焦/审批 pane 同理）。"""
@@ -999,6 +1040,7 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.agents = [
             {"name": "builder-1", "agent_status": "working"},
             {"name": "builder-2", "agent_status": "working"}]
+        self.pane_text = "ctx 450k/1M"
         result = guard.run_once()
         self.assertTrue(
             result["woke"], "新 ctx 告警不得被 pending 心跳压制")
@@ -1016,26 +1058,13 @@ class GuardWorkerCtxScanTest(unittest.TestCase):
         self.assertEqual(dispatch_mod.WORKER_CTX_COMPACT, cg.WORKER_CTX_COMPACT)
         self.assertEqual(dispatch_mod.WORKER_CTX_REBUILD, cg.WORKER_CTX_REBUILD)
 
-    def test_parse_ctx_k_cross_module_equivalence(self):
-        """S-2（subB B-4）：双实现防漂移——正则同源 + 同输入表同输出。"""
-        self.assertEqual(dispatch_mod.CTX_RE.pattern, cg.CTX_RE.pattern)
-        samples = [
-            "ctx 420k/1M",
-            "ctx (412k/1M)",
-            "ctx 75.4k/1M",
-            "ctx ( 75.4k / 1M )",
-            "ctx 62.3%",
-            "ctx 1.2M/1M",
-            "随便输出 ctx 300k / 1M 状态栏",
-            "ctx unknown",
-            "ctx 75.4k",
-            "",
-        ]
-        for text in samples:
-            with self.subTest(text=text):
-                self.assertEqual(dispatch_mod.parse_ctx_k(text),
-                                 cg.parse_ctx_k(text),
-                                 f"两侧 parse_ctx_k 输出不一致：{text!r}")
+    def test_screen_ctx_parser_removed(self):
+        """T253：屏幕抓屏 ctx 解析代码/常量已清理，ctx 只走 statusline 文件。"""
+        import crew_util
+        for module in (dispatch_mod, cg, crew_util):
+            for attr in ("parse_ctx_k", "read_ctx_k", "CTX_RE"):
+                self.assertFalse(hasattr(module, attr),
+                                 f"{module.__name__} 残留 {attr}")
 
 
 class CtxGateTextTest(unittest.TestCase):

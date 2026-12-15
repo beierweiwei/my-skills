@@ -128,7 +128,7 @@ class HandoffWritesAgentNameTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "workspace_id": "wX", "agent_status": "working"},
         ]
-        self.pane_outputs[self.OLD_PANE] = "ctx 650k/1M"
+        self.set_ctx(self.OLD_PANE, "ctx 650k/1M")
 
     def configured(self) -> str:
         return read_config(self.root)["helm"]["agentName"]

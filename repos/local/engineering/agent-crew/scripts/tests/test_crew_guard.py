@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -151,6 +152,39 @@ def merge_config(base: dict, extra: dict) -> dict:
     return out
 
 
+_CTX_TEXT_RE = re.compile(
+    r"ctx\s*\(?\s*(?:(\d+(?:\.\d+)?)\s*k\s*/\s*\d+(?:\.\d+)?\s*[kKmM]"
+    r"|(\d+(?:\.\d+)?)\s*%)\s*\)?", re.IGNORECASE)
+
+
+def ctx_percent_from_text(text: str) -> float | None:
+    match = _CTX_TEXT_RE.search(str(text or ""))
+    if not match:
+        return None
+    if match.group(2) is not None:
+        return float(match.group(2))
+    return float(match.group(1)) / 10.0
+
+
+def write_statusline_ctx(crew: Path, pane: str, pct: float | None,
+                         now: float, *, session: str = "") -> Path:
+    """测试夹具：写 statusline ctx 文件（pct=None 删除该 pane 快照）。"""
+    folder = crew / "ctx"
+    path = folder / f"{pane.replace(':', '_')}.json"
+    if pct is None:
+        if path.exists():
+            path.unlink()
+        return path
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.fromtimestamp(now, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+    path.write_text(json.dumps({
+        "session_id": session or f"s-{pane}", "pane": pane,
+        "used_percentage": pct, "ts": stamp}, ensure_ascii=False),
+        encoding="utf-8")
+    return path
+
+
 class GuardTestBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -168,15 +202,26 @@ class GuardTestBase(unittest.TestCase):
         self.logs: list[str] = []
         self.prompt_ok = True
         self.status_result = (0, "看板新鲜")
-        self.pane_outputs: dict[str, str] = {}
-        self.pane_reads: list[tuple[str, int]] = []
+        self._ctx_texts: dict[str, str] = {}
         self.panes: list[dict] = []
         self.dispatch_calls: list[list[str]] = []
         self.dispatch_override = None
 
-    def fake_pane_read(self, pane: str, lines: int) -> str:
-        self.pane_reads.append((pane, lines))
-        return self.pane_outputs.get(pane, "")
+    def set_ctx(self, pane: str, text: str) -> None:
+        """测试夹具：按旧屏幕文本形态写 statusline ctx 文件（不读屏）。"""
+        self._ctx_texts[pane] = text
+        write_statusline_ctx(self.crew, pane, ctx_percent_from_text(text),
+                             self.now[0])
+
+    def _refresh_ctx_files(self, now: float) -> None:
+        for pane, text in self._ctx_texts.items():
+            write_statusline_ctx(self.crew, pane,
+                                 ctx_percent_from_text(text), now)
+
+    def _clock_now(self) -> float:
+        now = self.now[0]
+        self._refresh_ctx_files(now)
+        return now
 
     @staticmethod
     def agent_entry(agent: dict) -> dict:
@@ -230,7 +275,7 @@ class GuardTestBase(unittest.TestCase):
             crew_dir=self.crew,
             helm="helm-1",
             interval=120,
-            clock=lambda: self.now[0],
+            clock=self._clock_now,
             list_agents=lambda: [self.agent_entry(agent) for agent in self.agents],
             list_panes=self.pane_entries,
             prompt=lambda name, message: (
@@ -245,7 +290,6 @@ class GuardTestBase(unittest.TestCase):
             run_rotate=lambda root: (
                 self.rotate_calls.append(root) or self.rotate_result
             ),
-            pane_read=self.fake_pane_read,
             pause=lambda _seconds: None,
             dispatch=self.fake_dispatch,
             log_fn=self.logs.append,
@@ -1482,23 +1526,16 @@ class HandoffTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "workspace_id": "wX", "agent_status": "working"}
         ]
-        self.pane_outputs[self.OLD_PANE] = f"status line ctx ({ctx_k}k/1M) tail"
+        self.set_ctx(self.OLD_PANE, f"status line ctx ({ctx_k}k/1M) tail")
 
     def reset_handoff_artifacts(self) -> None:
         for name in ("guard.handoff", "guard.wake"):
             path = self.crew / name
             if path.exists():
                 path.unlink()
-        self.pane_reads.clear()
         self.dispatch_calls.clear()
         self.notify_calls.clear()
         self.logs.clear()
-
-    def test_parse_ctx_success_and_failure(self):
-        self.assertEqual(412, cg.parse_ctx_k("ctx (412k/1M)"))
-        self.assertEqual(412, cg.parse_ctx_k("... ctx ( 412k / 1M ) ..."))
-        self.assertIsNone(cg.parse_ctx_k("ctx unknown"))
-        self.assertIsNone(cg.parse_ctx_k(""))
 
     def test_warn_threshold_marks_and_notifies_once(self):
         self.prepare_handoff(ctx_k=560)
@@ -1662,7 +1699,7 @@ class HandoffTest(GuardTestBase):
         self.prepare_handoff(ctx_k=650)
         self.agents[0]["pane_id"] = "pOLD"  # 无 workspace 冒号前缀
         self.agents[0].pop("workspace_id")
-        self.pane_outputs["pOLD"] = "status line ctx (650k/1M) tail"
+        self.set_ctx("pOLD", "status line ctx (650k/1M) tail")
         self.make_guard().run_once()
         fields = self.handoff_fields()
         self.assertEqual("done", fields["phase"])
@@ -1903,7 +1940,7 @@ class HandoffTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "agent_status": "idle"},
             {"name": "worker-1", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.OLD_PANE] = "no context line"
+        self.set_ctx(self.OLD_PANE, "no context line")
         guard = self.make_guard()
 
         self.assertFalse(guard.run_once()["woke"])
@@ -1991,7 +2028,7 @@ class HandoffPaneCountTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "workspace_id": "wX", "agent_status": "working"}
         ]
-        self.pane_outputs[self.OLD_PANE] = f"status line ctx ({ctx_k}k/1M) tail"
+        self.set_ctx(self.OLD_PANE, f"status line ctx ({ctx_k}k/1M) tail")
 
     def set_new_tab_panes(self, *panes: dict) -> None:
         self.panes = [
@@ -2123,7 +2160,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "workspace_id": "wX", "agent_status": "working"}
         ]
-        self.pane_outputs[self.OLD_PANE] = ctx
+        self.set_ctx(self.OLD_PANE, ctx)
 
     def write_handoff(self, text: str) -> None:
         self.crew.mkdir(parents=True, exist_ok=True)
@@ -2142,27 +2179,6 @@ class Fb008CtxHandoffTest(GuardTestBase):
         (self.crew / "dispatch-agents.json").write_text(
             json.dumps(registry, ensure_ascii=False), encoding="utf-8")
 
-    def test_parse_ctx_formats(self):
-        cases = (
-            ("ctx (412k/1M)", 412.0),
-            ("ctx 75.4k/1M", 75.4),
-            ("ctx 623k/1M", 623.0),
-            ("ctx ( 75.4k / 1M )", 75.4),
-            ("ctx 62.3%", 623.0),
-            ("ctx 623k/1M", 623.0),
-            ("first ctx 10k/1M\nlast ctx 75.8k/1M", 75.8),
-            ("\x1b[32mctx 75.4k/1M\x1b[0m", 75.4),
-        )
-        for text, expected in cases:
-            with self.subTest(text=text):
-                self.assertAlmostEqual(expected, cg.parse_ctx_k(text))
-
-    def test_parse_ctx_invalid_returns_none(self):
-        for text in ("ctx unknown", "", "ctx 75.4k", "ctx 75.4k/",
-                     "ctx 75.4k/0M", "no context", None, 123):
-            with self.subTest(text=text):
-                self.assertIsNone(cg.parse_ctx_k(text))
-
     def test_threshold_boundaries_54_55_59_60(self):
         self.prepare(ctx="ctx 540k/1M")
         guard = self.make_guard()
@@ -2173,14 +2189,14 @@ class Fb008CtxHandoffTest(GuardTestBase):
         self.assertEqual([], self.dispatch_calls)
         self.assertEqual([], self.notify_calls)
 
-        self.pane_outputs[self.OLD_PANE] = "ctx 550k/1M"
+        self.set_ctx(self.OLD_PANE, "ctx 550k/1M")
         warn = guard.run_once()
         self.assertEqual("warn", warn["handoff"]["action"])
         self.assertEqual("warn", self.handoff_fields()["phase"])
         self.assertEqual(1, len(self.notify_calls))
         self.assertIn("55%", self.handoff_fields()["reason"])
 
-        self.pane_outputs[self.OLD_PANE] = "ctx 590k/1M"
+        self.set_ctx(self.OLD_PANE, "ctx 590k/1M")
         still = guard.run_once()
         # 59% 未跨 +5k 重提醒步长：保持 warn 记录、不重复通知。
         self.assertEqual("none", still["handoff"]["action"])
@@ -2188,7 +2204,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
         self.assertEqual(1, len(self.notify_calls))
         self.assertEqual([], self.dispatch_calls)
 
-        self.pane_outputs[self.OLD_PANE] = "ctx 600k/1M"
+        self.set_ctx(self.OLD_PANE, "ctx 600k/1M")
         started = guard.run_once()
         self.assertEqual("started", started["handoff"]["action"])
         self.assertEqual("started", self.handoff_fields()["phase"])
@@ -2211,7 +2227,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-1-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "workspace_id": "wX", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.NEW_PANE] = "ctx 560k/1M"
+        self.set_ctx(self.NEW_PANE, "ctx 560k/1M")
         guard = self.make_guard()
 
         result = guard.run_once()
@@ -2238,7 +2254,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-1-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "workspace_id": "wX", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.NEW_PANE] = "ctx 650k/1M"
+        self.set_ctx(self.NEW_PANE, "ctx 650k/1M")
         guard = self.make_guard()
 
         result = guard.run_once()
@@ -2257,7 +2273,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "workspace_id": "wX", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.OLD_PANE] = "ctx 650k/1M"
+        self.set_ctx(self.OLD_PANE, "ctx 650k/1M")
         guard = self.make_guard()
 
         for _ in range(3):
@@ -2273,7 +2289,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
         self.agents = [
             {"name": "helm-1-2", "pane_id": self.NEW_PANE, "agent_status": "idle"},
         ]
-        self.pane_outputs[self.NEW_PANE] = "ctx 75.8k/1M"
+        self.set_ctx(self.NEW_PANE, "ctx 75.8k/1M")
         guard = self.make_guard()
 
         result = guard.run_once()
@@ -2289,14 +2305,12 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-1-renamed", "pane_id": self.OLD_PANE,
              "tab_id": "wX:tOLD", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.OLD_PANE] = "ctx 560k/1M"
+        self.set_ctx(self.OLD_PANE, "ctx 560k/1M")
         guard = self.make_guard()
 
         result = guard.run_once()
         self.assertEqual("warn", result["handoff"]["action"])
-        # T69② 起 worker ctx 扫描也会读 pane（漂移名未排除、读同一 pane）；
-        # 断言收紧为「只读该 pane、无其他 pane」。
-        self.assertEqual({(self.OLD_PANE, 80)}, set(self.pane_reads))
+        # T253：ctx 只读 statusline 文件，不触发屏幕抓取。
         self.assertEqual("helm-1-renamed", guard.helm)
         self.assertEqual("helm-1-renamed", self.handoff_fields()["old"])
         self.assertTrue(any("漂移" in line for line in self.logs))
@@ -2313,7 +2327,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             {"name": "helm-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "agent_status": "idle"},
         ]
-        self.pane_outputs[self.NEW_PANE] = "ctx 560k/1M"
+        self.set_ctx(self.NEW_PANE, "ctx 560k/1M")
         guard = self.make_guard()
 
         result = guard.run_once()
@@ -2332,9 +2346,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
             result = guard.run_once()
             self.assertEqual("none", result["handoff"]["action"])
         self.assertFalse((self.crew / "guard.handoff").exists())
-        # T69② 起 worker ctx 扫描合法读 worker pane（builder-1）；helm pane
-        # 未解析 → 不得有任何 helm pane read，dispatch 交接零动作。
-        self.assertTrue(all(pane == "wX:pB" for pane, _ in self.pane_reads))
+        # T253：ctx 只读 statusline 文件；helm 未解析 → 交接零动作。
         self.assertEqual([], self.dispatch_calls)
         self.assertTrue(any("ctx 检查跳过" in line for line in self.logs))
 
@@ -2356,7 +2368,7 @@ class Fb008CtxHandoffTest(GuardTestBase):
         self.assertEqual("helm-r1", guard.helm)
 
         self.dispatch_calls.clear()
-        self.pane_outputs[self.NEW_PANE] = "ctx 650k/1M"
+        self.set_ctx(self.NEW_PANE, "ctx 650k/1M")
         again = guard.run_once()
         self.assertEqual("started", again["handoff"]["action"])
         self.assertEqual(
@@ -2497,8 +2509,8 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
             {"name": "helm-1-2", "pane_id": self.NEW_PANE, "tab_id": "wX:tNEW",
              "workspace_id": "wX", "agent_status": "idle"},
         ]
-        self.pane_outputs[self.OLD_PANE] = "ctx 650k/1M"
-        self.pane_outputs[self.NEW_PANE] = "ctx 320k/1M"
+        self.set_ctx(self.OLD_PANE, "ctx 650k/1M")
+        self.set_ctx(self.NEW_PANE, "ctx 320k/1M")
 
         resolved = cg.resolve_guard_helm(self.root, self.crew, None)
         self.assertEqual("helm-1-2", resolved)
@@ -2614,7 +2626,7 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
         ]
         # T230：failed 交接按 config/registry 唯一现役自愈为 helm-1；ctx 留在
         # warn 线以下，验证叫醒仍指向真实旧舵而不是失败继任名。
-        self.pane_outputs[self.OLD_PANE] = "ctx 420k/1M"
+        self.set_ctx(self.OLD_PANE, "ctx 420k/1M")
         guard = self.make_guard(helm=resolved)
         guard.run_once()
         guard.run_once()
@@ -2631,7 +2643,7 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "workspace_id": "wX", "agent_status": "working"},
         ]
-        self.pane_outputs[self.OLD_PANE] = "ctx 650k/1M"
+        self.set_ctx(self.OLD_PANE, "ctx 650k/1M")
 
         def override(args):
             if args[:1] == ["start"]:
@@ -2660,14 +2672,13 @@ class Fb008HandoffEdgeCaseTest(GuardTestBase):
             {"name": "builder-1", "pane_id": "wX:pB", "tab_id": "wX:tBUILD",
              "agent_status": "idle"},
         ]
-        self.pane_outputs["wX:pB"] = "ctx 650k/1M"
+        self.set_ctx("wX:pB", "ctx 650k/1M")
         guard = self.make_guard()
 
         result = guard.run_once()
         self.assertEqual("none", result["handoff"]["action"])
         self.assertEqual("helm-1", guard.helm)
-        # T69② 起 worker ctx 扫描合法读 worker pane；helm pane 不得被读
-        self.assertTrue(all(pane == "wX:pB" for pane, _ in self.pane_reads))
+        # T253：ctx 只读 statusline 文件，不读屏。
         self.assertEqual([], self.dispatch_calls)
         self.assertFalse((self.crew / "guard.handoff").exists())
         self.assertTrue(any("不可解释" in line for line in self.logs))

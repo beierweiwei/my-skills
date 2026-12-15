@@ -9,7 +9,7 @@ P0 wake-fail-loud：guard/dispatch/crew-msg 不再各写 runtime 分支。
 - Qoder 的 `cross_check_content` 空区误判降级（explain region 为空但可见屏
   把框外 chrome 判成 content）；
 - 清空输入（一次 + 可选复核）；
-- ctx 单一解析（statusline 文件 → herdr 多源抓屏，guard/doctor 共用）；
+- ctx 单一解析（statusline 文件唯一源；缺失/过期/schema 非法→未知，不读屏）；
 - fail-loud 记账（真实清空/注入失败 → 强提醒；连续 N 次升级 Captain）。
 """
 
@@ -117,36 +117,27 @@ class PromptAdapter:
     # --- ctx ---
     def read_ctx(self, target: str, *, crew_dir: str | Path | None = None,
                  pane: str = "", cwd: str = "", session: str = "",
-                 now: float | None = None, source_read=None,
-                 sleep=time.sleep, on_file_note=None,
-                 on_failure=None) -> tuple[float | None, str, str]:
-        """statusline 文件 → herdr 多源抓屏；返回 (ctx_k|None, reason, last_text)。
+                 now: float | None = None,
+                 on_file_note=None) -> tuple[float | None, str, str]:
+        """读 statusline 文件源（唯一源）；返回 (ctx_k|None, reason, "")。
 
-        guard/doctor 共用此实现：文件缺失/过期时在适配器内部回退到
-        `crew_util.read_ctx_k`（recent/visible/detection），不新增第二套解析。
+        guard/doctor 共用此实现：文件缺失/过期/schema 非法一律返回未知并附原因，
+        不调用任何屏幕抓取。未知处置由调用方决定（guard/doctor 只记录/告警，
+        dispatch 未知放行并审计）。
         """
         import crew_util
         folder = Path(crew_dir) if crew_dir else self.crew_dir
         if folder is None:
-            return None, "crew_dir 缺失", ""
+            return None, "ctx 未知（crew_dir 缺失）", ""
         ctx_k, file_note = crew_util.read_ctx_file(
             folder, pane=pane, cwd=cwd, session=session, now=now)
         if ctx_k is not None and ctx_k > 0:
             return ctx_k, "", ""
+        reason = f"ctx 未知（statusline 文件不可用：{file_note}）"
         if (file_note and file_note != "ctx 文件目录不存在"
                 and on_file_note is not None):
             on_file_note(file_note)
-        if not pane:
-            pane = resolve_pane(target)
-        if not pane:
-            return None, "pane 不可解析", ""
-        if source_read is None:
-            source_read = _default_source_read
-        ctx_k, reason, last_text = crew_util.read_ctx_k(
-            pane, source_read, sleep=sleep)
-        if ctx_k is None and on_failure is not None:
-            on_failure(pane, reason, last_text)
-        return ctx_k, reason, last_text
+        return None, reason, ""
 
 
 class ClaudePromptAdapter(PromptAdapter):
@@ -310,15 +301,6 @@ def resolve_pane(target: str) -> str:
 def _agents() -> list[dict]:
     import herdr_cli
     return herdr_cli.agents()
-
-
-def _default_source_read(source: str, pane: str) -> str:
-    import herdr_cli
-    if source == "visible":
-        return herdr_cli.pane_read_visible(pane, 40)
-    if source == "detection":
-        return herdr_cli.pane_read_detection(pane, 80)
-    return herdr_cli.pane_read(pane, 80)
 
 
 # --- fail-loud：真实清空/注入失败不再只写日志 ---

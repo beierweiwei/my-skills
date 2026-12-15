@@ -75,7 +75,6 @@ class GuardFixture(unittest.TestCase):
         self.logs: list[str] = []
         self.dispatch_calls: list[list[str]] = []
         self.dispatch_override = None
-        self.pane_outputs: dict[str, str] = {}
         self.reaper_calls: list[tuple[Path, Path]] = []
         write_file(self.root / ".planning" / "flow-a" / "task_plan.md", EMPTY_STREAM)
         write_file(
@@ -127,7 +126,6 @@ class GuardFixture(unittest.TestCase):
             list_tabs=lambda: [dict(tab) for tab in self.tabs],
             prompt=lambda name, message: True,
             notify=lambda title, body: True,
-            pane_read=lambda pane, lines: self.pane_outputs.get(pane, ""),
             pause=lambda _seconds: None,
             dispatch=self.fake_dispatch,
             run_status=lambda root, flag: (0, "看板新鲜"),
@@ -439,7 +437,12 @@ class StaleMarkerTest(GuardFixture):
             {"pane_id": "wQ:pCUR", "tab_id": "wQ:tCUR", "focused": False,
              "agent_status": "working"},
         ]
-        self.pane_outputs["wQ:pCUR"] = "status line ctx (650k/1M) tail"
+        folder = self.crew / "ctx"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "s-cur.json").write_text(json.dumps({
+            "session_id": "s-cur", "pane": "wQ:pCUR",
+            "used_percentage": 65, "ts": "1970-01-01T00:00:00Z"}),
+            encoding="utf-8")
         guard = self.make_guard()
         result = guard.run_once()
         self.assertEqual("started", result["handoff"]["action"])

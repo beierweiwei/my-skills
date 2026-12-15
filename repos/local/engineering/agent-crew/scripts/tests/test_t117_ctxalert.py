@@ -6,7 +6,7 @@
 2. 成功读只清「不可观测」类，不清交接预警；预警在 ctx 降到预警线下才清。
 3. pane 消失/过期自动归档，不再把过期文件留给 preflight。
 4. 旧单文件（T114）迁移到结构化文件。
-5. T119 前置：ctx 文件源先读，未命中再回退抓屏。
+5. T253：ctx 唯一来源＝statusline 文件（不读屏）；缺失/过期/schema 非法→未知。
 """
 
 from __future__ import annotations
@@ -48,13 +48,7 @@ def write_legacy_alert(crew, *, pane: str, line: str = "旧告警",
 
 class CtxAlertLifecycleTest(GuardTestBase):
     def make_lifecycle_guard(self, **overrides):
-        kwargs = dict(
-            pane_read=self.fake_pane_read,
-            pane_read_visible=lambda _pane, _lines: "",
-            pane_read_detection=lambda _pane, _lines: "",
-        )
-        kwargs.update(overrides)
-        return self.make_guard(**kwargs)
+        return self.make_guard(**overrides)
 
     def test_multiple_panes_and_kinds_coexist(self):
         """P2-1：不同 pane、同 pane 的 warn/alert 都并存互不覆盖。"""
@@ -196,19 +190,16 @@ class LegacyMigrationTest(GuardTestBase):
 
 
 class CtxFileSourceTest(GuardTestBase):
-    """T119：guard 读 statusline ctx 文件优先、抓屏兜底。"""
+    """T253：guard 只读 statusline ctx 文件；缺失/过期/schema 非法→未知，不读屏。"""
 
     def make_file_guard(self, **overrides):
-        kwargs = dict(
-            pane_read=lambda pane, lines: (
-                self.pane_reads.append((pane, lines)) or "ctx 200k/1M"),
-            pane_read_visible=lambda _pane, _lines: "",
-            pane_read_detection=lambda _pane, _lines: "",
-        )
-        kwargs.update(overrides)
-        return self.make_guard(**kwargs)
+        return self.make_guard(**overrides)
 
-    def test_file_hit_skips_pane_read(self):
+    def patch_no_screen(self):
+        return mock.patch.object(cg.cg.herdr_cli, "pane_read",
+                                 side_effect=AssertionError("不得读屏"))
+
+    def test_file_hit_returns_value_without_pane_read(self):
         self.now[0] = time.time()
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now[0]))
         write_ctx_file(self.crew, "s1.json", {
@@ -217,10 +208,11 @@ class CtxFileSourceTest(GuardTestBase):
             "context_window_size": 1000000, "used_percentage": 30, "ts": ts,
         })
         guard = self.make_file_guard()
-        ctx_k, reason = guard._read_ctx_retry("w:p1")
+        with self.patch_no_screen():
+            ctx_k, reason = guard._read_ctx_retry("w:p1")
         self.assertEqual(300.0, ctx_k)
         self.assertEqual("", reason)
-        self.assertEqual([], self.pane_reads)
+        self.assertFalse(any("ctx 文件源不可用" in line for line in self.logs))
 
     def test_cwd_fallback_when_pane_missing(self):
         self.now[0] = time.time()
@@ -231,12 +223,12 @@ class CtxFileSourceTest(GuardTestBase):
             "context_window_size": 1000000, "used_percentage": 45, "ts": ts,
         })
         guard = self.make_file_guard()
-        ctx_k, _reason = guard._read_ctx_retry("w:p9", cwd="/work/tree-a/")
+        with self.patch_no_screen():
+            ctx_k, _reason = guard._read_ctx_retry("w:p9", cwd="/work/tree-a/")
         self.assertEqual(450.0, ctx_k)
-        self.assertEqual([], self.pane_reads)
 
-    def test_stale_target_and_other_session_same_cwd_falls_back(self):
-        """P1-1 回归：目标快照过期时，不得把同 cwd 其它会话当目标读数。"""
+    def test_stale_target_and_other_session_same_cwd_returns_unknown(self):
+        """P1-1：目标快照过期时不采用同 cwd 其它会话，返回未知（不读屏）。"""
         self.now[0] = time.time()
         old_ts = time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now[0] - 3600))
@@ -251,10 +243,11 @@ class CtxFileSourceTest(GuardTestBase):
             "context_window_size": 1000000, "used_percentage": 12,
             "ts": fresh_ts})
         guard = self.make_file_guard()
-        ctx_k, _reason = guard._read_ctx_retry(
-            "w:p1", cwd="/work/tree-a", session="helm-s")
-        self.assertEqual(200.0, ctx_k, "必须回退抓屏，不得读成其它会话 12%")
-        self.assertTrue(self.pane_reads)
+        with self.patch_no_screen():
+            ctx_k, reason = guard._read_ctx_retry(
+                "w:p1", cwd="/work/tree-a", session="helm-s")
+        self.assertIsNone(ctx_k)
+        self.assertIn("同 cwd 其它会话", reason)
         self.assertTrue(any("ctx 文件源不可用" in line for line in self.logs))
 
     def test_session_match_wins_even_when_pane_differs(self):
@@ -264,12 +257,12 @@ class CtxFileSourceTest(GuardTestBase):
             "session_id": "helm-s", "pane": "w:p9", "cwd": "/work/tree-a",
             "context_window_size": 1000000, "used_percentage": 46, "ts": ts})
         guard = self.make_file_guard()
-        ctx_k, _reason = guard._read_ctx_retry(
-            "w:p1", cwd="/work/tree-a", session="helm-s")
+        with self.patch_no_screen():
+            ctx_k, _reason = guard._read_ctx_retry(
+                "w:p1", cwd="/work/tree-a", session="helm-s")
         self.assertEqual(460.0, ctx_k)
-        self.assertEqual([], self.pane_reads)
 
-    def test_ambiguous_empty_pane_cwd_candidates_fall_back(self):
+    def test_ambiguous_empty_pane_cwd_candidates_returns_unknown(self):
         self.now[0] = time.time()
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now[0]))
         for name, pct in (("a.json", 20), ("b.json", 30)):
@@ -278,11 +271,12 @@ class CtxFileSourceTest(GuardTestBase):
                 "context_window_size": 1000000, "used_percentage": pct,
                 "ts": ts})
         guard = self.make_file_guard()
-        ctx_k, _reason = guard._read_ctx_retry("w:p1", cwd="/work/tree-a")
-        self.assertEqual(200.0, ctx_k)
-        self.assertTrue(self.pane_reads)
+        with self.patch_no_screen():
+            ctx_k, reason = guard._read_ctx_retry("w:p1", cwd="/work/tree-a")
+        self.assertIsNone(ctx_k)
+        self.assertIn("不唯一", reason)
 
-    def test_same_pane_old_session_falls_back_to_pane_read(self):
+    def test_same_pane_old_session_returns_unknown(self):
         """P1-2：同 pane 的旧会话快照（会话重启前）不得采用。"""
         self.now[0] = time.time()
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now[0]))
@@ -290,10 +284,11 @@ class CtxFileSourceTest(GuardTestBase):
             "session_id": "old-s", "pane": "w:p1", "cwd": "/work/tree-a",
             "context_window_size": 1000000, "used_percentage": 60, "ts": ts})
         guard = self.make_file_guard()
-        ctx_k, _reason = guard._read_ctx_retry(
-            "w:p1", cwd="/work/tree-a", session="new-s")
-        self.assertEqual(200.0, ctx_k, "必须回退抓屏，不得读旧会话 60%")
-        self.assertTrue(self.pane_reads)
+        with self.patch_no_screen():
+            ctx_k, reason = guard._read_ctx_retry(
+                "w:p1", cwd="/work/tree-a", session="new-s")
+        self.assertIsNone(ctx_k)
+        self.assertIn("session 旧", reason)
 
     def test_handoff_does_not_fire_on_old_session_snapshot(self):
         self.write_fixture()
@@ -306,10 +301,12 @@ class CtxFileSourceTest(GuardTestBase):
             "name": "helm-1", "agent_status": "idle", "pane_id": "w:p1",
             "agent_session": {"value": "new-s"}}]
         guard = self.make_file_guard()
-        self.assertEqual("none", guard._check_handoff(self.agents)["action"],
-                         "旧会话 60% 不得触发交接；抓屏 200k 应无动作")
+        with self.patch_no_screen():
+            self.assertEqual(
+                "none", guard._check_handoff(self.agents)["action"],
+                "旧会话 60% 不得触发交接；未知读不到不得动作")
 
-    def test_stale_or_broken_file_falls_back_to_pane_read(self):
+    def test_stale_or_broken_file_returns_unknown(self):
         self.now[0] = time.time()
         old_ts = time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now[0] - 3600))
@@ -319,9 +316,11 @@ class CtxFileSourceTest(GuardTestBase):
         })
         (self.crew / "ctx" / "bad.json").write_text("{not json", encoding="utf-8")
         guard = self.make_file_guard()
-        ctx_k, _reason = guard._read_ctx_retry("w:p1")
-        self.assertEqual(200.0, ctx_k)
-        self.assertTrue(self.pane_reads)
+        with self.patch_no_screen():
+            ctx_k, reason = guard._read_ctx_retry("w:p1")
+        self.assertIsNone(ctx_k)
+        self.assertIn("过期", reason)
+        self.assertIn("忽略", reason)
         self.assertTrue(any("ctx 文件源不可用" in line for line in self.logs))
 
 
@@ -409,7 +408,7 @@ class CtxAlertPreflightTest(unittest.TestCase):
 
 
 class DoctorCtxFileTest(unittest.TestCase):
-    """T119：doctor 读 statusline 文件优先、过期/损坏回退抓屏。"""
+    """T253：doctor 只读 statusline 文件；缺失/过期/损坏→未知告警，不读屏。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -432,7 +431,7 @@ class DoctorCtxFileTest(unittest.TestCase):
             "context_window_size": 1000000, "used_percentage": pct, "ts": stamp,
         }), encoding="utf-8")
 
-    def run_check(self, pane_text: str, cwd: str = "", session: str = ""):
+    def run_check(self, pane_text: str = "", cwd: str = "", session: str = ""):
         agent = {"name": "helm-x", "pane_id": "p1"}
         if cwd:
             agent["cwd"] = cwd
@@ -444,10 +443,7 @@ class DoctorCtxFileTest(unittest.TestCase):
             DOCTOR_MOD.herdr_cli, "pane_read", return_value=pane_text)
         visible = mock.patch.object(
             DOCTOR_MOD.herdr_cli, "pane_read_visible", return_value="")
-        detection = mock.patch.object(
-            DOCTOR_MOD.herdr_cli, "pane_read_detection", return_value="")
-        sleep = mock.patch.object(DOCTOR_MOD.time, "sleep", return_value=None)
-        with agents, pane_read as read, visible, detection, sleep:
+        with agents, pane_read as read, visible:
             return self.doctor.check_ctx_helm(), read
 
     def test_file_source_used_before_pane_read(self):
@@ -458,20 +454,21 @@ class DoctorCtxFileTest(unittest.TestCase):
         self.assertIn("statusline", result.detail)
         self.assertEqual(0, read.call_count)
 
-    def test_expired_file_falls_back_to_pane_read(self):
+    def test_expired_file_warns_unknown_without_pane_read(self):
         self.write_ctx(pane="p1", age=3600, pct=45)
         result, read = self.run_check("ctx 450k/1M")
-        self.assertEqual("pass", result.status)
-        self.assertIn("45%", result.detail)
-        self.assertGreater(read.call_count, 0)
+        self.assertEqual("warn", result.status)
+        self.assertIn("过期", result.detail)
+        self.assertEqual(0, read.call_count)
 
-    def test_broken_file_falls_back_and_does_not_crash(self):
+    def test_broken_file_warns_unknown_and_does_not_crash(self):
         folder = self.crew / "ctx"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "bad.json").write_text("{oops", encoding="utf-8")
         result, read = self.run_check("ctx 450k/1M")
-        self.assertEqual("pass", result.status)
-        self.assertGreater(read.call_count, 0)
+        self.assertEqual("warn", result.status)
+        self.assertIn("不可观测", result.detail)
+        self.assertEqual(0, read.call_count)
 
     def test_stale_target_does_not_use_other_session(self):
         """P1-1 回归：doctor 不得把同 cwd 其它会话的 12% 当总舵读数。"""
@@ -481,20 +478,19 @@ class DoctorCtxFileTest(unittest.TestCase):
                        session="other-s", filename="other.json")
         result, read = self.run_check(
             "ctx 460k/1M", cwd=str(self.fx.root), session="helm-s")
-        self.assertEqual("pass", result.status)
-        self.assertIn("46%", result.detail)
+        self.assertEqual("warn", result.status)
+        self.assertNotIn("46%", result.detail)
         self.assertNotIn("12%", result.detail)
-        self.assertGreater(read.call_count, 0)
+        self.assertEqual(0, read.call_count)
 
-    def test_same_pane_old_session_falls_back(self):
-        """P1-2 回归：同 pane 旧会话 60% 不得覆盖当前会话抓屏值。"""
+    def test_same_pane_old_session_returns_unknown(self):
+        """P1-2 回归：同 pane 旧会话 60% 不得当当前会话读数。"""
         self.write_ctx(pane="p1", age=0, pct=60,
                        session="old-s", filename="old.json")
         result, read = self.run_check("ctx 50k/1M", session="new-s")
-        self.assertEqual("pass", result.status)
-        self.assertIn("5%", result.detail)
+        self.assertEqual("warn", result.status)
         self.assertNotIn("60%", result.detail)
-        self.assertGreater(read.call_count, 0)
+        self.assertEqual(0, read.call_count)
 
 
 if __name__ == "__main__":

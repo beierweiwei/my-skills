@@ -204,6 +204,11 @@ class PreflightJsonTest(unittest.TestCase):
                 microsecond=0).isoformat().replace("+00:00", "Z")
             (crew / "guard.wake").write_text(
                 f"generated_at: {fresh}\n叫醒正文-JSON\n", encoding="utf-8")
+            folder = crew / "ctx"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "s1.json").write_text(json.dumps({
+                "session_id": "s1", "pane": "p1", "cwd": str(root),
+                "used_percentage": 62, "ts": fresh}), encoding="utf-8")
 
             def fake_run(cmd, **_kwargs):
                 args = [str(part) for part in cmd]
@@ -213,7 +218,7 @@ class PreflightJsonTest(unittest.TestCase):
                         {"result": {"agents": [{"name": "a", "agent_status": "working",
                                                 "pane_id": "p1", "cwd": str(root)}]}}))
                 if "pane" in args and "read" in args:
-                    return mock.Mock(returncode=0, stderr="", stdout="ctx 620k/1M")
+                    raise AssertionError(f"不得读屏：{args}")
                 if "plan-status.py" in joined:
                     return mock.Mock(returncode=0, stderr="", stdout="看板新鲜\n")
                 return mock.Mock(returncode=0, stderr="", stdout="")

@@ -72,9 +72,8 @@ try:  # 2.2.21：prompt 注入前审批等待检测；模块缺失时保持旧�
 except Exception:  # noqa: BLE001
     pending_approvals = None
 from crew_paths import CrewPathsError, crew_dir, peer_inbox  # noqa: E402
-import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
+import crew_util  # noqa: E402  # ctx 文件源读取 / 原子写唯一实现
 import helm_agent_name  # noqa: E402  # T126：总舵 agent 名派生唯一实现
-from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 ROLE_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 INSTANCE_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
@@ -1367,13 +1366,12 @@ COMPACT_CHECKLIST = (
     "findings 再继续。")
 
 
-def worker_ctx_ratio(name: str) -> tuple[float | None, str]:
-    """目标 agent ctx 读数（pane read 80 行 + parse_ctx_k）；None=解析不出。
+def worker_ctx_ratio(name: str, root: Path | None = None) -> tuple[float | None, str]:
+    """目标 agent ctx 读数（statusline 文件唯一源）；None=无法判定（未知）。
 
-    pane read 命令异常（herdr 不可用等）归一为 (None, reason)——4b③：
-    T223 起统一走未知放行分支，由调用方审计 ctx_unknown_allowed=1。
-    P2-B：`herdr agent list` 本身不可用属环境错误（rc=3），不按 ctx 未知放行
-    ——目标与投递通道都无法确认，提前 fail-fast 比误投更安全。
+    按 session/pane 精确匹配 + TTL，复用 `crew_util.read_ctx_file`；不读屏。
+    T223 起未知统一放行并审计 `ctx_unknown_allowed=1`；环境错误（herdr agent
+    list 不可用）仍 fail-fast rc=3。
     """
     try:
         agents = herdr_agents()
@@ -1384,17 +1382,17 @@ def worker_ctx_ratio(name: str) -> tuple[float | None, str]:
     entry = next((a for a in agents if a.get("name") == name), None)
     if entry is None:
         return None, f"目标 {name} 不在本机 herdr agent list"
-    pane = str(entry.get("pane_id") or "").strip()
-    if not pane:
-        return None, f"目标 {name} 缺 pane_id"
-    try:
-        output = run_herdr(["herdr", "pane", "read", pane, "--lines", "80"])
-    except DispatchError as exc:
-        return None, f"目标 {name}（pane {pane}）pane read 调用失败：{exc}"
-    ctx_k = parse_ctx_k(output)
+    pane, cwd, session = crew_util.agent_ctx_keys(entry)
+    if not pane and not session:
+        return None, f"目标 {name} 缺 pane_id/session"
+    if root is None:
+        return None, f"目标 {name} 缺 root，无法定位 statusline ctx 文件"
+    ctx_k, note = crew_util.read_ctx_file(
+        crew_dir(root), pane=pane, cwd=cwd, session=session)
     if ctx_k is None:
-        return None, f"目标 {name}（pane {pane}）ctx 解析失败"
-    return ctx_k / 1000.0, f"pane {pane}"
+        where = f"pane {pane}" if pane else f"session {session}"
+        return None, f"目标 {name}（{where}）ctx 未知：{note}"
+    return ctx_k / 1000.0, note
 
 
 def _firstmate_ctx_thresholds(root: Path) -> tuple[float, float]:
@@ -1452,7 +1450,7 @@ def check_worker_ctx(name: str, role: str | None,
             warn_threshold, handoff_threshold = _firstmate_ctx_thresholds(root)
         warn = float(warn_threshold)
         handoff = float(handoff_threshold)
-    ratio, reason = worker_ctx_ratio(name)
+    ratio, reason = worker_ctx_ratio(name, root=root)
     if is_firstmate:
         if ratio is None:
             return None, (f"ctx 未知（{reason}）——firstmate 编排角色放行+告警"

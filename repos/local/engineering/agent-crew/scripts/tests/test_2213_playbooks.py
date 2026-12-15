@@ -70,7 +70,7 @@ ORIGINAL_STEP_SNAPSHOTS = {
     "升级后重启与可交接检查": (
         "先无锁取证、再启动 guard",
         "compose 在启动时快照",
-        "herdr pane read",
+        "statusline ctx 文件值",
         "证据落点：机器件保留在 `.planning/<task>/evidence/release/`",
     ),
     "收口回执": ("按 R2 写回执", "plan-status.py --write"),

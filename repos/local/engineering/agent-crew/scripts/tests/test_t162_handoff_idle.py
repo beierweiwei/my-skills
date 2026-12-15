@@ -46,7 +46,7 @@ class HandoffIdleTest(GuardTestBase):
         self.write_fixture(stream=EMPTY_STREAM, portfolio=EMPTY_PORTFOLIO)
         self.crew.mkdir(parents=True, exist_ok=True)
         if ctx:
-            self.pane_outputs[OLD_PANE] = ctx
+            self.set_ctx(OLD_PANE, ctx)
 
     def write_handoff(self, *lines: str) -> None:
         (self.crew / "guard.handoff").write_text(
@@ -350,7 +350,7 @@ class HandoffIdleTest(GuardTestBase):
         self.failed_handoff()
         self.handoff_agents(new_status="idle")
         self.write_receipt()
-        self.pane_outputs[NEW_PANE] = "ctx 100k/1M"
+        self.set_ctx(NEW_PANE, "ctx 100k/1M")
         guard = self.make_guard()
         guard.handoff_attempted = True
 
@@ -360,7 +360,7 @@ class HandoffIdleTest(GuardTestBase):
         self.assertEqual("ok", fields["result"])
         self.assertFalse(guard.handoff_attempted)
 
-        self.pane_outputs[NEW_PANE] = "ctx 650k/1M"
+        self.set_ctx(NEW_PANE, "ctx 650k/1M")
         result = guard.run_once()
         self.assertEqual("started", result["handoff"]["action"])
         self.assertEqual("helm-1-2", self.handoff_fields()["old"])

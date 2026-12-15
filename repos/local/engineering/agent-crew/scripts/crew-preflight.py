@@ -8,7 +8,7 @@
   ③ 未读回执：inbox 文件；T42 已读游标（inbox-read-cursor.json）就绪时按其扣减，
      未就绪或损坏时按全部回执计数并标注
   ④ herdr agent 状态 + ctx：本仓（含 `git worktree list` 的 linked worktree）cwd 的
-     agent；`herdr pane read` 可解析时给出 ctx（与 crew-guard.py 同口径），不可解析标未知
+     agent；ctx 来自 statusline 文件（唯一源，不读屏；缺失/过期/schema 非法标未知）
   ⑤ 总舵 tab 工位违规（T118/FB-087）：本仓非 helm agent 不得位于总舵 tab（健康检查项）
   ⑥ 看板新鲜度：调用 plan-status.py --check-fresh
   ⑦ guard pid：guard.lock + 进程存活 + 锁持有
@@ -69,10 +69,9 @@ import plan_checks  # noqa: E402  # plan 写入边界扫描（T201）
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
 import crew_identity  # noqa: E402  # T102/P2：registry 最新 helm 选主唯一实现
 import crew_taskclass  # noqa: E402  # T237：同类单工位结构清单
-import crew_util  # noqa: E402  # ctx 解析 / flock 探测唯一实现
+import crew_util  # noqa: E402  # ctx 文件源读取 / flock 探测唯一实现
 import helm_agent_name  # noqa: E402  # T102：总舵 agent 名派生唯一实现
 import receipt_gate  # noqa: E402  # T179：change_type 枚举真源（不复制）
-from crew_util import parse_ctx_k  # noqa: E402
 
 SCRIPT_ROOT = Path(__file__).resolve().parent.parent
 PLAN_STATUS = Path(__file__).resolve().parent / "plan-status.py"
@@ -473,20 +472,19 @@ def _is_under(cwd: object, root: Path) -> bool:
     return path == target or target in path.parents
 
 
-def _herdr_pane_ctx(herdr_bin: str, pane: str) -> str:
+def _statusline_agent_ctx(root: Path, item: dict) -> str:
+    """agent ctx 展示值：只读 statusline ctx 文件（不读屏），未知附原因。"""
     try:
-        proc = subprocess.run(
-            [herdr_bin, "pane", "read", pane, "--lines", "80"],
-            text=True, capture_output=True, check=False, timeout=HERDR_TIMEOUT,
-            env={**os.environ, "HERDR_ENV": "1"},
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return f"未知（pane read 失败：{exc}）"
-    if proc.returncode != 0:
-        return f"未知（pane read 退出码 {proc.returncode}）"
-    ctx_k = parse_ctx_k(proc.stdout)
+        crew = resolve_crew_dir(root)
+    except CrewPathsError as exc:
+        return f"未知（ctx 文件目录不可用：{exc}）"
+    pane, cwd, session = crew_util.agent_ctx_keys(item)
+    if not pane and not session:
+        return "未知（缺 pane_id/session）"
+    ctx_k, note = crew_util.read_ctx_file(
+        crew, pane=pane, cwd=cwd, session=session)
     if ctx_k is None:
-        return "未知（不可解析）"
+        return f"未知（{note}）"
     return f"{ctx_k:g}k/1M"
 
 
@@ -570,7 +568,7 @@ def check_capacity(root: Path, herdr_bin: str = "herdr") -> dict:
 
 
 def check_agents(root: Path, herdr_bin: str = "herdr") -> dict:
-    source = f"{herdr_bin} agent list + pane read"
+    source = f"{herdr_bin} agent list + statusline ctx 文件"
     try:
         proc = subprocess.run(
             [herdr_bin, "agent", "list"],
@@ -605,9 +603,9 @@ def check_agents(root: Path, herdr_bin: str = "herdr") -> dict:
         status = str(item.get("agent_status") or "unknown").strip().lower() or "unknown"
         counts[status] = counts.get(status, 0) + 1
         pane = str(item.get("pane_id") or "").strip()
-        ctx = "未知（缺 pane_id）"
-        if pane and index < CTX_READS_MAX:
-            ctx = _herdr_pane_ctx(herdr_bin, pane)
+        ctx = "未知（未读取）"
+        if index < CTX_READS_MAX:
+            ctx = _statusline_agent_ctx(root, item)
         lines.append(f"- {name} status={status} ctx={ctx} pane={pane or '-'}")
     if len(project) > CTX_READS_MAX:
         lines.append(f"…（ctx 仅读取前 {CTX_READS_MAX} 个 agent）")

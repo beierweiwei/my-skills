@@ -98,15 +98,14 @@ Backlog ⏸ 两态（AMEND）：含外部条件语义
 「⏸ 待外部」不计待办；其余 ⏸（排队/定时语义：待排期/下批/待窗口/等排期/等窗口/
 等批/评估中/攒批/排队）→ 暂停桶「⏸ 排队」（文本带阻塞列全文），计入待办数据但不
 触发即时叫醒。
-自动交接：每轮读总舵 pane 的 `ctx Nk/1M`（T119：先读 statusline 原子写的
-<crew-dir>/ctx/<session>.json，未命中再走多源长窗口：recent×3 → visible →
-detection → recent，总延迟 ≥4s，失败落 <crew-dir>/guard.ctxfail-<pane>.txt 快照；
-不可观测按「连续 3 轮 / 近 10 轮 ≥3 次 / 最后已知 ctx ≥ 阈值」告警，30 分钟去重、
-持久化 guard.state.json 跨重启保留，恢复后复位，告警/预警写 <crew-dir>/guard.ctxalert.json
-（T117：pane 键控多条目、过期/失联归档）留痕），
-兼容小数与百分比（`ctx 75.4k/1M`、`ctx 62.3%`）；pane 先按 agent 名解析，
-名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json（按名或最近 role=helm 条目反查，
-反查关系不可解释时 fail-safe），解析不到则 fail-safe 不动作。按 config
+自动交接：每轮读总舵 ctx（T253：唯一来源是 statusline 原子写的
+<crew-dir>/ctx/<session>.json，按 session/pane 精确匹配 + TTL；缺失/过期/schema
+非法一律按未知，不读屏）；不可观测按「连续 3 轮 / 近 10 轮 ≥3 次 / 最后已知
+ctx ≥ 阈值」告警，30 分钟去重、持久化 guard.state.json 跨重启保留，恢复后复位，
+告警/预警写 <crew-dir>/guard.ctxalert.json（T117：pane 键控多条目、过期/失联归档）
+留痕；pane 先按 agent 名解析，名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json
+（按名或最近 role=helm 条目反查，反查关系不可解释时 fail-safe），解析不到则
+fail-safe 不动作。按 config
 `helm.ctxWarn`（默认 0.55）/`helm.ctxHandoff`（默认 0.60）写 <crew-dir>/guard.handoff
 并通知；≥交接阈值一次性新建 tab/扁平递增继任（`helm-<slug>-r<seq>`，T230）/首报后
 关旧 pane 与旧 tab；关闭失败入 <crew-dir>/guard.cleanup.queue 有界重试（T230）。
@@ -180,7 +179,7 @@ except Exception:  # noqa: BLE001
 from crew_paths import CrewPathsError, crew_dir as resolve_crew_dir  # noqa: E402
 import crew_identity  # noqa: E402  # T199：收件人解析唯一实现
 import crew_gitops  # noqa: E402  # worktree roots 唯一实现
-import crew_util  # noqa: E402  # ctx 解析 / 原子写唯一实现
+import crew_util  # noqa: E402  # ctx 文件源读取 / 原子写唯一实现
 import crew_protocol  # noqa: E402  # W2：任务协议/对账单一实现
 import crew_handoff  # noqa: E402  # CTX-HANDOFF S1：快照生成/degraded 记账唯一实现
 import plan_doc  # noqa: E402  # plan 文档解析唯一实现
@@ -192,7 +191,6 @@ import crew_prompt_box  # noqa: E402  # 聚焦且输入区空才注入（唯一�
 import crew_prompt_adapters  # noqa: E402  # P0：runtime 判定/清空/ctx 唯一接口
 import guard_core  # noqa: E402  # 检测规则唯一实现
 import guard_wake_digest  # noqa: E402  # T176：叫醒聚合缓冲唯一实现
-from crew_util import ANSI_RE, CTX_RE, parse_ctx_k  # noqa: E402,F401
 
 PHASE_RE = re.compile(r"^### Phase\s+\d+\s*[:：]\s*(.+?)\s*$")
 STATUS_RE = re.compile(r"\*\*Status:\*\*\s+(pending|in[ _]progress|complete)")
@@ -378,10 +376,10 @@ WORKER_CTX_REBUILD = 0.60
 DEFAULT_PRE_EDIT_CTX_WARN = 0.40
 PRE_EDIT_CTX_WARN_MIN = 0.05
 PRE_EDIT_CTX_WARN_MAX = 0.95
-# T114（FB-084）：ctx 读取失败告警——多源长窗口读取在 crew_util.read_ctx_k；
-# 失败计数持久化 guard.state.json（跨重启保留），触发条件满足任一即告警：
-# 连续 3 轮 / 最近 10 轮失败 ≥3 次 / 任一失败且最后已知 ctx ≥ 阈值（临近交接线
-# 一次都不放过）。同 pane 30 分钟去重，恢复可读后计数复位。
+# T114/T253：ctx 未知告警——唯一来源是 statusline ctx 文件（不读屏）；缺失/过期/
+# schema 非法按未知记录/告警、不自动动作。失败计数持久化 guard.state.json（跨重启
+# 保留），触发条件满足任一即告警：连续 3 轮 / 最近 10 轮失败 ≥3 次 / 任一失败且
+# 最后已知 ctx ≥ 阈值（临近交接线一次都不放过）。同 pane 30 分钟去重，恢复可读后复位。
 CTX_FAIL_ALERT_ROUNDS = 3
 CTX_FAIL_WINDOW = 10
 CTX_FAIL_WINDOW_COUNT = 3
@@ -410,13 +408,6 @@ DEFAULT_CTX_ALERT_ARCHIVE_LINES = 2000
 CTX_ALERT_ARCHIVE_LINES_MIN = 100
 CTX_ALERT_ARCHIVE_LINES_MAX = 100000
 STATE_PRUNE_EVERY_ROUNDS = 30
-# 失败快照只留状态行邻域（最多 2 行、每行 160 字符），并打码凭据样长串。
-CTX_SNAPSHOT_MAX_LINES = 2
-CTX_SNAPSHOT_LINE_MAX = 160
-CTX_SNAPSHOT_REDACT_RE = re.compile(
-    r"(?:sk-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{20,}"
-    r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
-    r"|[A-Za-z0-9_-]{32,})")
 # T114：55% 预警后每 +5%（50k）或 30 分钟重提醒一次，文案带当前值与距交接线差值。
 CTX_WARN_REMIND_STEP_K = 50.0
 CTX_WARN_REMIND_SECONDS = 1800
@@ -1186,13 +1177,6 @@ def herdr_pane_send_keys(pane: str, keys: tuple[str, ...] = ()) -> bool:
         return False
 
 
-def herdr_pane_read(pane: str, lines: int = 80) -> str:
-    try:
-        return herdr_cli.pane_read(pane, lines)
-    except herdr_cli.HerdrError as exc:
-        raise RuntimeError(str(exc)) from exc
-
-
 def herdr_process_info(pane: str) -> dict:
     """T130：pane 前台进程信息（crew_workers 判后台 shell 用；失败抛 RuntimeError）。"""
     try:
@@ -1693,7 +1677,6 @@ class Guard:
     list_tabs: Callable[[], list[dict]] = herdr_tabs
     prompt: Callable[[str, str], bool] = herdr_prompt
     notify: Callable[[str, str], bool] = herdr_notify
-    pane_read: Callable[[str, int], str] = herdr_pane_read
     # T219：单次输入区判定（连续 content 采样）与强制清空按键（可注入便于单测）。
     prompt_box_state: Callable[[str], dict] = crew_prompt_box.prompt_box_state
     # T226：_wake 的双采样判定（可注入便于单测；None 用真实实现）。
@@ -1701,9 +1684,6 @@ class Guard:
     send_keys: Callable[[str, tuple[str, ...]], bool] = herdr_pane_send_keys
     # T130：pane 前台进程信息（在跑三源判定；可注入便于单测）。
     process_info: Callable[[str], dict] = herdr_process_info
-    # T92/T114：面板重绘瞬间快照可能缺状态行；多源长窗口回退（可注入免真睡）。
-    pane_read_visible: Callable[[str, int], str] = herdr_cli.pane_read_visible
-    pane_read_detection: Callable[[str, int], str] = herdr_cli.pane_read_detection
     pause: Callable[[float], None] = time.sleep
     dispatch: Callable[[Path, list[str]], tuple[int, str, str]] = run_dispatch
     run_status: Callable[[Path, str], tuple[int, str]] = run_plan_status
@@ -1880,11 +1860,11 @@ class Guard:
 
         guard.handoff phase=done（result=ok，继任实际接手）且带 doneAt 时，对
         继任（handoff new）在 doneAt 起 HANDOFF_CTX_OBSERVE_MINUTES 分钟内每轮
-        采样一次 pane ctx（parse_ctx_k），追加 <crew>/guard.ctxobserve.jsonl
-        （最小字段 ts/helm/ctx_k/phase，不加推测字段——S6）+ guard.log 一行摘要。
-        本批不设阈值/不分类/不告警（n=4 不足标定，样本 ≥10 后随阈值复审）；
+        采样一次 statusline ctx 文件（T253：不读屏），追加
+        <crew>/guard.ctxobserve.jsonl（最小字段 ts/helm/ctx_k/phase，不加推测
+        字段——S6）+ guard.log 一行摘要。本批不设阈值/不分类/不告警；
         不 wake/不通知/不阻断/不改 ctxWarn/ctxHandoff 既有行为。窗口外/缺
-        doneAt（旧文件升级残留）/继任不在册/ctx 解析失败 → 静默跳过本轮。
+        doneAt（旧文件升级残留）/继任不在册/ctx 未知 → 静默跳过本轮。
         重启按 doneAt 续窗不重采（JSONL append-only 时间序列，幂等天然成立）。"""
         state = self._read_handoff()
         if (state.get("phase") != "done" or state.get("result") != "ok"
@@ -1905,14 +1885,11 @@ class Guard:
                       and str(a.get("name") or "") == successor), None)
         if agent is None:
             return
-        pane = str(agent.get("pane_id") or "").strip()
-        if not pane:
+        pane, cwd, session = crew_util.agent_ctx_keys(agent)
+        if not pane and not session:
             return
-        try:
-            text = self.pane_read(pane, 80)
-        except Exception:  # noqa: BLE001 - 读失败不记样本、不中断值守
-            return
-        ctx_k = parse_ctx_k(text)
+        ctx_k, _note = crew_util.read_ctx_file(
+            self.crew_dir, pane=pane, cwd=cwd, session=session, now=now)
         if ctx_k is None:
             return
         sample = {"ts": utc_now(), "helm": successor,
@@ -3558,29 +3535,12 @@ class Guard:
     @staticmethod
     def _agent_cwd(agent: dict | None) -> str:
         """agent 工作目录（statusline ctx 文件的 cwd 兜底匹配用）。"""
-        if not isinstance(agent, dict):
-            return ""
-        for key in ("cwd", "foreground_cwd"):
-            value = agent.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        return ""
+        return crew_util.agent_ctx_keys(agent)[1]
 
     @staticmethod
     def _agent_session(agent: dict | None) -> str:
         """agent 会话 id（herdr `agent_session.value`，ctx 文件最可靠匹配键）。"""
-        if not isinstance(agent, dict):
-            return ""
-        info = agent.get("agent_session")
-        if isinstance(info, dict):
-            value = info.get("value")
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        for key in ("session_id", "sessionId"):
-            value = agent.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        return ""
+        return crew_util.agent_ctx_keys(agent)[2]
 
     def _dispatch_registry(self) -> dict:
         try:
@@ -3663,52 +3623,19 @@ class Guard:
 
     def _read_ctx_retry(self, pane: str, *, cwd: str = "",
                         session: str = "") -> tuple[float | None, str]:
-        """T119/T114/P0：ctx 单一解析（适配器内文件 → herdr 多源）。
+        """T253：ctx 唯一来源＝statusline 文件（适配器统一入口，不读屏）。
 
-        文件匹配 session → pane → cwd（仅 pane 为空且唯一）；文件过期/损坏/
-        不匹配时回退 recent → visible → detection。失败快照与文件回退日志
-        仍由 guard 注入回调，doctor 共用同一适配器实现。
+        文件匹配 session → pane → cwd（仅 pane 为空且唯一）；文件缺失/过期/
+        schema 非法/不匹配一律返回未知（reason 附原因），guard 只记录/告警、
+        不自动动作。doctor 共用同一适配器实现。
         """
         adapter = crew_prompt_adapters.adapter_for(
             self.helm, crew_dir=self.crew_dir)
         ctx_k, reason, _last_text = adapter.read_ctx(
             self.helm, crew_dir=self.crew_dir, pane=pane, cwd=cwd,
             session=session, now=self.clock(),
-            source_read=self._ctx_source_read, sleep=self.pause,
-            on_file_note=self._note_ctx_file_fallback,
-            on_failure=self._save_ctx_failure_snapshot)
+            on_file_note=self._note_ctx_file_unavailable)
         return ctx_k, reason
-
-    def _ctx_source_read(self, source: str, pane: str) -> str:
-        if source == "visible":
-            return self.pane_read_visible(pane, 40)
-        if source == "detection":
-            return self.pane_read_detection(pane, 80)
-        return self.pane_read(pane, 80)
-
-    def _save_ctx_failure_snapshot(self, pane: str, reason: str,
-                                   text: str) -> None:
-        """失败快照：只留状态行邻域（≤2 行×160 字符），剥 ANSI 并打码长串。
-
-        落 crew-dir（0600，不落仓库）；避免把 pane 原始长文本/凭据样串写入磁盘。
-        """
-        safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", pane) or "pane"
-        clean = ANSI_RE.sub("", text or "")
-        lines = [line.rstrip() for line in clean.splitlines() if line.strip()]
-        picked = [line for line in lines if "ctx" in line.lower()
-                  ][-CTX_SNAPSHOT_MAX_LINES:]
-        if not picked:
-            picked = lines[-CTX_SNAPSHOT_MAX_LINES:]
-        body = "\n".join(
-            CTX_SNAPSHOT_REDACT_RE.sub("<redacted>", line)[:CTX_SNAPSHOT_LINE_MAX]
-            for line in picked)
-        payload = (f"ts: {utc_now()}\npane: {pane}\nreason: {reason}\n"
-                   "source: 状态行邻域（已脱敏/截断）\n----\n" + body + "\n")
-        try:
-            atomic_write_text(self.crew_dir / f"guard.ctxfail-{safe}.txt",
-                              payload, mode=0o600)
-        except OSError as exc:
-            self.log(f"ctx 失败快照写入失败：{type(exc).__name__}: {exc}")
 
     def _ensure_ctx_read_restored(self) -> None:
         if self.ctx_read_restored:
@@ -4019,7 +3946,7 @@ class Guard:
             self.log("guard.ctxalert legacy 单文件已合并/归档后删除")
         self._drop_legacy_ctx_alert()
 
-    def _note_ctx_file_fallback(self, note: str) -> None:
+    def _note_ctx_file_unavailable(self, note: str) -> None:
         """ctx 文件源不可用（过期/损坏/无匹配）时记一次日志，防每轮刷屏。"""
         key = note[:200]
         if key in self.ctx_file_notes:
@@ -4027,7 +3954,7 @@ class Guard:
         if len(self.ctx_file_notes) >= 100:
             self.ctx_file_notes.clear()
         self.ctx_file_notes.add(key)
-        self.log(f"ctx 文件源不可用，回退抓屏：{note}")
+        self.log(f"ctx 文件源不可用：{note}（不读屏，按未知处理）")
 
     def _ctx_alert(self, pane: str, triggers: list[str], reason: str,
                    *, name: str = "") -> None:
@@ -8181,11 +8108,11 @@ guard.pendingHeartbeatMinutes（默认 15，夹取 1–240）重复叫醒，受�
 迁移告警；blocked/等待审批恒注入，不受配置影响。注入附 ≤2KB 回执摘要
 （`guard.wakeDigest=false` 仅回计数）；安全门延后保留 pending，下一轮重试，无冷却。
 
-自动交接：每轮多源读取总舵 pane（recent×3 → visible → detection → recent，
-总延迟 ≥4s；不可观测告警写 guard.ctxalert 并持久化计数）解析 `ctx`，兼容
-`ctx (412k/1M)`、`ctx 75.4k/1M`（小数）、`ctx 62.3%`（百分比折算），多行取最后；
-pane 先按 agent 名解析，名字缺失/漂移时回退 <crew-dir>/dispatch-agents.json
-（按名或最近 role=helm 条目反查；关系不可解释或解析不到时 fail-safe 不动作）。
+自动交接：每轮从 statusline ctx 文件读取总舵 ctx（T253：唯一来源，按 session/pane
+精确匹配 + TTL，不读屏；文件缺失/过期/schema 非法一律未知；不可观测告警写
+guard.ctxalert 并持久化计数）；pane 先按 agent 名解析，名字缺失/漂移时回退
+<crew-dir>/dispatch-agents.json（按名或最近 role=helm 条目反查；关系不可解释或
+解析不到时 fail-safe 不动作）。
 ctxWarn（默认 55%）写 <crew-dir>/guard.handoff phase=warn 并通知/叫醒，此后每 +5%（50k）
 或 30 分钟重提醒一次（文案带当前值与距交接线差值），同步 guard.wake 留痕；
 ctxHandoff（默认 60%）一次性 `dispatch.py tab create` 新 tab（配置 helm.tabLabel

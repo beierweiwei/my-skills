@@ -196,19 +196,22 @@ class ReadCtxTest(unittest.TestCase):
             self.assertEqual(ctx_k, 425.0)
             self.assertEqual(reason, "")
 
-    def test_pane_fallback_reports_failure(self):
+    def test_missing_file_returns_unknown_without_screen_read(self):
+        """T253：文件缺失即未知（附原因），不调用任何屏幕抓取。"""
         with tempfile.TemporaryDirectory() as tmp:
             crew = Path(tmp) / ".crew" / "runtime"
-            failures: list[tuple] = []
+            notes: list[str] = []
             adapter = pa.ClaudePromptAdapter(crew_dir=crew)
-            ctx_k, reason, _last = adapter.read_ctx(
-                "helm", crew_dir=crew, pane="p1", now=1.0,
-                source_read=lambda _s, _p: "",
-                sleep=lambda _s: None,
-                on_failure=lambda *args: failures.append(args))
+            with mock.patch.object(pa, "resolve_pane",
+                                   side_effect=AssertionError("不得解析 pane 抓屏")):
+                ctx_k, reason, last = adapter.read_ctx(
+                    "helm", crew_dir=crew, pane="p1", now=1.0,
+                    on_file_note=notes.append)
             self.assertIsNone(ctx_k)
-            self.assertIn("多源重试", reason)
-            self.assertEqual(failures[0][0], "p1")
+            self.assertIn("ctx 未知", reason)
+            self.assertIn("statusline 文件不可用", reason)
+            self.assertEqual("", last)
+            self.assertEqual([], notes, "目录不存在不写噪声日志")
 
 
 class AdapterContractTest(unittest.TestCase):

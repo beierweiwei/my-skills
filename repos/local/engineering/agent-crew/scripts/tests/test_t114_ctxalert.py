@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""T114/T115：ctx 告警动态行为验收（fake herdr shim + 隔离 crew-dir 跑 --once）。
+"""T114/T115/T253：ctx 告警动态行为验收（fake herdr shim + 隔离 crew-dir 跑 --once）。
 
 覆盖（对应工单断言）：
-A 原故障复现对照：4s 缺 ctx 状态行——T92 旧计划失败、新计划恢复；并跑新版
-  `--once` 端到端，无「ctx 不可观测」且写 guard.handoff phase=warn。
+A statusline ctx 文件可读 → guard 写 guard.handoff phase=warn；不读屏。
 B 10 轮非连续失败（4 次/10 轮）：告警一次、guard.wake 留痕、guard.log 有记录、
   恢复后复位、每轮都是新进程（重启后计数保留）。
-D 失败快照：`guard.ctxfail-<pane>.txt` 存在、可读、0600。
+D 缺失/过期→未知：只记录/告警、不动作；不生成屏幕失败快照、不触发 herdr pane read。
 C（45/50/60 重提醒与交接）见 `test_t92_ctx.py::HandoffWarnTest`（隔离实例桩断言）。
 """
 
@@ -25,7 +24,7 @@ from test_2234_digest import (
     make_repo, portfolio_body, run as run_digest, stream_body,
 )
 from test_crew_guard import cg
-from test_t92_ctx import OLD_T92_PLAN, read_ctxalert
+from test_t92_ctx import read_ctxalert
 
 _SCRIPTS = Path(__file__).resolve().parent.parent
 GUARD = _SCRIPTS / "crew-guard.py"
@@ -52,9 +51,6 @@ try:
 except OSError:
     state = {}
 
-missing_seconds = float(state.get("missing_seconds", 0) or 0)
-missing_start = float(state.get("missing_start", 0) or 0)
-
 if args[:2] == ["agent", "list"]:
     print(json.dumps({"result": {"agents": state.get("agents", [])}},
                      ensure_ascii=False))
@@ -62,13 +58,11 @@ elif args[:2] in (["pane", "list"], ["tab", "list"]):
     key = "panes" if args[0] == "pane" else "tabs"
     print(json.dumps({"result": {key: []}}))
 elif args[:2] == ["pane", "read"]:
-    if missing_seconds and time.time() - missing_start < missing_seconds:
-        print("────────────────────")
-        print("❯")
-        print("────────────────────")
-        print("  no status line here")
-    else:
-        print(state.get("ctx_text", "ctx 450k/1M"))
+    calls = os.environ.get("FAKE_HERDR_CALLS", "")
+    if calls:
+        with open(calls, "a", encoding="utf-8") as handle:
+            handle.write(" ".join(args) + chr(10))
+    print("ctx 450k/1M")
 elif args[:2] == ["notification", "show"]:
     log = os.environ.get("FAKE_HERDR_NOTIFY_LOG", "")
     if log:
@@ -106,41 +100,45 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
         shim.chmod(0o755)
         self.state_path = base / "herdr-state.json"
         self.notify_log = base / "notify.log"
+        self.calls_log = base / "herdr-calls.log"
         self.env = {
             **os.environ,
             "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
             "HERDR_ENV": "1",
             "FAKE_HERDR_STATE": str(self.state_path),
             "FAKE_HERDR_NOTIFY_LOG": str(self.notify_log),
+            "FAKE_HERDR_CALLS": str(self.calls_log),
         }
 
     # —— 工具 ——
-    def write_state(self, *, missing_seconds: float = 0.0,
-                    ctx_text: str = "ctx 450k/1M") -> None:
+    def write_state(self) -> None:
         self.state_path.write_text(json.dumps({
-            "ctx_text": ctx_text,
-            "missing_start": time.time(),
-            "missing_seconds": missing_seconds,
             "agents": [{
                 "name": "helm-1", "pane_id": "w:p1", "tab_id": "w:t1",
                 "workspace_id": "w", "agent_status": "idle",
             }],
         }, ensure_ascii=False), encoding="utf-8")
 
-    def read_shim(self, source: str, pane: str) -> str:
-        return subprocess.run(
-            [str(self.bin / "herdr"), "pane", "read", pane, "--lines", "80"],
-            capture_output=True, text=True, env=self.env, check=False,
-        ).stdout
-
-    def run_once(self, *, missing_seconds: float = 0.0,
-                 ctx_text: str = "ctx 450k/1M") -> subprocess.CompletedProcess:
-        self.write_state(missing_seconds=missing_seconds, ctx_text=ctx_text)
+    def run_once(self, *, pct: float = 45.0, age: float = 0.0,
+                 write_ctx: bool = True) -> subprocess.CompletedProcess:
+        self.write_state()
+        if write_ctx:
+            self.write_ctx_file(pct=pct, age=age)
+        else:
+            path = self.crew / "ctx" / "sess.json"
+            if path.exists():
+                path.unlink()
         return subprocess.run(
             [sys.executable, str(GUARD), "--root", str(self.root),
              "--crew-dir", str(self.crew), "--once", "--json"],
             capture_output=True, text=True, env=self.env, timeout=180,
         )
+
+    def pane_read_calls(self) -> list[str]:
+        if not self.calls_log.is_file():
+            return []
+        return [line for line in self.calls_log.read_text(
+            encoding="utf-8").splitlines() if "pane read" in line]
 
     def guard_log(self) -> str:
         path = self.crew / "guard.log"
@@ -177,21 +175,9 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
         return dict(line.split("=", 1) for line in
                     path.read_text(encoding="utf-8").splitlines() if "=" in line)
 
-    # —— A：原故障复现对照 ——
-    def test_a_old_plan_fails_and_new_plan_recovers(self):
-        self.write_state(missing_seconds=4.0)
-        old_ctx, old_reason, _ = cg.crew_util.read_ctx_k(
-            "w:p1", self.read_shim, sleep=time.sleep, plan=OLD_T92_PLAN)
-        self.assertIsNone(old_ctx)
-        self.assertIn("不可解析", old_reason)
-        self.write_state(missing_seconds=4.0)
-        new_ctx, new_reason, _ = cg.crew_util.read_ctx_k(
-            "w:p1", self.read_shim, sleep=time.sleep)
-        self.assertEqual(450, new_ctx)
-        self.assertEqual("", new_reason)
-
-    def test_a_guard_once_recovers_from_four_second_missing_window(self):
-        proc = self.run_once(missing_seconds=4.0)
+    # —— A：statusline 文件源 ——
+    def test_a_file_source_yields_handoff_warn(self):
+        proc = self.run_once(pct=45.0)
         self.assertEqual(0, proc.returncode, proc.stderr)
         log = self.guard_log()
         self.assertNotIn("ctx 不可观测", log)
@@ -201,6 +187,7 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
         alert = read_ctxalert(self.crew, "w:p1", "warn")
         self.assertEqual("warn", alert.get("kind"))
         self.assertIn("guard 交接预警", alert.get("line", ""))
+        self.assertEqual([], self.pane_read_calls())
 
     # —— B：10 轮非连续失败 + 重启持久化 ——
     def test_b_intermittent_failures_alert_once_and_survive_restart(self):
@@ -208,8 +195,7 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
         for round_index in range(10):
             # ctx 300k（<40%）隔离「临近阈值」分支，专测「10 轮内 ≥3 次」间歇路径。
             proc = self.run_once(
-                missing_seconds=30 if round_index in failing else 0,
-                ctx_text="ctx 300k/1M")
+                pct=30.0, write_ctx=round_index not in failing)
             self.assertEqual(0, proc.returncode, proc.stderr)
             state = self.ctx_state()["w:p1"]
             if round_index == 2:
@@ -217,8 +203,9 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
                                  "第 3 轮失败后应已持久化计数（尚未告警）")
                 self.assertNotIn("guard ctx 告警", self.guard_log())
             if round_index in failing:
-                self.assertTrue(
-                    (self.crew / "guard.ctxfail-w-p1.txt").is_file())
+                self.assertFalse(
+                    (self.crew / "guard.ctxfail-w-p1.txt").exists(),
+                    "T253：不再生成屏幕失败快照")
             if round_index == 3:
                 alert = read_ctxalert(self.crew, "w:p1", "alert")
                 self.assertEqual("alert", alert.get("kind"))
@@ -237,39 +224,35 @@ class GuardCtxAlertIntegrationTest(unittest.TestCase):
         self.assertEqual(0, state["consecutive"], "恢复可读后计数应复位")
         self.assertEqual(4, sum(state["history"]))
         self.assertLessEqual(len(state["history"]), 10)
+        self.assertEqual([], self.pane_read_calls())
 
-    # —— T119：文件源优先 / 过期回退（隔离 crew-dir + 假 herdr 端到端） ——
-    def test_e_file_source_wins_over_pane_text(self):
-        self.write_ctx_file(pct=45.0)
-        proc = self.run_once(ctx_text="ctx 999k/1M")
+    # —— 文件源：缺失/过期→未知，不读屏、不动作 ——
+    def test_e_file_value_used_without_screen(self):
+        proc = self.run_once(pct=45.0)
         self.assertEqual(0, proc.returncode, proc.stderr)
         fields = self.handoff_fields(self.crew / "guard.handoff")
         self.assertEqual("warn", fields.get("phase"))
-        self.assertEqual("450", fields.get("warnCtx"),
-                         "应使用 statusline 文件值 45%，不是抓屏 999k")
+        self.assertEqual("450", fields.get("warnCtx"))
         self.assertNotIn("ctx 不可观测", self.guard_log())
+        self.assertEqual([], self.pane_read_calls())
 
-    def test_e_stale_file_falls_back_to_pane_text(self):
-        self.write_ctx_file(pct=55.0, age=3600)
-        proc = self.run_once(ctx_text="ctx 450k/1M")
+    def test_e_stale_file_unknown_no_action(self):
+        proc = self.run_once(pct=55.0, age=3600)
         self.assertEqual(0, proc.returncode, proc.stderr)
-        fields = self.handoff_fields(self.crew / "guard.handoff")
-        self.assertEqual("450", fields.get("warnCtx"),
-                         "文件过期应回退抓屏 450k（不是文件 55%）")
-        self.assertTrue(any("ctx 文件源不可用" in line
-                            for line in self.guard_log().splitlines()))
+        self.assertFalse((self.crew / "guard.handoff").exists(),
+                         "文件过期→未知，不得用旧值触发交接预警")
+        log = self.guard_log()
+        self.assertTrue("ctx 不可观测" in log or "ctx 文件源不可用" in log, log)
+        self.assertIn("不可观测", log)
+        self.assertEqual([], self.pane_read_calls())
 
-    # —— D：失败快照 ——
-    def test_d_failure_snapshot_readable(self):
-        proc = self.run_once(missing_seconds=30)
+    def test_d_missing_file_no_screen_snapshot(self):
+        proc = self.run_once(write_ctx=False)
         self.assertEqual(0, proc.returncode, proc.stderr)
-        snapshot = self.crew / "guard.ctxfail-w-p1.txt"
-        self.assertTrue(snapshot.is_file())
-        text = snapshot.read_text(encoding="utf-8")
-        self.assertIn("pane: w:p1", text)
-        self.assertIn("no status line here", text)
-        self.assertIn("多源重试仍不可解析", text)
-        self.assertEqual(0o600, snapshot.stat().st_mode & 0o777)
+        self.assertFalse((self.crew / "guard.ctxfail-w-p1.txt").exists())
+        self.assertIn("ctx 不可观测", self.guard_log())
+        self.assertFalse((self.crew / "guard.handoff").exists())
+        self.assertEqual([], self.pane_read_calls())
 
 
 class CtxAlertVisibilityTest(unittest.TestCase):

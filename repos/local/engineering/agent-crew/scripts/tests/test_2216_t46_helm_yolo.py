@@ -37,7 +37,7 @@ class HandoffYoloTest(GuardTestBase):
             {"name": "helm-1", "pane_id": self.OLD_PANE, "tab_id": "wX:tOLD",
              "workspace_id": "wX", "agent_status": "working"}
         ]
-        self.pane_outputs[self.OLD_PANE] = f"status line ctx ({ctx_k}k/1M) tail"
+        self.set_ctx(self.OLD_PANE, f"status line ctx ({ctx_k}k/1M) tail")
 
     def test_handoff_start_no_manual_permission_mode(self):
         # 2.2.32/T76/C2：交接 start 不再手传 --permission-mode（YOLO 由配置

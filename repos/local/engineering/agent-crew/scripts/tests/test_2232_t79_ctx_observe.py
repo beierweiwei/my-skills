@@ -38,8 +38,22 @@ class CtxObserveTest(unittest.TestCase):
         self.logs: list[str] = []
         self.prompt_calls: list[tuple] = []
         self.notify_calls: list[tuple] = []
-        self.pane_texts: dict[str, str] = {"pNEW": "ctx 42k/1M"}
         self.fake_now_iso = datetime.now(timezone.utc).isoformat()
+        self.write_ctx("pNEW", 4.2)
+
+    def write_ctx(self, pane: str, pct: float | None) -> None:
+        folder = self.crew / "ctx"
+        path = folder / f"{pane}.json"
+        if pct is None:
+            if path.exists():
+                path.unlink()
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.fromtimestamp(
+            self.now[0], tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        path.write_text(json.dumps({
+            "session_id": f"s-{pane}", "pane": pane,
+            "used_percentage": pct, "ts": stamp}), encoding="utf-8")
 
     def make_guard(self, **overrides) -> cg.Guard:
         kwargs = dict(
@@ -51,7 +65,6 @@ class CtxObserveTest(unittest.TestCase):
                 self.prompt_calls.append((name, message)) or True),
             notify=lambda title, body: (
                 self.notify_calls.append((title, body)) or True),
-            pane_read=lambda pane, lines: self.pane_texts.get(pane, ""),
             pause=lambda _seconds: None,
             log_fn=self.logs.append,
         )
@@ -125,7 +138,7 @@ class CtxObserveTest(unittest.TestCase):
 
     def test_unparsable_ctx_skips_silently(self):
         self.write_handoff()
-        self.pane_texts["pNEW"] = "（无 ctx 标记的 pane 文本）"
+        self.write_ctx("pNEW", None)  # 无 statusline 快照 → 未知
         guard = self.make_guard()
         agents = [{"name": "helm-new", "pane_id": "pNEW"}]
         guard._ctx_observe(agents, self.now[0])  # 不抛异常

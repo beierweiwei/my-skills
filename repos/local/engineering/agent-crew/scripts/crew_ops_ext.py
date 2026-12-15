@@ -36,7 +36,6 @@ def _o():
 
 
 CTX_TS_PREFIX = "statusline 文件 "
-CTX_LOG_RE = re.compile(r"ctx\s*(\d+(?:\.\d+)?)\s*%")
 WAIT_TARGETS = ("unread-receipt", "agent-idle", "agent-done", "task-change")
 WAIT_DEFAULT_TIMEOUT, WAIT_MAX_TIMEOUT = 30.0, 300.0
 WAIT_DEFAULT_INTERVAL, WAIT_MIN_INTERVAL = 5.0, 0.01
@@ -53,7 +52,7 @@ RECEIPT_FIELDS_FALLBACK = (
 
 def _agent_log_summary(crew: Path, name: str, recent: int) -> dict:
     rows: list[dict] = []
-    last_compact = last_ctx = None
+    last_compact = None
     try:
         with (crew / "agent-log.jsonl").open(
                 "r", encoding="utf-8", errors="replace") as fh:
@@ -72,17 +71,17 @@ def _agent_log_summary(crew: Path, name: str, recent: int) -> dict:
                 rows = (rows + [brief])[-recent:]
                 if row.get("compact") or "compact" in str(row.get("action") or ""):
                     last_compact = brief
-                match = CTX_LOG_RE.search(str(row.get("ctx") or ""))
-                if match:
-                    last_ctx = {"ts": row.get("ts"), "percent": float(match.group(1))}
     except OSError:
         pass
     return {"last": rows[-1] if rows else None, "recent": rows,
-            "last_compact": last_compact, "last_ctx": last_ctx}
+            "last_compact": last_compact}
 
 
-def _ctx_snapshot(crew: Path, pane: str, last_ctx: dict | None) -> dict:
-    ctx_k, note = crew_util.read_ctx_file(crew, pane=pane)
+def _ctx_snapshot(crew: Path, worker: dict) -> dict:
+    """ctx 展示值：只读 statusline ctx 文件（唯一源，不读屏）；缺失/过期→unknown。"""
+    pane, cwd, session = crew_util.agent_ctx_keys(worker)
+    ctx_k, note = crew_util.read_ctx_file(
+        crew, pane=pane, cwd=cwd, session=session)
     if ctx_k is not None:
         ts = None
         if note.startswith(CTX_TS_PREFIX):
@@ -94,11 +93,6 @@ def _ctx_snapshot(crew: Path, pane: str, last_ctx: dict | None) -> dict:
                 ts = None
         return {"ctx_percent": round(ctx_k / 10.0, 1), "ctx_k": ctx_k,
                 "ctx_source": note, "last_ctx_at": ts, "ctx_note": ""}
-    if last_ctx and last_ctx.get("percent") is not None:
-        pct = round(float(last_ctx["percent"]), 1)
-        return {"ctx_percent": pct, "ctx_k": pct * 10.0,
-                "ctx_source": "agent-log", "last_ctx_at": last_ctx.get("ts"),
-                "ctx_note": note}
     return {"ctx_percent": None, "ctx_k": None, "ctx_source": "unknown",
             "last_ctx_at": None, "ctx_note": note}
 
@@ -107,7 +101,7 @@ def _agent_payload(root: Path, worker: dict, *, full: bool) -> dict:
     crew = _o()._crew_dir(root)
     recent = AGENT_FULL_RECENT_COUNT if full else AGENT_RECENT_COUNT
     log = _agent_log_summary(crew, worker["name"], recent)
-    ctx = _ctx_snapshot(crew, str(worker.get("pane") or ""), log.get("last_ctx"))
+    ctx = _ctx_snapshot(crew, worker)
     helm = _o()._load_cfg(root).get("helm")
     helm = helm if isinstance(helm, dict) else {}
     warn = float(helm.get("ctxWarn", crew_config.CTX_WARN)) * 100

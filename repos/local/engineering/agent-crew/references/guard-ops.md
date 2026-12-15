@@ -42,14 +42,17 @@ rm -rf "$tmp"
 
 | 文件 | 清理规则 |
 |---|---|
-| `guard.ctxfail-*.txt` | mtime 超过 `stateTtlHours`（默认 24h）删除 |
+| `guard.ctxfail-*.txt` | 历史抓屏快照（T253 起不再生成）；mtime 超过 `stateTtlHours`（默认 24h）删除 |
 | `guard.wake_digest.json` | 同上（正常叫醒后会主动删除） |
 | `guard.content_streak.json` | 同上（无 pending 时主动删除） |
 | `guard.degraded-notify.json` | 逐条删除超过 TTL 的目标；空则删文件 |
 | `guard.ctxalert.archive` | 超过 `ctxAlertArchiveMaxLines`（默认 2000 行）保留尾部 |
 
 `guard.ctxalert.json` 的活跃告警仍由既有 `_prune_ctx_alerts` 按 2h TTL / pane
-消失规则归档，不在本清理重复处理。
+消失规则归档，不在本清理重复处理。guard/doctor/crew-ops/dispatch/preflight 的 ctx
+统一读 statusline 文件源（`<crew-dir>/ctx/*.json`，session/pane 精确匹配 + TTL），
+不读屏；文件缺失/过期/schema 非法/不匹配一律按未知：guard/doctor 只记录/告警、不自动
+动作，dispatch 未知放行并审计 `ctx_unknown_allowed=1`。
 
 配置键（`guard`）：`stateTtlHours`（默认 24，夹取 1–720）、
 `ctxAlertArchiveMaxLines`（默认 2000，夹取 100–100000）。

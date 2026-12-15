@@ -238,19 +238,31 @@ class PreflightParserTest(unittest.TestCase):
         cls.pf = load_module("preflight_t41", PREFLIGHT)
         cls.guard = load_module("crew_guard_t41", SCRIPTS / "crew-guard.py")
 
-    def test_ctx_parse_matches_guard(self):
-        samples = (
-            "ctx (75.4k/1M)",
-            "ctx 412k/1M ok",
-            "ctx ( 62.3% )",
-            "ctx unknown",
-            "no context here",
-            "a ctx 100k/1M\nb ctx (250.5k/1M)",
-        )
-        for sample in samples:
-            with self.subTest(sample=sample):
-                self.assertEqual(self.guard.parse_ctx_k(sample),
-                                 self.pf.parse_ctx_k(sample))
+    def test_ctx_comes_from_statusline_file_only(self):
+        """T253：ctx 只读 statusline 文件（不读屏）；屏幕解析函数已删除。"""
+        self.assertFalse(hasattr(self.guard, "parse_ctx_k"))
+        self.assertFalse(hasattr(self.pf, "parse_ctx_k"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / ".crew" / "runtime" / "ctx"
+            folder.mkdir(parents=True)
+            now = fresh_stamp()
+            (folder / "s1.json").write_text(json.dumps({
+                "session_id": "s1", "pane": "p1", "used_percentage": 7.54,
+                "ts": now}), encoding="utf-8")
+            self.assertEqual(
+                "75.4k/1M",
+                self.pf._statusline_agent_ctx(root, {"pane_id": "p1"}))
+            real_run = self.pf.subprocess.run
+
+            def no_screen(argv, *args, **kwargs):
+                self.assertNotIn("read", argv, f"不得读屏：{argv}")
+                return real_run(argv, *args, **kwargs)
+
+            with mock.patch.object(self.pf.subprocess, "run", side_effect=no_screen):
+                unknown = self.pf._statusline_agent_ctx(
+                    root, {"pane_id": "w-other"})
+            self.assertIn("未知", unknown)
 
     def test_wake_parse_formats(self):
         self.assertIsNotNone(
@@ -407,6 +419,14 @@ sys.exit(2)
         self.assertTrue(checks["wake"]["ok"])
         self.assertIn("1 条未读", checks["inbox"]["value"])
         self.assertTrue(checks["agents"]["ok"])
+        folder = self.crew / "ctx"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "fm.json").write_text(json.dumps({
+            "session_id": "fm", "pane": "w12:p8F",
+            "used_percentage": 7.54, "ts": fresh_stamp()}),
+            encoding="utf-8")
+        proc = self.run_preflight(bindir=bindir)
+        checks, data = self.checks(proc)
         self.assertIn("75.4", checks["agents"]["detail"])
         self.assertIn("working=1", checks["agents"]["value"])
         self.assertTrue(checks["board"]["ok"])

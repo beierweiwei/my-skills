@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""共享小工具（唯一实现）：ctx 解析、原子写、flock。
+"""共享小工具（唯一实现）：ctx 文件源读取、原子写、flock。
 
 本模块只依赖 stdlib，不 import 任何本地模块（避免循环依赖）；各脚本原实现
 的参数/输出/退出码/文件格式保持不变，仅把重复函数体收敛到此处。
@@ -10,7 +10,6 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -73,91 +72,35 @@ def lock_text_pid(text: str) -> int | None:
         return None
 
 
-# --- ctx 解析（crew-guard / dispatch / crew-preflight 共用） ---
-CTX_RE = re.compile(
-    r"ctx\s*\(?\s*(?:"
-    r"(?P<used>\d+(?:\.\d+)?)\s*k\s*/\s*(?P<total>\d+(?:\.\d+)?)\s*(?P<unit>[kKmM])"
-    r"|(?P<percent>\d+(?:\.\d+)?)\s*%"
-    r")\s*\)?",
-    re.IGNORECASE,
-)
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+# --- ctx 来源（statusline 文件唯一源；禁止屏幕抓取） ---
+def _agent_str(agent: dict, keys: tuple[str, ...]) -> str:
+    for key in keys:
+        value = agent.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
 
 
-def parse_ctx_k(text: str) -> float | None:
-    """从 `herdr pane read` 文本解析 ctx，统一折算为每 1M 的 k 值。
-
-    兼容 `ctx (412k/1M)`、`ctx 75.4k/1M`（小数）、`ctx ( 75.4k / 1M )`、
-    `ctx 62.3%`（百分比折算为 623）；多行取最后一个匹配。解析失败
-    （含 `ctx unknown`、空串、缺总量 `ctx 75.4k`）返回 None，不抛异常。
-    """
-    if not isinstance(text, str):
-        return None
-    matches = list(CTX_RE.finditer(ANSI_RE.sub("", text)))
-    if not matches:
-        return None
-    match = matches[-1]
-    percent = match.group("percent")
-    if percent is not None:
-        return float(percent) * 10.0
-    used = float(match.group("used"))
-    total = float(match.group("total"))
-    if total <= 0:
-        return None
-    total_k = total * (1000.0 if match.group("unit").lower() == "m" else 1.0)
-    return used / total_k * 1000.0
+def agent_ctx_keys(agent) -> tuple[str, str, str]:
+    """从 herdr/worker 记录取 ctx 文件匹配键：(pane, cwd, session)。"""
+    if not isinstance(agent, dict):
+        return "", "", ""
+    pane = _agent_str(agent, ("pane_id", "pane"))
+    cwd = _agent_str(agent, ("cwd", "foreground_cwd"))
+    session = ""
+    info = agent.get("agent_session")
+    if isinstance(info, dict):
+        value = info.get("value")
+        if isinstance(value, str) and value.strip():
+            session = value.strip()
+    if not session:
+        session = _agent_str(agent, ("session_id", "sessionId"))
+    return pane, cwd, session
 
 
-# --- ctx 多源重试读取（T114/FB-084，guard 与 doctor 共用唯一实现） ---
-# 单次 `herdr pane read` 实测约 0.34s。T92 的 3 次 recent + visible 总窗口约
-# 2.4s，短于面板重绘缺状态行的实测窗口约 3.6s，一次长重绘可让整轮读取失败。
-# 计划保持 T92 的前三读（成功路径零延迟），失败后继续 visible → detection →
-# 再补一次 recent，总延迟 4.0s，含调用耗时约 6s，覆盖 3.6s 瞬态。
-CTX_READ_PLAN: tuple[tuple[str, float], ...] = (
-    ("recent", 0.0),
-    ("recent", 0.5),
-    ("recent", 0.5),
-    ("visible", 0.0),
-    ("detection", 1.5),
-    ("recent", 1.5),
-)
-CTX_SOURCE_NAMES = {
-    "recent": "recent 快照",
-    "visible": "visible 快照",
-    "detection": "detection 快照",
-}
-
-
-def read_ctx_k(pane: str, read, *, sleep=time.sleep,
-               plan: tuple[tuple[str, float], ...] = CTX_READ_PLAN
-               ) -> tuple[float | None, str, str]:
-    """按计划多源读取 pane ctx；返回 (ctx_k|None, 失败原因, 最近一次原始文本)。
-
-    `read(source, pane) -> str` 由调用方注入（guard 可替换为可测桩，doctor 用
-    herdr_cli）。正常首读成功不 sleep；仅失败路径按计划的延迟序列等待。
-    """
-    last_reason = "快照缺 ctx 状态行"
-    last_text = ""
-    for source, delay in plan:
-        if delay:
-            sleep(delay)
-        label = CTX_SOURCE_NAMES.get(source, source)
-        try:
-            text = read(source, pane)
-        except Exception as exc:  # noqa: BLE001 - 单次失败按瞬态继续下一源
-            last_reason = f"{label}读取失败：{type(exc).__name__}: {exc}"
-            continue
-        last_text = text if isinstance(text, str) else ""
-        ctx_k = parse_ctx_k(last_text)
-        if ctx_k is not None:
-            return ctx_k, "", last_text
-        last_reason = f"{label}缺 ctx 状态行"
-    return None, f"{last_reason}；多源重试仍不可解析", last_text
-
-
-# --- statusline ctx 文件源（T119） ---
+# --- statusline ctx 文件源（T119/T253：dispatch/guard/doctor/preflight/crew-ops 唯一源） ---
 # statusline 渲染时原子写 `<git-common-dir>/crew/ctx/<session>.json`（只写数字），
-# guard/doctor 先读文件、10 分钟过期后回退 pane 抓屏；文件是快照，不替代实时读取。
+# 所有 ctx 读取只走本文件（TTL 600s）；缺失/过期/不匹配/schema 非法返回未知，不读屏。
 CTX_DIR_NAME = "ctx"
 CTX_FILE_TTL_SECONDS = 600  # 10 分钟无渲染即认为过期（空闲会话 ctx 不变，10 分钟足够新）
 CTX_FILE_MAX_K = 2000.0  # 每 1M 的 k 值上限，超限视为异常数据
@@ -184,7 +127,7 @@ def parse_iso_epoch(value) -> float | None:
 
 
 def ctx_k_from_file(record) -> float | None:
-    """statusline ctx 文件 → 每 1M 的 k 值（与 parse_ctx_k 同口径）。
+    """statusline ctx 文件 → 每 1M 的 k 值（ctx 口径：k/1M）。
 
     `used_percentage` 为官方预计算（input + cache 读写），优先使用；缺失时用
     `current_usage` 三项和 ÷ `context_window_size`。无有效信号返回 None。
@@ -222,17 +165,17 @@ def read_ctx_file(crew_dir, *, pane: str = "", cwd: str = "",
        `session_id` 为空或等于当前 `session` 时采用；同 pane 但 session 不同
        视为会话重启前的旧快照，不采用（P1-2：否则重启后会误读旧值并误触发交接）；
     3. `cwd` 兜底——**仅限文件 `pane` 为空且候选唯一**（旧数据兼容）。同 cwd
-       下带非空 pane 的其它会话快照一律不采用，宁可回退抓屏，也不把别人的
+       下带非空 pane 的其它会话快照一律不采用，宁可返回未知，也不把别人的
        ctx 当目标读数。
 
     会话 id 口径：Claude Code 的 herdr `agent_session.value` 与 statusline
     stdin `session_id` 实测一致；Qoder 的 transcript `sessionId` 与 herdr
     `agent_session.value` 实测一致（如进程 resume id），statusline 共用同一
     schema，按同一口径处理。若某 runtime 未来不一致，pane 分支会因 session
-    不匹配回退抓屏——安全侧，不会误读。
+    不匹配返回未知——安全侧，不会误读。
 
-    ts 过期、schema 非法、无有效 ctx 信号一律忽略，原因写进说明（调用方决定
-    是否记日志）。没有可用匹配返回 `(None, 原因)`，调用方回退 pane 抓屏。
+    ts 过期、schema 非法、无有效 ctx 信号一律忽略，原因写进说明。没有可用
+    匹配返回 `(None, 原因)`，调用方按 ctx 未知处理（不读屏）。
     """
     folder = Path(crew_dir) / CTX_DIR_NAME
     if not folder.is_dir():
