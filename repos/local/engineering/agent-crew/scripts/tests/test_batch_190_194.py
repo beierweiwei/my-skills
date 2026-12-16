@@ -47,7 +47,9 @@ class Batch190194Test(unittest.TestCase):
 
     def test_preflight_warns_inline_orchestration_query(self):
         # T190：preflight 会话项对「内联 python 查编排数据」warn（实现见 check_session_budget）
-        text = read("scripts/crew-preflight.py")
+        pkg = SKILL / "crew_cli" / "ops" / "preflight"
+        text = "".join(path.read_text(encoding="utf-8")
+                       for path in sorted(pkg.glob("*.py")))
         self.assertIn("INLINE_QUERY_CMD_RE", text)
         self.assertIn("内联脚本查编排数据", text)
 

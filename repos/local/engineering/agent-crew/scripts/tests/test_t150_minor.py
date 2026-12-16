@@ -43,7 +43,8 @@ class PreflightDocstringNumberingTest(unittest.TestCase):
         self.pf = load_module("crew_preflight_t150", SCRIPTS / "crew-preflight.py")
 
     def test_docstring_matches_render_order(self):
-        doc = self.pf.__doc__ or ""
+        common = SKILL_ROOT / "crew_cli" / "ops" / "preflight" / "common.py"
+        doc = common.read_text(encoding="utf-8")
         self.assertNotIn("①b", doc, "ctxalert 实际渲染为 ②，不再用 ①b 不占号写法")
         for expected in ("② guard.ctxalert", "⑧ 工位容量（附项）",
                          "⑨ 会话读量", "⑩ 占用声明", "⑪ helm 名一致性"):

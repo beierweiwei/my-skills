@@ -5,7 +5,8 @@
 `crew dispatch <旧 dispatch.py 全部参数/子命令>`、`crew claude`、`crew model`、
 `crew guard [...]`、`crew handoff <子命令>`、`crew reaper`、`crew pane-audit`、
 `crew worktree-watch`、`crew plan status|archive`、`crew msg [...]`、
-`crew write|report|evidence|ticket|bug`；其余命令返回 rc=3「尚未接线」。
+`crew write|report|evidence|ticket|bug`、`crew ops [...]`、`crew state|task|
+workers|preflight|read`；其余命令返回 rc=3「尚未接线」。
 """
 
 from __future__ import annotations
@@ -42,9 +43,10 @@ GROUPS: dict[str, tuple[str, ...]] = {
 WIRED_SIMPLE_COMMANDS = (
     "dispatch", "claude", "model", "reaper", "pane-audit", "worktree-watch",
     "write", "report", "evidence", "ticket", "bug",
+    "ops", "state", "task", "workers", "preflight", "read",
 )
 WIRED_DISPATCH_COMMANDS = WIRED_SIMPLE_COMMANDS
-WIRED_GROUPS = ("dispatch", "guard", "handoff", "msg", "plan")
+WIRED_GROUPS = ("dispatch", "guard", "handoff", "msg", "plan", "ops")
 
 # 单命令映射（新命令 → 旧入口脚本），未接线占位
 SIMPLE_COMMANDS: dict[str, str] = {
@@ -88,9 +90,9 @@ def build_parser() -> argparse.ArgumentParser:
     """构建顶层 `crew` 解析器（域分组 + 占位命令）。"""
     parser = argparse.ArgumentParser(
         prog="crew",
-        description=("agent-crew 单 CLI（P2：dispatch/guard/reaper/plan/msg 域与 "
-                     "claude/model/pane-audit/write/report/evidence/ticket/bug 已接线，"
-                     "其余待 P2/P3）"),
+        description=("agent-crew 单 CLI（P2：dispatch/guard/reaper/plan/msg/ops 域与 "
+                     "claude/model/pane-audit/write/report/evidence/ticket/bug/"
+                     "state/task/workers/preflight/read 已接线，其余待 P2/P3）"),
         epilog="旧入口映射见技能 references/ 与 docs/architecture/cli-mapping.md（P4 落盘）。",
     )
     parser.add_argument("--version", action="version",
@@ -152,6 +154,12 @@ _WIRED_MODULES: dict[str, str] = {
     "evidence": "crew_cli.receipts.evidence",
     "ticket": "crew_cli.receipts.ticket",
     "bug": "crew_cli.receipts.bug",
+    "ops": "crew_cli.ops",
+    "state": "crew_cli.ops.state",
+    "task": "crew_cli.ops.task",
+    "workers": "crew_cli.ops.workers",
+    "preflight": "crew_cli.ops.preflight",
+    "read": "crew_cli.ops.read",
 }
 
 

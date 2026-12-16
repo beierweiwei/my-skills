@@ -116,7 +116,9 @@ class SingleSourceTest(unittest.TestCase):
         pkg = SKILL / "crew_cli" / "dispatch"
         dispatch_text = "".join(path.read_text(encoding="utf-8")
                                 for path in sorted(pkg.glob("*.py")))
-        read_text = _read("scripts/crew-read.py")
+        pkg = SKILL / "crew_cli" / "ops" / "read"
+        read_text = "".join(path.read_text(encoding="utf-8")
+                            for path in sorted(pkg.glob("*.py")))
         self.assertIn("（fallback）", dispatch_text)
         self.assertIn("常规任务查询用", dispatch_text)
         self.assertIn("启动摘要失败 fallback", read_text)
