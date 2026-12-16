@@ -19,6 +19,7 @@ import crew_protocol as protocol  # noqa: E402
 _spec = importlib.util.spec_from_file_location(
     "crew_msg_autoderive", SCRIPTS / "crew-msg.py")
 cm = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = cm
 _spec.loader.exec_module(cm)
 
 T0 = 1_700_000_000.0

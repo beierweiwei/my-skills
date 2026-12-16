@@ -20,6 +20,7 @@ from unittest import mock
 _SPEC_PATH = Path(__file__).resolve().parent.parent / "crew-msg.py"
 _spec = importlib.util.spec_from_file_location("crew_msg", _SPEC_PATH)
 cm = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = cm
 _spec.loader.exec_module(cm)
 
 

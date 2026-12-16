@@ -186,7 +186,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("usage: crew", out)
 
     def test_placeholder_returns_env_code(self) -> None:
-        # T268：dispatch/guard/handoff 已接线；其余域/命令仍为占位
+        # T268/T271：dispatch/guard/handoff/msg 已接线；ops 等域/命令仍为占位
         rc, out, _ = self._capture(["dispatch", "--help"])
         self.assertEqual(rc, 0)
         self.assertIn("compose", out)
@@ -196,9 +196,9 @@ class CliTest(unittest.TestCase):
         rc, out, _ = self._capture(["handoff", "--help"])
         self.assertEqual(rc, 0)
         self.assertIn("write", out)
-        rc, _, err = self._capture(["msg"])
+        rc, _, err = self._capture(["ops"])
         self.assertEqual(rc, cli.EXIT_ENV)
-        self.assertIn("crew msg", err)
+        self.assertIn("crew ops", err)
         rc, _, err = self._capture(["doctor", "--json"])
         self.assertEqual(rc, cli.EXIT_ENV)
         self.assertIn("crew doctor", err)

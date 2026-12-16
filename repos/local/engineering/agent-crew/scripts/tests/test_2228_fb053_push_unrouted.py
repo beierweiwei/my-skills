@@ -17,6 +17,7 @@ ok=True、rc=0——发送方以为投递成功，实际没有任何 agent 收�
 from __future__ import annotations
 
 import importlib.util
+import sys
 import io
 import json
 import tempfile
@@ -28,6 +29,7 @@ from unittest import mock
 _SPEC_PATH = Path(__file__).resolve().parent.parent / "crew-msg.py"
 _spec = importlib.util.spec_from_file_location("crew_msg_fb053", _SPEC_PATH)
 cm = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = cm
 _spec.loader.exec_module(cm)
 
 

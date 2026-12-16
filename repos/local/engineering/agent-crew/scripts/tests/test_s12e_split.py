@@ -13,9 +13,10 @@ from pathlib import Path
 
 _SCRIPTS = Path(__file__).resolve().parent.parent
 TARGETS = ("pane-audit.py", "crew-msg.py", "crew-reaper.py")
-# T269：pane-audit / crew-reaper 实现已迁 crew_cli/reaper；包内模块同受 80 行约束。
+# T269/T271：pane-audit/crew-reaper→reaper 包、crew-msg→receipts 包；包内模块同受 80 行约束。
 _PKG_TARGETS = (
     sorted((_SCRIPTS.parent / "crew_cli" / "reaper").rglob("*.py"))
+    + sorted((_SCRIPTS.parent / "crew_cli" / "receipts").rglob("*.py"))
 )
 MAX_LINES = 80
 

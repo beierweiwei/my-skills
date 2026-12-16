@@ -1,106 +1,87 @@
 #!/usr/bin/env python3
-"""T186：回执证据指针校验（独立模块，供 crew-msg write 复用）。
+"""crew_evidence 薄委托：实现位于 crew_cli.receipts.evidence_validate（T271 P2）。"""
 
-证据必须可识别：文件 / 命令 / commit / receipt / report / changelog /
-cross / review-commit / fingerprint；空值与公式化拒收，重复项去重。
-"""
 
 from __future__ import annotations
 
-import re
+import json
 import sys
+import types
 from pathlib import Path
 
-EVIDENCE_PLACEHOLDERS = {
-    "", "无", "n/a", "na", "none", "-", "—", "todo", "tbd", "待补", "待填",
-    "见回执", "同上", "原样证据", "略",
-}
-EVIDENCE_COMMAND_PREFIXES = (
-    "python", "pytest", "npm", "node", "bash", "sh ", "make ", "git ",
-    "rg ", "grep ", "curl ", "go ", "cargo ", "java ", "dotnet ",
-)
-EVIDENCE_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-EVIDENCE_LEADING_SHA_RE = re.compile(r"^([0-9a-fA-F]{7,40})(?=$|[\s（(])")
-EVIDENCE_TEST_RESULT_RE = re.compile(
-    r"(?:^|\s)[1-9]\d*\s*(?:OK|PASS|PASSED|FAIL|FAILED|passed|failed)\b",
-    re.IGNORECASE)
+sys.dont_write_bytecode = True
 
 
-class EvidenceError(ValueError):
-    """证据指针非法（调用方转成自己的错误类型）。"""
+def _locate_pkg_root() -> Path | None:
+    """定位 crew_cli 包根：技能源布局、cwd 向上、项目配置 skillRoot。"""
+    def _ok(cand: Path | None) -> Path | None:
+        if cand is not None and (cand / "crew_cli" / "receipts" / "__init__.py").is_file():
+            return cand.resolve()
+        return None
+
+    here = Path(__file__).resolve()
+    found = _ok(here.parent.parent)
+    if found is not None:
+        return found
+    cwd = Path.cwd().resolve()
+    for cand in (cwd, *cwd.parents):
+        found = _ok(cand)
+        if found is not None:
+            return found
+    for base in (cwd, *cwd.parents):
+        for rel in (".crew/orchestration.json", ".planning/orchestration.json"):
+            cfg_path = base / rel
+            if not cfg_path.is_file():
+                continue
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            skill_root = cfg.get("skillRoot") if isinstance(cfg, dict) else None
+            if isinstance(skill_root, str) and skill_root.strip():
+                found = _ok(Path(skill_root).expanduser())
+                if found is not None:
+                    return found
+    return None
 
 
-def valid_command(text: str) -> bool:
-    return (text.startswith(EVIDENCE_COMMAND_PREFIXES) or " -> " in text
-            or "→" in text or bool(EVIDENCE_TEST_RESULT_RE.search(text)))
+_ROOT = _locate_pkg_root()
+if _ROOT is not None and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from crew_cli.receipts import evidence_validate as _impl
 
 
-def path_ok(text: str, root: Path | None) -> bool:
-    path = Path(text).expanduser()
-    if path.is_file() or path.is_dir():
-        return True
-    base = root or Path.cwd()
-    return (base / path).is_file() or (base / path).is_dir()
+def __getattr__(name):
+    """未注册模块（spec 加载）同样转发属性读取。"""
+    return getattr(_impl, name)
 
 
-def leading_sha(payload: str) -> bool:
-    return bool(EVIDENCE_LEADING_SHA_RE.match(payload.strip()))
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))
 
 
-def _check_pointer(index: int, text: str, root: Path | None,
-                   crew_dir: Path | None) -> None:
-    kind, _, payload = text.partition(":")
-    if kind in ("commit", "review-commit"):
-        if not leading_sha(payload):
-            raise EvidenceError(
-                f"证据 #{index} {kind} 非法（{payload.strip() or '空'}）：需 7-40 位 sha")
-    elif kind == "fingerprint":
-        if not payload.strip() or payload.strip().casefold() in EVIDENCE_PLACEHOLDERS:
-            raise EvidenceError(f"证据 #{index} fingerprint 为空或公式化")
-    elif kind == "cross":
-        project, sep, ident = payload.partition(":")
-        if not sep or not project.strip() or not ident.strip():
-            raise EvidenceError(
-                f"证据 #{index} cross 非法：需 cross:<项目>:<ID>（两段均非空）")
-    elif kind == "receipt":
-        rid = payload.strip()
-        if not rid or (crew_dir is not None
-                       and not (crew_dir / "inbox" / f"{rid}.json").is_file()):
-            raise EvidenceError(f"证据 #{index} receipt 不在 inbox（{rid or '空'}）")
-    elif kind in ("report", "changelog", "file"):
-        if not path_ok(payload.strip(), root):
-            raise EvidenceError(
-                f"证据 #{index} {kind} 路径不存在（{payload.strip() or '空'}）")
-    elif kind == "cmd":
-        if not payload.strip():
-            raise EvidenceError(f"证据 #{index} cmd 为空")
-    elif kind == "url":
-        if not payload.strip().startswith(("http://", "https://")):
-            raise EvidenceError(f"证据 #{index} url 非法（{payload.strip() or '空'}）")
-    elif kind == text and valid_command(text):
-        return
-    elif not path_ok(text, root):
-        raise EvidenceError(
-            f"证据 #{index} 不可识别（{text}）：需文件/命令/commit:/receipt:/"
-            "report:/changelog:/cross:/review-commit:/fingerprint:")
+class _CompatModule(types.ModuleType):
+    """按旧单模块语义转发属性读写与打桩（T271 过渡薄壳，P4/P5 删除）。"""
+
+    def __getattr__(self, name):
+        return getattr(_impl, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("__") and name.endswith("__"):
+            super().__setattr__(name, value)
+            return
+        setattr(_impl, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+            return
+        delattr(_impl, name)
 
 
-def validate_evidence_refs(evidence: list[str], root: Path | None,
-                           crew_dir: Path | None) -> list[str]:
-    """校验、去重；非法抛 EvidenceError。"""
-    cleaned: list[str] = []
-    seen: set[str] = set()
-    for index, raw in enumerate(evidence, start=1):
-        text = str(raw).strip()
-        low = text.casefold()
-        if not text or low in EVIDENCE_PLACEHOLDERS:
-            raise EvidenceError(
-                f"证据 #{index} 为空或公式化（{text or '空'}）：必须写文件/命令/"
-                "commit/receipt 指针")
-        _check_pointer(index, text, root, crew_dir)
-        if low in seen:
-            print(f"warning: 证据重复已去重：{text}", file=sys.stderr)
-            continue
-        seen.add(low)
-        cleaned.append(text)
-    return cleaned
+if __name__ != "__main__":
+    _self = sys.modules.get(__name__)
+    if (_self is not None and type(_self) is types.ModuleType
+            and Path(getattr(_self, "__file__", "")).resolve() == Path(__file__).resolve()):
+        _self.__class__ = _CompatModule

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 import json
 import tempfile
 import unittest
@@ -24,6 +25,7 @@ SKILL_DIR = Path(__file__).resolve().parent.parent.parent
 _spec = importlib.util.spec_from_file_location(
     "crew_msg_t225", SKILL_DIR / "scripts" / "crew-msg.py")
 cm = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = cm
 _spec.loader.exec_module(cm)
 
 EMPTY = {"verdict": "empty", "reason": "empty_input", "samples": 2,

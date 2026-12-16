@@ -176,7 +176,8 @@ class BugRegressionTest(unittest.TestCase):
         state_doc = read(CREW_STATE)
         self.assertIn("status(done|blocked|captain)", state_doc)
         self.assertNotIn("status(done|blocked|captain|ack)", state_doc)
-        self.assertIn("status(done|blocked|captain)", read(CREW_MSG))
+        msg_cli = REPO_ROOT / "crew_cli" / "receipts" / "msg" / "cli.py"
+        self.assertIn("status(done|blocked|captain)", read(msg_cli))
 
 
 class VersionTest(unittest.TestCase):

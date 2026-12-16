@@ -370,6 +370,7 @@ class ReviewCommitFieldTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location(
             "crew_msg_t135", SCRIPTS / "crew-msg.py")
         cm = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = cm
         spec.loader.exec_module(cm)
         receipt = cm.build_receipt(
             from_="b", runtime="claude", task="T1", status="done",

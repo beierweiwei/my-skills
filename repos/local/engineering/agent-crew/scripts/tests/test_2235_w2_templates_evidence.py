@@ -117,7 +117,7 @@ class DocPointersTest(unittest.TestCase):
         text = read("references/receipts.md")
         self.assertIn("evidence-template.md", text)
         self.assertIn("EVIDENCE_FORMAT_MARK",
-                      read("scripts/receipt_gate.py"))
+                      read("crew_cli/receipts/gate/model.py"))
 
     def test_evidence_template_six_keys(self):
         text = read("templates/evidence-template.md")

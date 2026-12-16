@@ -26,6 +26,7 @@ _SKILL_ROOT = _SCRIPTS.parent
 
 _spec = importlib.util.spec_from_file_location("crew_msg", _SCRIPTS / "crew-msg.py")
 cm = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = cm
 _spec.loader.exec_module(cm)
 
 

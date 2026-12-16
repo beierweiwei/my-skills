@@ -25,6 +25,7 @@ SKILL_DIR = Path(__file__).resolve().parent.parent.parent
 _cm_spec = importlib.util.spec_from_file_location(
     "crew_msg_t37", SKILL_DIR / "scripts" / "crew-msg.py")
 cm = importlib.util.module_from_spec(_cm_spec)
+sys.modules[_cm_spec.name] = cm
 _cm_spec.loader.exec_module(cm)
 
 _dm_spec = importlib.util.spec_from_file_location(

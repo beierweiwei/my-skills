@@ -201,9 +201,11 @@ def check_rule_id_unique(root: Path,
 
 
 def _code_receipt_fields(root: Path) -> set[str]:
-    path = root / CREW_MSG_FILE
+    # P2 迁移后 RECEIPT_FIELDS 真源在 crew_cli.receipts.msg.common；旧布局回落脚本。
+    candidates = [root / "crew_cli/receipts/msg/common.py", root / CREW_MSG_FILE]
+    path = next((cand for cand in candidates if cand.is_file()), candidates[-1])
     if not path.is_file():
-        raise Failure(f"missing {path}")
+        raise Failure(f"missing {candidates[0]} / {candidates[-1]}")
     try:
         tree = ast.parse(read_text(path))
     except SyntaxError as exc:
@@ -217,7 +219,7 @@ def _code_receipt_fields(root: Path) -> set[str]:
         if isinstance(node.value, (ast.Tuple, ast.List)):
             return {elt.value for elt in node.value.elts
                     if isinstance(elt, ast.Constant) and isinstance(elt.value, str)}
-    raise Failure("crew-msg.py 缺少 RECEIPT_FIELDS")
+    raise Failure(f"{path.relative_to(root)} 缺少 RECEIPT_FIELDS")
 
 
 def check_receipt_fields(root: Path, code_fields: set[str],
