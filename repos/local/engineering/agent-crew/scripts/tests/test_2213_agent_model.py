@@ -155,7 +155,9 @@ class DeliverModelTest(unittest.TestCase):
                 dispatch_mod.deliver_opencode(
                     fake_outcome(root, "opencode"), "proj-builder", "wX:p1",
                     self.base / "run", model)
-        return calls[0]
+        starts = [c for c in calls if c[:3] == ["herdr", "agent", "start"]]
+        self.assertEqual(1, len(starts), calls)
+        return starts[0]
 
     def test_qoder_passes_model_after_double_dash(self):
         argv = self._deliver("qoder", "gpt-x")

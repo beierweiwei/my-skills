@@ -61,6 +61,7 @@ version: 2.2.115
 | 异常/边界 | 检测 | 提示与下一步 |
 |---|---|---|
 | herdr 未安装 / server 未运行 | `command -v herdr` 失败 / `herdr status` 非 running | 先安装（见 herdr-cheatsheet 开局）；init 不阻断、start 阻断；终端执行 `herdr` 打开 TUI 后重试 |
+| herdr < 0.9.5 / AGENT_ARG 编码拒绝或 pane 未就绪 | `dispatch start` rc=1 `invalid_agent_argument` 或 `pane wait-output` 失败 | 升级 herdr ≥0.9.5；dispatch 已自动单行化控制字符并等 pane 可见输出（`dispatch.paneReadyTimeoutMs` / `CREW_PANE_READY_TIMEOUT_MS`，0=跳过），按错误提示检查版本/参数长度/pane 后重试，勿立即重复 start |
 | agent 名撞名 | dispatch 启动前 `herdr agent list` 预检 | 三选一：关闭旧 agent / 改 `projectId` / 改自定义 alias；不自动改名 |
 | qodercli 缺失 / opencode 角色未加载 | `command -v qodercli` 失败 / `opencode agent list` 无该角色 | 确认安装与 PATH，或先用另一栈；确认角色文件与 `mode: primary`，改完重启会话（不热重载） |
 | 目标仓非 git / python3 < 3.10 / Windows / 既有结构差异 | `git rev-parse` 失败 / 版本检测 / 平台检测 / init 检测 | 可 `git init` 后重跑 init；升级 python3；Herdr Windows 为 beta，建议 Linux/macOS；缺目录自动创建，文档名/路径可映射 |

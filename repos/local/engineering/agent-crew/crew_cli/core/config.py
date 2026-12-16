@@ -46,6 +46,9 @@ CTX_GATE_MAX_READ_BYTES_SINGLE = 8704
 HELM_TAB_LABEL = "总舵"  # 总舵 tab 默认标签；自定义 helm.tabLabel 时两者都算（T118）
 # W2 任务租约：试点期默认 45min，上限 60min（ADR §3）。
 DEFAULT_LEASE_MINUTES = 45
+# T280：herdr agent start 前等待新 pane shell 就绪的默认上限（毫秒）；
+# dispatch.paneReadyTimeoutMs / CREW_PANE_READY_TIMEOUT_MS 可覆盖（0=跳过等待）。
+PANE_READY_TIMEOUT_MS = 10000
 
 DEFAULT_CONFIG: dict = {
     # W2 任务协议：默认 on（状态事件 + guard 对账）；回执闸门默认 enforce。
@@ -95,6 +98,8 @@ DEFAULT_CONFIG: dict = {
     "agents": {},
     # T241：可开关 debug 调用日志（默认关；开启后落 <crew-dir>/debug.jsonl）。
     "debug": {"enabled": False, "logPath": ""},
+    # T280：dispatch start 在 herdr agent start 前等待 pane shell 就绪（ms，0=跳过）。
+    "dispatch": {"paneReadyTimeoutMs": PANE_READY_TIMEOUT_MS},
 }
 
 

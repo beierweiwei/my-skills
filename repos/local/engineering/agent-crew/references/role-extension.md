@@ -51,7 +51,7 @@
 - **单一文件、按 runtime 选基类**：dispatch 在内存中拼接 `templates/agents/<runtime>/<role>.md` 基类 + `.crew/agents/<role>.md` 扩展（append-only，受保护标题/token 校验），不落盘 runtime 角色文件。
 - **派单直接读角色文件**：dispatch/首注入/启动摘要给出 `.crew/agents/<role>.md` 路径并指示先读、按它履职；完整装配用 `python3 scripts/crew-read.py role <role> [--runtime <栈>]`（技能基类自动装配）。
 - **claude**：`herdr --kind claude` + 首注入（启动摘要 + 角色文件路径）；权限/工具由基类 frontmatter 经启动参数下发。
-- **qoder**：不再依赖 `.qoder/agents/crew*` 注册文件；启动以 `--append-system-prompt` 内联「角色文件指针 + 基类/扩展装配正文」，并注入首消息；`--disallowed-tools`/`-m`/`--permission-mode` 照常下发。
+- **qoder**：不再依赖 `.qoder/agents/crew*` 注册文件；启动以 `--append-system-prompt` 内联「角色文件指针 + 基类/扩展装配正文」（herdr 0.9.5 AGENT_ARG 约束：控制字符/换行替换为空格单行化，保留指针与正文，UTF-8 ≤100000B fail-loud），并注入首消息；所有 runtime 的 `herdr agent start` 前先等目标 pane shell 就绪（`pane wait-output`，默认 10s 可配，超时 fail-loud）；`--disallowed-tools`/`-m`/`--permission-mode` 照常下发。
 - **opencode**：若 runtime 硬性要求按名发现 agent，dispatch 在 `.crew/runtime/opencode/agents/crew-<role>.md` 生成**只含指针的注册 shim**（不含角色正文，运行时目录默认忽略）；角色正文唯一来源仍是 `.crew/agents/<role>.md`。此为平台边界，后续随 runtime 能力更新收窄。
 - **worktree/cwd 差异**：角色源随仓库 checkout 存在于 `.crew/agents/`；不向工位 runtime 目录复制角色正文。
 

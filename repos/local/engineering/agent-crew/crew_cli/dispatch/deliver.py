@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 from ..core.paths import CrewPathsError, crew_dir
@@ -14,6 +15,7 @@ from .base import (
     FIRST_INJECT_SUMMARY_MAX_BYTES,
     FIRST_INJECT_SUMMARY_TIMEOUT,
     HERDR_LOCKED_TIMEOUT,
+    QODER_INLINE_PROMPT_MAX_BYTES,
     ROLE_DIR_REL,
     DispatchError,
     append_log,
@@ -23,7 +25,7 @@ from .base import (
     utc_now,
 )
 from .compose import ComposeOutcome, build_compose
-from .herdr import run_herdr, sender_agent_name
+from .herdr import run_herdr, sender_agent_name, wait_pane_ready
 from .prompt_queue import message_digest
 
 
@@ -107,11 +109,58 @@ def _append_system_prompt(outcome: ComposeOutcome) -> str:
 
 
 
+def _herdr_safe_agent_arg(text: str) -> str:
+    """T280：herdr 0.9.5 AGENT_ARG 拒绝控制字符（Unicode Cc：换行/CR/制表/
+    C0/C1/DEL → invalid_agent_argument）；替换为空格折叠单行，其余内容原样保留。"""
+    return "".join(
+        " " if unicodedata.category(ch) == "Cc" else ch for ch in text)
+
+
+
+def _qoder_agent_arg(outcome: ComposeOutcome) -> str:
+    """T280：qoder 内联角色参数——单行化 + 非空/长度 fail-loud 校验。"""
+    prompt = _herdr_safe_agent_arg(_append_system_prompt(outcome))
+    if not prompt.strip():
+        raise DispatchError(
+            "qoder 内联角色提示为空（角色指针与组合正文均无有效内容）；"
+            "先运行 init --yes 或检查 .crew/agents 角色文件后重试")
+    size = len(prompt.encode("utf-8"))
+    if size > QODER_INLINE_PROMPT_MAX_BYTES:
+        raise DispatchError(
+            f"qoder 内联角色提示过长（{size} 字节 > {QODER_INLINE_PROMPT_MAX_BYTES} 上限）；"
+            "herdr AGENT_ARG 长度有限，请精简 .crew/agents/<role>.md 项目覆盖层"
+            "或角色正文后重试")
+    return prompt
+
+
+
+def _qoder_start_error(name: str, exc: DispatchError) -> DispatchError:
+    """T280：herdr agent start 编码拒绝/启动超时 fail-loud 可执行提示。"""
+    detail = str(exc)
+    tail = detail.rsplit("\n", 1)[-1].strip()[:300]
+    if "invalid_agent_argument" in detail:
+        return DispatchError(
+            f"{name} 启动被 herdr 拒绝内联角色参数（invalid_agent_argument）："
+            "已做控制字符单行化仍失败；下一步：核对 `herdr --version`（需 ≥0.9.5），"
+            "检查参数是否含新增不可编码字符或超长，记录 herdr 返回后反馈。"
+            f"herdr 返回：{tail}", exc.code)
+    if ('"code":"timeout"' in detail
+            or "timed out waiting for agent startup" in detail):
+        return DispatchError(
+            f"{name} 启动超时（herdr agent start timeout）：pane shell/session 可能未就绪；"
+            "下一步：确认 pane 可见 shell 已就绪，调大 dispatch.paneReadyTimeoutMs 或 "
+            f"CREW_PANE_READY_TIMEOUT_MS 后重试，不要立即重复 start。herdr 返回：{tail}",
+            exc.code)
+    return exc
+
+
+
 def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR0913
                   run_dir: Path, permission_mode: str | None,
                   model: str | None = None) -> dict:
     # T249：不再依赖 `.qoder/agents/crew*` 注册文件；角色基类+项目扩展经
     # --append-system-prompt 内联注入，首注入给出 `.crew/agents/<role>.md` 指针。
+    # T280：AGENT_ARG 安全单行化 + start 前 pane shell 就绪等待（herdr 0.9.5）。
     _ = run_dir
     agent_rel = composed_agent_rel("qoder", outcome.role_id)
     agent_path = outcome.root / agent_rel
@@ -123,7 +172,7 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR091
         "--kind", "qodercli",
         "--pane", pane,
         "--",
-        "--append-system-prompt", _append_system_prompt(outcome),
+        "--append-system-prompt", _qoder_agent_arg(outcome),
     ]
     for tool in outcome.disallowed_tools:
         argv.extend(["--disallowed-tools", tool])
@@ -132,7 +181,11 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR091
     if permission_mode:
         argv.extend(["--permission-mode", permission_mode])
     argv.extend(["--name", name])
-    run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)
+    wait_pane_ready(pane, outcome.root)
+    try:
+        run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)
+    except DispatchError as exc:
+        raise _qoder_start_error(name, exc) from exc
     first_message = _build_first_message(outcome.root, name, outcome.role_id)
     try:
         run_herdr(["herdr", "agent", "prompt", name, first_message],
@@ -180,6 +233,7 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
         f"{outcome.role_id} --runtime opencode` 取原文。\n"
     )
     shim.write_text(shim_text, encoding="utf-8")
+    wait_pane_ready(pane, outcome.root)
     run_herdr([
         "herdr", "agent", "start", name,
         "--kind", "opencode",
@@ -277,6 +331,7 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR09
         tail.extend(["--model", model])
     if tail:
         argv.extend(["--"] + tail)
+    wait_pane_ready(pane, outcome.root)
     run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
     first_message = _build_first_message(outcome.root, name, outcome.role_id)
     try:

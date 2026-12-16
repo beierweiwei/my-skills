@@ -209,11 +209,15 @@ class DeliverTest(unittest.TestCase):
                                                 "bypass_permissions", "")
             self.assertEqual("inline-role", result["delivery"])
             self.assertEqual(".crew/agents/builder.md", result["roleFile"])
-            start = calls[0]
+            starts = [c for c in calls if c[:3] == ["herdr", "agent", "start"]]
+            prompts = [c for c in calls if c[:3] == ["herdr", "agent", "prompt"]]
+            self.assertEqual(1, len(starts), calls)
+            self.assertEqual(1, len(prompts), calls)
+            start = starts[0]
             self.assertIn("--append-system-prompt", start)
             self.assertNotIn("--agent", start)
-            self.assertIn("先读角色文件", calls[1][-1])
-            self.assertIn(".crew/agents/builder.md", calls[1][-1])
+            self.assertIn("先读角色文件", prompts[0][-1])
+            self.assertIn(".crew/agents/builder.md", prompts[0][-1])
             self.assertIn(".crew/agents/builder.md", outcome.role_path.as_posix())
             self.assertFalse((root / ".qoder/agents").exists())
 
@@ -232,7 +236,9 @@ class DeliverTest(unittest.TestCase):
                                                  "bypass_permissions", "")
             self.assertEqual("single-role", result["delivery"])
             self.assertEqual(".crew/agents/builder.md", result["roleFile"])
-            self.assertIn("先读角色文件 `.crew/agents/builder.md`", calls[1][-1])
+            prompts = [c for c in calls if c[:3] == ["herdr", "agent", "prompt"]]
+            self.assertEqual(1, len(prompts), calls)
+            self.assertIn("先读角色文件 `.crew/agents/builder.md`", prompts[0][-1])
             self.assertFalse((root / ".claude/agents").exists())
 
 

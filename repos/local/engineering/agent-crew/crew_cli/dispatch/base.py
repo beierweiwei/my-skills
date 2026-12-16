@@ -595,6 +595,12 @@ COMPACT_REFRESH_TIMEOUT_SECONDS = 12.0
 
 
 
+# T280：qoder 内联系统提示（herdr AGENT_ARG）UTF-8 字节上限。低于 Linux 单参数
+# MAX_ARG_STRLEN≈128KiB；角色组合正文预算 ≤10KB，超限按配置/覆盖层异常 fail-loud。
+QODER_INLINE_PROMPT_MAX_BYTES = 100_000
+
+
+
 COMPACT_REFRESH_POLL_SECONDS = 0.5
 
 

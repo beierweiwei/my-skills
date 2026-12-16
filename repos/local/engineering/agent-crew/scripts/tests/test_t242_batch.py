@@ -332,8 +332,11 @@ class ComposeSnapshotRemovedTest(unittest.TestCase):
         self.assertNotIn("promptPath", result)
         self.assertEqual(".crew/agents/builder.md", result["roleFile"])
         self.assertEqual(str(agent), result["composedPath"])
-        self.assertIn("--append-system-prompt", calls[0])
-        self.assertIn(".crew/agents/builder.md", calls[1][-1])
+        starts = [c for c in calls if c[:3] == ["herdr", "agent", "start"]]
+        prompts = [c for c in calls if c[:3] == ["herdr", "agent", "prompt"]]
+        self.assertEqual(1, len(starts), calls)
+        self.assertIn("--append-system-prompt", starts[0])
+        self.assertIn(".crew/agents/builder.md", prompts[0][-1])
 
     def test_start_log_row_has_no_compose_snapshot_fields(self):
         outcome = dispatch_mod.ComposeOutcome(

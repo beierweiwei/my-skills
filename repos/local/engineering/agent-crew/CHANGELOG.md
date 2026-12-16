@@ -1,6 +1,12 @@
 # Changelog
 
-## 未发布 — T275（FB-157/158/159）
+## 未发布
+
+### T280 qoder 内联参数安全单行化 + pane 就绪等待（FB-161，herdr 0.9.5）
+
+- **一层：herdr AGENT_ARG 编码拒绝**：`dispatch.py start` 的 qoder 内联角色提示经 `_herdr_safe_agent_arg` 将 Unicode Cc 控制字符（换行/CR/制表/C0/C1/DEL）替换为空格折叠单行，保留 `.crew/agents/<role>.md` 真源指针与完整装配正文；折叠后为空或 UTF-8 > 100000B fail-loud（rc=1 + 可执行提示）。`herdr agent start` 返回 `invalid_agent_argument` 或 `timeout` 时产出简明 `DispatchError`（rc≠0，不 dump 10KB argv）并提示核对 `herdr --version ≥0.9.5`、参数编码/长度与 pane 就绪。
+- **二层：新 pane shell 未就绪**：qoder/claude/opencode 三类交付在 `herdr agent start` 前调用 `wait_pane_ready`——`herdr pane wait-output --source visible --regex '\S' --timeout <ms> <pane>` 等待新 tab pane 可见输出（shell 提示符）就绪，消除创建 tab 后立即 start 的 herdr 30s timeout。有界/可配：默认 10000ms（`PANE_READY_TIMEOUT_MS`），优先级 `CREW_PANE_READY_TIMEOUT_MS` env > 配置 `dispatch.paneReadyTimeoutMs` > 默认，`0`=跳过等待；超时/pane 不存在 fail-loud 并提示调整配置、检查 pane 或确认 herdr ≥0.9.5。
+- 回归：新增 `scripts/tests/test_t280_qoder_inline_arg_fix.py`（16 用例：控制字符单行化/特殊字符/空正文与空参数/长度上限/语义保留、`invalid_agent_argument` 与 start timeout 提示、pane 就绪成功/超时/缺 pane/0 跳过/配置优先级、三 runtime 等待顺序、真实 herdr 0.9.5 probe 无环境则 skip）；既有直接 mock `run_herdr` 的 deliver 测试改为按 `agent start`/`prompt` 过滤（行为不变）；同步 `references/dispatch.md`、`references/herdr-cheatsheet.md`、`references/role-extension.md`、`SKILL.md` 边界表。
 
 ### T275 dispatch 三项稳定性修复（FB-157/158/159）
 

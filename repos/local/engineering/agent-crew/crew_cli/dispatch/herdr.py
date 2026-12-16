@@ -65,6 +65,63 @@ def run_herdr(argv: list[str], timeout: int | None = None) -> str:
 
 
 
+PANE_READY_REGEX = r"\S"
+
+
+
+def pane_ready_timeout_ms(root: Path | None = None) -> int:
+    """T280：pane 就绪等待上限（毫秒）：env > 配置 > 默认（非法值回落默认）。"""
+    raw_env = os.environ.get("CREW_PANE_READY_TIMEOUT_MS")
+    if raw_env is not None and raw_env.strip():
+        try:
+            return max(0, int(raw_env.strip()))
+        except ValueError:
+            pass
+    if root is not None:
+        cfg = crew_config.load_config(Path(root))
+        section = cfg.get("dispatch") if isinstance(cfg, dict) else None
+        raw = section.get("paneReadyTimeoutMs") if isinstance(section, dict) else None
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+            return raw
+    return crew_config.PANE_READY_TIMEOUT_MS
+
+
+
+def wait_pane_ready(pane: str, root: Path | None = None,
+                    timeout_ms: int | None = None) -> None:
+    """T280：herdr agent start 前等待目标 pane shell 就绪（可见输出非空）。
+
+    herdr 0.9.5 新建 tab 的 pane 约 1–2s 才出现 shell 提示符；未就绪即
+    agent start 会等到 herdr 自身 30s timeout。等待有界且可配
+    （CREW_PANE_READY_TIMEOUT_MS > dispatch.paneReadyTimeoutMs > 默认；
+    0=跳过等待），失败/超时 fail-loud 并给可执行提示。"""
+    limit = (pane_ready_timeout_ms(root) if timeout_ms is None
+             else max(0, int(timeout_ms)))
+    if limit <= 0:
+        return
+    try:
+        run_herdr(
+            ["herdr", "pane", "wait-output", "--source", "visible",
+             "--regex", PANE_READY_REGEX, "--timeout", str(limit), pane],
+            timeout=limit / 1000.0 + 5.0,
+        )
+    except DispatchError as exc:
+        detail = str(exc)
+        if "pane_not_found" in detail:
+            reason = f"目标 pane 不存在或已关闭：{pane}"
+        else:
+            reason = f"目标 pane {pane} 的 shell 未在 {limit}ms 内就绪（可见输出为空）"
+        tail = detail.rsplit("\n", 1)[-1].strip()[:300]
+        raise DispatchError(
+            f"{reason}（herdr pane wait-output 失败）；下一步：新建 tab/pane 后先等 "
+            "shell 提示符再 start；可调大 .crew/orchestration.json 的 "
+            "dispatch.paneReadyTimeoutMs（或 CREW_PANE_READY_TIMEOUT_MS，0=跳过等待），"
+            "检查 pane 状态或确认 herdr ≥0.9.5 支持 pane wait-output；不要立即重试 "
+            f"agent start。herdr 返回：{tail}",
+            exc.code) from exc
+
+
+
 def herdr_agents_locked() -> list[dict]:
     """持 registry.lock 期间的 herdr agent list（带上界 timeout，建议 9）。
 
