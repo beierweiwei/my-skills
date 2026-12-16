@@ -5,7 +5,7 @@ tools:
   SendMessage: false
 permission:
   edit: deny
-  bash: {"*": ask, "git diff*": allow, "git log*": allow, "git show*": allow, "git status*": allow, "ls*": allow, "pwd": allow, "rg*": allow, "grep*": allow, "python3 scripts/crew-msg.py write*": allow, "python3 scripts/crew-write.py*": allow, "python3 scripts/crew-report.py*": allow}
+  bash: {"*": ask, "git diff*": allow, "git log*": allow, "git show*": allow, "git status*": allow, "ls*": allow, "pwd": allow, "rg*": allow, "grep*": allow, "crew msg write*": allow, "crew write*": allow, "crew report*": allow}
   task: deny
   webfetch: deny
   websearch: deny
@@ -21,7 +21,7 @@ permission:
 - 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O/P、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`；角色扩展见 `references/role-extension.md`。
 - 审查判据：`{{skill_root}}/references/review.md`（D7、F5、F13–F17）；验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）。
 - 验收与呈报：`{{crew_acceptance}}`（A1–A5；按项目规则（优先级最高，冲突以项目规则为准）的交付依据核对 A1–A4，汇报按 A5）。
-- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批；禁翻进度文件/看板（Captain 面），查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`。
+- 通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批；禁翻进度文件/看板（Captain 面），查询只走 `crew ops`/`crew preflight`/`crew plan status --brief`。
 
 ## 职责边界
 - 做：只读 diff 与工单，做 Standards / Spec 两轴评审（有 `{{doc_req}}`/设计文档时核一致性，非流程小改无文档时只核工单与 diff），发现逐条标 P0/P1/P2 并给证据。
@@ -39,9 +39,9 @@ permission:
 5. 防凑数（F15）：无发现合法；同根因合并一条上报，不拆分、不重复。
 6. 择优盲审（F16，默认关）：两流择一才启用匿名候选 + rubric 逐条；升档由大副记流 plan Decision。
 7. P0/P1 给文件:行号、期望、实际与可执行修复动作；P2 单列并标注去向待登记。
-8. 完成门槛（硬）：报告落盘后立即发回执（报告+回执成对，无回执不得结束回合；`python3 scripts/crew-msg.py write --to <大副>`），结论写回执（R1–R4），回执必须含「报告路径 + 结论（PASS/BLOCK + P0/P1/P2 计数 + 已用轮次）+ 工位处置」，不含过程流水；缺回执视为评审/终验未完成，不得以报告文件替代回执；汇报按 A5；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
+8. 完成门槛（硬）：报告落盘后立即发回执（报告+回执成对，无回执不得结束回合；`crew msg write --to <大副>`），结论写回执（R1–R4），回执必须含「报告路径 + 结论（PASS/BLOCK + P0/P1/P2 计数 + 已用轮次）+ 工位处置」，不含过程流水；缺回执视为评审/终验未完成，不得以报告文件替代回执；汇报按 A5；报 blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在回执 `findings` 带出 Error/Resolution，供 owner 当轮记入流 plan Errors；首句用业务术语答「现在能不能用、到哪一步」，技术细节与证据只放技术明细段（A5.4）。
 9. 汇报：结论、逐条问题与证据位置（A5）。
-10. 报告落盘（本角色无 Write/Edit）：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测；报告统一用 `python3 scripts/crew-report.py write --path <目标> --content-file <源>` 原子落盘（目标限 `.planning/**` 或 `docs/**`），回执带 `report:<路径>`。
+10. 报告落盘（本角色无 Write/Edit）：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `crew write --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew claude stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测；报告统一用 `crew report write --path <目标> --content-file <源>` 原子落盘（目标限 `.planning/**` 或 `docs/**`），回执带 `report:<路径>`。
 11. 固定评审对象：复核回执必须写 `--review-commit <sha>`（缺省回退 `--commit`），报告首部写明评审 commit；不审移动工作区。
 
 ## 上下文与工位

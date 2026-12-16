@@ -14,7 +14,7 @@
 每次评审（含两轴评审、diff 核对、D7 对抗审查）必须先过红线 checklist，任一未满足即不得 PASS：
 
 - [ ] ① 本仓 `AGENTS.md` 项目红线（及 `docs/交付纪律.md`、受管块「项目红线 / 数据安全」）：diff 是否触犯任一硬约束（原始数据、真实数据验收、业务/平台分层等）。
-- [ ] ② 规则文档通用化：角色/项目规则文档只写一份通用规则、所有 agent/运行时共用；无按 agent/role/runtime 复制多份、无平台分支写法、无与技能默认配置/口径冲突的旧规则；平台/运行时差异由技能脚本统一抹平（如 `dispatch.py` 统一派单、`crew-ops.py` 统一查询）。
+- [ ] ② 规则文档通用化：角色/项目规则文档只写一份通用规则、所有 agent/运行时共用；无按 agent/role/runtime 复制多份、无平台分支写法、无与技能默认配置/口径冲突的旧规则；平台/运行时差异由技能脚本统一抹平（如 `crew dispatch` 统一派单、`crew ops` 统一查询）。
 - [ ] ③ 脚本能力 ↔ 说明/暴露面一致性：新增/修改脚本能力、命令、开关或流程时，同步更新对应技能说明与暴露面（角色模板/动作清单/工单模板/预检/帮助/文档指针），让 agent 知道何时调用、怎么调用；只改脚本不改说明 = 未完成，不得验收。
 - [ ] ④ `.crew/runtime/` 洁净：无手工临时文件/临时目录、无手工搬迁/归档/草稿/样例；临时产物只在 `.scratch/` 或 `/tmp`，发现即清理并按流程修脚本。
 
@@ -51,8 +51,8 @@
 ## 评审循环工位复用（T193）
 
 - 定义：一次评审任务 = 同一 artefact 的连续 rounds；r2/r3 复用同一 reviewer 工位到 PASS，仅在①换评审对象、②ctx 超限、③需独立对抗评审时新开。reviewer 元数据 `lifecycle: review-loop`。
-- 同一评审对象 ≤3 轮内 reviewer 工位保留不关；复审用 `dispatch.py prompt --agent <reviewer> --message-file <复审单>` 同一工位，PASS 或轮次到顶后关闭。
-- **开新工位前先查复用（T239）**：helm/firstmate 开新评审或同角色工位前先 `dispatch.py reuse --role <role> [--flow <flow>]`（列出本仓同角色 idle 工位，标「可复用（不同 task）」，只提示不自动发送）；同一 flow 的 R2/下一版复用同一工位，不提前关；确需换工位时显式 `dispatch.py close --agent <name>`，不靠自然过期。
+- 同一评审对象 ≤3 轮内 reviewer 工位保留不关；复审用 `crew dispatch prompt --agent <reviewer> --message-file <复审单>` 同一工位，PASS 或轮次到顶后关闭。
+- **开新工位前先查复用（T239）**：helm/firstmate 开新评审或同角色工位前先 `crew dispatch reuse --role <role> [--flow <flow>]`（列出本仓同角色 idle 工位，标「可复用（不同 task）」，只提示不自动发送）；同一 flow 的 R2/下一版复用同一工位，不提前关；确需换工位时显式 `crew dispatch close --agent <name>`，不靠自然过期。
 - **结构检查（T237）**：评审时核对同一 flow 是否多个同类 active 工位、同 flow 是否多个同角色工位、R2/R3 是否新开工位而非复用、清理目标是否被当成独立根（应建 children）、标题/scope 高度相似的重复根；命中直接 `REVISE`，只列「工位/任务/父任务/建议动作」，不扩大审查范围。
 - 容量告警时先回收 one-shot builder/runner；评审循环中的 reviewer 工位不动。guard/dispatch/preflight 容量提示按此口径。
 

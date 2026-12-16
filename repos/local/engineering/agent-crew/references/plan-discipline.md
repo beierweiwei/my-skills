@@ -1,7 +1,7 @@
 # Plan 纪律与看板派生（agent-crew）
 
 > plan-with-files 工作记忆 + portfolio 多流 plan 模式的使用纪律；项目规则优先级最高，与技能规则或角色定义冲突时以项目规则为准；运行期规则见 `{{crew_rules}}`，本文是字段说明与配套机制说明（技能源唯一正文，项目不复制）。
-> 状态行写法固定 `**Status:** pending|in_progress|complete`；不允许 `in progress` 等变体。看板与新鲜度由 `scripts/plan-status.py` 负责（`--write` 生成、`--check-fresh` 校验、`--selftest`/`--lint` 自检）。
+> 状态行写法固定 `**Status:** pending|in_progress|complete`；不允许 `in progress` 等变体。看板与新鲜度由 `crew plan status` 负责（`--write` 生成、`--check-fresh` 校验、`--selftest`/`--lint` 自检）。
 
 ## 1. plan-with-files 使用纪律
 
@@ -9,16 +9,16 @@
 - **派单前红线（T180）**：重复/无意义/低收益派单=P0 级 bug；命中不派或撤单；禁止无意义等待/安全闸门/审批（红线除外），工作流最简、先达成目标再完善。**成本与轮次上限（T181）**：每个任务必须设成本上限（轮次 ≤3 / 时长 / 工位数 / token 可观测时）并写进工单，超限即停并回执，禁止无上限投入；同一问题修复超过 3 轮直接放弃、不得第 4 轮，放弃给回退方案与已知限制记录。**判例指针**：T181 键盘免提 Round 3 为最后一轮（上限 30 分钟/1 builder）；T180 重复派单判例原文见技能源 git 历史（2.2.110 去重前的 `review.md`/`receipts.md`）。
 - **三文件**：`task_plan.md`（真源）、`findings.md`、`progress.md`——队列、进度、决策、错误的唯一记录（原生三文件，ASCII 命名）；并行任务各自一个命名 plan。
 - **建/恢复/校验**：用上游技能 planning-with-files 的脚本 `init-session.sh`（ASCII 名）建命名 plan（`.planning/YYYY-MM-DD-<slug>/`），填完跑 `check-complete.sh --validate` 校验；用 `grep -n '<关键词>'` 定位相关段后 Read offset+limit，单次 ≤2KB，无命中记 `未命中` + `git diff --stat`；有 `.planning/` 时不回退根 plan；多 plan 无 `PLAN_ID` 先纠偏。新建 plan 可从技能源 `templates/plans/` 骨架起步。
-- **写者**：一 plan 一 owner；worker 只写自己的报告/ledger，**作为本流 plan owner 时**写本流 `task_plan.md`，不改 portfolio（多写者会静默覆盖）。**写者矩阵（唯一正文）**：portfolio=helm/firstmate；本流 plan=owner worker/firstmate；看板=仅 `plan-status.py --write`；派生表禁手改。
+- **写者**：一 plan 一 owner；worker 只写自己的报告/ledger，**作为本流 plan owner 时**写本流 `task_plan.md`，不改 portfolio（多写者会静默覆盖）。**写者矩阵（唯一正文）**：portfolio=helm/firstmate；本流 plan=owner worker/firstmate；看板=仅 `crew plan status --write`；派生表禁手改。
 - **阶段纪律**：阶段完成改该 Phase 下**唯一**的 `**Status:**` 行（pending → in_progress → complete）并刷新 `## Next Step`（单一动作）；错误**当轮**记录到 `## Errors Encountered`（Error/Resolution），不攒到收口；收口时空表写「无」，**不得留「待记录」**；决策进 `## Decisions Made`（Decision/Rationale，代决标注「代决（可覆盖）」）。
-- **Next Step 写入口（T251）**：`## Next Step` 只走统一命令读写——追加 `python3 scripts/crew-ops.py plan next-step --flow <流> --append "<单行动作>"`；移除/勾销一条 `--remove "<整条或唯一子串>"`；整体替换 `--set "<条目>"`（可重复传）；读取走 `python3 scripts/crew-ops.py plan show --flow <流> --section "Next Step"` / `python3 scripts/plan-status.py --brief`。命令只改 `## Next Step` 节并原子写（保留其余章节与文件格式）；校验单行、≤10 条、≤200 字、禁止 ✅/[x] 完成标记（完成项迁 `## 最近完成`），超限/非法 rc≠0 不写盘；文件/章节缺失报错附可执行下一步。禁止手改原始 plan 文件的 Next Step 行。
-- **Current Phase 自动推导**：`## Current Phase` 由 `plan-status.py` 自动推导（首个非 complete 的 Phase），勿手工维护；所有 Phase 都 complete 时，可在该节写收口说明文字，作为看板兜底显示。
+- **Next Step 写入口（T251）**：`## Next Step` 只走统一命令读写——追加 `crew ops plan next-step --flow <流> --append "<单行动作>"`；移除/勾销一条 `--remove "<整条或唯一子串>"`；整体替换 `--set "<条目>"`（可重复传）；读取走 `crew ops plan show --flow <流> --section "Next Step"` / `crew plan status --brief`。命令只改 `## Next Step` 节并原子写（保留其余章节与文件格式）；校验单行、≤10 条、≤200 字、禁止 ✅/[x] 完成标记（完成项迁 `## 最近完成`），超限/非法 rc≠0 不写盘；文件/章节缺失报错附可执行下一步。禁止手改原始 plan 文件的 Next Step 行。
+- **Current Phase 自动推导**：`## Current Phase` 由 `crew plan status` 自动推导（首个非 complete 的 Phase），勿手工维护；所有 Phase 都 complete 时，可在该节写收口说明文字，作为看板兜底显示。
 - **Deviation 解决标记**：Deviation 条目解决后在行内（建议「待决策」列）追加「已解决（YYYY-MM-DD）」标记，看板按「活跃 N 条 / 已解决 M 条（折叠）」计数呈现，不再僵尸堆积；未带标记的计入活跃条数，明细留在 plan（看板不导出明细）。
-- **待验断言登记与勾销**：worker 发现本次交付把验证推迟到后续批次（措辞含「随下一批/另立单/后续/待 e2e/暂不验」）时，只在回执 `summary` 写 `待验断言：backlog:<ID>[；…]`（声明意图），**不直接改 portfolio plan**；由 helm/firstmate（plan owner）当轮在 portfolio `## Backlog` 登记 T 行：目标以 `[待验]` 开头并注明来源（例：`[待验] S1 watch 三项真机断言（源自 <流> 部署单）`）。开单前先拉清单：`grep -n '\[待验\]' <portfolio>/task_plan.md`；验证完成后由 helm 在该行末列写 `已验收（YYYY-MM-DD）`（终态词，看板自动折叠）。无推迟写「待验断言：无」。流程缺陷/反馈走 `crew-bug.py add`；交付待验断言由 helm/firstmate 在此行登记 `[待验]`，两入口不混用。不改表列、不新增字段。
+- **待验断言登记与勾销**：worker 发现本次交付把验证推迟到后续批次（措辞含「随下一批/另立单/后续/待 e2e/暂不验」）时，只在回执 `summary` 写 `待验断言：backlog:<ID>[；…]`（声明意图），**不直接改 portfolio plan**；由 helm/firstmate（plan owner）当轮在 portfolio `## Backlog` 登记 T 行：目标以 `[待验]` 开头并注明来源（例：`[待验] S1 watch 三项真机断言（源自 <流> 部署单）`）。开单前先拉清单：`grep -n '\[待验\]' <portfolio>/task_plan.md`；验证完成后由 helm 在该行末列写 `已验收（YYYY-MM-DD）`（终态词，看板自动折叠）。无推迟写「待验断言：无」。流程缺陷/反馈走 `crew bug add`；交付待验断言由 helm/firstmate 在此行登记 `[待验]`，两入口不混用。不改表列、不新增字段。
 - **待办**：需用户/客户/IT 做的事记入需求文档待澄清节，或在 Backlog 阻塞列标 `待 Cx`；不另建待办文件。
 - **Anti-pattern**：手改派生看板；同一状态多处记录；覆盖已有 plan；多写者改同一 plan；把队列字段塞进 Phases。
 
-## 2. plan 骨架字段（plan-status.py 解析依赖）
+## 2. plan 骨架字段（crew plan status 解析依赖）
 
 **骨架来源**：流 plan 骨架＝技能目录 `templates/plans/stream-task_plan.md`，建流 plan 时复制该文件起步（portfolio 骨架由 init 直接生成，无需手取）。
 
@@ -27,7 +27,7 @@
 | 字段 | 说明 |
 |---|---|
 | `## Goal` | 一句话目标 |
-| `## Next Step` | 单一动作（含执行者）；每次阶段变化后刷新；写入只走 `crew-ops.py plan next-step`（§1，≤10 条、每条单行） |
+| `## Next Step` | 单一动作（含执行者）；每次阶段变化后刷新；写入只走 `crew ops plan next-step`（§1，≤10 条、每条单行） |
 | `## Current Phase` | 当前阶段名 |
 | `## Phases` | 每 Phase = `### Phase N: <名>` 标题 + `- owner:` 行 + checklist + **恰好一行** `**Status:** pending\|in_progress\|complete`；portfolio 内的流 plan 另有 `- plan: \`.planning/<路径>\`` 引用行（看板解析流引用的锚点） |
 | `## 业务链`（可选） | 业务主线节点视图；表列/状态/说明写法见 §4；看板不逐节点渲染，只把 ⏸ 节点汇入待 Captain（明细 grep plan） |
@@ -46,14 +46,14 @@
 
 ## 3. 看板派生规则
 
-- **真源与视图**：`.planning/*/task_plan.md` 是唯一状态真源；派生看板只由 `python3 scripts/plan-status.py --write` 生成，**勿手改**。
+- **真源与视图**：`.planning/*/task_plan.md` 是唯一状态真源；派生看板只由 `crew plan status --write` 生成，**勿手改**。
 - **落点与标题**：由项目 `.crew/orchestration.json` 的 `board.path` / `board.title` 配置（默认 `docs/进度追踪.md`）；父目录不存在会自动创建。
 - **portfolio 识别**：按配置 `portfolioMatch` glob 匹配 plan 目录名（默认 `*portfolio*`）。
 - **看板结构**：现在状态一句（活跃流/最差健康/待 Captain/今日变化）+ 健康图例一行（🟢 完成/🟡 进行中/🔴 阻塞或偏差）+ 今日变化 ≤3 行 + 待 Captain 摘要 ≤5 条 + 流表（与 `--brief` 同表头：流/阶段/阶段完成数+健康/下一步一句话 ≤60 字符/待 Captain 数；排序＝活跃 → 待立项 → 已完成，已完成折叠为一行计数 + 指针，活跃/待立项不被挤出）+ 最近完成 ≤5 条一行 + 偏差/Backlog 计数 + 证据/plan 指针；不整段导出总舵 Next Step、业务链逐节点、各流 todo 与偏差/Backlog 明细（真源在 plan，按指针 grep）。
 - **体量上限**：看板 ≤120 行且 ≤24KB；超限按行保留前缀并给截断指针，`--check-fresh` 指纹行不受影响。
 - **归档**：不内置；需要归档历史看板时以 `--archive <path>` 一次性显式执行。`board.archive` 配置为空时看板不写归档链接行。
-- **自检**：`python3 scripts/plan-status.py --selftest` 验证 T/C 分流与流表结构（核心契约），部署后先跑一次。
-- **一屏摘要**：`python3 scripts/plan-status.py --brief` 输出活跃流表（流｜阶段｜阶段完成数/健康｜下一步｜待 Captain）+ 待 Captain 摘要 + 今日变化（≤40 行）；用于每轮汇报与交接速读，只读不落盘。
+- **自检**：`crew plan status --selftest` 验证 T/C 分流与流表结构（核心契约），部署后先跑一次。
+- **一屏摘要**：`crew plan status --brief` 输出活跃流表（流｜阶段｜阶段完成数/健康｜下一步｜待 Captain）+ 待 Captain 摘要 + 今日变化（≤40 行）；用于每轮汇报与交接速读，只读不落盘。
 - **卫生 lint**：`--lint` 的结构错误按 `文件:行号` 非零退出；内容卫生（Next Step 超长/含 ✅、🟡 无 owner、样板残留）默认不阻断（只提醒 rc=0），加 `--strict` 才升失败。
 - **Backlog 回填提醒**：`--lint --changelog <PATH>` 另查 Backlog 未到终态、但其 T-ID 已出现在 CHANGELOG 已发布版本段的行（提示逐条回填状态）；默认不扫，相对路径按 `--root` 解析，非阻断（计入卫生提醒）。
 
@@ -112,19 +112,19 @@
 1. **Next Step 只放未完成**（≤10 条、每条 ≤1 行 ≤100 字）；完成项迁入 `## 最近完成`（≤10 条，含 commit/测试/证据指针）。
 2. **待 Captain 项只在 Backlog**（C 行）；Next Step 只引用编号，不复制待办正文。
 3. **progress 事件触发写入**：决策/阻塞/派单/收口/异常各写一次，最长 30–60 分钟兜底；一段多里程碑、一条一行。
-4. **交接一屏优先**：交接只读白名单＝`python3 scripts/plan-status.py --brief` 一屏 + `python3 scripts/plan-status.py --handover` 摘要 + `plan-status.py --handover` 的活跃流 Next Step 未完成首条（跳过 `- [x]` 已完成项，折叠计数；Status 按需用技能命令核对，不计入交接必读预算）+ feedback 待复盘条目（grep）+ `guard.handoff` + 需求当前章节；禁翻 progress/看板（Captain 面，状态与细节走技能命令）；禁整读 task_plan/feedback/历史流 plan/共识；交接必读 ≤32KB（交接窗口；首报窗口：单流 ≤8.5KB / 多流 ≤9.5KB，见 orchestration-core.md:80；含 `--handover` 输出与必读文件），超阈值先摘要/关键词 grep，写明只读段，再定向补读；`Decisions`/`Deviation`/`Backlog` 不整读（需要时按关键词 grep）；单文件 >20KB 不整读；看板未刷新或源 sha 不一致时，禁止交接。看板与 `--brief` 同口径（同一表头/待 Captain 计数/今日变化来源），只做一屏速读视图，不整段导出计划正文；看板体量 ≤120 行且 ≤24KB。交接预算只计实际要求读的段（摘要/brief/活跃流整行/feedback 待复盘命中/handoff），整看板/整 plan 不计入；`--handover` 输出硬 ≤8KB（必读预算 ≤32KB 语义不变），超限截断并标注「已截断，详情见 plan」。
+4. **交接一屏优先**：交接只读白名单＝`crew plan status --brief` 一屏 + `crew plan status --handover` 摘要 + `crew plan status --handover` 的活跃流 Next Step 未完成首条（跳过 `- [x]` 已完成项，折叠计数；Status 按需用技能命令核对，不计入交接必读预算）+ feedback 待复盘条目（grep）+ `guard.handoff` + 需求当前章节；禁翻 progress/看板（Captain 面，状态与细节走技能命令）；禁整读 task_plan/feedback/历史流 plan/共识；交接必读 ≤32KB（交接窗口；首报窗口：单流 ≤8.5KB / 多流 ≤9.5KB，见 orchestration-core.md:80；含 `--handover` 输出与必读文件），超阈值先摘要/关键词 grep，写明只读段，再定向补读；`Decisions`/`Deviation`/`Backlog` 不整读（需要时按关键词 grep）；单文件 >20KB 不整读；看板未刷新或源 sha 不一致时，禁止交接。看板与 `--brief` 同口径（同一表头/待 Captain 计数/今日变化来源），只做一屏速读视图，不整段导出计划正文；看板体量 ≤120 行且 ≤24KB。交接预算只计实际要求读的段（摘要/brief/活跃流整行/feedback 待复盘命中/handoff），整看板/整 plan 不计入；`--handover` 输出硬 ≤8KB（必读预算 ≤32KB 语义不变），超限截断并标注「已截断，详情见 plan」。
 
 > 交接 digest 另含 pane 清单与待关项；工位/tab 回收规则见 [orchestration-core.md](orchestration-core.md)（工位回收节，单一真源，此处只留指针）。
 
 ### 5.2 归档 SOP（交接流程内动作）
 
-顺序：**① 归档 → ② 启动新舵 → ③ 新舵读文件 → ④ 关闭旧舵**。归档属交接流程内动作：guard 自动交接在创建继任 tab/pane **之前**执行 `python3 scripts/plan-status.py --rotate --apply --keep 10`（失败只告警、不阻断交接，不回落 split）；guard 未覆盖的场景（手动交接等）由旧 owner 兜底 dry-run → apply，或 `--handover --rotate-before-handover --keep 10` 一步完成预轮转 + 摘要（T234；rotate 正文不混入摘要）。apply 必须在无写者的静默窗口内，禁止定时自动归档。
+顺序：**① 归档 → ② 启动新舵 → ③ 新舵读文件 → ④ 关闭旧舵**。归档属交接流程内动作：guard 自动交接在创建继任 tab/pane **之前**执行 `crew plan status --rotate --apply --keep 10`（失败只告警、不阻断交接，不回落 split）；guard 未覆盖的场景（手动交接等）由旧 owner 兜底 dry-run → apply，或 `--handover --rotate-before-handover --keep 10` 一步完成预轮转 + 摘要（T234；rotate 正文不混入摘要）。apply 必须在无写者的静默窗口内，禁止定时自动归档。
 
 | 约束 | 做法 |
 |---|---|
-| 触发 | 交接前；progress ≥40KB 或条目 ≥100 时由 `plan-status.py --write` stderr 告警「建议交接时 --rotate」 |
+| 触发 | 交接前；progress ≥40KB 或条目 ≥100 时由 `crew plan status --write` stderr 告警「建议交接时 --rotate」 |
 | 归属 | 一 plan 一 owner：portfolio 由总舵归档，各流由对应 owner 归档；Runner 只做只读 `--report` |
-| 命令 | `python3 scripts/plan-status.py --rotate`（默认 dry-run，预览归档范围与 before/after）→ 确认后 `--rotate --apply --keep 10`；保留最近 10 条（单条 >`--entry-max-bytes`（默认 2KB）截断为摘要，全文入归档；受保护条目不截断）+ 尾部非条目区块，其余写归档。无 `## 自动驾驶里程` 时（T234）按通用条目口径：`## YYYY-MM-DD` 小节到下一个标题/条目，`- YYYY-MM-DD` 条目到下一个条目/空行；受保护的日期标题块保留标记行、其余截断归档 |
+| 命令 | `crew plan status --rotate`（默认 dry-run，预览归档范围与 before/after）→ 确认后 `--rotate --apply --keep 10`；保留最近 10 条（单条 >`--entry-max-bytes`（默认 2KB）截断为摘要，全文入归档；受保护条目不截断）+ 尾部非条目区块，其余写归档。无 `## 自动驾驶里程` 时（T234）按通用条目口径：`## YYYY-MM-DD` 小节到下一个标题/条目，`- YYYY-MM-DD` 条目到下一个条目/空行；受保护的日期标题块保留标记行、其余截断归档 |
 | 静默校验 | 仅 owner 执行；apply 前后总量守恒（live 保留段 + 归档、行数与字节）；`flock .planning/.plan-rotate.lock`；活动 worker 检测（herdr 可用则查，否则显式确认）；mtime 仅提示 |
 | 落点 | `.planning/_archive/progress-<YYYYMM>.md`（入库，按月分片）；同月多次 rotate 在同一 `<YYYYMM>` 文件内以 `---` 追加分段，不覆盖；归档含被移出条目全文 + 被截断保留条目全文 |
 | 备份 | 先写归档文件并 fsync，再「临时文件 + 原子 rename」重写 live；归档失败即中止；**禁止无备份删除** |
@@ -137,12 +137,12 @@
 
 **禁止**：无备份删除、归档活跃项、删改 Phase/Status、跨 task 合并归档、写者活跃时 apply、`.scratch` 作唯一备份。
 
-> 段级归档执行器：`python3 scripts/plan-archive.py --task <slug> [--apply --owner <名>]`（默认 dry-run）——流 task_plan/progress 超限段归档（Next Step 已完成/最近完成 >10；progress ≥40KB 或 ≥100 条），flock + sha256 守恒 + 归档头 + 同日追加分段；与本表安全口径等效的替代实现（flock+sha256 TOCTOU 复核替代活动 worker 检测；静默窗口 apply、禁 `--task all --apply`、归档与 live 同一 commit 不变；portfolio progress 仍归 `--rotate`）。用法见脚本头注释。
+> 段级归档执行器：`crew plan archive --task <slug> [--apply --owner <名>]`（默认 dry-run）——流 task_plan/progress 超限段归档（Next Step 已完成/最近完成 >10；progress ≥40KB 或 ≥100 条），flock + sha256 守恒 + 归档头 + 同日追加分段；与本表安全口径等效的替代实现（flock+sha256 TOCTOU 复核替代活动 worker 检测；静默窗口 apply、禁 `--task all --apply`、归档与 live 同一 commit 不变；portfolio progress 仍归 `--rotate`）。用法见脚本头注释。
 
 ### 5.4 plan 写入边界（T201）
 
 - plan 只写状态、决策、待办与证据指针；流程规则、派单模板、角色规则正文写入技能源 `references/`/`templates/` 或项目 `AGENTS.md`，或走评审/Captain，不写进 plan 正文。
-- `preflight.planBoundary`（默认 warn，`mode=off` 关闭，可配 `keywords`）与 `crew-preflight.py` 对 plan 中「规则/规范/SOP/流程模板」类标题告警；告警不阻断，但须把规则迁到上述唯一落点。
+- `preflight.planBoundary`（默认 warn，`mode=off` 关闭，可配 `keywords`）与 `crew preflight` 对 plan 中「规则/规范/SOP/流程模板」类标题告警；告警不阻断，但须把规则迁到上述唯一落点。
 
 ### 5.3 feedback 生命周期
 
@@ -163,11 +163,11 @@
 
 | 对象 | 命令 | 规则 |
 |---|---|---|
-| inbox 回执 | `python3 scripts/crew-msg.py archive --older-than 30 [--apply]` | 仅 `status=done/processed` 且已读且回执 `ts` 超期 → `inbox/archive/YYYYMM/`；unread/blocked/captain/pending/损坏永不归档；游标损坏按全量未读 fail-safe |
-| Backlog T 行 | `python3 scripts/plan-status.py --archive-done --archive-scope backlog --older-than 30 [--apply]` | 完成（✅/已完成/已验收/已发布/终态）且最后活动超期 → `.planning/portfolio/_archive/backlog-YYYYMM.md`；任一命中 `⏸/待 Captain/在途/working/🔄/blocked/阻塞` 即保留（完成与在途同时命中也不归档） |
+| inbox 回执 | `crew msg archive --older-than 30 [--apply]` | 仅 `status=done/processed` 且已读且回执 `ts` 超期 → `inbox/archive/YYYYMM/`；unread/blocked/captain/pending/损坏永不归档；游标损坏按全量未读 fail-safe |
+| Backlog T 行 | `crew plan status --archive-done --archive-scope backlog --older-than 30 [--apply]` | 完成（✅/已完成/已验收/已发布/终态）且最后活动超期 → `.planning/portfolio/_archive/backlog-YYYYMM.md`；任一命中 `⏸/待 Captain/在途/working/🔄/blocked/阻塞` 即保留（完成与在途同时命中也不归档） |
 | feedback | 同上 `--archive-scope feedback` | 已闭环/已转/已处理/并入/关闭且表内日期超期；待复盘保留 |
-| 单流目录 | 同上 `--archive-scope streams`（或 `plan-archive.py --orphan-streams`） | Phase 全 complete 且 Next Step 无未完成项、最近活动超期 → `.planning/_archive/<slug>/`（写 INDEX.md）；保守口径：只移动 `task_plan.md`/`progress.md`/`findings.md`，其他文件保留原目录 |
-| compose | `python3 scripts/crew-msg.py cleanup --compose-days 7 [--apply]` | 超过 TTL 的运行目录删除；`_archive-*` 不动 |
+| 单流目录 | 同上 `--archive-scope streams`（或 `crew plan archive --orphan-streams`） | Phase 全 complete 且 Next Step 无未完成项、最近活动超期 → `.planning/_archive/<slug>/`（写 INDEX.md）；保守口径：只移动 `task_plan.md`/`progress.md`/`findings.md`，其他文件保留原目录 |
+| compose | `crew msg cleanup --compose-days 7 [--apply]` | 超过 TTL 的运行目录删除；`_archive-*` 不动 |
 | 运行日志 | 同上，`--log-max-mb 50 --log-keep-mb 10` | `agent-log.jsonl`/`dispatch-log.jsonl` 超阈值删最早部分、保留最新，不备份（复用 T227 实现） |
 
 - 所有移动写清理记录：inbox/运行目录 → `.crew/runtime/cleanup-log.jsonl`；plan → `.planning/_archive/cleanup-log.jsonl`；dry-run 输出同等清单且零写入。

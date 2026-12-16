@@ -9,11 +9,11 @@
 
 - 回执真源是 `<git-common-dir>/crew/inbox/<receipt_id>.json`；先原子落盘再推送，推送失败不影响回执成立。
 - `crew_paths.py` 解析 common-dir：linked worktree 共享主仓 inbox，回执**不需要合并带回**。
-- 读取用 `crew-msg.py ls --unread`，标记已读用 `crew-msg.py ls --mark-read <id>`（或 `--mark-read --quiet <id>`）；游标只记读取进度，不改回执状态、不删回执文件。
+- 读取用 `crew msg ls --unread`，标记已读用 `crew msg ls --mark-read <id>`（或 `--mark-read --quiet <id>`）；游标只记读取进度，不改回执状态、不删回执文件。
 
 ### 推送注入与通知降噪（T225）
 
-`crew-msg.py` 推送回执时按以下顺序判定，`--via herdr` 同样不得绕过硬门：
+`crew msg` 推送回执时按以下顺序判定，`--via herdr` 同样不得绕过硬门：
 
 1. **硬门**：目标 `agent_status` 为 `working`/`blocked`/`awaiting_approval`，或存在未闭合审批 → 不注入，只写收件方 inbox。
 2. **非硬门**：以输入区双采样 verdict 为主——`empty` 注入；`content`/`unknown` 落 inbox。herdr `pane.focused` 只写入审计，不再单独决定是否注入；配置 `guard.focusedEmptyInject` 关闭时保留失焦直接注入、聚焦/未知保守落 inbox。
@@ -21,7 +21,7 @@
 
 ## 读 → 判 → 标读（FB-067）
 
-- `crew-msg.py read <id>` 默认只读不标；核收判定后必须显式标读，防重复叫醒（可一步 `read --mark-read <id>`，已注入回执用 `ls --mark-read --quiet <id>`）。
+- `crew msg read <id>` 默认只读不标；核收判定后必须显式标读，防重复叫醒（可一步 `read --mark-read <id>`，已注入回执用 `ls --mark-read --quiet <id>`）。
 - **已读 ≠ 已处置**：处置以回执 `status` + plan 为准；只标读不判定视为未核收。
 
 ## R2 回执字段（一次性写全）
@@ -36,7 +36,7 @@
 | 工位与内容 | `work_slot`、`findings[]`、`summary` |
 | blocked 必填 | `missing[]`（缺的事实/授权/数据/环境） |
 
-闸门/派生可选字段（与 `crew-msg.py`、`receipt_gate.py` 对齐）：
+闸门/派生可选字段（与 `crew msg`、`receipt_gate.py` 对齐）：
 
 | 类别 | 字段 |
 |---|---|
@@ -53,9 +53,9 @@
 - 返工/修复/升级类任务的 `findings[]` 首条写「根因：成立」或「根因：修正为…」，形成派单—回执闭环。
 - 一次性写全；已发回执不改写，发现错误另发更正并说明作废（FB-068）。
 - **待验断言一行（deferred 验证登记，仅交付类回执）**：`kind=work` 且交付中含 defer 时，回执 `summary` 固定写 `待验断言：无`，或 `待验断言：backlog:<ID>[；backlog:<ID>]`（自由文本，不新增 JSON 字段，**不写进 `task_refs`**——`task_refs` 只指向本单实际完成对象，避免闸门把待验项判成本单已完成）。非交付类（review/investigation/design）不要求。helm 核对命令（必须 `-E`，否则 `|` 按字面量匹配不到）：对回执 `summary` 及 `evidence` 中 `report:` 指向的报告执行 `grep -nE '随下一批|另立单|后续|待 e2e|暂不验' <文件>`，命中且 `待验断言：无` → 打回。存量回执不追溯。
-- **写入口脚本化与证据校验（T186）**：回执/证据/任务状态/plan 段落等关键写入一律走脚本入口（`crew-msg.py write`、`crew-write.py`、`crew-claude.py`、`plan-status.py`、`crew-ops.py plan next-step`（Next Step 节，T251）、`crew-ops.py progress append`），直写不合规。`crew-msg.py write` 校验 `evidence[]`：必须是文件/命令/`commit:`/`receipt:`/`report:`/`changelog:` 指针；标准写法另含 `cross:<项目>:<ID>`、`review-commit:<sha>`、`fingerprint:<值>`、`<path>`、`<命令 -> 结果>`（如 `test_x 9 OK`），`commit:` 后可附说明；空值、公式化（无/待补/同上等）拒收；重复项自动去重；路径不存在或 commit/receipt 非法拒收。
+- **写入口脚本化与证据校验（T186）**：回执/证据/任务状态/plan 段落等关键写入一律走脚本入口（`crew msg write`、`crew write`、`crew claude`、`crew plan status`、`crew ops plan next-step`（Next Step 节，T251）、`crew ops progress append`），直写不合规。`crew msg write` 校验 `evidence[]`：必须是文件/命令/`commit:`/`receipt:`/`report:`/`changelog:` 指针；标准写法另含 `cross:<项目>:<ID>`、`review-commit:<sha>`、`fingerprint:<值>`、`<path>`、`<命令 -> 结果>`（如 `test_x 9 OK`），`commit:` 后可附说明；空值、公式化（无/待补/同上等）拒收；重复项自动去重；路径不存在或 commit/receipt 非法拒收。
 
-- **回执体积硬上限（T191/T242）**：单条回执落盘 JSON（indent=2）≤4096 字节，`crew-msg.py write` 超限拒收（rc=1，不静默截断，schema 不变）；投递审计字段也不得把回执推过上限。回执只写「结论 + 指针」：summary 写结论/下一步；长文、命令原始输出放 `.planning/<task>/evidence/` 等报告文件，evidence 用 `report:<path>` / `commit:<sha>` 指针；**T242 起回执不传 `changed_files[]`，只写 `commit` + 可选 `worktree`/`branch`**（worker 自行提交，总舵不再代收文件清单）；findings/evidence 每项一行。超限提示会列出主要字段（含闸门 gate）字节占用与精简方向；存量历史回执不追溯。
+- **回执体积硬上限（T191/T242）**：单条回执落盘 JSON（indent=2）≤4096 字节，`crew msg write` 超限拒收（rc=1，不静默截断，schema 不变）；投递审计字段也不得把回执推过上限。回执只写「结论 + 指针」：summary 写结论/下一步；长文、命令原始输出放 `.planning/<task>/evidence/` 等报告文件，evidence 用 `report:<path>` / `commit:<sha>` 指针；**T242 起回执不传 `changed_files[]`，只写 `commit` + 可选 `worktree`/`branch`**（worker 自行提交，总舵不再代收文件清单）；findings/evidence 每项一行。超限提示会列出主要字段（含闸门 gate）字节占用与精简方向；存量历史回执不追溯。
 
 ## 状态语义与判定表摘要
 
@@ -84,14 +84,14 @@
 
 ## 写入纪律（O1–O3、P1–P3）
 
-- **O1 声明先于写入**：写前用 `python3 scripts/crew-ticket.py claim --owner <工位> <仓库相对路径...>` 声明占用；未声明不得写入。覆盖检测按「改动路径 vs 占用键」比对，`.planning/**` 与派生看板等编排自写路径不计入；「占用表非空」不等于已声明（T98）。
+- **O1 声明先于写入**：写前用 `crew ticket claim --owner <工位> <仓库相对路径...>` 声明占用；未声明不得写入。覆盖检测按「改动路径 vs 占用键」比对，`.planning/**` 与派生看板等编排自写路径不计入；「占用表非空」不等于已声明（T98）。
 - **O2 冲突即停**：目标已被占用时立即停止相关写入，回执 `blocked` 并列出冲突项；不抢占、不协商共写。
 - **O3 释放与回收**：切片结束（完成/中止/失败）立即 `release`；失联占用由派单方核验后回收，不得静默覆盖。
 - **P1 单写者**：同一文件/资产同一时刻只有一个写者。plan 由 owner 写，非 owner 只发回执；单流单 worker 时 worker 即 owner。
 - **P2 锁**：占用变更、回执入库、状态迁移等互斥动作串行执行；锁只保护临界区，不跨长任务持有。
 - **P3 原子写**：回执、占用、注册表、事件日志等共享状态文件原子替换写入；读者不得看到半份内容。
 - **提交显式路径**（FB-071/T242）：worker 自行提交：`git add/commit -- <路径>` 或独立 worktree；禁止把他人暂存的改动卷入提交；回执写 commit（+可选 worktree/branch）。
-- **报告落盘统一口径**：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `crew-write.py --from-transcript`，claude 走 `crew-claude.py` stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底；审批等待不自救，检测归 guard 卡死检测。
+- **报告落盘统一口径**：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `crew write --from-transcript`，claude 走 `crew claude` stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底；审批等待不自救，检测归 guard 卡死检测。
 
 ## worker 交付纪律（D3–D6、S4.3）
 
@@ -102,7 +102,7 @@
 - **不弹框、走 blocked（T154）**：非总舵角色禁用交互式选择框、提问工具与「请确认后继续」式等待；需要人工决策、授权或权限时立即停止当前动作，以 `blocked` 回执（`missing[]` 写清事实/授权/数据/环境）上报总舵——blocked 回执是唯一上报通道。
 - **S4.3 不假完成（T242）**：`status=done` 必须带可复验 `evidence[]`；工作/交付类回执须带 worker 自行提交的 `commit`（可选 `worktree`/`branch`），不再以 `changed_files[]` 作判据；旧回执无 `commit` 时兼容读 `changed_files[]`；缺证据不得报完成。
 - **T242 自行提交**：每个工单完成后由 worker 在对应仓/worktree 内自行 commit（显式路径 `git add/commit -- <路径>`，遵循仓库提交约定/独立 worktree，禁卷他人暂存改动）；回执只传 `commit`（+ 可选 `worktree`/`branch`），不传 `changed_files[]`；总舵/大副核收 commit 与边界，不再代收文件清单。
-- **worktree 切片**：开工前跑 `worktree-watch.py --whereami --expect-path <树> --expect-branch <分支>`；只写工单指定路径；不写 `.planning/**`；回执在任意树内执行都落 common-dir。
+- **worktree 切片**：开工前跑 `crew worktree-watch --whereami --expect-path <树> --expect-branch <分支>`；只写工单指定路径；不写 `.planning/**`；回执在任意树内执行都落 common-dir。
 - **红线优先（硬，T207）**：工单要求与 `references/` 红线（如 `login.md` 禁跨会话复用/复制 cookie）或项目数据安全冲突时，**红线优先**：停止执行，按 `blocked` 回执引用条款与冲突事实，不得照单执行。
 - **首报后执行已收工单**：首报后必须执行已收工单；工单要素已明确则直接实施，不等待二次确认；不明确时立即 blocked 回执上报，不原地提问/等待（红线/不可逆/范围变更按 D5 AMEND）。
 - **无人值守 shell（T164，硬）**：无人值守禁用 shell `rm`/`mv` 删除/覆盖（会卡人工确认）；改走 Python：`os.remove` 删文件、`shutil.rmtree` 删目录、`os.rename` 同盘移动、`shutil.move` 跨盘移动。
@@ -115,10 +115,10 @@
 
 ## R5 反馈分诊
 
-- **编排问题上报路径（全员，硬）**：工作中发现自身任务之外的流程/编排问题（派单不合理、角色规则不合理、重复派发、多读无意义文档等），立即 `python3 scripts/crew-msg.py write --kind ops` 报总舵（或 blocked 回执），只报不修、不沉默；总舵汇总后按 P0/P1 分诊（重复/低效派单=P0），重要项报 Captain。
+- **编排问题上报路径（全员，硬）**：工作中发现自身任务之外的流程/编排问题（派单不合理、角色规则不合理、重复派发、多读无意义文档等），立即 `crew msg write --kind ops` 报总舵（或 blocked 回执），只报不修、不沉默；总舵汇总后按 P0/P1 分诊（重复/低效派单=P0），重要项报 Captain。
 - 发现先分四路，不混用：①阻断级走回执 `blocked` + 即时推送；②repo 犯错记该流 plan `## Errors Encountered`（回执 findings 带出）；③跨项目认知由总舵/大副当场 inone 推送，船员只报不推、不写 auto-memory；④仅编排/流程/提示词问题进 feedback 信箱并预填「预判去向」。
-- **当轮转 T（T83）**：④流程问题登记后用 `python3 scripts/crew-bug.py add --title … --evidence … --priority P1` 一次写 feedback 表与 portfolio Backlog（校验 ID/字段、原子写），不手改两张表（流程缺陷/反馈走本入口；交付待验断言由 helm 在 Backlog 登记 `[待验]` 行，见 plan-discipline.md:16）；超过 7 天仍「待复盘」且无去向的由 guard 记 warn。
-- **重复/无意义/低收益派单=P0 级 bug（T180）**：判据与判例见 `plan-discipline.md` §1「派单前红线」；此类流程缺陷按 P0 走 `crew-bug.py add --priority P0` 立项。
+- **当轮转 T（T83）**：④流程问题登记后用 `crew bug add --title … --evidence … --priority P1` 一次写 feedback 表与 portfolio Backlog（校验 ID/字段、原子写），不手改两张表（流程缺陷/反馈走本入口；交付待验断言由 helm 在 Backlog 登记 `[待验]` 行，见 plan-discipline.md:16）；超过 7 天仍「待复盘」且无去向的由 guard 记 warn。
+- **重复/无意义/低收益派单=P0 级 bug（T180）**：判据与判例见 `plan-discipline.md` §1「派单前红线」；此类流程缺陷按 P0 走 `crew bug add --priority P0` 立项。
 - **流程问题按 bug 闭环（T131）**：④类不得以「下次注意 / 待排期」收尾，必须走定性 → 根因 → 修复 → 验证 → 关闭；只登记不修复视为未处置。总舵自身判断错误（误报、错判、错误立项）同样按 bug。
 - **先归因再定去向**：同源合并、异源拆分、重排或关闭；去向写入 feedback 行「预判去向」或 plan Decisions（合并/拆分/重排/关闭各留痕），不机械一条一单。
 - **举一反三（硬）**：修一处必须扫描同类（跨角色 / runtime / 入口 / 检查项），列同类清单并一并修；仅改被点名处按未完成处理。

@@ -12,7 +12,7 @@
 
 ### Phase 1: 量化与只读边界
 - owner: scout
-- [ ] 记录基线：`wc -c` 角色覆层、组合产物、CONTEXT、独立编排文件 docs/crew/AGENTS-orchestration.md；`python3 scripts/plan-status.py --digest --boot | wc -c`
+- [ ] 记录基线：`wc -c` 角色覆层、组合产物、CONTEXT、独立编排文件 docs/crew/AGENTS-orchestration.md；`crew plan status --digest --boot | wc -c`
 - [ ] 拆分账本：基类（模板 + `_shared`）/ 项目覆盖层 / 配置注入 各占字节，合计与组合产物对账
 - **Status:** pending
 
@@ -33,12 +33,12 @@
 ### Phase 4: 实施
 - owner: builder
 - [ ] 按方案迁移，单写者按 `receipts.md` 占用/释放纪律执行；只改工单范围
-- [ ] 覆盖层/ CONTEXT 改动后重跑 `python3 scripts/init.py --refresh-block --confirm`（仅独立编排文件）
+- [ ] 覆盖层/ CONTEXT 改动后重跑 `crew init --refresh-block --confirm`（仅独立编排文件）
 - **Status:** pending
 
 ### Phase 5: 验证与证据
 - owner: builder
-- [ ] `python3 scripts/doctor.py --only role.overlay_budget`、`--only context.baseline` 均 pass（无 warn 触发项）
+- [ ] `crew doctor --only role.overlay_budget`、`--only context.baseline` 均 pass（无 warn 触发项）
 - [ ] 复算前后字节表与 `--digest --boot` 首屏字节；BOOT ≤4KB、组合 ≤10KB（helm/firstmate ≤10140B）、CONTEXT ≤3KB、独立编排文件 ≤6KB
 - [ ] 证据落盘：命令 → 通过/失败 + 前后体积表
 - **Status:** pending

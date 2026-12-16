@@ -17,5 +17,5 @@
 ## 3. 校验
 
 ```bash
-python3 scripts/plan-status.py --playbooks .planning/playbooks
+crew plan status --playbooks .planning/playbooks
 ```

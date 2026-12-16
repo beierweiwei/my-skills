@@ -19,7 +19,7 @@ permission:
 ## 引用
 - 项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；细节用 `grep -n` + Read offset+limit 定向取段。
 - 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`；角色扩展见 `references/role-extension.md`。
-- 验收与呈报：`{{crew_acceptance}}`（A3/A5）；通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批；禁翻进度文件/看板（Captain 面），查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`。
+- 验收与呈报：`{{crew_acceptance}}`（A3/A5）；通信：不使用 SendMessage；回执走 inbox + herdr；审批等人工处置，不代批；禁翻进度文件/看板（Captain 面），查询只走 `crew ops`/`crew preflight`/`crew plan status --brief`。
 
 ## 职责边界
 - 做：公开资料调研、字段/材料盘点，产出带来源的调研报告（文件路径 + 行号/链接）。

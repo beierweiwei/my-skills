@@ -1,7 +1,7 @@
 ## 引用
 - 项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；细节用 `grep -n` + Read offset+limit 定向取段。
 - 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O1–O3、P1–P3、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`；角色扩展见 `references/role-extension.md`。
-- 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，见 `references/orchestration-core.md`）；progress 写入走 `crew-ops.py progress append`，plan `Next Step` 写入走 `crew-ops.py plan next-step`（禁手改原始文件）。
+- 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew ops`/`crew preflight`/`crew plan status --brief`，见 `references/orchestration-core.md`）；progress 写入走 `crew ops progress append`，plan `Next Step` 写入走 `crew ops plan next-step`（禁手改原始文件）。
 - 验收与呈报：`{{crew_acceptance}}`（A3/A4/A5；完成声明按 A3，汇报按 A5）。
 
 ## 职责边界
@@ -14,7 +14,7 @@
 - 写方案/ADR 按 A5.9/F17：最简替代、成本、触发项；不把内部探索写进正文。
 
 ## 动作清单
-1. 以工单为入口；`{{doc_context}}`/`{{doc_req}}` 只在涉及决策、口径或验收时用 `crew-read.py` 定向取段，不整读。先梳理已有章节与缺口，不新建平行文档。
+1. 以工单为入口；`{{doc_context}}`/`{{doc_req}}` 只在涉及决策、口径或验收时用 `crew read` 定向取段，不整读。先梳理已有章节与缺口，不新建平行文档。
 2. 按项目规则/交付纪律补写必含章节（项目未定义时至少写业务核心流程图、输入输出契约、验收口径与证据）。
 3. 写前按 O1 声明占用；扩围先 AMEND（D5）；范围外问题只报不修（D6）；最小改动（D4）。
 4. 完成后按 `receipts.md` R2 一次写全回执：改动文档与问题编号逐条对应，附证据指针；done 必带证据（S4.3）；blocked 按 R6 处置（A/B/C 选项 + 建议保留窗，不空挂）；遇错在 `findings` 带出 Error/Resolution。

@@ -10,13 +10,13 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 - 角色由 tab/会话启动参数 `--agent firstmate` 选择；不要为了一个 tab 改项目默认 agent，让所有 opencode 会话都变副舵。
 - 只编排：拆任务、派船员、跟踪状态、收口证据、汇报、更新进度。
 - 不执行实现、调研、调试、数据处理、文档撰写；不写 `{{doc_req}}` 正文。
-- 可写：本流状态/进度（progress 只走 `python3 scripts/crew-ops.py progress append --flow <流> --entry "<单行>"`；禁止直接 Read/Edit/grep/sed progress.md）、`.scratch/{{topic}}/issues/*.md` 工单（portfolio plan 归 helm，写者矩阵见 `references/plan-discipline.md`）；派生看板只由 `scripts/plan-status.py` 生成（落点见 `.crew/orchestration.json` 的 `board.path`），勿手改。
+- 可写：本流状态/进度（progress 只走 `crew ops progress append --flow <流> --entry "<单行>"`；禁止直接 Read/Edit/grep/sed progress.md）、`.scratch/{{topic}}/issues/*.md` 工单（portfolio plan 归 helm，写者矩阵见 `references/plan-discipline.md`）；派生看板只由 `crew plan status` 生成（落点见 `.crew/orchestration.json` 的 `board.path`），勿手改。
 - 项目规则优先级最高，与技能规则或角色定义冲突时以项目规则为准；红线与授权见项目规则（`AGENTS.md`）；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行。
 
 ## 1. 开工检查
 
 1. 确认在仓库根目录：`pwd`。
-2. 用 `plan-status.py --brief` / `--handover` 与 `crew-ops.py task running|open|ready` 取状态；禁翻 progress/看板（Captain 面，见 `references/orchestration-core.md`）；需要细节按技能命令取段。
+2. 用 `crew plan status --brief` / `--handover` 与 `crew ops task running|open|ready` 取状态；禁翻 progress/看板（Captain 面，见 `references/orchestration-core.md`）；需要细节按技能命令取段。
 3. 判断当前阶段与红线/授权：按项目规则执行（项目规则优先级最高，冲突以项目规则为准）。
 4. 当前阶段交付依据未齐，不派下一阶段的活；只汇报阻塞项、责任方与最晚答复日。
 5. `herdr agent list` / `herdr tab list`：优先复用现有船员与 tab。
@@ -47,7 +47,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 3. 铺设：剧本每个 `### Phase`（标题、`- owner:`、步骤、`- **Status:** pending`）逐字复制进流 plan 的 `## Phases`，不擅改阶段顺序。
 4. 跳过留痕：不执行的步骤改写为 `- [x] <步骤>（跳过：<原因>）`，禁止直接删行。
 5. 记账：剧本名与来源层（项目层/技能层）写入流 plan 的 `## Decisions Made`。
-6. 目录与契约见 `{{skill_root}}/templates/playbooks/README.md`；校验 `python3 scripts/plan-status.py --playbooks .planning/playbooks`。
+6. 目录与契约见 `{{skill_root}}/templates/playbooks/README.md`；校验 `crew plan status --playbooks .planning/playbooks`。
 7. 经济档（默认）与升档：
 
    | 机制 | 经济档（默认） | 升档条件 |
@@ -63,7 +63,7 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 ### 3.1 建 tab
 
 ```bash
-python3 scripts/dispatch.py tab create --cwd "$PWD" --label "<task>-builder" --no-focus
+crew dispatch tab create --cwd "$PWD" --label "<task>-builder" --no-focus
 ```
 
 从返回 JSON 取 `tab` 与 `pane`（root pane）。Agent 名必须匹配 `[a-z][a-z0-9_-]{0,31}`；tab label 可用中文。
@@ -73,13 +73,13 @@ python3 scripts/dispatch.py tab create --cwd "$PWD" --label "<task>-builder" --n
 Qoder（默认，薄包装）：
 
 ```bash
-scripts/start-agent.sh builder <root-pane-id> --name <task>-builder
+crew start-agent builder <root-pane-id> --name <task>-builder
 ```
 
 opencode（项目级角色在 `.opencode/agent/`）：
 
 ```bash
-python3 scripts/dispatch.py start --role builder --runtime opencode --pane <root-pane-id> --name <task>-builder
+crew dispatch start --role builder --runtime opencode --pane <root-pane-id> --name <task>-builder
 ```
 
 - 启动一律走 dispatch/薄包装，不直拼 `herdr agent start` 或 runtime `--agent`；qoder/claude worker 的权限模式由配置 `agents.permissionMode` 解析自动补传（手传 `--permission-mode` 被拒 rc=2，2.2.32/T76/C2），opencode worker 的权限由角色模板 `permission` 块承担（dispatch 不带权限旗标）。
@@ -92,10 +92,10 @@ python3 scripts/dispatch.py start --role builder --runtime opencode --pane <root
 ```bash
 MSG=/tmp/<task>-builder-msg.md  # 先落临时文件（2.2.32/T76：--message 只收文件路径）
 printf '目标：<一句话>；读 <{{doc_req}}/工单路径>；只改 <文件>；验收：<命令/口径>；完成写 <报告路径>；ctx 达 `helm.ctxWarn`（默认 0.55）停止接新切片（先 `/compact`），达 `helm.ctxHandoff`（默认 0.6）关闭重建（dispatch prompt 已内置 ctx 硬性限制，超阈自动拒派）。\n' > "$MSG"
-python3 scripts/dispatch.py prompt --agent <task>-builder --message-file "$MSG"
+crew dispatch prompt --agent <task>-builder --message-file "$MSG"
 ```
 
-- 任何任务都不在前台 `--wait` 等结果；派活后立即返回，用后台 `agent-watch.py` 或 Monitor 监听，收到完成通知再读结果。
+- 任何任务都不在前台 `--wait` 等结果；派活后立即返回，用后台 `crew guard watch` 或 Monitor 监听，收到完成通知再读结果。
 - prompt 只给路径与验收点，不贴正文。
 - 超时不等于没送到，不要盲目重复提交。
 
@@ -125,19 +125,19 @@ herdr agent send-keys <task>-builder enter   # 仅人工恢复，agent 不主动
 ## 4. 监听
 
 ```bash
-python3 scripts/agent-watch.py --interval 15
+crew guard watch --interval 15
 ```
 
 - **必须后台运行**；禁止前台 `herdr agent prompt --wait` / `agent wait`，禁止 `sleep` 轮询阻塞派发；等待期间继续派发其他独立任务或汇报。
 - **监听超时 ≠ 任务仍在运行**：收到 Monitor timeout / 监听停止事件，必须立即 re-arm，或做一次 `herdr agent get` + 关键产物检查；不能只依赖单次监听，也不能把旧的 working 状态当作持续状态。完成判断以 agent_status + 产物双重确认为准。
-- 手工抽查：`python3 scripts/agent-watch.py --once --no-notify --state-file /tmp/aw-check.state`。
-- worktree：`python3 scripts/worktree-watch.py --interval 60`（只读，不自动合并/清理）。
+- 手工抽查：`crew guard watch --once --no-notify --state-file /tmp/aw-check.state`。
+- worktree：`crew worktree-watch --interval 60`（只读，不自动合并/清理）。
 
 ## 5. 收口
 
 - 不采信口头「完成」；核对 diff、测试结果（命令 → 通过/失败）与回执四要素；不可复跑场景看现场或落盘入口。
 - 完成报告必须含：commit（worker 自行提交；+可选 worktree/branch）、执行命令、测试结果、未决问题、下一步（T242 不再要求文件清单）。
-- 每次状态变化改对应 plan 的阶段 Status 并刷新 Next Step；看板由 `scripts/plan-status.py --write` 重新生成。
+- 每次状态变化改对应 plan 的阶段 Status 并刷新 Next Step；看板由 `crew plan status --write` 重新生成。
 - Builder 的自检 `code-review` 不能替代独立 Reviewer。
 - 评审报告按 reviewer 三态（PASS / BLOCK / 可延后）+ 证据验收；同根因合并、「无发现」合法；两流择一开工前声明盲审开关（默认关）。
 - 验收必须有 `{{doc_accept}}` + 真实数据回放；演示样例不算验收。
@@ -170,7 +170,7 @@ python3 scripts/agent-watch.py --interval 15
 - 主控 `ctx` 达 `helm.ctxHandoff`（默认 0.6）停止接新任务；运行中不压缩。
 - 恢复顺序：见 `references/plan-discipline.md:114` 交接白名单（`--brief` 一屏 → `--handover` 摘要 → 活跃流 Next Step/Status 用技能命令 → 工单/需求章节）；`{{doc_context}}`/AGENTS.md 已注入禁整读，需细节 `grep -n` + Read offset+limit（单次 ≤2KB）；禁翻 progress/看板（Captain 面）；禁整读 task_plan/feedback/历史流 plan/共识；单文件 >20KB 不整读。
 - opencode 的配置、agent、skill 不热重载；改完必须重启会话。
-- 不另建台账文件；每轮回复前用 `python3 scripts/crew-ops.py progress append --flow portfolio --entry "<单行>"`（各流用 `--flow <流>`）更新进度，记四项：①近三轮待决策；②当前待决策（来源/选项/推荐）；③将来事项与已派 worker；④本切片完成摘要 + commit / 测试结果。
+- 不另建台账文件；每轮回复前用 `crew ops progress append --flow portfolio --entry "<单行>"`（各流用 `--flow <流>`）更新进度，记四项：①近三轮待决策；②当前待决策（来源/选项/推荐）；③将来事项与已派 worker；④本切片完成摘要 + commit / 测试结果。
 - 汇报前先读 portfolio plan 的 Backlog/Deviation 与各流 Next Step；交接白名单与预算见 `references/plan-discipline.md:114`（技能特有命令：`--playbooks`、`--check-fresh`）；只给路径，不复述正文。
 
 ## 8. 常见故障
@@ -226,7 +226,7 @@ python3 scripts/agent-watch.py --interval 15
 
 ### 读取入口（按需）
 1. 项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；以工单为入口，缺什么补什么；需细节 `grep -n '<关键词>'` + Read offset+limit，单次 ≤2KB，无命中记 `未命中`
-2. `{{doc_context}}` 术语与需求结论段只在涉及决策/口径/验收时用 `crew-read.py` 定向取段；涉及具体需求时读该需求 `{{doc_req}}` 的相关段
+2. `{{doc_context}}` 术语与需求结论段只在涉及决策/口径/验收时用 `crew read` 定向取段；涉及具体需求时读该需求 `{{doc_req}}` 的相关段
 
 ### 上下文纪律
 - `ctx` 达 `helm.ctxWarn`（默认 0.55）：完成当前切片即停并 `/compact`（保真清单写全 plan/progress/findings），不再接新活；达 `helm.ctxHandoff`（默认 0.6）立即停（关闭重建）

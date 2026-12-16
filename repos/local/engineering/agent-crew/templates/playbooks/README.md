@@ -43,7 +43,7 @@
 
 1. 选板与铺设：按任务类型选剧本，剧本名与来源层（项目层/技能层）记入该流 plan 的 `## Decisions Made`；剧本每个 Phase（标题、`- owner:`、步骤、Status 行）**逐字铺进**该流 `task_plan.md` 的 `## Phases`，不擅改阶段顺序。
 2. 跳过留痕：不执行的步骤改写为 `- [x] <步骤>（跳过：<原因>）`，禁止直接删行；跳过与改序原因记入 `## Decisions Made`。各剧本「跳过规则」节只列本剧本的可跳过/不可跳过项。
-3. 报告落盘：唯一正文见 `maintain-verification.md`「运行记录」——禁止正文进 Bash 命令文本；qoder 用 `crew-write.py --from-transcript`，claude/opencode 通道与分段兜底见该节。本库其余剧本只引用，不复制。
+3. 报告落盘：唯一正文见 `maintain-verification.md`「运行记录」——禁止正文进 Bash 命令文本；qoder 用 `crew write --from-transcript`，claude/opencode 通道与分段兜底见该节。本库其余剧本只引用，不复制。
 4. 选板与升档：经济档默认与升档条件、升档判断权见 `templates/skills/firstmate-dispatch/SKILL.md` §2.1。
 5. 角色→模型选择：配置位置、优先级、透传与审计口径见 `references/dispatch.md`「角色→模型选择」；剧本正文只声明 owner 角色，不写模型/后端。
 
@@ -51,7 +51,7 @@
 
 - 每个剧本 ≥1 个 `### Phase N: <中文阶段名>`，全部位于 `## Phases` 节内；节外说明文字不得出现 `### Phase` 或 Status 行。
 - 每 Phase 恰一行 Status 行，写法 `- **Status:** pending`（与流 plan 模板一致，解析器接受有无行首 `- `）；铺入 plan 后按实际进度改 `pending|in_progress|complete`。
-- Phase 条目只用 `- [ ]` / `- [x]` / `- owner:` / `- plan:`，与 `plan-status.py --help` 及流 plan 骨架一致。
+- Phase 条目只用 `- [ ]` / `- [x]` / `- owner:` / `- plan:`，与 `crew plan status --help` 及流 plan 骨架一致。
 
 ## 新增剧本
 
@@ -61,6 +61,6 @@
 ## 校验
 
 ```bash
-python3 scripts/plan-status.py --playbooks .planning/playbooks   # 项目层
-python3 scripts/plan-status.py --playbooks templates/playbooks   # 技能层（技能源仓内）
+crew plan status --playbooks .planning/playbooks   # 项目层
+crew plan status --playbooks templates/playbooks   # 技能层（技能源仓内）
 ```

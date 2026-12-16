@@ -36,8 +36,8 @@
 ## 运行记录
 
 - 记录落 `.scratch/maintain-verification-<日期>/`（或项目约定的 scratch 位置），**不提交**；至少含 covered（feature 清单）、unreachable（feature + 前置 + 尝试路径）、drift（确认漂移与证据）、outcome。
-- 需要落盘时（不可复跑场景或需留档的 drift 现场）可用 `python3 scripts/crew-evidence.py --out <file> -- <命令>` 采集；可复跑结论在回执写命令 → 通过/失败即可。已落盘件在每次清理/teardown 后复查仍在（`test -f` 或复读），不默认假设。
-- 运行记录/outcome 报告落盘：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测。
+- 需要落盘时（不可复跑场景或需留档的 drift 现场）可用 `crew evidence --out <file> -- <命令>` 采集；可复跑结论在回执写命令 → 通过/失败即可。已落盘件在每次清理/teardown 后复查仍在（`test -f` 或复读），不默认假设。
+- 运行记录/outcome 报告落盘：禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；qoder 用 `crew write --from-transcript --out 目标路径`（正文放 crew-report 围栏并紧接调用），claude 走 crew claude stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；审批等待不可自救，检测归 guard 卡死检测。
 
 ## Phases
 

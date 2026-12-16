@@ -39,7 +39,7 @@
 - [ ] 只审核心要点：不对可编辑字段、极端边界、自证路径无限推演；非核心问题记 P2，不扩本轮范围
 - [ ] 测试文件不逐条审实现（T188）：聚焦 diff/行为/契约/证据可复跑；测试真实性由先红后绿+运行证据保证，无断言/只测 mock/复制实现仍按反凑数阻断
 - [ ] 记录轮次：同一对象最多 3 轮；第 3 轮仍未清零即停止打磨，汇总未决项与选项上报 Captain，不得开第 4 轮
-- [ ] 评审循环内 reviewer 工位保留（T193）：复审用 `dispatch.py prompt --agent <reviewer> --message-file <复审单>` 同工位，PASS/轮次到顶后关闭
+- [ ] 评审循环内 reviewer 工位保留（T193）：复审用 `crew dispatch prompt --agent <reviewer> --message-file <复审单>` 同工位，PASS/轮次到顶后关闭
 - **Status:** pending
 
 ### Phase 3: Clear（阻断清零与留痕）

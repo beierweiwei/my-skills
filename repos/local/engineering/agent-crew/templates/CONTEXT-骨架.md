@@ -16,7 +16,7 @@
 | 工单（Ticket） | 执行层任务卡，只写任务与依赖；落点 `.scratch/<topic>/issues/` | 状态回写 plan |
 | portfolio plan | 多流总览 plan：Goal/Phases(活跃流)/Decisions/Errors/Backlog/Deviation | 落点见 `.crew/orchestration.json` 的 `portfolioDir` |
 | 流 plan | 单条流的 task_plan：Goal/Next Step/Current Phase/Phases/Decisions/Errors | 与 portfolio 同骨架，无 Backlog/Deviation |
-| 派生看板 | 由 `scripts/plan-status.py --write` 从 plan 生成的进度视图，勿手改 | 落点见配置 `board.path` |
+| 派生看板 | 由 `crew plan status --write` 从 plan 生成的进度视图，勿手改 | 落点见配置 `board.path` |
 | 红线与授权 | 由本项目 AGENTS 定义；红线触线即停并上抛 Captain；不可逆/对外动作（推送、删除数据、对外发布等）须 Captain 授权；worktree/分支清理按流程由总舵/大副执行；`验收.md` 是交付依据文档 | |
 | YOLO 模式 | worker/副舵启动时放宽权限确认（qoder/claude：由配置 `agents.permissionMode` 解析自动补传，手传被拒 rc=2；opencode：角色模板 `permission` 块） | 不放宽推送授权与数据安全红线；合并按评审 PASS 执行 |
 

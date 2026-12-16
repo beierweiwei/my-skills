@@ -19,8 +19,8 @@ version: 2.2.115
 | 步 | 谁操作 | 做什么 | 成功判据 |
 |---|---|---|---|
 | 1 | Captain（一次性） | 安装 my-skills（`bash scripts/update-all.sh`，已装则跳过） | 技能目录出现本 `SKILL.md` |
-| 2 | Captain → 对主 agent 说：「在本项目启用 agent-crew 编排」 | agent 执行 `python3 <skillRoot>/scripts/init.py`；需要定制先改 `.crew/orchestration.json` 再重跑 | init 逐产物标注新建/跳过/冲突；无 ERROR |
-| 3 | Captain：「启动总舵」 | agent 执行 `bash <项目>/scripts/start-helm.sh`（内部走 dispatch） | Herdr 出现总舵 tab，总舵 agent 就绪并首报 |
+| 2 | Captain → 对主 agent 说：「在本项目启用 agent-crew 编排」 | agent 执行 `crew init`；需要定制先改 `.crew/orchestration.json` 再重跑 | init 逐产物标注新建/跳过/冲突；无 ERROR |
+| 3 | Captain：「启动总舵」 | agent 执行 `crew start-helm`（内部走 dispatch） | Herdr 出现总舵 tab，总舵 agent 就绪并首报 |
 
 `init` 行为契约（详见 `--help`）：只读检测 git/worktree、角色目录、脚本、`.planning/`、`AGENTS.md`、术语文档与 python3 版本；只写清单内路径（配置、缺失时的角色 stub、受管脚本、AGENTS 编排引用行、`docs/crew/AGENTS-orchestration.md`、portfolio 三文件、术语文档骨架）；不写规则/验收/机制副本、第二份角色文件或组合产物。编排正文落独立文件，AGENTS.md 只维护一行引用；无引用自动追加、旧受管块原位迁移为引用行（块外字节保留），旧标记多对/嵌套/围栏内/缺半 fail closed；幂等，不一致默认不覆盖并列出冲突，`--force` 仅限 `kind:file` 受管文件。
 
@@ -43,12 +43,12 @@ version: 2.2.115
 
 | 命令 | 作用 |
 |---|---|
-| `python3 scripts/dispatch.py compose/start/prompt/close/status/list/tab/pane/worktree` | **唯一** Agent 生命周期、工位与 worktree 创建入口；`start-*.sh` 只是薄包装 |
-| `python3 scripts/init.py` / `upgrade.py` / `doctor.py --root . --profile release --strict --json` | 安装与受管块重渲染 / 受管脚本升级与回滚 / 只读体检（manifest/AGENTS/指针/角色/发现/运行时） |
-| `python3 scripts/crew_paths.py --print` / `crew-state.py` / `crew-msg.py` / `crew-ticket.py` / `crew-guard.py` | 状态目录解析 / 状态机 / 回执 / 占用与收口 / 值守叫醒 |
-| `python3 scripts/plan-status.py --write/--check-fresh/--selftest/--lint/--digest/--reports/--decisions/--promises/--rotate-scope` | 派生看板 / 结构校验 / 交接摘要 / 回执与承诺视图 / 台账轮转 |
-| `python3 scripts/crew-ops.py plan show/next-step --flow <流> [--append T \| --remove T \| --set T]` / `progress tail/append --flow <流>` | 计划/进度只读摘录与统一写入口（Next Step 节 / 自动驾驶里程；原子写、格式校验） |
-| `python3 scripts/pane-audit.py` / `worktree-watch.py` / `crew-lint.py --root <技能仓> [--purity]` | 工位巡检 / worktree 告警与合并三验 / 技能资产自检（不安装到项目） |
+| `crew dispatch compose/start/prompt/close/status/list/tab/pane/worktree` | **唯一** Agent 生命周期、工位与 worktree 创建入口；`crew start-agent`/`crew start-helm` 只是薄包装 |
+| `crew init` / `crew upgrade` / `crew doctor --root . --profile release --strict --json` | 安装与受管块重渲染 / 受管脚本升级与回滚 / 只读体检（manifest/AGENTS/指针/角色/发现/运行时） |
+| `python3 scripts/crew_paths.py --print` / `crew state` / `crew msg` / `crew ticket` / `crew guard` | 状态目录解析 / 状态机 / 回执 / 占用与收口 / 值守叫醒 |
+| `crew plan status --write/--check-fresh/--selftest/--lint/--digest/--reports/--decisions/--promises/--rotate-scope` | 派生看板 / 结构校验 / 交接摘要 / 回执与承诺视图 / 台账轮转 |
+| `crew ops plan show/next-step --flow <流> [--append T \| --remove T \| --set T]` / `progress tail/append --flow <流>` | 计划/进度只读摘录与统一写入口（Next Step 节 / 自动驾驶里程；原子写、格式校验） |
+| `crew pane-audit` / `crew worktree-watch` / `crew skill-lint --root <技能仓> [--purity]` | 工位巡检 / worktree 告警与合并三验 / 技能资产自检（不安装到项目） |
 
 禁止在角色文件、项目文档、项目脚本里直写 `herdr agent start/prompt/close`、`herdr tab/pane` 变更或 runtime `--agent` 直启；只读 `agent list`/`tab list`/`pane list`/`status` 允许。退出码统一：0 成功；1 校验/授权拒绝；2 待人工；3 环境缺失。
 
@@ -68,6 +68,6 @@ version: 2.2.115
 
 ## 提交与发布边界
 
-- 本技能是项目基础设施安装器；init 只写清单内路径，清单外零写入。原始数据不全量读取；init/upgrade/doctor/dispatch 不读取、不迁移业务数据，不执行项目脚本。版本以 `SKILL.md` frontmatter 的 `version` 为准（`crew-lint.py --version` 可解析），与 `CHANGELOG.md` 同步，安装版记录在项目 `docs/crew/manifest.json`。
+- 本技能是项目基础设施安装器；init 只写清单内路径，清单外零写入。原始数据不全量读取；init/upgrade/doctor/dispatch 不读取、不迁移业务数据，不执行项目脚本。版本以 `SKILL.md` frontmatter 的 `version` 为准（`crew skill-lint --version` 可解析），与 `CHANGELOG.md` 同步，安装版记录在项目 `docs/crew/manifest.json`。
 - 推送、花钱采购、客户数据与对接人（含删除/清理数据）、法律合规与风险确认、主数据/架构口径、范围与验收口径变更属 Captain 决策，Agent 不得自批；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行。
 - 各流收口由总舵按独立验证证据判定（A3.5），不设 Captain 签认环节；不可逆/对外动作（推送、删除数据等）与关键决策（D7 五类）仍按原授权；worktree/分支清理按流程执行。

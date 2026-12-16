@@ -28,7 +28,7 @@ mkdir -p "$tmp/.crew"
 crew_dir="$(git -C /path/to/project rev-parse --path-format=absolute \
   --git-common-dir)/crew"
 cp "$crew_dir/guard.log" "$tmp/.crew/guard.log"
-python3 scripts/crew-guard.py --root "$tmp" --crew-dir "$tmp/.crew" --once --json >/dev/null 2>&1 || true
+crew guard --root "$tmp" --crew-dir "$tmp/.crew" --once --json >/dev/null 2>&1 || true
 ls -lh "$tmp/.crew/guard.log"
 ls "$tmp/.crew" | grep -E '\.1$|\.gz$' || echo "无 .1/.gz 备份"
 head -1 "$tmp/.crew/guard.log"   # 应看到「日志轮转」记录
@@ -60,7 +60,7 @@ rm -rf "$tmp"
 ## 3. 自检 `--self-check`
 
 ```bash
-python3 scripts/crew-guard.py --root /path/to/project --self-check
+crew guard --root /path/to/project --self-check
 # alive: guard 运行中（单实例锁被持有） pid=12345   → rc=0
 # not-running: guard 未运行（单实例锁空闲）          → rc=1
 ```
@@ -70,12 +70,12 @@ python3 scripts/crew-guard.py --root /path/to/project --self-check
 
 ## 4. 外部 watchdog（guard 无法自启）
 
-脚本：`scripts/crew-guard-watchdog.sh`。逻辑：`--self-check` 失败 → `nohup`
-拉起 `crew-guard.py`；guard 自身单实例锁兜底，不会重复拉起第二个实例。
+脚本：`crew guard watchdog`。逻辑：`--self-check` 失败 → `nohup`
+拉起 `crew guard`；guard 自身单实例锁兜底，不会重复拉起第二个实例。
 
 ```bash
-scripts/crew-guard-watchdog.sh --root /path/to/project
-scripts/crew-guard-watchdog.sh --root /path/to/project --dry-run   # 只打印将执行的命令
+crew guard watchdog --root /path/to/project
+crew guard watchdog --root /path/to/project --dry-run   # 只打印将执行的命令
 ```
 
 环境变量：`CREW_ROOT`（缺省项目根）、`CREW_GUARD_PYTHON`（默认 `python3`）、
@@ -95,7 +95,7 @@ Type=oneshot
 # 必须：oneshot 默认 KillMode=control-group，unit 退出会连带杀掉
 # watchdog 刚拉起的 guard；只杀主脚本，保留 guard 进程。
 KillMode=process
-ExecStart=/path/to/project/scripts/crew-guard-watchdog.sh --root /path/to/project
+crew guard watchdog --root /path/to/project
 ```
 
 > 也可改用 `Type=simple` + 脚本自身循环常驻（本脚本当前是一次性探测，
@@ -124,7 +124,7 @@ systemctl list-timers crew-guard-watchdog.timer
 ### cron（无 systemd 时）
 
 ```cron
-* * * * * /path/to/project/scripts/crew-guard-watchdog.sh --root /path/to/project >>/var/log/crew-guard-watchdog.log 2>&1
+* * * * * crew guard watchdog --root /path/to/project >>/var/log/crew-guard-watchdog.log 2>&1
 ```
 
 guard 存活时脚本立即退出（一次 self-check），每分钟执行无额外负担。
@@ -176,8 +176,8 @@ guard 存活时脚本立即退出（一次 self-check），每分钟执行无额
 
 ## 6. 排障
 
-- `doctor.py --only runtime.guard --json`：看 pid 存活与启动命令提示。
+- `crew doctor --only runtime.guard --json`：看 pid 存活与启动命令提示。
 - 拉起失败：看 `<crew-dir>/guard.watchdog.log`；确认 `python3` 可用、
-  `crew-guard.py` 路径正确、`guard.lock` 未被其它进程长期占用。
+  `crew guard` 路径正确、`guard.lock` 未被其它进程长期占用。
 - 不要手工删除 `guard.lock`（运行中的锁被删会破坏单实例保护）；确认进程
   退出后由 doctor/运维流程处理。

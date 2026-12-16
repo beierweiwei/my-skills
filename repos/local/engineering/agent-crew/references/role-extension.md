@@ -49,7 +49,7 @@
 ## 2. 跨 runtime：不复制，脚本抹平
 
 - **单一文件、按 runtime 选基类**：dispatch 在内存中拼接 `templates/agents/<runtime>/<role>.md` 基类 + `.crew/agents/<role>.md` 扩展（append-only，受保护标题/token 校验），不落盘 runtime 角色文件。
-- **派单直接读角色文件**：dispatch/首注入/启动摘要给出 `.crew/agents/<role>.md` 路径并指示先读、按它履职；完整装配用 `python3 scripts/crew-read.py role <role> [--runtime <栈>]`（技能基类自动装配）。
+- **派单直接读角色文件**：dispatch/首注入/启动摘要给出 `.crew/agents/<role>.md` 路径并指示先读、按它履职；完整装配用 `crew read role <role> [--runtime <栈>]`（技能基类自动装配）。
 - **claude**：`herdr --kind claude` + 首注入（启动摘要 + 角色文件路径）；权限/工具由基类 frontmatter 经启动参数下发。
 - **qoder**：不再依赖 `.qoder/agents/crew*` 注册文件；启动以 `--append-system-prompt` 内联「角色文件指针 + 基类/扩展装配正文」（herdr 0.9.5 AGENT_ARG 约束：控制字符/换行替换为空格单行化，保留指针与正文，UTF-8 ≤100000B fail-loud），并注入首消息；所有 runtime 的 `herdr agent start` 前先等目标 pane shell 就绪（`pane wait-output`，默认 10s 可配，超时 fail-loud）；`--disallowed-tools`/`-m`/`--permission-mode` 照常下发。
 - **opencode**：若 runtime 硬性要求按名发现 agent，dispatch 在 `.crew/runtime/opencode/agents/crew-<role>.md` 生成**只含指针的注册 shim**（不含角色正文，运行时目录默认忽略）；角色正文唯一来源仍是 `.crew/agents/<role>.md`。此为平台边界，后续随 runtime 能力更新收窄。
@@ -58,18 +58,18 @@
 ## 3. 状态/进度/计划文件：命令读写，角色不硬编码路径
 
 - 角色文件只写**权限、职责边界与命令指针**，不硬编码 `.planning/...portfolio/**`、`.planning/<flow>/**` 等具体状态/进度/计划文件路径。
-- 状态/进度/计划文件由技能命令/脚本统一读写（`crew-ops.py`、`plan-status.py`、`crew-write.py`、`crew-report.py`、`crew-msg.py` 等）；写者矩阵与落盘口径见 `references/plan-discipline.md`、`references/receipts.md`。
-- 统一写入口：`python3 scripts/crew-ops.py progress append --flow <流> --entry "<单行文本>" [--section 自动驾驶里程]`（默认/flow 通用；格式校验单行/非空/≤4096B、自动补 `- `、插到章节顶部保持「最新在顶部」rotation 约定、原子写）；读取统一走 `python3 scripts/crew-ops.py progress tail --flow <流>` / `python3 scripts/plan-status.py --brief`。
-- 其他：`crew-ops.py handoff write --flow <流>` 写交接快照；`crew-write.py` / `crew-report.py` 仅作脚本化落盘工具。**禁止 agent 用 Read/Edit/grep/sed 直接读写 progress.md（portfolio 与流均禁止）**。
-- `plan` Next Step 写入入口（T251）：由 owner 走 `python3 scripts/crew-ops.py plan next-step --flow <流> --append "<单行动作>"`（移除/勾销 `--remove "<整条或唯一子串>"`；整体替换 `--set "<条目>"` 可重复传）落盘；只改 `## Next Step` 节并原子写（保留其余章节），校验单行/≤10 条/≤200 字/禁 ✅·[x]，超限或非法 rc≠0 不写盘；读取走 `python3 scripts/crew-ops.py plan show --flow <流> --section "Next Step"` / `python3 scripts/plan-status.py --brief`。不得把「手改原始状态文件」写成角色职责。
+- 状态/进度/计划文件由技能命令/脚本统一读写（`crew ops`、`crew plan status`、`crew write`、`crew report`、`crew msg` 等）；写者矩阵与落盘口径见 `references/plan-discipline.md`、`references/receipts.md`。
+- 统一写入口：`crew ops progress append --flow <流> --entry "<单行文本>" [--section 自动驾驶里程]`（默认/flow 通用；格式校验单行/非空/≤4096B、自动补 `- `、插到章节顶部保持「最新在顶部」rotation 约定、原子写）；读取统一走 `crew ops progress tail --flow <流>` / `crew plan status --brief`。
+- 其他：`crew ops handoff write --flow <流>` 写交接快照；`crew write` / `crew report` 仅作脚本化落盘工具。**禁止 agent 用 Read/Edit/grep/sed 直接读写 progress.md（portfolio 与流均禁止）**。
+- `plan` Next Step 写入入口（T251）：由 owner 走 `crew ops plan next-step --flow <流> --append "<单行动作>"`（移除/勾销 `--remove "<整条或唯一子串>"`；整体替换 `--set "<条目>"` 可重复传）落盘；只改 `## Next Step` 节并原子写（保留其余章节），校验单行/≤10 条/≤200 字/禁 ✅·[x]，超限或非法 rc≠0 不写盘；读取走 `crew ops plan show --flow <流> --section "Next Step"` / `crew plan status --brief`。不得把「手改原始状态文件」写成角色职责。
 
 ## 4. `.crew/` 布局与迁移（旧项目升级路径）
 
 - 配置：`.crew/orchestration.json`（旧 `.planning/orchestration.json` 只读兼容；init/upgrade 迁移后删旧文件；doctor/preflight/lint 报残留并给迁移指引）。
 - 运行状态：`crew_paths.crew_dir(root)` = 主仓根 `.crew/runtime/`（旧 `<git-common-dir>/crew/` → 迁移）；非 git 回退 `<root>/.crew/runtime/`。
 - 忽略规则：`.gitignore` 默认包含 `.crew/runtime/`；只追踪 `.crew/orchestration.json` 与 `.crew/agents/` 等配置/角色源，运行日志/锁/队列/inbox/runs/snapshot/状态 json 不入库。
-- 升级不覆盖：`upgrade.py --apply --confirm` 更新受管脚本/编排正文与版本戳；迁移旧配置、旧 runtime 角色文件、旧运行状态目录；`managed:false` 角色文件保留项目编辑；旧 stub 项目正文提取后写入 `.crew/agents/`。
-- 单条修复：`python3 scripts/init.py --yes`（补齐/迁移角色与配置、清理旧 runtime 角色文件、写入 `.gitignore`）；`python3 scripts/upgrade.py --apply --confirm`（脚本升级+同一迁移逻辑）；随后 `python3 scripts/doctor.py --json`。
+- 升级不覆盖：`crew upgrade --apply --confirm` 更新受管脚本/编排正文与版本戳；迁移旧配置、旧 runtime 角色文件、旧运行状态目录；`managed:false` 角色文件保留项目编辑；旧 stub 项目正文提取后写入 `.crew/agents/`。
+- 单条修复：`crew init --yes`（补齐/迁移角色与配置、清理旧 runtime 角色文件、写入 `.gitignore`）；`crew upgrade --apply --confirm`（脚本升级+同一迁移逻辑）；随后 `crew doctor --json`。
 
 ## 5. 校验门禁
 

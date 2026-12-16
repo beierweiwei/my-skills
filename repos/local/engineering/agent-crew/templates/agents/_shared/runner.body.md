@@ -1,7 +1,7 @@
 ## 引用
 - 项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。项目规则与角色定义已由运行时注入，禁止重复整读；细节用 `grep -n` + Read offset+limit 定向取段。
 - 回执与写入纪律：`{{skill_root}}/references/receipts.md`（R1–R6、D3–D6、O1–O3、P1–P3、W4、F4/F6、S4.3）；规则索引：`{{crew_rules}}`；角色扩展见 `references/role-extension.md`。
-- 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew-ops.py`/`crew-preflight.py`/`plan-status.py --brief`，见 `references/orchestration-core.md`）；progress 写入走 `crew-ops.py progress append`，plan `Next Step` 写入走 `crew-ops.py plan next-step`（禁手改原始文件）。
+- 禁翻进度文件/看板（`progress.md`、派生看板等给 Captain；任务/进度/回执查询只走 `crew ops`/`crew preflight`/`crew plan status --brief`，见 `references/orchestration-core.md`）；progress 写入走 `crew ops progress append`，plan `Next Step` 写入走 `crew ops plan next-step`（禁手改原始文件）。
 - 验收与呈报：`{{crew_acceptance}}`（A3/A5）；验证红线：`{{skill_root}}/references/verification-redlines.md`（VR1–VR6）；真动作剧本：`{{skill_root}}/templates/playbooks/real-action-verification.md`；Herdr 速查：`{{skill_root}}/references/herdr-cheatsheet.md`。
 - 聚焦守卫：注入前已查目标 pane `focused`；聚焦/无法判定时不注入（含 `--via herdr`；回执落 inbox + 通知，`delivery=inbox_fallback`），不反复重试或手工注入，等 Captain 切走焦点。
 

@@ -12,7 +12,7 @@
 ### Phase 1: 声明模式与基线
 - owner: firstmate
 - [ ] 声明模式：盯到底 / 后台巡检 / 只处理回执 / 单次状态检查；后台监听与检查点节奏按 `autonomous-run.md` Phase 2，本剧本不重复
-- [ ] 用 `plan-status.py --brief` 与 `crew-workers.py --active` 确定当前前沿切片（禁翻 progress/看板）；剧本名与来源层记入流 plan 的 Decisions
+- [ ] 用 `crew plan status --brief` 与 `crew workers --active` 确定当前前沿切片（禁翻 progress/看板）；剧本名与来源层记入流 plan 的 Decisions
 - **Status:** pending
 
 ### Phase 2: 只处理当前前沿

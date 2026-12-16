@@ -3,7 +3,7 @@
 > 字段定义以 `references/plan-discipline.md` §2 为准，本文件只给形状。
 
 <!-- agent-crew portfolio plan 骨架。
-     约定（plan-status.py 解析依赖，勿改结构）：
+     约定（crew plan status 解析依赖，勿改结构）：
      - 每个 Phase 标题下恰好一行 `**Status:** pending|in_progress|complete`；
      - Phase 内 `- plan: \`.planning/<流目录>/task_plan.md\`` 行是流 plan 的引用锚点；
      - Phases 是「活跃流」视图（≤4 条），队列只住 Backlog；同一项只在一处。
@@ -48,7 +48,7 @@
 
 ## Current Phase
 
-<!-- 由 plan-status.py 自动推导（首个未完成的 Phase），勿手工维护；全部完成后可改写为收口说明，作看板兜底显示。 -->
+<!-- 由 crew plan status 自动推导（首个未完成的 Phase），勿手工维护；全部完成后可改写为收口说明，作看板兜底显示。 -->
 
 Phase 1
 

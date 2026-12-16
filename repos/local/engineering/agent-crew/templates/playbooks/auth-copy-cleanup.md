@@ -21,7 +21,7 @@
 ### Phase 2: 替换与重生成
 - owner: builder
 - [ ] 精确替换（逐条唯一匹配、可审计）；同句 push 等真实不可逆项保留授权措辞；worktree 清理改「按流程执行」
-- [ ] 模板改后重生成生成物快照（`init.py` 或等价 compose 重生成），并同步 manifest 中对应的 `composedAgents` / `roleStubs` sha256
+- [ ] 模板改后重生成生成物快照（`crew init` 或等价 compose 重生成），并同步 manifest 中对应的 `composedAgents` / `roleStubs` sha256
 - [ ] 不会被 init 覆盖的项目角色 stub 手工同步 description，勿删除项目自有正文
 - **Status:** pending
 
