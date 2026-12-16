@@ -229,7 +229,7 @@ class CrewLintTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(repo.returncode, 0, repo.stderr)
-        self.assertEqual(repo.stdout.strip(), "2.2.115")
+        self.assertEqual(repo.stdout.strip(), "2.2.116")
 
     # ---- 行数预算 --------------------------------------------------------
 

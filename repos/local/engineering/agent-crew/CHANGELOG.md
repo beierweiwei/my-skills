@@ -1,6 +1,23 @@
 # Changelog
 
-## 未发布
+## 2.2.116 — 2026-12-16
+
+本版汇总 CLI 重构 P3–P5（T285–T299）与 guard/dispatch 稳定性修复。
+
+### CLI 重构 P3–P5（T285–T299）关键变更
+
+- **T285 P3 装配收尾**：`start-agent`/`start-helm` 壳逻辑并入 `crew_cli.admin`（参数/输出/退出码等价，不子进程调旧脚本）；顶层 `crew` 命令接线补齐，无待接线占位。
+- **T286 P4a 技能根与分发链**：`core.paths` 统一项目技能目录发现；`tools/sync_resources.py` 同步同 commit 资产入 `crew_cli/resources/`（73 文件）；`crew init`/`upgrade` 从包内资源物化项目技能目录并迁移旧 `skillRoot`，不再同步项目 `scripts/` 副本。
+- **T287 P4b-1 命令指针迁移**：现行文档旧入口写法统一为 `crew <域> <命令>`，新增 `docs/architecture/cli-mapping.md` 映射表。
+- **T288 P4b-2 verify-crew 迁移**：32 个 feature 改用全局 `crew` CLI 与 `crew init --yes` 新技能根夹具。
+- **T289 P4 集成收尾**：134 条旧入口断言按语义等价迁移到 `crew <域> <命令>` 与现行模板文案（28 文件，不删测试、不降强度）。
+- **T290 P4 遗留修复（FB-164）**：preflight 与 `crew msg` 懒导入修复；`crew release-check` 适配新布局；旧命令指针清理与资源同步。
+- **T292 安全修复（FB-166）**：依 T291 取证修复 reaper/pane-audit 误关现役 helm 与跨 workspace 误关；新增 12 例回归。
+- **T293 本仓实切**：项目技能目录物化、去 `skillRoot`、删项目 `scripts/` 副本、guard 切换。
+- **T294 P5-A tests 迁移**：技能源 `scripts/tests/` 全量迁到 `tests/`，删除旧 `scripts/` 入口与副本，lint/CI 命令迁移。
+- **T295 legacy 桥清理**：删除 `crew_cli/guard/legacy.py` 并改包内 import；`crew upgrade --apply` 支持 JSON 与 `--out`；watchdog 日志走 `.crew/runtime`；旧文案清理。
+- **T296/T299 verify-crew 同步**：修复 feature 旧字面量断言与 release-check 注记，32 feature 全 PASS。
+- **T297/T298 P5-B/C**：文档旧指针收尾与资源同步，新增 ADR-014（CLI 工具化与项目技能目录）取代 ADR-011，完成文档审计与发布预检。
 
 ### T282 无活跃流交接读取误判 degraded/fail-closed（FB-162）
 

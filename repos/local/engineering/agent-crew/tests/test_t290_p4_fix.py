@@ -185,7 +185,7 @@ class ReleaseCheckNewLayoutRegressionTest(unittest.TestCase):
             repo, src = self.make_fixture(Path(tmp))
             skill_md = repo / ".qoder/skills/agent-crew/SKILL.md"
             skill_md.write_text(skill_md.read_text(encoding="utf-8").replace(
-                "version: 2.2.115", "version: 2.2.114"), encoding="utf-8")
+                "version: 2.2.116", "version: 2.2.114"), encoding="utf-8")
             proc = run_py_module("crew_cli", [
                 "release-check", "--root", str(repo), "--source", str(src),
                 "--json"])

@@ -123,10 +123,10 @@ class ResourceInitTest(unittest.TestCase):
             self.assertTrue((sdir / rel).is_file(), rel)
         cfg = self.config()
         self.assertNotIn("skillRoot", cfg)
-        self.assertEqual(cfg["skillVersion"], "2.2.115")
+        self.assertEqual(cfg["skillVersion"], "2.2.116")
         manifest = self.manifest()
-        self.assertEqual(manifest["cliVersion"], "2.2.115")
-        self.assertEqual(manifest["skillVersion"], "2.2.115")
+        self.assertEqual(manifest["cliVersion"], "2.2.116")
+        self.assertEqual(manifest["skillVersion"], "2.2.116")
         self.assertEqual(manifest["skillDir"], ".qoder/skills/agent-crew")
         self.assertGreater(len(manifest["assets"]), 50)
         self.assertFalse((self.root / "scripts").exists())
@@ -197,7 +197,7 @@ class UpgradeMigrationTest(unittest.TestCase):
         shutil.rmtree(sdir)
         legacy = self.base / "user-qoder-skills/agent-crew"
         legacy.mkdir(parents=True)
-        (legacy / "SKILL.md").write_text("---\nversion: 2.2.115\n---\n", encoding="utf-8")
+        (legacy / "SKILL.md").write_text("---\nversion: 2.2.116\n---\n", encoding="utf-8")
         cfg = self.config()
         cfg["skillRoot"] = str(legacy)
         self.write_config(cfg)
@@ -215,10 +215,10 @@ class UpgradeMigrationTest(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         cfg = self.config()
         self.assertNotIn("skillRoot", cfg)
-        self.assertEqual(cfg["skillVersion"], "2.2.115")
+        self.assertEqual(cfg["skillVersion"], "2.2.116")
         self.assertTrue((sdir / "SKILL.md").is_file())
         m = json.loads(mpath.read_text(encoding="utf-8"))
-        self.assertEqual(m["cliVersion"], "2.2.115")
+        self.assertEqual(m["cliVersion"], "2.2.116")
         self.assertEqual(m["skillDir"], ".qoder/skills/agent-crew")
         self.assertEqual([e for e in m["entries"] if e["kind"] == "file"], [])
         self.assertTrue(legacy.is_dir())
@@ -230,7 +230,7 @@ class UpgradeMigrationTest(unittest.TestCase):
     def test_upgrade_version_mismatch_rematerializes_and_doctor_fails_before(self):
         self.init()
         skill_md = self.root / ".qoder/skills/agent-crew/SKILL.md"
-        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("2.2.115", "1.0.0"),
+        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("2.2.116", "1.0.0"),
                             encoding="utf-8")
         bad = self.doctor("--only", "skill.source", "--json")
         self.assertEqual(bad.returncode, 1, bad.stdout)
@@ -239,7 +239,7 @@ class UpgradeMigrationTest(unittest.TestCase):
         self.assertIn("crew upgrade", item["next"])
         applied = self.upgrade("--apply", "--confirm")
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
-        self.assertIn("2.2.115", skill_md.read_text(encoding="utf-8"))
+        self.assertIn("2.2.116", skill_md.read_text(encoding="utf-8"))
         good = self.doctor("--only", "skill.source", "--json")
         self.assertEqual(good.returncode, 0, good.stdout)
 
