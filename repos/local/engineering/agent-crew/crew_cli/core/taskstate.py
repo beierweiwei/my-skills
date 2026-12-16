@@ -6,8 +6,8 @@
 也可独立输出 ≤2KB 状态表。
 
 用法:
-    python3 scripts/crew_taskstate.py [--json] [--task T181] [--target <agent>]
-                                      [--hours 24] [--root <path>]
+    crew taskstate [--json] [--task T181] [--target <agent>]
+                   [--hours 24] [--root <path>]
 退出码: 0 正常；3 根目录/crew 目录不可读。
 """
 

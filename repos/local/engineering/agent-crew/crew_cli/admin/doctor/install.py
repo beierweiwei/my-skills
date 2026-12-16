@@ -371,7 +371,7 @@ class InstallChecks:
                 ["--playbooks", str(directory)], timeout=60)
             if rc == 3:
                 problems.append(f"剧本校验不可用：{stderr.strip()[:200]}")
-                next_steps.append("确认 scripts/crew plan status 已随技能安装")
+                next_steps.append("确认 crew plan status 已随技能安装")
             elif rc != 0:
                 detail = (stdout + stderr).strip().replace("\n", "；")[:400]
                 problems.append(f"{layer}剧本结构不合法：{detail}")

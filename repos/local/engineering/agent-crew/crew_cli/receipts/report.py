@@ -102,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="评审/复核报告落盘：仅 .planning/** 或 docs/**，原子写。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "示例：python3 scripts/crew-report.py write "
+            "示例：crew report write "
             "--path .planning/<task>/evidence/review.md "
             "--content-file .scratch/review.md\n"
             "退出码：0 成功；1 内容/路径拒绝或写失败；2 用法错误；3 环境缺失。"

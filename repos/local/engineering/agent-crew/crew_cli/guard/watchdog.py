@@ -21,6 +21,8 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..core import paths as crew_paths
+
 USAGE = """\
 用法：crew-guard-watchdog.sh [--root DIR] [--dry-run]
 
@@ -69,21 +71,11 @@ def _parse_args(argv) -> tuple[dict, int]:
 
 
 def _crew_dir(root: Path) -> Path:
-    """与旧 watchdog 同口径：<git-common-dir>/crew，非 git 回落 <root>/.crew。"""
+    """与 guard 运行目录同源：`core.paths.crew_dir`（`.crew/runtime`）。"""
     try:
-        proc = subprocess.run(  # noqa: S603
-            ["git", "-C", str(root), "rev-parse", "--git-common-dir"],  # noqa: S607
-            capture_output=True, text=True, check=False,
-        )
-        common = proc.stdout.strip() if proc.returncode == 0 else ""
-    except OSError:
-        common = ""
-    if not common:
-        return root / ".crew"
-    common_path = Path(common)
-    if not common_path.is_absolute():
-        common_path = root / common_path
-    return common_path / "crew"
+        return crew_paths.crew_dir(root)
+    except crew_paths.CrewPathsError:
+        return root / ".crew" / "runtime"
 
 
 def _stamp() -> str:
@@ -118,7 +110,7 @@ def main(argv=None) -> int:
     out_log = Path(os.environ.get("CREW_GUARD_WATCHDOG_LOG")
                    or str(crew_dir / "guard.watchdog.log"))
     try:
-        crew_dir.mkdir(parents=True, exist_ok=True)
+        out_log.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
     try:

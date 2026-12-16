@@ -17,12 +17,12 @@
   发现新 pane 时主动重连刷新订阅（`--rescan-interval 0` 关闭）。
 
 用法：
-  python3 scripts/herdr-events.py                 # 常驻，事件边沿输出
-  python3 scripts/herdr-events.py --once          # 只打印 snapshot 摘要
-  python3 scripts/herdr-events.py --main-pane <id>  # 排除指定主控 pane（如编排者所在 pane）
-  python3 scripts/herdr-events.py --include-main  # 连 --main-pane 指定的主控 pane 一起输出
-  python3 scripts/herdr-events.py --debug         # 原始事件打到 stderr
-  python3 scripts/herdr-events.py --socket /path/to/herdr.sock
+  crew guard events                 # 常驻，事件边沿输出
+  crew guard events --once          # 只打印 snapshot 摘要
+  crew guard events --main-pane <id>  # 排除指定主控 pane（如编排者所在 pane）
+  crew guard events --include-main  # 连 --main-pane 指定的主控 pane 一起输出
+  crew guard events --debug         # 原始事件打到 stderr
+  crew guard events --socket /path/to/herdr.sock
 
 主控 pane 排除：不内置任何默认值（不绑定具体 workspace 前缀）。
 `--main-pane <id>` 显式指定要排除的 pane（通常是总舵/编排者所在 pane）；

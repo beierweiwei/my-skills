@@ -2895,9 +2895,9 @@ class PlanStatusArgsTest(GuardTestBase):
                 print("ok")
                 return 0
 
-        from crew_cli.guard import legacy as guard_legacy
-        with mock.patch.object(guard_legacy, "load_scripts_module",
-                               return_value=FakePlanStatus()):
+        from crew_cli.plan import status as plan_status_cli
+        with mock.patch.object(plan_status_cli, "main",
+                               side_effect=FakePlanStatus().main):
             code, output = cg.run_plan_status_args(
                 self.root, ["--rotate", "--apply", "--keep", "10"])
         self.assertEqual((0, "ok"), (code, output))
@@ -2915,9 +2915,9 @@ class PlanStatusArgsTest(GuardTestBase):
                 calls.append(list(argv))
                 return 0
 
-        from crew_cli.guard import legacy as guard_legacy
-        with mock.patch.object(guard_legacy, "load_scripts_module",
-                               return_value=FakePlanStatus()):
+        from crew_cli.plan import status as plan_status_cli
+        with mock.patch.object(plan_status_cli, "main",
+                               side_effect=FakePlanStatus().main):
             cg.run_plan_status(self.root, "--write")
         argv = calls[0]
         self.assertEqual(["--write"], argv[:1])

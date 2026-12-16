@@ -229,9 +229,9 @@ def handover(root, cfg, plans):
 
 
 def _load_preflight_module():
-    """复用未迁域 preflight 检查器（经包内过渡适配，不在此重复实现）。"""
-    from ..guard.legacy import load_scripts_module
-    return load_scripts_module("crew_preflight_for_digest", "crew-preflight.py")
+    """复用包内 preflight 检查器（不在此重复实现）。"""
+    from ..ops import preflight
+    return preflight
 
 
 def _boot_runtime(root: Path, cfg: dict) -> dict:

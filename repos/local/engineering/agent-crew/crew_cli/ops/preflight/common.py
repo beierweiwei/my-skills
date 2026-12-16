@@ -10,7 +10,7 @@
   ④ herdr agent 状态 + ctx：本仓（含 `git worktree list` 的 linked worktree）cwd 的
      agent；ctx 来自 statusline 文件（唯一源，不读屏；缺失/过期/schema 非法标未知）
   ⑤ 总舵 tab 工位违规（T118/FB-087）：本仓非 helm agent 不得位于总舵 tab（健康检查项）
-  ⑥ 看板新鲜度：调用 plan-status.py --check-fresh
+  ⑥ 看板新鲜度：包内调用 `crew plan status --check-fresh`（plan.status）
   ⑦ guard pid：guard.lock + 进程存活 + 锁持有
   ⑧ 工位容量（附项）：本仓工位数与 warn/hard 阈值
   ⑨ 会话读量 + 首报 + 直读（T96 Phase A / T187，warn 不阻断）：按当前 herdr pane
@@ -18,7 +18,7 @@
      Bash 命令数（>4 warn）、首报前是否派单（dispatch.py prompt/start）、Read
      直读数与首报前直读数（>3 warn）、单次 Read >20KB 的大文件（warn 并列路径）。
      首报锚点＝首条带 `--handoff-read-bytes` 的回执命令；T187 直读统计另认
-     `crew-msg.py write`。未检测到锚点时不做首报前判定。定位失败标不可用。
+     `crew msg write`。未检测到锚点时不做首报前判定。定位失败标不可用。
   ⑩ 占用声明（T98/O1，warn 附项）：改动路径无对应占用键时提示「开工前
      claim」并列出未覆盖样例（`.planning/**` 与派生看板不计入）；与 doctor
      claim.coverage 同口径，不改变退出码语义。
@@ -46,7 +46,7 @@
 任务范围 enforce 模式不通过 → 1）。
 
 用法：
-  python3 scripts/crew-preflight.py [--root <仓根>] [--json] [--strict] \\
+  crew preflight [--root <仓根>] [--json] [--strict] \\
       [--wake-ttl 7200]
 """
 
@@ -61,7 +61,6 @@ from pathlib import Path
 from ...core import util as crew_util  # noqa: E402  # ctx 文件源读取 / flock 探测唯一实现
 
 SCRIPT_ROOT = Path(__file__).resolve().parents[3]
-PLAN_STATUS = Path(__file__).resolve().parents[3] / "scripts" / "plan-status.py"
 
 WAKE_FILE = "guard.wake"
 CTXALERT_FILE = "guard.ctxalert"  # T114 round-2：ctx 告警/预警独立留痕（旧格式只读兼容）
@@ -74,7 +73,6 @@ DETAIL_ITEMS_MAX = 10
 UNREAD_SHOW_MAX = 3  # S3：inbox 未读默认展示上限（--full 展开全量）
 CTX_READS_MAX = 8
 HERDR_TIMEOUT = 10.0
-PLAN_STATUS_TIMEOUT = 60.0
 
 WAKE_GENERATED_RE = re.compile(r"^generated_at:\s*(\S+)\s*$")
 

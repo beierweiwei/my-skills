@@ -68,25 +68,41 @@ def herdr_process_info(pane: str) -> dict:
     except herdr_cli.HerdrError as exc:
         raise RuntimeError(str(exc)) from exc
 
+def run_main_capture(module, argv: list[str]) -> tuple[int, str, str]:
+    """进程内调用包内 CLI main(argv)，捕获 stdout/stderr 与退出码（等价子进程语义）。"""
+    import contextlib
+    import io
+    import traceback
+
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = int(module.main(argv))
+    except SystemExit as exc:
+        code = exc.code
+        rc = code if isinstance(code, int) else (0 if code is None else 1)
+    except Exception:  # noqa: BLE001 - 与子进程非 0 退出等价
+        err.write(traceback.format_exc())
+        rc = 1
+    return rc, out.getvalue(), err.getvalue()
+
 def run_dispatch(root: Path, args: list[str]) -> tuple[int, str, str]:
     """进程内调用 dispatch 包 CLI（等价旧子进程 crew dispatch 调用）。"""
     from ..dispatch import cli as dispatch_cli
-    from .legacy import run_main_capture
     return run_main_capture(dispatch_cli, ["--root", str(root), *args])
 
 def run_reaper_apply(root: Path, crew_dir: Path) -> tuple[int, str]:
-    """周期回收：进程内调用未搬域 crew-reaper（--apply --json），失败由调用方记日志。
+    """周期回收：进程内调用包内 reaper（--apply --json），失败由调用方记日志。
 
-    脚本缺失/异常返回非 0（-1 表示不可用）；不抛异常、不阻断值守。
+    包内模块缺失/异常返回非 0（-1 表示不可用）；不抛异常、不阻断值守。
     """
-    from .legacy import load_scripts_module, run_main_capture
     try:
-        module = load_scripts_module("crew_reaper_legacy", "crew-reaper.py", root=root)
+        from ..reaper import cli as reaper_cli
     except ImportError:
         return -1, "crew reaper 不存在（跳过周期回收）"
     rc, out, err = run_main_capture(
-        module, ["--root", str(root), "--crew-dir", str(crew_dir),
-                 "--apply", "--json"])
+        reaper_cli, ["--root", str(root), "--crew-dir", str(crew_dir),
+                     "--apply", "--json"])
     return rc, (out + err).strip()
 
 def herdr_notify(title: str, body: str) -> bool:
@@ -100,10 +116,9 @@ def herdr_notify(title: str, body: str) -> bool:
         return False
 
 def run_plan_status_args(root: Path, args: list[str]) -> tuple[int, str]:
-    """按 argv 列表调用未搬域 plan-status（多参数逐元素，禁止拼成单参数串）。"""
-    from .legacy import load_scripts_module, run_main_capture
-    module = load_scripts_module("plan_status_guard", "plan-status.py", root=root)
-    rc, out, err = run_main_capture(module, [*args, "--root", str(root)])
+    """按 argv 列表调用包内 plan status（多参数逐元素，禁止拼成单参数串）。"""
+    from ..plan import status as plan_status_cli
+    rc, out, err = run_main_capture(plan_status_cli, [*args, "--root", str(root)])
     return rc, (out + err).strip()
 
 def run_plan_status(root: Path, flag: str) -> tuple[int, str]:

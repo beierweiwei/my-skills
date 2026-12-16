@@ -408,41 +408,88 @@ def _needs_upgrade(report: dict) -> bool:
                 or report["versionMismatch"])
 
 
-def apply_upgrade(root: Path, confirm: bool, version: str,
-                  source_dir: Path | None = None) -> int:  # noqa: PLR0913
-    manifest = _load_manifest(root)
-    report = diff_report(root, manifest, version, source_dir)
+def _apply_payload(root: Path, report: dict) -> dict:
+    """apply 结果结构：与 diff 同口径的差异字段 + 应用结果/错误。"""
+    return {
+        "action": "apply",
+        "ok": False,
+        "root": str(root),
+        "cliVersion": skill_store.cli_version(),
+        "skillDir": report["skillDir"],
+        "skillVersion": report["skillVersion"],
+        "changed": report["changed"],
+        "migrationNeeded": report["migrationNeeded"],
+        "versionMismatch": report["versionMismatch"],
+        "backupId": None,
+        "written": [],
+        "migration": False,
+        "message": "",
+        "error": "",
+    }
+
+
+def _apply_upgrade_impl(root: Path, confirm: bool, version: str,  # noqa: PLR0913
+                        source_dir: Path | None = None, *,
+                        manifest: dict | None = None,
+                        report: dict | None = None) -> tuple[int, dict]:
+    """执行 apply 并返回 (rc, payload)；payload 供人类输出与 --json/--out 共用。"""
+    if manifest is None:
+        manifest = _load_manifest(root)
+    if report is None:
+        report = diff_report(root, manifest, version, source_dir)
+    payload = _apply_payload(root, report)
     if not confirm:
-        print("upgrade --apply 需要 --confirm（不会自动覆盖技能目录）。")
-        return 2
+        payload.update(error="upgrade --apply 需要 --confirm（不会自动覆盖技能目录）。",
+                       _error_stdout=True)
+        return 2, payload
     if os.environ.get("CREW_LEGACY_SKILL_DIR") is None and version != skill_store.cli_version():
-        print(f"FAIL: CLI 版本 {skill_store.cli_version()} 与技能资源版本 {version} 不一致；"
-              "请重新安装 CLI（uv tool install --reinstall）", file=sys.stderr)
-        return 1
+        payload.update(
+            error=f"FAIL: CLI 版本 {skill_store.cli_version()} 与技能资源版本 {version} 不一致；"
+                  "请重新安装 CLI（uv tool install --reinstall）")
+        return 1, payload
     if not _needs_upgrade(report):
-        print("技能目录已是最新，无需升级。")
-        hint = init_lib.guard_absent_hint(root)
-        if hint:
-            print(hint)
-        return 0
+        payload.update(ok=True, message="技能目录已是最新，无需升级。",
+                       hint=init_lib.guard_absent_hint(root))
+        return 0, payload
     try:
         with init_lib.init_lock(root):
             refused, info = _apply_locked(root, version, report, manifest)
             if refused is not None:
-                return refused
+                payload.update(error="upgrade 被拒绝（locked）。")
+                return refused, payload
     except init_lib.InitLocked:
-        print("upgrade: 另一个 init/upgrade 正在运行（locked）。", file=sys.stderr)
-        return 2
+        payload.update(error="upgrade: 另一个 init/upgrade 正在运行（locked）。")
+        return 2, payload
     except (OSError, UpgradeError, init_lib.InitError) as exc:
-        print(f"upgrade 失败：{exc}", file=sys.stderr)
-        return 1
+        payload.update(error=f"upgrade 失败：{exc}")
+        return 1, payload
     suffix = "" if not info["migration"] else "；已迁移旧 skillRoot 到项目技能目录"
-    print(f"upgrade 完成：技能目录 {report['skillDir']} 对齐 {version}"
-          f"（{len(info['written'])} 项资产更新）；backup={info['backupId']}{suffix}")
-    hint = init_lib.guard_absent_hint(root)
-    if hint:
-        print(hint)
-    return 0
+    payload.update(
+        ok=True, backupId=info["backupId"], written=info["written"],
+        migration=bool(info["migration"]),
+        message=(f"upgrade 完成：技能目录 {report['skillDir']} 对齐 {version}"
+                 f"（{len(info['written'])} 项资产更新）；backup={info['backupId']}{suffix}"),
+        hint=init_lib.guard_absent_hint(root))
+    return 0, payload
+
+
+def _print_apply_human(rc: int, payload: dict) -> None:
+    """人类默认输出（与 JSON 模式前的文本逐行一致）。"""
+    if rc != 0:
+        stream = sys.stdout if payload.get("_error_stdout") else sys.stderr
+        print(payload.get("error", ""), file=stream)
+        return
+    if payload.get("message"):
+        print(payload["message"])
+    if payload.get("hint"):
+        print(payload["hint"])
+
+
+def apply_upgrade(root: Path, confirm: bool, version: str,
+                  source_dir: Path | None = None) -> int:  # noqa: PLR0913
+    rc, payload = _apply_upgrade_impl(root, confirm, version, source_dir)
+    _print_apply_human(rc, payload)
+    return rc
 
 
 def _rollback_paths_allowed(root: Path, rel: str, skill_dir: str) -> bool:
@@ -522,6 +569,52 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _emit_json(payload: dict) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _write_out(out_path: str | None, payload: dict) -> None:
+    if not out_path:
+        return
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    init_lib.atomic_write_text(Path(out_path), text + "\n")
+
+
+def _run_diff(args, report: dict) -> int:
+    payload = public_report(report)
+    if args.json:
+        _emit_json(payload)
+    else:
+        print_diff(payload)
+    _write_out(args.out, payload)
+    return 0
+
+
+def _run_apply(args, root: Path, version: str, source_dir: Path,  # noqa: PLR0913
+               manifest: dict, report: dict) -> int:
+    rc, payload = _apply_upgrade_impl(
+        root, args.confirm, version, source_dir,
+        manifest=manifest, report=report)
+    public = public_report(payload)
+    if args.json:
+        _emit_json(public)
+    else:
+        _print_apply_human(rc, payload)
+    _write_out(args.out, public)
+    return rc
+
+
+def _upgrade_error_rc(args, root: Path, exc: UpgradeError) -> int:
+    if args.apply and args.json:
+        public = {"action": "apply", "ok": False, "root": str(root),
+                  "error": str(exc)}
+        _emit_json(public)
+        _write_out(args.out, public)
+        return 1
+    print(f"upgrade: {exc}", file=sys.stderr)
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = Path(args.root).resolve() if args.root else Path.cwd().resolve()
@@ -536,19 +629,10 @@ def main(argv: list[str] | None = None) -> int:
         manifest = _load_manifest(root)
         report = diff_report(root, manifest, version, source_dir)
         if args.diff:
-            payload = public_report(report)
-            text = json.dumps(payload, ensure_ascii=False, indent=2)
-            if args.json:
-                print(text)
-            else:
-                print_diff(payload)
-            if args.out:
-                init_lib.atomic_write_text(Path(args.out), text + "\n")
-            return 0
-        return apply_upgrade(root, args.confirm, version, source_dir)
+            return _run_diff(args, report)
+        return _run_apply(args, root, version, source_dir, manifest, report)
     except UpgradeError as exc:
-        print(f"upgrade: {exc}", file=sys.stderr)
-        return 1
+        return _upgrade_error_rc(args, root, exc)
 
 
 if __name__ == "__main__":

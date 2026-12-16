@@ -95,10 +95,10 @@ def build_parser() -> argparse.ArgumentParser:
             "（静态，不查进程），缺失告警 opencode-permission-missing。\n"
             "后台 job 语义：pane 内后台 job（& / nohup 等）在 --apply 关闭 pane 时仍可能"
             "收到 SIGHUP；本工具只按前台进程组/进程信息判定，不保证后台 job 安全。\n"
-            "示例：python3 scripts/pane-audit.py --snapshot snapshot.json\n"
-            "      python3 scripts/pane-audit.py --apply\n"
-            "      python3 scripts/pane-audit.py --blocked-grace 45 "
-            "--crew-dir <git-common-dir>/crew"
+            "示例：crew pane-audit --snapshot snapshot.json\n"
+            "      crew pane-audit --apply\n"
+            "      crew pane-audit --blocked-grace 45 "
+            "--crew-dir <crew-runtime-dir>"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

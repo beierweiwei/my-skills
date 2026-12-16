@@ -318,7 +318,7 @@ def _multiple_helm_tab_findings(  # noqa: PLR0913
                     findings.append(Finding(
                         "multiple-helm-tabs", tab_id, _label(tab),
                         f"{detail}；判定：可回收（{reason}）", "dispatch-tab",
-                        "执行 `python3 scripts/pane-audit.py --apply` 经 dispatch "
+                        "执行 `crew pane-audit --apply` 经 dispatch "
                         "关闭旧总舵 tab（保留现役）",
                     ))
                 else:
@@ -410,7 +410,7 @@ def _residual_old_helm_finding(  # noqa: C901, PLR0912, PLR0913
     action = "dispatch-pane" if safe else None
     verdict = "可回收" if safe else f"仅报告（{reason or '无法确认'}）"
     next_step = (
-        "执行 `python3 scripts/pane-audit.py --apply` 经 dispatch 关闭旧 helm pane"
+        "执行 `crew pane-audit --apply` 经 dispatch 关闭旧 helm pane"
         if safe else
         "人工确认后关闭：`crew dispatch pane close --pane "
         f"{old_pane}`（working/blocked/聚焦/白名单不自动关）"

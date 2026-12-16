@@ -3,7 +3,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -32,8 +31,6 @@ from .common import (
     LARGE_READ_BYTES,
     LOCK_FILE,
     ORCHESTRATION_DATA_RE,
-    PLAN_STATUS,
-    PLAN_STATUS_TIMEOUT,
     SESSION_BUDGET_BYTES,
     SESSION_COMMAND_CLIP,
     _cap_lines,
@@ -412,25 +409,12 @@ def _plan_status_check_fresh(root: Path) -> tuple[int, str, str]:
     return int(rc or 0), out.getvalue(), err.getvalue()
 
 
-def check_board(root: Path, plan_status: Path = PLAN_STATUS) -> dict:
-    source = f"{plan_status} --check-fresh"
-    if plan_status != PLAN_STATUS:
-        if not plan_status.is_file():
-            return _unavailable("board", f"缺少 {plan_status.name}", source)
-        try:
-            proc = subprocess.run(  # noqa: S603
-                [sys.executable, str(plan_status), "--root", str(root), "--check-fresh"],
-                text=True, capture_output=True, check=False,
-                timeout=PLAN_STATUS_TIMEOUT,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            return _unavailable("board", f"调用失败：{exc}", source)
-        returncode, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
-    else:
-        try:
-            returncode, stdout, stderr = _plan_status_check_fresh(root)
-        except (OSError, subprocess.SubprocessError, ImportError) as exc:
-            return _unavailable("board", f"调用失败：{exc}", source)
+def check_board(root: Path) -> dict:
+    source = "crew plan status --check-fresh"
+    try:
+        returncode, stdout, stderr = _plan_status_check_fresh(root)
+    except (OSError, subprocess.SubprocessError, ImportError) as exc:
+        return _unavailable("board", f"调用失败：{exc}", source)
     output = (stdout + stderr).strip()
     if returncode == 0:
         first = stdout.strip().splitlines()[0] if stdout.strip() else "看板新鲜"
@@ -440,7 +424,7 @@ def check_board(root: Path, plan_status: Path = PLAN_STATUS) -> dict:
         first = lines[0] if lines else "看板过期"
         return _check("board", available=True, ok=False, value=first,
                       source=source, detail=_cap_lines(lines[1:]))
-    return _unavailable("board", f"plan-status 退出码 {returncode}", source) | {
+    return _unavailable("board", f"plan status 退出码 {returncode}", source) | {
         "detail": output[:500]}
 
 
