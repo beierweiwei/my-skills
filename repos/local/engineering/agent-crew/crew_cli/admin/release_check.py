@@ -18,6 +18,12 @@ from ..core import paths as crew_paths
 from ..core import util as crew_util
 from . import skill_store
 from . import upgrade as upgrade_lib
+from .release_workspace import (
+    MY_SKILLS_ENV,
+    git_status,
+    my_skills_scope,
+    resolve_my_skills,
+)
 
 
 def _origin_skill_dir() -> Path:
@@ -39,7 +45,6 @@ SNAPSHOT_FILES = (
 )
 EXCLUDED_DIRS = {"__pycache__", ".pytest_cache", ".git"}
 EXCLUDED_SUFFIXES = (".pyc", ".pyo")
-MY_SKILLS_ENV = "CREW_MY_SKILLS_ROOT"
 CHANGELOG_VERSION_RE = re.compile(r"^##\s+(\d+\.\d+\.\d+)", re.MULTILINE)
 TITLE_VERSION_RE = re.compile(r"（v(\d+\.\d+\.\d+)）")
 FALLBACK_VERSION_RE = re.compile(
@@ -252,50 +257,6 @@ def running_guard_helm(pid: int) -> str | None:
     return parts[index + 1].strip() or None
 
 
-def git_status(ctx: Context, path: Path, scoped: bool) -> tuple[str | None, str]:
-    """`git status --porcelain` 输出；非 git 仓/git 不可用返回 (None, 原因)。"""
-    args = ["git", "-C", str(path), "status", "--porcelain"]
-    if scoped:
-        args += ["--", "."]
-    try:
-        proc = subprocess.run(args, capture_output=True, text=True, check=False,  # noqa: S603
-                              timeout=ctx.timeout, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"git 不可用：{exc}"
-    if proc.returncode != 0:
-        detail = (proc.stderr or "").strip().splitlines()
-        return None, f"非 git 工作区或 git 失败（rc={proc.returncode}）：{detail[0] if detail else ''}"  # noqa: E501
-    return proc.stdout, ""
-
-
-def resolve_my_skills(ctx: Context) -> tuple[Path | None, str]:  # noqa: C901
-    """定位 my-skills 仓：环境变量 → 技能源 git-common-dir 宿主工作区 → 同级目录。"""
-    env = os.environ.get(MY_SKILLS_ENV)
-    if env:
-        path = Path(env).expanduser()
-        if path.is_dir():
-            return path, f"{MY_SKILLS_ENV}={path}"
-        return None, f"{MY_SKILLS_ENV}={path} 不是目录"
-    if ctx.source is not None:
-        common = crew_paths.git_common_dir(ctx.source, timeout=ctx.timeout)
-        if common is not None:
-            host = common.parent
-            try:
-                same_as_source = host.resolve() == ctx.source.resolve()
-            except (OSError, RuntimeError):
-                same_as_source = True
-            if not same_as_source and host.is_dir() and (host / ".git").exists():
-                return host, "技能源 git-common-dir 的宿主工作区"
-    for base in (ctx.source, ctx.root):
-        if base is None:
-            continue
-        for ancestor in [base, *base.parents][:8]:
-            candidate = ancestor / "my-skills"
-            if candidate.is_dir() and (candidate / ".git").exists():
-                return candidate, "同级 my-skills 目录"
-    return None, f"无法定位 my-skills（可用 {MY_SKILLS_ENV} 指定）"
-
-
 def run_script(script: Path, args: list[str], cwd: Path,
                timeout: int) -> tuple[int | None, str, str]:
     if not script.is_file():
@@ -320,7 +281,7 @@ def last_line(text: str) -> str:
 # 检查项
 # ---------------------------------------------------------------------------
 
-def check_version_source(ctx: Context) -> Check:
+def check_version_source(ctx: Context) -> Check:  # noqa: PLR0912
     if ctx.source is None:
         return Check("version.source", SKIP, ctx.source_note,
                      "传 --source <技能源目录> 后重跑")
@@ -330,14 +291,19 @@ def check_version_source(ctx: Context) -> Check:
                      "修正技能源路径")
     front = frontmatter_version(skill_md) or ""
     title_match = TITLE_VERSION_RE.search(skill_md)
-    changelog = read_text(ctx.source / "CHANGELOG.md") or ""
-    changelog_match = CHANGELOG_VERSION_RE.search(changelog)
+    changelog = read_text(ctx.source / "CHANGELOG.md")
+    init_py = read_text(ctx.source / "scripts/init.py")
+    # 新布局项目技能目录：物化资产不含 CHANGELOG.md 与 scripts/init.py；
+    # 此时只校验 SKILL.md frontmatter 与标题版本，不因缺失文件 FAIL。
+    new_layout = changelog is None and init_py is None
     versions = [
         ("SKILL.md", front),
         ("标题", title_match.group(1) if title_match else ""),
-        ("CHANGELOG", changelog_match.group(1) if changelog_match else ""),
     ]
-    init_py = read_text(ctx.source / "scripts/init.py")
+    if not new_layout:
+        changelog_match = CHANGELOG_VERSION_RE.search(changelog or "")
+        versions.append(
+            ("CHANGELOG", changelog_match.group(1) if changelog_match else ""))
     if init_py is not None:
         fallback_match = FALLBACK_VERSION_RE.search(init_py)
         versions.append(("init fallback", fallback_match.group(1) if fallback_match else ""))
@@ -351,8 +317,10 @@ def check_version_source(ctx: Context) -> Check:
         return Check("version.source", FAIL,
                      f"SKILL.md={front}；不一致：{'，'.join(bad)}",
                      "对齐 SKILL.md/标题/CHANGELOG.md/init.py fallback 后重跑")
-    return Check("version.source", PASS,
-                 "；".join(f"{label}={value}" for label, value in versions))
+    detail = "；".join(f"{label}={value}" for label, value in versions)
+    if new_layout:
+        detail += "（新布局项目技能目录，无 CHANGELOG.md/scripts/init.py）"
+    return Check("version.source", PASS, detail)
 
 
 def check_version_project(ctx: Context) -> Check:
@@ -440,37 +408,58 @@ def _check_version_project_skill(ctx: Context, installed: Path) -> Check:
     return Check("version.installed", PASS,
                  f"项目技能目录=CLI={installed_version}（{installed}）")
 
-def check_source_git_clean(ctx: Context) -> Check:  # noqa: PLR0912
-    """技能源与 my-skills 工作区必须干净（2.2.15 漏检：dirty-but-copied 不可见）。"""
+def _git_clean_problem(ctx: Context, path: Path, *, scoped: bool,
+                       scope: str | None = None,
+                       dirty_prefix: str) -> tuple[bool, str | None, str]:
+    """单工作区干净检查：返回 (已检查, 问题描述, 错误说明)。"""
+    output, error = git_status(ctx, path, scoped=scoped, scope=scope)
+    if output is None:
+        return False, None, error
+    dirty = [line for line in output.splitlines() if line.strip()]
+    if not dirty:
+        return True, None, ""
+    names = [line[3:].strip() if len(line) > 3 else line for line in dirty]
+    return True, f"{dirty_prefix}/未跟踪 {len(dirty)} 项（{preview(names, 3)}）", ""
+
+
+def _my_skills_git_check(ctx: Context, my_skills: Path, note: str,
+                         problems: list[str], notes: list[str]) -> int:
+    scope = my_skills_scope(ctx, my_skills)
+    ok, problem, error = _git_clean_problem(
+        ctx, my_skills, scoped=scope is None, scope=scope,
+        dirty_prefix="my-skills 未提交")
+    if problem:
+        problems.append(problem)
+    if error:
+        notes.append(f"my-skills（{note}）{error}")
+    elif ok and scope is not None:
+        notes.append(f"my-skills 子树 {scope}（{note}）")
+    return int(ok)
+
+
+def check_source_git_clean(ctx: Context) -> Check:
+    """技能源与 my-skills 工作区必须干净（2.2.15 漏检：dirty-but-copied 不可见）。
+
+    my-skills monorepo 只检查技能源子树，根级无关改动不误判。
+    """
     problems: list[str] = []
     notes: list[str] = []
     checked = 0
     if ctx.source is None:
         notes.append(f"技能源不可用（{ctx.source_note}）")
     else:
-        output, error = git_status(ctx, ctx.source, scoped=True)
-        if output is None:
+        ok, problem, error = _git_clean_problem(
+            ctx, ctx.source, scoped=True, dirty_prefix="技能源未提交")
+        checked += int(ok)
+        if problem:
+            problems.append(problem)
+        if error:
             notes.append(f"技能源 {error}")
-        else:
-            checked += 1
-            dirty = [line for line in output.splitlines() if line.strip()]
-            if dirty:
-                names = [line[3:].strip() if len(line) > 3 else line for line in dirty]
-                problems.append(f"技能源未提交/未跟踪 {len(dirty)} 项（{preview(names, 3)}）")
     my_skills, note = resolve_my_skills(ctx)
     if my_skills is None:
         notes.append(note)
     else:
-        output, error = git_status(ctx, my_skills, scoped=False)
-        if output is None:
-            notes.append(f"my-skills（{note}）{error}")
-        else:
-            checked += 1
-            dirty = [line for line in output.splitlines() if line.strip()]
-            if dirty:
-                names = [line[3:].strip() if len(line) > 3 else line for line in dirty]
-                problems.append(
-                    f"my-skills 未提交/未跟踪 {len(dirty)} 项（{preview(names, 3)}）")
+        checked += _my_skills_git_check(ctx, my_skills, note, problems, notes)
     if problems:
         return Check("source.git-clean", FAIL,
                      "；".join(problems) + ("；" + "；".join(notes) if notes else ""),
