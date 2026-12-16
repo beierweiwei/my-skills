@@ -13,6 +13,7 @@ from pathlib import Path
 from ...core import herdr_cli
 from ...core.capacity import DEFAULT_WHITELIST_PREFIXES  # noqa: F401
 from ...core.config import HELM_TAB_LABEL, is_helm_tab, load_helm_labels  # noqa: F401
+from ...core.gitops import same_repo
 from ...core.paths import crew_dir as resolve_crew_dir  # noqa: F401
 
 MAX_PANES_PER_TAB = 6
@@ -27,7 +28,11 @@ SHELL_PROCESS_NAMES = frozenset({
     "pwsh", "powershell", "cmd", "cmd.exe",
 })
 EMPTY_PANE_STATUSES = ("", "unknown", "idle")
+# herdr 语义：idle/done 都是 ready-for-input，done 仅表示回合结束未查看，
+# 不等于进程退出（T291/T292）。完成流回收仍用 idle/done；旧 helm 自动回收
+# 不得把 done 当可关，只认 idle（旧工位驻留）与明确 closed。
 IDLE_AGENT_STATUSES = ("idle", "done")
+OLD_HELM_CLOSEABLE_STATUSES = ("idle", "closed")
 KIND_TEXT = {
     "tab-overflow": "单 tab pane 超限",
     "helm-tab-multi-pane": "总舵 tab 多 pane",
@@ -241,3 +246,115 @@ def _label(tab: dict | None) -> str:
     if not tab:
         return "-"
     return str(tab.get("label") or "-").strip() or "-"
+
+
+# ---------------------------------------------------------------------------
+# 项目 workspace/root 归属 scope（T292：跨 workspace 不得自动关闭）
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ProjectScope:
+    """本项目 workspace 范围；active=False 仅表示无 workspace 信息的旧夹具。"""
+
+    active: bool = False
+    workspaces: frozenset[str] = frozenset()
+    reason: str = ""
+
+    def allows(self, workspace: str) -> bool:
+        if not self.active:
+            return True
+        return bool(workspace) and workspace in self.workspaces
+
+
+def item_workspace(item: dict) -> str:
+    """条目 workspace：优先 workspace_id，否则取 pane_id/tab_id 冒号前缀。"""
+    workspace = str(item.get("workspace_id") or "").strip()
+    if workspace:
+        return workspace
+    for key in ("pane_id", "tab_id"):
+        value = str(item.get(key) or "")
+        if ":" in value:
+            return value.split(":", 1)[0]
+    return ""
+
+
+def _item_cwd(item: dict) -> str:
+    cwd = str(item.get("cwd") or "").strip()
+    if cwd:
+        return cwd
+    return str(item.get("foreground_cwd") or "").strip()
+
+
+def _cwd_in_project_root(cwd: str, root: str | Path) -> bool:
+    try:
+        cwd_path = Path(cwd).expanduser().resolve()
+        root_path = Path(root).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if cwd_path == root_path or cwd_path.is_relative_to(root_path):
+        return True
+    try:
+        return same_repo(cwd_path, root_path) is True
+    except Exception:  # noqa: BLE001 - 归属无法确认按非本项目处理
+        return False
+
+
+def _cwd_scope(snapshot: dict, root: str | Path) -> ProjectScope | None:
+    flags: dict[str, list[bool]] = {}
+    seen = False
+    items = list(snapshot.get("panes") or []) + list(snapshot.get("agents") or [])
+    for item in items:
+        cwd = _item_cwd(item)
+        if not cwd:
+            continue
+        seen = True
+        workspace = item_workspace(item)
+        if not workspace:
+            continue
+        state = flags.setdefault(workspace, [False, False])
+        if _cwd_in_project_root(cwd, root):
+            state[0] = True
+        else:
+            state[1] = True
+    if not seen:
+        return None
+    allowed = frozenset(
+        workspace for workspace, (project, foreign) in flags.items()
+        if project and not foreign)
+    if allowed:
+        return ProjectScope(True, allowed, f"cwd 归属项目根 {root}")
+    return ProjectScope(
+        True, frozenset(),
+        "快照 cwd 无可信本项目 workspace（跨 workspace/归属不明，零自动关闭）")
+
+
+def _tag_scope(snapshot: dict) -> ProjectScope:
+    workspaces: set[str] = set()
+    for key in ("tabs", "panes", "agents"):
+        for item in snapshot.get(key) or []:
+            workspace = item_workspace(item)
+            if workspace:
+                workspaces.add(workspace)
+    if len(workspaces) == 1:
+        return ProjectScope(True, frozenset(workspaces), "快照仅一个 workspace")
+    if len(workspaces) > 1:
+        return ProjectScope(
+            True, frozenset(),
+            "快照含多个 workspace 且无 cwd 归属证据（保守零自动关闭）")
+    return ProjectScope(False, frozenset(), "快照无 workspace 信息（legacy fixture）")
+
+
+def resolve_project_scope(
+    snapshot: dict, root: str | Path | None = None,
+) -> ProjectScope:
+    """解析本项目 scope：有 cwd 时按 cwd 归属，否则按 workspace 标签；多都不明→fail-closed。
+
+    - 任一 workspace 同时含本项目 cwd 与外部 cwd → 该 workspace 视为混合，不授权；
+    - 无 cwd 且多 workspace → 无法归属，零自动关闭（active=True, 空集合）；
+    - 无任何 workspace 信息 → active=False（既有单测夹具口径，不改变行为）。
+    """
+    if root is not None and str(root).strip():
+        scope = _cwd_scope(snapshot, root)
+        if scope is not None:
+            return scope
+    return _tag_scope(snapshot)

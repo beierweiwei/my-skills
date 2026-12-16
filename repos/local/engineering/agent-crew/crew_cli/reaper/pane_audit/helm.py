@@ -12,7 +12,7 @@ from ...core.paths import crew_dir as resolve_crew_dir
 from .common import (
     EMPTY_PANE_STATUSES,
     HELM_TAB_PREFIX,  # noqa: F401
-    IDLE_AGENT_STATUSES,
+    OLD_HELM_CLOSEABLE_STATUSES,
     Finding,
     _label,
 )
@@ -199,8 +199,10 @@ def _helm_tab_reclaimable(  # noqa: C901, PLR0912, PLR0913
                 return False, f"agent {name or pane_id} workspace 缺失或与现役不一致"
             if name and name == current_name:
                 return False, f"pane {pane_id} 是现役总舵 {name}"
-            if status not in IDLE_AGENT_STATUSES:
-                return False, f"agent {name or pane_id} 状态 {status or 'unknown'}"
+            # T292：done 是「回合结束未查看」不是进程退出，只报告不回收。
+            if status not in OLD_HELM_CLOSEABLE_STATUSES:
+                hint = "（done 只报告）" if status == "done" else ""
+                return False, f"agent {name or pane_id} 状态 {status or 'unknown'}{hint}"
             continue
         status = str(pane.get("agent_status") or "unknown")
         if status not in EMPTY_PANE_STATUSES:
@@ -382,8 +384,9 @@ def _residual_old_helm_finding(  # noqa: C901, PLR0912, PLR0913
         safe, reason = False, "无法判定现役总舵"
     elif not current_workspace:
         safe, reason = False, "无法定位现役 workspace（零动作）"
-    elif old_status not in IDLE_AGENT_STATUSES:
-        safe, reason = False, f"agent 状态 {old_status or 'unknown'}"
+    elif old_status not in OLD_HELM_CLOSEABLE_STATUSES:
+        hint = "（done 只报告）" if old_status == "done" else ""
+        safe, reason = False, f"agent 状态 {old_status or 'unknown'}{hint}"
     elif not old_pane or not old_pane_entry:
         safe, reason = False, "pane 缺失或无法确认"
     elif old_pane == current_pane:
@@ -432,10 +435,11 @@ def helm_reclaim_findings(  # noqa: PLR0913
     """「多个总舵 tab」与「旧 helm 残留」发现（FB-045）。
 
     - 现役总舵 tab 永不关；无法判定现役 → 全部只报告；
-    - 旧总舵 tab 仅在 tab 非聚焦、非白名单、pane 全为空或 registry agent idle/done
-      时提议 `--apply` 经 dispatch 回收（action=dispatch-tab）；
-    - 旧 helm agent 残留：仅 idle/done、非现役 pane/tab、非聚焦、非白名单时
-      提议 dispatch pane close（action=dispatch-pane）。
+    - 旧总舵 tab 仅在 tab 非聚焦、非白名单、pane 全为空或 registry agent
+      idle/closed 时提议 `--apply` 经 dispatch 回收（action=dispatch-tab）；
+      done 是回合结束未查看不是进程退出，默认只报告（T292）；
+    - 旧 helm agent 残留：仅 idle/closed、非现役 pane/tab、非聚焦、非白名单时
+      提议 dispatch pane close（action=dispatch-pane）；done 只报告。
     """
     (context, agent_by_name, current_name, current_pane, current_tab,
      current_workspace) = _helm_reclaim_state(
