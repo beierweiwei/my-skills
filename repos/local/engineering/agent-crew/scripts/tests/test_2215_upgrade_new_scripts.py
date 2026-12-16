@@ -46,7 +46,7 @@ def sha_file(path: Path) -> str:
 def make_skill(target: Path, version: str) -> Path:
     """复制当前技能为最小源（scripts+templates+SKILL.md），版本号改成 version。"""
     target.mkdir(parents=True)
-    for name in ("scripts", "templates"):
+    for name in ("scripts", "templates", "crew_cli"):
         shutil.copytree(SKILL / name, target / name,
                         ignore=shutil.ignore_patterns("__pycache__", "tests"))
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
@@ -67,9 +67,9 @@ def activate_new_source(skill: Path, version: str = "2.1.0",
                         modify: str | None = None) -> None:
     """源原地刷新：新增脚本 + SCRIPT_MANIFEST 登记 + 版本 bump（可选改一个既有脚本）。"""
     set_version(skill, version)
-    init_path = skill / "scripts/init.py"
-    text = init_path.read_text(encoding="utf-8")
-    init_path.write_text(
+    manifest_path = skill / "crew_cli" / "admin" / "init" / "common.py"
+    text = manifest_path.read_text(encoding="utf-8")
+    manifest_path.write_text(
         text.replace('SCRIPT_MANIFEST = [\n',
                      f'SCRIPT_MANIFEST = [\n    "{NEW_SCRIPT}",\n', 1),
         encoding="utf-8")
@@ -145,11 +145,14 @@ class UpgradeNewScriptTest(unittest.TestCase):
         """
         path = self.root / "scripts" / "upgrade.py"
         text = path.read_text(encoding="utf-8")
-        marker = "def source_script_manifest(source_dir: Path) -> list[str]:"
-        self.assertIn(marker, text)
-        head, tail = text.split(marker, 1)
+        anchor = "from crew_cli.admin import upgrade as _impl\n"
+        self.assertIn(anchor, text)
         path.write_text(
-            head + marker + "\n    return list(init_lib.SCRIPT_MANIFEST)" + tail,
+            text.replace(
+                anchor,
+                anchor + "_impl.source_script_manifest = "
+                "lambda source_dir: list(_impl.init_lib.SCRIPT_MANIFEST)\n",
+                1),
             encoding="utf-8")
 
     # ---------- 用例 ----------

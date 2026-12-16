@@ -17,8 +17,8 @@ import template_loader
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SKILL_MD = REPO_ROOT / "SKILL.md"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
-INIT = REPO_ROOT / "scripts" / "init.py"
-DOCTOR = REPO_ROOT / "scripts" / "doctor.py"
+INIT = REPO_ROOT / "crew_cli" / "admin" / "init" / "check.py"
+DOCTOR = REPO_ROOT / "crew_cli" / "admin" / "doctor" / "cli.py"
 HELM_QODER = REPO_ROOT / "templates" / "agents" / "qoder" / "helm.md"
 HELM_OPENCODE = REPO_ROOT / "templates" / "agents" / "opencode" / "helm.md"
 AUTONOMOUS = REPO_ROOT / "templates" / "playbooks" / "autonomous-run.md"
@@ -138,7 +138,7 @@ class Nf003CheatsheetDispatchTest(unittest.TestCase):
 class Version225Test(unittest.TestCase):
     def test_version_synced(self):
         self.assertIn("version: 2.2.115", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.115"', read(INIT))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.115"', read(REPO_ROOT / "crew_cli" / "admin" / "init" / "common.py"))
         self.assertIn("## 2.2.32", read(CHANGELOG))
         self.assertIn('"2.2.115"', read(TEST_CREW_LINT))
         self.assertIn("2.2.115", read(TEST_220))

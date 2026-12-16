@@ -44,6 +44,8 @@ WIRED_SIMPLE_COMMANDS = (
     "dispatch", "claude", "model", "reaper", "pane-audit", "worktree-watch",
     "write", "report", "evidence", "ticket", "bug",
     "ops", "state", "task", "workers", "preflight", "read",
+    "init", "upgrade", "doctor", "release-check", "skill-lint", "lint-ratchet",
+    "helm-name",
 )
 WIRED_DISPATCH_COMMANDS = WIRED_SIMPLE_COMMANDS
 WIRED_GROUPS = ("dispatch", "guard", "handoff", "msg", "plan", "ops")
@@ -92,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="crew",
         description=("agent-crew 单 CLI（P2：dispatch/guard/reaper/plan/msg/ops 域与 "
                      "claude/model/pane-audit/write/report/evidence/ticket/bug/"
-                     "state/task/workers/preflight/read 已接线，其余待 P2/P3）"),
+                     "state/task/workers/preflight/read 与 admin 域 init/upgrade/doctor/release-check/skill-lint/lint-ratchet 已接线）"),  # noqa: E501
         epilog="旧入口映射见技能 references/ 与 docs/architecture/cli-mapping.md（P4 落盘）。",
     )
     parser.add_argument("--version", action="version",
@@ -160,13 +162,27 @@ _WIRED_MODULES: dict[str, str] = {
     "workers": "crew_cli.ops.workers",
     "preflight": "crew_cli.ops.preflight",
     "read": "crew_cli.ops.read",
+    "init": "crew_cli.admin.init",
+    "upgrade": "crew_cli.admin.upgrade",
+    "doctor": "crew_cli.admin.doctor",
+    "release-check": "crew_cli.admin.release_check",
+    "skill-lint": "crew_cli.admin.crew_lint",
+    "lint-ratchet": "crew_cli.admin.lint_ratchet",
+    "helm-name": "crew_cli.core.helm_agent_name",
 }
+
+
+# 旧入口 main(argv) 接收含程序名的完整 argv（其余域统一收 rest 透传）
+_PROG_ARG_COMMANDS = {"helm-name": "helm_agent_name.py"}
 
 
 def _run_wired(command: str, rest: list[str]) -> int:
     """已接线命令透传：保持旧入口全部参数/输出/退出码等价。"""
     target = _WIRED_MODULES.get(command, "crew_cli.reaper.worktree.cli")
-    return int(importlib.import_module(target).main(rest))
+    argv = rest
+    if command in _PROG_ARG_COMMANDS:
+        argv = [_PROG_ARG_COMMANDS[command], *rest]
+    return int(importlib.import_module(target).main(argv))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

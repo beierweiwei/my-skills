@@ -67,7 +67,7 @@ class SkillDegateTest(unittest.TestCase):
         self.assertEqual([], hits, "技能源活文件仍有门表述")
 
     def test_doctor_has_no_agents_gates_check(self):
-        text = (REPO_ROOT / "scripts" / "doctor.py").read_text(encoding="utf-8")
+        text = "\n".join(path.read_text(encoding="utf-8") for path in sorted((REPO_ROOT / "crew_cli" / "admin" / "doctor").glob("*.py")))
         self.assertNotIn("agents.gates", text)
         self.assertNotIn("check_agents_gates", text)
 

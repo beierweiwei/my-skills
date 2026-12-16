@@ -435,7 +435,7 @@ class GuardHookContractTest(unittest.TestCase):
         self.assertNotIn("reason_parts", match.group(1))
 
     def test_manifest_registers_crew_gitops(self):
-        init_text = (_SCRIPTS / "init.py").read_text(encoding="utf-8")
+        init_text = (_SCRIPTS.parent / "crew_cli" / "admin" / "init" / "common.py").read_text(encoding="utf-8")
         match = re.search(r"SCRIPT_MANIFEST = \[(.*?)\]", init_text, re.DOTALL)
         names = re.findall(r'"([^"]+)"', match.group(1))
         self.assertEqual(82, len(names), f"受管清单应 82 项（T243 crew_ops_ext + 2.2.33 的 37 项 + 2.2.35/W1 backlog_doc/crew_identity + W3 receipt_gate + T83 crew-bug + T130 crew_workers/crew-workers + T135 crew-report + T158 worktree 拆分 4 模块 + T164 crew_queue_cleanup + T167 reaper 拆分 6 模块 + T176 guard_wake_digest/dispatch_dedupe/crew_reaper_compose + T187 crew-read + T185 crew_taskstate + T186 crew_evidence + T227 crew-guard-watchdog + T233 crew_wake* 11 模块 + P0 crew_prompt_adapters + CTX-HANDOFF S1 crew_handoff/crew_handoff_snapshot/crew-handoff + W2 crew_protocol + 2.2.98 crew-task + 需求9 crew-ops + T237 crew_taskclass + T243 crew_ops_ext），实际 {len(names)}")

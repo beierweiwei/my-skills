@@ -186,7 +186,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("usage: crew", out)
 
     def test_placeholder_returns_env_code(self) -> None:
-        # T268/T271/T272：dispatch/guard/handoff/msg/ops 等已接线；init 等仍为占位
+        # T268/T271/T272/T273：dispatch/guard/.../admin 已接线；壳脚本仍为占位
         rc, out, _ = self._capture(["dispatch", "--help"])
         self.assertEqual(rc, 0)
         self.assertIn("compose", out)
@@ -196,12 +196,15 @@ class CliTest(unittest.TestCase):
         rc, out, _ = self._capture(["handoff", "--help"])
         self.assertEqual(rc, 0)
         self.assertIn("write", out)
-        rc, _, err = self._capture(["init"])
+        rc, out, _ = self._capture(["init", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("usage: init.py", out)
+        rc, out, _ = self._capture(["doctor", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("usage: doctor.py", out)
+        rc, _, err = self._capture(["start-agent"])
         self.assertEqual(rc, cli.EXIT_ENV)
-        self.assertIn("crew init", err)
-        rc, _, err = self._capture(["doctor", "--json"])
-        self.assertEqual(rc, cli.EXIT_ENV)
-        self.assertIn("crew doctor", err)
+        self.assertIn("crew start-agent", err)
 
     def test_group_help(self) -> None:
         rc, out, _ = self._capture(["guard", "--help"])

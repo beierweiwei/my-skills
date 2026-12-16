@@ -513,7 +513,7 @@ class Version2229Test(unittest.TestCase):
         top = re.search(r"^## (2\.2\.\d+)", changelog, flags=re.MULTILINE)
         self.assertIsNotNone(top, "CHANGELOG 缺少发布段")
         self.assertEqual("2.2.115", top.group(1), "CHANGELOG 顶部发布段应为 2.2.115")
-        init_src = (_SCRIPTS / "init.py").read_text(encoding="utf-8")
+        init_src = (_SKILL_ROOT / "crew_cli" / "admin" / "init" / "common.py").read_text(encoding="utf-8")
         self.assertIn('SKILL_VERSION_FALLBACK = "2.2.115"', init_src)
 
 

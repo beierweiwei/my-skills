@@ -633,7 +633,7 @@ class InstallManifestTest(unittest.TestCase):
 
     def test_manifest_registers_crew_report(self):
         import ast
-        tree = ast.parse((SCRIPTS / "init.py").read_text(encoding="utf-8"))
+        tree = ast.parse((SCRIPTS.parent / "crew_cli" / "admin" / "init" / "common.py").read_text(encoding="utf-8"))
         for node in tree.body:
             if isinstance(node, ast.Assign) and any(
                     getattr(target, "id", None) == "SCRIPT_MANIFEST"

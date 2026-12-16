@@ -295,7 +295,7 @@ class UpgradeTest(unittest.TestCase):
 
     def test_docstring_matches_apply_config_scope(self):
         # D：docstring 明确 --apply 只同步 config 的 skillVersion，不再声称不改配置文件。
-        text = (self.v2 / "scripts/upgrade.py").read_text(encoding="utf-8")
+        text = (SKILL / "crew_cli" / "admin" / "upgrade.py").read_text(encoding="utf-8")
         doc = text.split('"""', 2)[1]
         self.assertIn("skillVersion", doc)
         self.assertIn("仅此一项", doc)

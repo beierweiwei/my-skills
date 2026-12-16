@@ -21,7 +21,7 @@ NEW_MODULES = ("worktree_common.py", "worktree_herdr.py",
 
 
 def manifest() -> set[str]:
-    tree = ast.parse((SCRIPTS / "init.py").read_text(encoding="utf-8"))
+    tree = ast.parse((SCRIPTS.parent / "crew_cli" / "admin" / "init" / "common.py").read_text(encoding="utf-8"))
     for node in tree.body:
         if (isinstance(node, ast.Assign)
                 and any(isinstance(target, ast.Name) and target.id == "SCRIPT_MANIFEST"

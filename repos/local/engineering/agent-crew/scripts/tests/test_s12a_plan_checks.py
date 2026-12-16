@@ -65,7 +65,7 @@ class SplitBudgetTest(unittest.TestCase):
     def test_plan_checks_registered_in_manifest(self):
         self.assertTrue((PLAN / "checks.py").is_file())
         self.assertTrue((SCRIPTS / "plan_checks.py").is_file())
-        text = (SCRIPTS / "init.py").read_text(encoding="utf-8")
+        text = (SCRIPTS.parent / "crew_cli" / "admin" / "init" / "common.py").read_text(encoding="utf-8")
         self.assertIn('"plan_checks.py"', text)
 
 

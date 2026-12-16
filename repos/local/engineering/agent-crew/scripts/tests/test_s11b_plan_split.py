@@ -45,7 +45,7 @@ class PlanSplitTest(unittest.TestCase):
             self.assertTrue((PLAN / name).is_file())
         self.assertTrue((SCRIPTS / "plan_board.py").is_file())
         self.assertTrue((SCRIPTS / "plan_digest.py").is_file())
-        text = (SCRIPTS / "init.py").read_text(encoding="utf-8")
+        text = (SCRIPTS.parent / "crew_cli" / "admin" / "init" / "common.py").read_text(encoding="utf-8")
         for name in ("plan_board.py", "plan_digest.py"):
             self.assertIn(f'"{name}"', text)
 
