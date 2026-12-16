@@ -531,6 +531,120 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertEqual(2, proc.returncode)
 
 
+class NewLayoutMySkillsTest(unittest.TestCase):
+    """T302：新布局项目技能目录 source、my-skills 解析与子树 git-clean。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "proj"
+        self.skill = self.root / ".qoder/skills/agent-crew"
+        self.write(self.skill / "SKILL.md", (
+            "---\nname: agent-crew\nversion: 2.2.16\n---\n\n"
+            "# agent-crew：多 Agent 编排体系（v2.2.16）\n"))
+        self.write(self.skill / "references/guide.md", "# guide\n")
+        self.write(self.root / ".crew/orchestration.json",
+                   json.dumps({"projectId": "proj", "skillVersion": "2.2.16"},
+                              ensure_ascii=False) + "\n")
+        self.write(self.root / ".crew/runtime/guard.lock", f"{os.getpid()}\n")
+        self.init_git_repo(self.root)
+        self.my_skills = self.make_my_skills()
+
+    def write(self, path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def init_git_repo(self, path: Path) -> None:
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]):
+            subprocess.run(["git", "-C", str(path), *args], check=True,
+                           capture_output=True, text=True, env=env)
+
+    def make_my_skills(self) -> Path:
+        path = self.base / "my-skills"
+        self.write(path / "repos/local/engineering/agent-crew/SKILL.md", (
+            "---\nname: agent-crew\nversion: 2.2.16\n---\n\n"
+            "# agent-crew（v2.2.16）\n"))
+        self.write(path / "README.md", "my-skills\n")
+        self.init_git_repo(path)
+        return path
+
+    def run_check(self, *args: str) -> subprocess.CompletedProcess:
+        env = {key: value for key, value in os.environ.items()
+               if key not in CLEAN_ENV}
+        return subprocess.run(
+            [*_support.script_argv(RELEASE), "--root", str(self.root),
+             "--dry-run", *args],
+            capture_output=True, text=True, cwd=str(self.base), env=env)
+
+    def context(self, release, source: Path):
+        return release.Context(root=self.root, source=source, source_note="",
+                               crew=self.root / ".crew/runtime", timeout=30)
+
+    def test_new_layout_source_and_subtree_git_clean_pass(self):
+        proc = self.run_check()
+        rows = ReleaseCheckTest.rows(proc)
+        self.assertEqual("PASS", rows["version.source"][0], proc.stdout + proc.stderr)
+        self.assertIn("新布局项目技能目录", rows["version.source"][1])
+        self.assertNotIn("CHANGELOG=未识别", rows["version.source"][1])
+        self.assertEqual("PASS", rows["version.project"][0], proc.stdout)
+        self.assertEqual("PASS", rows["version.installed"][0], proc.stdout)
+        status, line = rows["source.git-clean"]
+        self.assertEqual("PASS", status, proc.stdout + proc.stderr)
+        self.assertIn("均干净", line)
+        self.assertIn("my-skills 子树 repos/local/engineering/agent-crew", line)
+
+    def test_my_skills_root_level_dirty_ignored(self):
+        self.write(self.my_skills / "README.md", "changed\n")
+        self.write(self.my_skills / "scripts/update-skills.sh", "dirty\n")
+        proc = self.run_check()
+        status, line = ReleaseCheckTest.rows(proc)["source.git-clean"]
+        self.assertEqual("PASS", status, proc.stdout + proc.stderr)
+        self.assertIn("my-skills 子树", line)
+
+    def test_my_skills_subtree_dirty_fails(self):
+        self.write(
+            self.my_skills / "repos/local/engineering/agent-crew/notes.md", "dirty\n")
+        proc = self.run_check()
+        status, line = ReleaseCheckTest.rows(proc)["source.git-clean"]
+        self.assertEqual("FAIL", status, proc.stdout + proc.stderr)
+        self.assertIn("my-skills 未提交", line)
+        self.assertIn("notes.md", line)
+
+    def test_project_repo_not_treated_as_my_skills(self):
+        shutil.rmtree(self.my_skills)
+        self.write(self.root / "repos/local/engineering/agent-crew/untracked.txt", "x\n")
+        self.write(self.root / ".planning/board.md", "x\n")
+        proc = self.run_check()
+        status, line = ReleaseCheckTest.rows(proc)["source.git-clean"]
+        self.assertEqual("SKIP", status, proc.stdout + proc.stderr)
+        self.assertIn("无法定位 my-skills", line)
+        self.assertNotIn("未提交", line)
+
+    def test_new_layout_version_source_title_mismatch_fails(self):
+        release = load_module("release_check_t302_title", RELEASE)
+        src = self.base / "new-skill-title-bad"
+        self.write(src / "SKILL.md", (
+            "---\nname: agent-crew\nversion: 2.2.16\n---\n\n"
+            "# agent-crew（v2.2.15）\n"))
+        check = release.check_version_source(self.context(release, src))
+        self.assertEqual(release.FAIL, check.status)
+        self.assertIn("标题", check.value)
+
+    def test_old_layout_missing_changelog_with_init_still_fails(self):
+        release = load_module("release_check_t302_old", RELEASE)
+        src = self.base / "old-skill-no-changelog"
+        self.write(src / "SKILL.md", (
+            "---\nname: agent-crew\nversion: 2.2.16\n---\n\n"
+            "# agent-crew（v2.2.16）\n"))
+        self.write(src / "scripts/init.py", 'SKILL_VERSION_FALLBACK = "2.2.16"\n')
+        check = release.check_version_source(self.context(release, src))
+        self.assertEqual(release.FAIL, check.status)
+        self.assertIn("CHANGELOG", check.value)
+
+
 class ManifestRegistrationTest(unittest.TestCase):
     """AMEND：release-check.py 的 SCRIPT_MANIFEST 条目随文件同切片加入。"""
 
