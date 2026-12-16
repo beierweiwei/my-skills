@@ -42,7 +42,6 @@ from .handoff_snapshot import (
     validate_fields,
     validate_snapshot,
 )
-from .legacy import load_scripts_module  # shortcut: T268 过渡，待 plan/receipts 域迁入后替换
 
 PORTFOLIO_INDEX_NAME = "handoff-state.md"
 PORTFOLIO_MAX_BYTES = 4096
@@ -77,11 +76,15 @@ CTX_GATE_DEFAULTS = {
 
 
 def _plan_status():
-    return load_scripts_module("crew_handoff_plan_status", "plan-status.py")
+    """包内 plan 域模块（API 与旧 plan-status 单模块一致）。"""
+    from .. import plan
+    return plan
 
 
 def _crew_msg():
-    return load_scripts_module("crew_handoff_crew_msg", "crew-msg.py")
+    """包内 receipts.msg 域模块（API 与旧 crew-msg 单模块一致）。"""
+    from ..receipts import msg
+    return msg
 
 
 def resolve_crew_dir(root: Path) -> Path:

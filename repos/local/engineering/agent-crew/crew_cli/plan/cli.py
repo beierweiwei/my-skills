@@ -13,8 +13,8 @@ def _group_help() -> str:
     return (
         "usage: crew plan <command> [args...]\n\n"
         "plan 域命令：\n"
-        "  status    派生进度看板/摘要（对应旧 scripts/plan-status.py）\n"
-        "  archive   plan 段级归档（对应旧 scripts/plan-archive.py）\n"
+        "  status    派生进度看板/摘要\n"
+        "  archive   plan 段级归档\n"
         "\n"
         "查看子命令帮助：crew plan status --help / crew plan archive --help\n"
     )

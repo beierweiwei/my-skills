@@ -200,7 +200,7 @@ def _tab_audit_findings(  # noqa: PLR0913
         if not child_panes:
             findings.append(Finding(
                 "empty-tab", tab_id, label, "无 pane", "tab",
-                "执行 `python3 scripts/pane-audit.py --apply` 自动关闭该空 tab",
+                "执行 `crew pane-audit --apply` 自动关闭该空 tab",
             ))
             continue
         if len(child_panes) > MAX_PANES_PER_TAB:
@@ -263,7 +263,7 @@ def _pane_audit_findings(  # noqa: C901, PLR0913
                 "无 registry 且 process-info 确认前台为空闲 shell（进程组/argv 无脚本参数；"
                 "working 永不关；保留同 tab 的工位 pane / 总舵 pane）",
                 "pane",
-                "执行 `python3 scripts/pane-audit.py --apply` 自动关闭该空 pane",
+                "执行 `crew pane-audit --apply` 自动关闭该空 pane",
             ))
             continue
         note = "；working 不关闭" if status == "working" else ""

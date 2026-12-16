@@ -5,11 +5,11 @@
 状态变化由 Herdr 通知提醒。
 
 用法：
-  python3 scripts/agent-watch.py --once
-  python3 scripts/agent-watch.py --interval 15
-  python3 scripts/agent-watch.py --interval 15 --edge-only
-  python3 scripts/agent-watch.py --interval 15 --workspace wX --agent demo-p1
-  python3 scripts/agent-watch.py --once --no-notify --workspace wX --state-file /tmp/aw-wX.state
+  crew guard watch --once
+  crew guard watch --interval 15
+  crew guard watch --interval 15 --edge-only
+  crew guard watch --interval 15 --workspace wX --agent demo-p1
+  crew guard watch --once --no-notify --workspace wX --state-file /tmp/aw-wX.state
 
 状态文件默认按 pid 隔离（`.git/agent-watch.<pid>.state`），多个 watcher 实例
 互不覆盖；显式 --state-file 时沿用指定路径。--edge-only 只在边沿变化

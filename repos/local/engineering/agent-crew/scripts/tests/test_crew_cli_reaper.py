@@ -51,7 +51,8 @@ class ReaperPackageBudgetTest(unittest.TestCase):
                 self.assertNotIn("spec_from_file_location", text)
 
     def test_dependency_direction_no_reverse_import(self) -> None:
-        lower_dirs = ("core", "docmodel", "dispatch", "guard")
+        # F1 去 legacy 脚本桥后 guard 经包内 reaper/pane_audit 调用（不再反向禁止）。
+        lower_dirs = ("core", "docmodel", "dispatch")
         for sub in lower_dirs:
             for path in sorted((ROOT / "crew_cli" / sub).rglob("*.py")):
                 tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -154,8 +155,9 @@ class ReaperCliWiringTest(unittest.TestCase):
     def test_top_help_marks_reaper_commands_wired(self) -> None:
         rc, out, _ = self._capture(["--help"])
         self.assertEqual(rc, 0)
-        for legacy in ("crew-reaper.py", "pane-audit.py", "worktree-watch.py"):
-            line = next(line for line in out.splitlines() if legacy in line)
+        for command in ("reaper", "pane-audit", "worktree-watch"):
+            line = next(line for line in out.splitlines()
+                        if line.strip().startswith(command + " "))
             self.assertIn("已接线", line)
 
     def test_reaper_cli_help_matches_legacy_script(self) -> None:

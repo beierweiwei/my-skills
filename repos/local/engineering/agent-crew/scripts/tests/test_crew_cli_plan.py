@@ -75,7 +75,8 @@ class PlanPackageBudgetTest(unittest.TestCase):
                 self.assertNotIn("spec_from_file_location", text)
 
     def test_dependency_direction(self) -> None:
-        allowed = {"core", "docmodel", "guard", "plan"}
+        # F1 去 legacy 脚本桥后 plan 复用包内 preflight（ops）；guard 经包内 plan 调用（下条放行）。
+        allowed = {"core", "docmodel", "guard", "plan", "ops"}
         for path in sorted(PKG_DIR.rglob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
@@ -90,7 +91,7 @@ class PlanPackageBudgetTest(unittest.TestCase):
                         if alias.name.startswith("crew_cli."):
                             self.assertIn(alias.name.split(".")[1], allowed,
                                           f"{path.name}: {alias.name}")
-        for sub in ("core", "docmodel", "dispatch", "guard", "reaper"):
+        for sub in ("core", "docmodel", "dispatch", "reaper"):
             for path in sorted((ROOT / "crew_cli" / sub).rglob("*.py")):
                 tree = ast.parse(path.read_text(encoding="utf-8"))
                 hits: list[str] = []

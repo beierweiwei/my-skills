@@ -113,13 +113,13 @@ def build_parser() -> argparse.ArgumentParser:
                                   f"crew {group} {sub}")
 
     simple_sub = subparsers
-    for command, legacy in SIMPLE_COMMANDS.items():
+    for command in SIMPLE_COMMANDS:
         wired = command in WIRED_SIMPLE_COMMANDS
         suffix = "已接线" if wired else "待接线"
         leaf = simple_sub.add_parser(
             command,
-            help=f"{command}（对应旧 scripts/{legacy}，{suffix}）",
-            description=f"crew {command}：对应旧 scripts/{legacy}（{suffix}）。")
+            help=f"{command}（{suffix}）",
+            description=f"crew {command}（{suffix}）。")
         leaf.add_argument("args", nargs=argparse.REMAINDER)
         leaf.set_defaults(handler=_not_wired, dest=f"crew {command}")
     return parser
@@ -128,8 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _not_wired(args: argparse.Namespace) -> int:
     """P1 占位处理器：输出未接线提示并返回环境/未实现退出码 3。"""
     dest = getattr(args, "dest", None) or _dest_from_namespace(args)
-    print(f"crew: {dest} 尚未接线（P1 仅包骨架；P2/P3 迁移后可用，当前请使用原 scripts/ 入口）",
-          file=sys.stderr)
+    print(f"crew: {dest} 尚未接线（P2/P3 迁移后可用）", file=sys.stderr)
     return EXIT_ENV
 
 

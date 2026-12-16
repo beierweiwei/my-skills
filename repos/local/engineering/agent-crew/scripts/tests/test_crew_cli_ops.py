@@ -38,7 +38,7 @@ HELP_GOLDEN = {
     "crew-workers.py": (["workers", "--help"],
                         "183bb31aadf44085428c07e164b7bd6917f4eac3e1dcc5ab1501c6caba347e20"),
     "crew-preflight.py": (["preflight", "--help"],
-                          "965a3cac3162f1ba16ab3aea3d32866af64d40131d5c62673f94179b112ce21d"),
+                          "4d64c9d2b1a791e86fc927185e80b3ecc98e732a5684aabccc5d3fe67c8dfa95"),
     "crew-read.py": (["read", "--help"],
                      "1aeaf72d1e1d2bc2108fa86b8c2a54e0010dad35615227242346e85133d09734"),
 }

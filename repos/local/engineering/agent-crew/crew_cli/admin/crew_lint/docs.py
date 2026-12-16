@@ -474,22 +474,22 @@ def check_project_layout(skill_root: Path, project: Path | None,  # noqa: C901, 
         issues.append((
             ".crew/agents", 1, "legacy-layout",
             f"旧 runtime 角色文件残留 {len(legacy_roles)} 个（如 {legacy_roles[0]}）；"
-            "迁移：python3 scripts/init.py --yes",
+            "迁移：crew init --yes",
         ))
     if (project / ".planning/orchestration.json").is_file():
         issues.append((
             ".planning/orchestration.json", 1, "legacy-layout",
-            "配置仍在旧路径；迁移到 .crew/orchestration.json（python3 scripts/init.py --yes）",
+            "配置仍在旧路径；迁移到 .crew/orchestration.json（crew init --yes）",
         ))
     if not (project / ".crew/orchestration.json").is_file() and (project / ".planning").is_dir():
         issues.append((
             ".crew/orchestration.json", 1, "legacy-layout",
-            "缺少新布局配置 .crew/orchestration.json；先运行 python3 scripts/init.py --yes",
+            "缺少新布局配置 .crew/orchestration.json；先运行 crew init --yes",
         ))
     if (project / ".git/crew").exists():
         issues.append((
             ".git/crew", 1, "legacy-layout",
-            "旧运行状态目录残留；迁移到 .crew/runtime（python3 scripts/upgrade.py --apply --confirm）",  # noqa: E501
+            "旧运行状态目录残留；迁移到 .crew/runtime（crew upgrade --apply --confirm）",
         ))
     ignore = project / ".gitignore"
     if (project / ".crew").is_dir() and ignore.is_file():

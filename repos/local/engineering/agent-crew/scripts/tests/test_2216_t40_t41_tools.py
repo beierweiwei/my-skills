@@ -271,9 +271,12 @@ class PreflightParserTest(unittest.TestCase):
         self.assertIsNone(self.pf.parse_wake_generated_at(""))
         self.assertIsNone(self.pf.parse_wake_generated_at("garbage\nmsg"))
 
-    def test_board_unavailable_when_script_missing(self):
+    def test_board_unavailable_when_checker_fails(self):
+        from crew_cli.ops.preflight import checks as preflight_checks
         with tempfile.TemporaryDirectory() as tmp:
-            result = self.pf.check_board(Path(tmp), Path(tmp) / "missing.py")
+            with mock.patch.object(preflight_checks, "_plan_status_check_fresh",
+                                   side_effect=ImportError("missing")):
+                result = self.pf.check_board(Path(tmp))
         self.assertFalse(result["available"])
         self.assertFalse(result["ok"])
         self.assertIn("不可用", result["value"])

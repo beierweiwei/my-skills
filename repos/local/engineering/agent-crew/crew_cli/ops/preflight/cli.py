@@ -19,7 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "任务范围与工单措辞校验（至十五项）。",
     )
     parser.add_argument(
-        "--root", help="目标仓根（默认脚本所在仓，即 scripts/ 的上一级）")
+        "--root", help="目标仓根（默认当前技能根）")
     parser.add_argument("--json", action="store_true", help="输出 JSON（同检查项结构）")
     parser.add_argument(
         "--strict", action="store_true",

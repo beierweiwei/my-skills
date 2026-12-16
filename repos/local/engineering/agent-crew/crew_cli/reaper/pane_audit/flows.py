@@ -324,5 +324,5 @@ def flow_reclaim_finding(  # noqa: C901, PLR0913
         )
     return Finding(
         "flow-complete-tab", tab_id, label, detail, "tab",
-        "执行 `python3 scripts/pane-audit.py --apply` 自动回收该 tab",
+        "执行 `crew pane-audit --apply` 自动回收该 tab",
     )

@@ -33,10 +33,10 @@ progress 两种形态（技能流实际存在）：
 2 用法错误。
 
 示例：
-  python3 scripts/plan-archive.py --task patch-2230                # dry-run
-  python3 scripts/plan-archive.py --task patch-2230 --apply --owner patch-2230-firstmate
-  python3 scripts/plan-archive.py --orphan-streams [--orphan-days N]  # 孤儿流整目录归档 dry-run
-  python3 scripts/plan-archive.py --orphan-streams --apply --owner <名>
+  crew plan archive --task patch-2230                # dry-run
+  crew plan archive --task patch-2230 --apply --owner patch-2230-firstmate
+  crew plan archive --orphan-streams [--orphan-days N]  # 孤儿流整目录归档 dry-run
+  crew plan archive --orphan-streams --apply --owner <名>
                                         # 移入 _archive/<slug>/ + INDEX.md
 """
 

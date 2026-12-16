@@ -26,10 +26,10 @@ CASE 版写死 qoder 单一假设；本版按三运行时适配：
 真实 herdr 驱动一律先 dry-run 审阅计划；测试用 PATH 注入 fake herdr + 临时 HOME。
 
 示例：
-  python3 scripts/crew-model.py settings --runtime qoder --model glm-5.3-flash
-  python3 scripts/crew-model.py settings --runtime claude --model glm-5.3-flash --apply
-  python3 scripts/crew-model.py panes --runtime qoder --model glm-5.3-flash
-  python3 scripts/crew-model.py panes --runtime claude --model glm-5.3-flash --apply
+  crew model settings --runtime qoder --model glm-5.3-flash
+  crew model settings --runtime claude --model glm-5.3-flash --apply
+  crew model panes --runtime qoder --model glm-5.3-flash
+  crew model panes --runtime claude --model glm-5.3-flash --apply
 """
 
 from __future__ import annotations

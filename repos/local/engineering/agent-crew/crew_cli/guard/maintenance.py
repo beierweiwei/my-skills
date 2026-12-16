@@ -35,6 +35,7 @@ from .runtime import (
     atomic_write_text,
     prune_runtime_state,
     rotate_log_locked,
+    run_main_capture,
     run_reaper_apply,
 )
 
@@ -483,13 +484,12 @@ class MaintenanceMixin:
     def _capacity_force_reclaim(self) -> None:
         # >hard：先按既有安全规则回收（pane-audit --apply；working/blocked/
         # unknown 永不关、非白名单、非聚焦、idle/done、完成流）
-        from .legacy import load_scripts_module, run_main_capture
         proc = None
         try:
-            module = load_scripts_module(
-                "pane_audit_guard", "pane-audit.py", root=self.root)
+            from ..reaper.pane_audit import cli as pane_audit_cli
             proc = run_main_capture(
-                module, ["--root", str(self.root), "--apply", "--caller", "guard"])
+                pane_audit_cli,
+                ["--root", str(self.root), "--apply", "--caller", "guard"])
         except Exception as exc:  # noqa: BLE001
             self.log(f"容量强制回收调用 pane-audit 失败：{exc}")
         if proc is not None and proc[0] != 0:
