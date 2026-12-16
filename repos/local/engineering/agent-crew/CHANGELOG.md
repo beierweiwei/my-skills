@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布 — T275（FB-157/158/159）
+
+### T275 dispatch 三项稳定性修复（FB-157/158/159）
+
+- **FB-157 compact 投递后状态行刷新有界等待**：`dispatch.py prompt --agent <n> --compact` 投递后按 session/pane 匹配轮询 statusline ctx 文件，等待 used_percentage 相对基线变化（默认上限 12s，`CREW_COMPACT_REFRESH_TIMEOUT` 可覆盖，0=跳过）；刷新成功输出前后读数与等待秒数，`--json` 附 `compactRefresh`，agent-log 记 `compactRefresh`/`compactCtxBefore`/`compactCtxAfter`；超时不改投递成功 rc，但 stderr/next 明确提示「compact 已投递、状态行未刷新、勿立即重试」并给重试/重投命令；拒派阈值（>40%/≥60%/未知放行）不变。
+- **FB-158 `--runtime` 与配置 backend 不一致不下发跨 backend 模型**：`resolve_model_from_config(config, role, runtime, explicit)`（显式 model 最高优先；同 backend 级联不变）跳过声明 backend 与 runtime 冲突的候选，无适用模型返回空 model 走通道默认；`modelSource` 记 `backend-mismatch(...)` 或回落来源（`default(skip ...)`）；`dispatch.py start` 传入解析后的 runtime，claude 不再收到 qoder 角色配置的模型。
+- **FB-159 start 首单幂等 skip fail-loud**：`dispatch.py start --message-file` 首单预查重命中 `dispatch-skip` 时不再静默 rc=0 启动空工位——落审计行后 rc=2 拒绝且不创建工位，提示用同一命令加 `--replay` 重跑（等价 `--force` 并留痕，台账 attempts 计数）或按提示检查台账；正常首单路径不变。
+- 回归：新增 `scripts/tests/test_t275_dispatch_stability.py`（13 用例：延迟刷新/超时/等待关闭/60% 豁免边界、backend 冲突/同 backend/默认回落/显式覆盖/start 不传 qoder 模型、skip fail-loud/replay attempts/正常首单）；`test_2228_t69_ctx_gate.py` 保持既有 compact 豁免断言（夹具关闭刷新等待）；`references/dispatch.md` 同步口径。
+
 ## 2.2.115 — 2026-12-16
 
 本版汇总 T249/T250/T251/T252/T253/T254 与 T256：`.crew` 角色单源统一布局与单测迁移、crew-ops plan next-step 写命令、dispatch list 容错、ctx 单源 statusline 文件、registry fail-closed、角色文件减法与项目规则优先口径。项目侧同步 `verify-crew` 适配（项目 `44d1fd2`）与 playbooks 同步（`9a9427e`）。

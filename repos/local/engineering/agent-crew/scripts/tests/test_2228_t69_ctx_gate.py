@@ -20,6 +20,7 @@ import ast
 import importlib.util
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -421,7 +422,15 @@ class T144CompactGateTest(CtxGateHarness):
     40% 门禁此前连内容为 /compact 的 prompt 也拒（dispatch 无 compact 子命令），
     唯一注入入口无法执行它要求的补救 → 加 `--compact` 显式开关：固定投递裸
     /compact（不追加回执行），>40% 放行并落 agent-log `compact=1`，≥60% 仍拒。
+    T275/FB-157：本类只验既有豁免语义，关闭 compact 刷新等待避免夹具空等。
     """
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(
+            os.environ, {"CREW_COMPACT_REFRESH_TIMEOUT": "0"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _write_msg(self, text: str) -> str:
         """2.2.32/T76/B3：--message/--message-file 只收文件路径（夹具落盘）。"""

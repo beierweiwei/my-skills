@@ -16,9 +16,11 @@ from pathlib import Path
 from ..core import config as crew_config
 from ..core import helm_agent_name, herdr_cli
 from ..core import util as crew_util
-from ..core.paths import crew_dir, peer_inbox
+from ..core.paths import CrewPathsError, crew_dir, peer_inbox
 from .base import (
     COMPACT_CHECKLIST,
+    COMPACT_REFRESH_POLL_SECONDS,
+    COMPACT_REFRESH_TIMEOUT_SECONDS,
     GENERATION_RE,
     HELM_TAB_GUARD_BY_RESULT,
     HERDR_LOCKED_TIMEOUT,
@@ -144,6 +146,141 @@ def worker_ctx_ratio(name: str, root: Path | None = None) -> tuple[float | None,
         where = f"pane {pane}" if pane else f"session {session}"
         return None, f"目标 {name}（{where}）ctx 未知：{note}"
     return ctx_k / 1000.0, note
+
+
+
+def _format_ctx_ratio(ratio: float | None) -> str:
+    return "未知" if ratio is None else f"{ratio:.0%}"
+
+
+def _ctx_snapshot_from_keys(keys: tuple[str, str, str],
+                            root: Path) -> dict:
+    """按 (pane, cwd, session) 读一次 statusline ctx 快照（不读屏）。"""
+    pane, cwd, session = keys
+    snapshot: dict = {"ratio": None, "ts": None, "file": None, "note": ""}
+    if not pane and not session:
+        snapshot["note"] = "缺 pane_id/session"
+        return snapshot
+    try:
+        crew = crew_dir(root)
+    except CrewPathsError as exc:
+        snapshot["note"] = f"运行时目录不可用：{exc}"
+        return snapshot
+    ctx_k, note = crew_util.read_ctx_file(
+        crew, pane=pane, cwd=cwd, session=session)
+    snapshot["note"] = note
+    if note.startswith("statusline 文件 "):
+        name = note[len("statusline 文件 "):].strip()
+        snapshot["file"] = name
+        try:
+            record = json.loads(
+                (crew / crew_util.CTX_DIR_NAME / name).read_text(
+                    encoding="utf-8"))
+            snapshot["ts"] = crew_util.parse_iso_epoch(record.get("ts"))
+        except (OSError, ValueError, AttributeError):
+            snapshot["ts"] = None
+    if ctx_k is not None:
+        snapshot["ratio"] = ctx_k / 1000.0
+    return snapshot
+
+
+def worker_ctx_snapshot(name: str, root: Path) -> dict:
+    """目标 agent 的 statusline ctx 快照（ratio/file/ts/keys）；不读屏。
+
+    compact 投递前捕获基线、投递后按同一 keys 轮询刷新。herdr agent list
+    不可用/目标缺失时返回 ratio=None 与 note（等待侧按未刷新处理）。
+    """
+    try:
+        agents = herdr_agents()
+    except DispatchError as exc:
+        return {"ratio": None, "ts": None, "file": None, "keys": None,
+                "note": f"herdr agent list 不可用：{exc}"}
+    entry = next((a for a in agents if a.get("name") == name), None)
+    if entry is None:
+        return {"ratio": None, "ts": None, "file": None, "keys": None,
+                "note": f"目标 {name} 不在本机 herdr agent list"}
+    keys = crew_util.agent_ctx_keys(entry)
+    snapshot = _ctx_snapshot_from_keys(keys, root)
+    snapshot["keys"] = keys
+    return snapshot
+
+
+def compact_refresh_timeout() -> float:
+    """compact 刷新等待上限（秒）：env 覆盖 > 默认常量；0=跳过等待。"""
+    raw = os.environ.get("CREW_COMPACT_REFRESH_TIMEOUT")
+    if raw is not None and str(raw).strip():
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return COMPACT_REFRESH_TIMEOUT_SECONDS
+
+
+def _ctx_refreshed(baseline: dict, current: dict) -> bool:
+    """statusline 是否已刷新：未知→已知，或 used_percentage 相对基线变化。"""
+    ratio = current.get("ratio")
+    if ratio is None:
+        return False
+    base_ratio = baseline.get("ratio")
+    if base_ratio is None:
+        return True
+    return ratio != base_ratio
+
+
+def wait_compact_ctx_refresh(agent: str, root: Path, baseline: dict,
+                             timeout: float | None = None,
+                             poll: float | None = None) -> dict:
+    """compact 投递后有界等待 statusline ctx 刷新（T275/FB-157）。
+
+    返回 {status: refreshed|timeout|skipped, before, after, waitedSeconds,
+    timeoutSeconds, reason}；超时不无限挂，也不改变投递成功语义。
+    """
+    _ = agent
+    limit = compact_refresh_timeout() if timeout is None else max(
+        0.0, float(timeout))
+    interval = (COMPACT_REFRESH_POLL_SECONDS if poll is None
+                else max(0.01, float(poll)))
+    before = baseline.get("ratio")
+    started = time.monotonic()
+    result = {
+        "status": "skipped",
+        "before": before,
+        "beforeCtx": _format_ctx_ratio(before),
+        "after": None,
+        "afterCtx": None,
+        "waitedSeconds": 0.0,
+        "timeoutSeconds": limit,
+    }
+    if limit <= 0:
+        result["reason"] = "compact 刷新等待已关闭（CREW_COMPACT_REFRESH_TIMEOUT=0）"
+        return result
+    keys = baseline.get("keys")
+    if not isinstance(keys, tuple) or (not keys[0] and not keys[2]):
+        result.update(status="timeout",
+                      reason=baseline.get("note") or "缺 pane/session，无法匹配状态行")
+        return result
+    deadline = started + limit
+    current = _ctx_snapshot_from_keys(keys, root)
+    while True:
+        if _ctx_refreshed(baseline, current):
+            result.update(
+                status="refreshed", after=current.get("ratio"),
+                afterCtx=_format_ctx_ratio(current.get("ratio")),
+                waitedSeconds=round(time.monotonic() - started, 3),
+                file=current.get("file"))
+            return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(interval, remaining))
+        current = _ctx_snapshot_from_keys(keys, root)
+    result.update(
+        status="timeout", after=current.get("ratio"),
+        afterCtx=_format_ctx_ratio(current.get("ratio")),
+        waitedSeconds=round(time.monotonic() - started, 3),
+        file=current.get("file"),
+        reason=current.get("note") or "状态行未刷新")
+    return result
 
 
 

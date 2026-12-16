@@ -320,21 +320,64 @@ def resolve_permission_mode(config: dict, explicit: str | None) -> tuple[str, st
 
 
 
-def resolve_model_from_config(config: dict, role: str) -> tuple[str, str]:
-    """模型按 agents 配置级联解析（2.2.32/T76/C2；级联范式复用 crew-claude）：
-    `agents.roles.<role>` > `agents.default`，三栈 backend 通用（backend 校验归
-    compose/角色模板，此处不硬校验 backend==claude）。返回 (model, source)；
-    model 空串合法（通道默认，不传 --model/-m）；无 agents 配置回落空串。"""
+def _model_entry_backend(entry: dict) -> str:
+    backend = entry.get("backend") if isinstance(entry, dict) else None
+    return backend.strip().lower() if isinstance(backend, str) else ""
+
+
+def _model_entry_applicable(entry: dict, runtime: str | None) -> bool:
+    """T275/FB-158：显式/实际 runtime 与条目声明 backend 不一致则不适用。"""
+    if not runtime:
+        return True
+    backend = _model_entry_backend(entry)
+    return not backend or backend == runtime.strip().lower()
+
+
+def _resolve_model_candidate(entry: object, source: str,
+                             runtime: str | None,
+                             skipped: list[str]) -> tuple[str, str] | None:
+    """取单个候选条目的 model；backend 与 runtime 不符时记 skipped 返回 None。"""
+    if not isinstance(entry, dict) or not isinstance(entry.get("model"), str):
+        return None
+    model = entry["model"].strip()
+    if not model:
+        return None
+    if _model_entry_applicable(entry, runtime):
+        return model, source
+    skipped.append(f"{source}:{_model_entry_backend(entry)}!={runtime}")
+    return None
+
+
+def resolve_model_from_config(config: dict, role: str,
+                              runtime: str | None = None,
+                              explicit: str | None = None) -> tuple[str, str]:
+    """模型按 agents 配置级联解析并感知 runtime/backend 兼容（T275/FB-158）。
+
+    优先级：显式 model（若给） > `agents.roles.<role>` > `agents.default`；
+    候选条目的 backend 若显式声明且与 runtime 不一致则跳过（不下发另一
+    backend 的模型），无适用模型返回空串（通道默认，不传 --model/-m）。
+    `modelSource` 明确标注 `explicit` / `roles.<role>` / `default` /
+    `backend-mismatch(...)` / 回落来源。未传 runtime 时保持旧级联口径。
+    """
+    explicit_model = explicit.strip() if isinstance(explicit, str) else ""
+    if explicit_model:
+        return explicit_model, "explicit"
     agents = config.get("agents")
     if not isinstance(agents, dict):
         return "", "default"
+    skipped: list[str] = []
     roles = agents.get("roles")
     entry = roles.get(role) if isinstance(roles, dict) else None
-    if isinstance(entry, dict) and isinstance(entry.get("model"), str):
-        model = entry["model"].strip()
-        if model:
-            return model, f"roles.{role}"
-    default = agents.get("default")
-    if isinstance(default, dict) and isinstance(default.get("model"), str):
-        return default["model"].strip(), "default"
+    hit = _resolve_model_candidate(entry, f"roles.{role}", runtime, skipped)
+    if hit is not None:
+        return hit
+    hit = _resolve_model_candidate(
+        agents.get("default"), "default", runtime, skipped)
+    if hit is not None:
+        model, source = hit
+        if skipped:
+            source += f"(skip {','.join(skipped)})"
+        return model, source
+    if skipped:
+        return "", f"backend-mismatch({','.join(skipped)})"
     return "", "default"

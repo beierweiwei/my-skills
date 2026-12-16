@@ -604,6 +604,27 @@ def _start_deliver_first_message(args: argparse.Namespace, root: Path,  # noqa: 
 
 
 
+def _start_first_message_precheck(args: argparse.Namespace, root: Path,
+                                  name: str, message: str
+                                  ) -> tuple[str | None, str | None]:
+    """T235/T275：start 首单发送前查重；命中 skip 直接 fail-loud 不启动工位。"""
+    decision = _precheck_dispatch(
+        args, root, name, message, getattr(args, "task", None),
+        default_broadcast=False)
+    if decision is None:
+        return message, None
+    if decision.action == "skip":
+        _log_dispatch_skip(root, name, getattr(args, "task", None),
+                           message, decision)
+        raise DispatchError(
+            "首单被幂等跳过，未启动工位（避免新工位空转）："
+            f"{decision.message} "
+            "确认旧派单未消费时用同一 start 命令加 `--replay` 重跑"
+            "（等价 --force 并留痕）；或按提示检查 dispatch 台账后再操作。",
+            2)
+    return message, decision.dispatch_id
+
+
 def _start_handle_first_message(args: argparse.Namespace, root: Path,  # noqa: PLR0913
                                 name: str, runtime: str, message: str,
                                 receipt_required: bool,
@@ -701,17 +722,10 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:  # noqa: C901
     first_receipt_required = False
     first_dispatch_id: str | None = None
     if getattr(args, "message_file", None):
-        first_message_text, first_receipt_required = _start_first_message(
+        candidate_text, first_receipt_required = _start_first_message(
             args, args.role, root)
-        first_decision = _precheck_dispatch(
-            args, root, name, first_message_text, getattr(args, "task", None),
-            default_broadcast=False)
-        if first_decision is not None and first_decision.action == "skip":
-            _log_dispatch_skip(root, name, getattr(args, "task", None),
-                               first_message_text, first_decision)
-            first_message_text = None
-        elif first_decision is not None:
-            first_dispatch_id = first_decision.dispatch_id
+        first_message_text, first_dispatch_id = _start_first_message_precheck(
+            args, root, name, candidate_text)
     code = _start_helm_tab_gate(args, root, config)  # T118：worker 不得落总舵 tab
     if code is not None:
         return code
@@ -720,8 +734,10 @@ def cmd_start(args: argparse.Namespace, root: Path) -> int:  # noqa: C901
     sync_info = _start_sync_role_for_station(args, outcome, runtime)
     run_dir = None  # T242：启动不再生成 compose 快照；参数保留兼容
     # 2.2.32/T76/C2：模型按配置级联解析（roles.<role> > default；三栈通用），
+    # T275/FB-158：传入实际解析出的 runtime，跨 backend 的 model 不下发。
     # registry/agent-log 记 modelSource 保审计链（手传已在上方拒绝）。
-    model, model_source = resolve_model_from_config(config, args.role)
+    model, model_source = resolve_model_from_config(
+        config, args.role, runtime=runtime)
     delivery = _start_deliver(runtime, outcome, name, args, run_dir,
                               permission_mode, model)
     _start_save_registry(root, args, outcome, runtime, name, delivery, model,

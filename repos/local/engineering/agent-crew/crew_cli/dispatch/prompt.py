@@ -23,6 +23,7 @@ from .base import (
     READ_BUDGET_MARK_RE,
     READ_BUDGET_SKIP_ROLES,
     RECEIPT_LINE,
+    WORKER_CTX_COMPACT,
     DispatchError,
     append_log,
     print_json,
@@ -44,6 +45,8 @@ from .herdr import (
     project_identity,
     run_herdr,
     sender_agent_name,
+    wait_compact_ctx_refresh,
+    worker_ctx_snapshot,
     write_peer_notification,
 )
 from .prompt_queue import (
@@ -782,6 +785,97 @@ def _prompt_check_approvals(args: argparse.Namespace, info: dict, ctx_note: str,
 
 
 
+def _compact_refresh_log_fields(refresh: dict) -> dict:
+    """T275/FB-157：compact 刷新等待结果的 agent-log 审计字段。"""
+    fields: dict = {
+        "compactRefresh": refresh.get("status"),
+        "compactRefreshSeconds": refresh.get("waitedSeconds"),
+    }
+    if refresh.get("before") is not None:
+        fields["compactCtxBefore"] = refresh["before"]
+    if refresh.get("after") is not None:
+        fields["compactCtxAfter"] = refresh["after"]
+    if refresh.get("reason"):
+        fields["compactRefreshNote"] = str(refresh["reason"])[:200]
+    return fields
+
+
+
+def _compact_refresh_hint(agent: str, refresh: dict) -> str:
+    """T275/FB-157：刷新结果的下一步提示（空串=正常刷新）。"""
+    status = refresh.get("status")
+    before = refresh.get("beforeCtx") or "未知"
+    after = refresh.get("afterCtx") or "未知"
+    if status == "refreshed":
+        after_ratio = refresh.get("after")
+        if isinstance(after_ratio, (int, float)) and after_ratio > WORKER_CTX_COMPACT:
+            return (f"刷新后 ctx 仍 {after}（>{WORKER_CTX_COMPACT:.0%}），普通派单仍会被拒；"
+                    "请确认压缩是否生效或再次 compact。")
+        return ""
+    if status == "skipped":
+        reason = refresh.get("reason") or "compact 刷新等待已关闭"
+        return (f"compact 已投递但未确认状态行刷新（{reason}）；"
+                "如需确认请稍后检查 statusline 或重投 --compact。")
+    limit = refresh.get("timeoutSeconds", 0.0)
+    return (
+        f"compact 已投递但 ctx 状态行在 {limit:g}s 内未刷新"
+        f"（当前 {after}，基线 {before}；{refresh.get('reason') or '未刷新'}）。"
+        "请勿立即重试普通派单（仍会被 ctx 门拒绝）：等待约 5–10s 后重试派单，"
+        f"或再次执行 `python3 scripts/dispatch.py prompt --agent {agent} --compact` "
+        "确认状态行（最多重试 2 次）；仍不刷新请检查 statusline/工位状态。")
+
+
+def _print_compact_refresh(agent: str, refresh: dict, *, json_mode: bool) -> None:
+    """T275/FB-157：compact 投递后刷新结果的明确输出/超时提示。"""
+    status = refresh.get("status")
+    hint = refresh.get("next") or _compact_refresh_hint(agent, refresh)
+    if status == "refreshed":
+        if not json_mode:
+            before = refresh.get("beforeCtx") or "未知"
+            after = refresh.get("afterCtx") or "未知"
+            waited = refresh.get("waitedSeconds", 0.0)
+            print(f"compact 已投递：{agent} ctx 状态行已刷新（{before} → {after}，"
+                  f"等待 {waited}s）")
+        if hint:
+            print(f"dispatch: 警告：{agent} {hint}", file=sys.stderr)
+        return
+    print(f"dispatch: {agent}：{hint}", file=sys.stderr)
+
+
+
+def _deliver_with_compact_refresh(args: argparse.Namespace, root: Path,
+                                  message: str, focused_empty: bool,
+                                  compact: bool) -> dict | None:
+    """投递 herdr prompt；compact 模式先捕获 statusline 基线、投递后有界等待。"""
+    if focused_empty and not compact:
+        # T144：/compact 必须整条以斜杠开头才能被识别为命令，聚焦空输入也
+        # 不能加叫醒前缀（否则会当成普通文本，压缩不执行）。
+        message = crew_prompt_box.prefixed(message)
+    baseline = worker_ctx_snapshot(args.agent, root) if compact else None
+    run_herdr(["herdr", "agent", "prompt", args.agent, message])
+    if not compact:
+        return None
+    return wait_compact_ctx_refresh(args.agent, root, baseline)
+
+
+def _emit_prompt_result(args: argparse.Namespace,
+                        compact_refresh: dict | None) -> None:
+    """普通提示/compact 刷新结果输出（JSON 与 human 口径）。"""
+    if compact_refresh is not None:
+        hint = _compact_refresh_hint(args.agent, compact_refresh)
+        if hint:
+            compact_refresh["next"] = hint
+    if args.json:
+        payload = {"agent": args.agent, "result": "ok", "delivery": "herdr"}
+        if compact_refresh is not None:
+            payload["compactRefresh"] = compact_refresh
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(f"已发送提示：{args.agent}")
+    if compact_refresh is not None:
+        _print_compact_refresh(args.agent, compact_refresh, json_mode=args.json)
+
+
 def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,  # noqa: PLR0913
                     receipt_required: bool, root: Path, message: str,
                     *, focused_empty: bool = False, task: str | None = None,
@@ -789,17 +883,14 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,  # noqa
                     compact: bool | None = None,
                     source: str = "prompt",
                     quiet: bool = False,
-                    dispatch_id: str | None = None) -> None:
+                    dispatch_id: str | None = None) -> dict | None:
     # T236：prompt 三处校验之二——herdr 注入前复检（普通投递与 flush 共用）。
     _repo_guard_prompt(args, root)
     digest = message_digest(message)  # 前缀前计算，与队列 flush 去重同口径
     if compact is None:
         compact = bool(getattr(args, "compact", False))
-    if focused_empty and not compact:
-        # T144：/compact 必须整条以斜杠开头才能被识别为命令，聚焦空输入也
-        # 不能加叫醒前缀（否则会当成普通文本，压缩不执行）。
-        message = crew_prompt_box.prefixed(message)
-    run_herdr(["herdr", "agent", "prompt", args.agent, message])
+    compact_refresh = _deliver_with_compact_refresh(
+        args, root, message, focused_empty, compact)
     task_value = task if task is not None else getattr(args, "task", None)
     row = {
         "ts": utc_now(),
@@ -822,6 +913,8 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,  # noqa
         row["queuedFlush"] = True
     if compact:
         row["compact"] = 1
+        if compact_refresh is not None:
+            row.update(_compact_refresh_log_fields(compact_refresh))
     append_log(root, row)
     if dispatch_id:
         dispatch_dedupe.mark(crew_dir(root), dispatch_id, "delivered")
@@ -845,6 +938,6 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,  # noqa
             "result": "ok",
         })
     if quiet:
-        return
-    print(f"已发送提示：{args.agent}" if not args.json else json.dumps(
-        {"agent": args.agent, "result": "ok", "delivery": "herdr"}, ensure_ascii=False))
+        return compact_refresh
+    _emit_prompt_result(args, compact_refresh)
+    return compact_refresh
