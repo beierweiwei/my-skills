@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timezone  # noqa: F401
 from pathlib import Path
 
@@ -20,10 +21,13 @@ from .common import (
     MAX_PANES_PER_TAB,
     AuditError,  # noqa: F401
     Finding,
+    ProjectScope,
     _label,
     is_helm_agent,
     is_whitelisted_tab,
+    item_workspace,
     latest_receipt_for,
+    resolve_project_scope,
 )
 from .flows import flow_active_finding, flow_reclaim_finding
 from .helm import HelmContext, helm_reclaim_findings
@@ -380,6 +384,70 @@ def _explicit_entry_findings(
     return findings
 
 
+def _finding_workspace(
+    finding: Finding,
+    tab_by_id: dict[str, dict],
+    pane_by_id: dict[str, dict],
+    agents_by_pane: dict[str, dict],
+) -> str:
+    target = finding.target
+    if target in tab_by_id:
+        return item_workspace(tab_by_id[target])
+    if target in pane_by_id:
+        pane = pane_by_id[target]
+        workspace = item_workspace(pane)
+        if workspace:
+            return workspace
+        tab = tab_by_id.get(str(pane.get("tab_id") or ""))
+        return item_workspace(tab) if tab else ""
+    for agent in agents_by_pane.values():
+        if str(agent.get("name") or "") != target:
+            continue
+        workspace = item_workspace(agent)
+        if workspace:
+            return workspace
+        pane = pane_by_id.get(str(agent.get("pane_id") or ""))
+        return item_workspace(pane) if pane else ""
+    return ""
+
+
+def _demote_out_of_scope(finding: Finding, scope: ProjectScope) -> Finding:
+    allowed = ",".join(sorted(scope.workspaces)) or "无"
+    base = finding.detail.replace(
+        "；判定：可回收（）", "；判定：仅报告（scope 外）")
+    base = base.replace(
+        "；判定：可回收", "；判定：仅报告（scope 外）")
+    detail = (f"{base}；跨 workspace 或归属不在本项目 scope"
+              f"（允许 workspace={allowed}；{scope.reason}），只报告不自动关闭")
+    next_step = ("人工确认归属后处置；确需跨 workspace 时用 "
+                 "`--workspace <id>` 显式指定")
+    return replace(finding, detail=detail, action=None, next_step=next_step)
+
+
+def _apply_project_scope(  # noqa: PLR0913
+    findings: list[Finding],
+    scope: ProjectScope | None,
+    tab_by_id: dict[str, dict],
+    pane_by_id: dict[str, dict],
+    agents_by_pane: dict[str, dict],
+) -> list[Finding]:
+    """T292：scope 外或归属不明的可关闭项降级为只报告（跨 workspace 零误关）。"""
+    if scope is None or not scope.active:
+        return findings
+    scoped: list[Finding] = []
+    for finding in findings:
+        if finding.action is None:
+            scoped.append(finding)
+            continue
+        workspace = _finding_workspace(
+            finding, tab_by_id, pane_by_id, agents_by_pane)
+        if scope.allows(workspace):
+            scoped.append(finding)
+        else:
+            scoped.append(_demote_out_of_scope(finding, scope))
+    return scoped
+
+
 def audit(  # noqa: PLR0913
     snapshot: dict,
     whitelist_prefixes: tuple[str, ...] = DEFAULT_WHITELIST_PREFIXES,
@@ -395,7 +463,10 @@ def audit(  # noqa: PLR0913
     helm_context: HelmContext | None = None,
     yolo_entries: list[tuple[str, str]] | None = None,
     opencode_entries: list[tuple[str, str]] | None = None,
+    scope: ProjectScope | None = None,
 ) -> list[Finding]:
+    if scope is None:
+        scope = resolve_project_scope(snapshot)
     (_tabs, panes, agents, tab_by_id, agents_by_pane, panes_by_tab,
      agents_by_tab, pane_ids, pane_by_id) = _index_audit_snapshot(snapshot)
 
@@ -429,5 +500,7 @@ def audit(  # noqa: PLR0913
         tab_by_id, whitelist_prefixes, helm_labels,
     ))
     findings.extend(_explicit_entry_findings(yolo_entries, opencode_entries))
+    findings = _apply_project_scope(
+        findings, scope, tab_by_id, pane_by_id, agents_by_pane)
     findings.sort(key=lambda finding: (finding.target, finding.kind))
     return findings

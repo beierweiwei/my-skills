@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .common import pa
-from .helm import CurrentHelm, resolve_current_helm, stale_helm_names
+from .helm import (
+    CurrentHelm,
+    assume_protected_helm,
+    resolve_current_helm,
+    stale_helm_names,
+)
 
 
 @dataclass
@@ -55,14 +61,15 @@ def _tab_focused(tab: dict | None, tab_panes: list[dict]) -> bool:
 def _pane_closeable(
     pane: dict, agent: dict | None, probe,
 ) -> tuple[bool, str]:
-    """单个 pane 是否可安全关闭：registry agent 只认 idle/done，空 pane 需探针确认。"""
+    """单个 pane 是否可安全关闭：registry agent 仅 idle/closed，空 pane 需探针确认。"""
     pane_id = str(pane.get("pane_id") or "")
     if agent is not None:
         name = str(agent.get("name") or "?")
         status = str(agent.get("agent_status") or "")
-        if status in pa.IDLE_AGENT_STATUSES:
+        if status in pa.OLD_HELM_CLOSEABLE_STATUSES:
             return True, f"registry agent {name} {status}"
-        return False, f"agent {name} 状态 {status or 'unknown'}"
+        hint = "（done 只报告）" if status == "done" else ""
+        return False, f"agent {name} 状态 {status or 'unknown'}{hint}"
     if pane.get("agent"):
         return False, "pane 内有未进 registry 的 TUI"
     status = str(pane.get("agent_status") or "")
@@ -273,6 +280,24 @@ def _reconcile_helm_tabs(  # noqa: C901, PLR0913
     return tab_candidates, protected_tabs
 
 
+def _record_protected_helm(  # noqa: PLR0913
+    report: Report,
+    name: str,
+    reason: str,
+    agents: list[dict],
+) -> None:
+    """记录被保护的 registry 最新 helm（assume 覆盖留痕）。"""
+    entries = agents or [{}]
+    for agent in entries:
+        pane_id = str(agent.get("pane_id") or "")
+        tab_id = str(agent.get("tab_id") or "")
+        status = str(agent.get("agent_status") or "unknown") or "unknown"
+        report.old_helm.append(OldHelmFinding(
+            name, pane_id or "-", tab_id or "-", status,
+            decision="keep", reason=reason,
+        ))
+
+
 def _reconcile_old_helm(  # noqa: C901, PLR0912, PLR0913
     report: Report,
     handoff: dict[str, str],
@@ -288,9 +313,16 @@ def _reconcile_old_helm(  # noqa: C901, PLR0912, PLR0913
     tab_candidates: dict[str, str],
     actions: list[Action],
     *,
-    allow_idle: bool = True,
+    allow_close: bool = True,
+    protected: dict[str, str] | None = None,
 ) -> None:
-    for name in sorted(stale_helm_names(handoff, registry, current.agent)):
+    protected = protected or {}
+    names = stale_helm_names(handoff, registry, current.agent) | set(protected)
+    for name in sorted(names):
+        if name in protected:
+            _record_protected_helm(
+                report, name, protected[name], agents_by_name.get(name, []))
+            continue
         for agent in agents_by_name.get(name, []):
             pane_id = str(agent.get("pane_id") or "")
             status = str(agent.get("agent_status") or "")
@@ -307,6 +339,10 @@ def _reconcile_old_helm(  # noqa: C901, PLR0912, PLR0913
                 continue
             if tab_id and tab_id == current.tab:
                 finding.reason = "位于现役总舵 tab，保守只报告"
+                continue
+            if not allow_close:
+                finding.reason = (
+                    f"现役总舵无法判定（{current.reason}），只报告不自动关闭")
                 continue
             if tab_id and tab_id in protected_tabs:
                 finding.reason = (
@@ -326,21 +362,17 @@ def _reconcile_old_helm(  # noqa: C901, PLR0912, PLR0913
             if not pane_id:
                 finding.reason = "registry 缺 pane，无法关闭"
                 continue
-            if allow_idle:
-                closeable_status = status in pa.IDLE_AGENT_STATUSES
-            else:
-                # T204-B：现役 unknown 时只回收已结束（done/closed）的工位，
-                # idle 可能是真实现役，working/blocked 一律不动。
-                closeable_status = status in ("done", "closed")
-            if not closeable_status:
-                finding.reason = f"agent 状态 {status or 'unknown'}，不自动关闭"
+            # T292：herdr done 是回合结束未查看（idle/done 均 ready for input），不是进程退出。
+            if status not in pa.OLD_HELM_CLOSEABLE_STATUSES:
+                hint = "（done 只报告）" if status == "done" else ""
+                finding.reason = f"agent 状态 {status or 'unknown'}{hint}，不自动关闭"
                 continue
             if pane_id in planned_panes:
                 finding.decision = "close"
                 finding.reason = "已随旧总舵 tab 一并回收"
                 continue
             finding.decision = "close"
-            finding.reason = "旧 helm agent 残留且 idle/done，非现役"
+            finding.reason = "旧 helm agent 残留（idle/closed），非现役"
             actions.append(Action("pane close", pane_id, finding.reason,
                                   tab=tab_id))
             planned_panes.add(pane_id)
@@ -377,6 +409,63 @@ def _plan_tab_closes(  # noqa: PLR0913
     return actions
 
 
+def _target_workspace(
+    target: str,
+    is_tab: bool,
+    pane_by_id: dict[str, dict],
+    tab_by_id: dict[str, dict],
+    panes_by_tab: dict[str, list[dict]],
+) -> str:
+    if is_tab:
+        tab = tab_by_id.get(target) or {}
+        workspace = str(tab.get("workspace_id") or "")
+        if workspace:
+            return workspace
+        for pane in panes_by_tab.get(target, []):
+            workspace = str(pane.get("workspace_id") or "")
+            if workspace:
+                return workspace
+        return ""
+    pane = pane_by_id.get(target) or {}
+    workspace = str(pane.get("workspace_id") or "")
+    if workspace:
+        return workspace
+    tab = tab_by_id.get(str(pane.get("tab_id") or "")) or {}
+    return str(tab.get("workspace_id") or "")
+
+
+def _enforce_project_scope(  # noqa: PLR0913
+    report: Report,
+    actions: list[Action],
+    scope: pa.ProjectScope,
+    pane_by_id: dict[str, dict],
+    tab_by_id: dict[str, dict],
+    panes_by_tab: dict[str, list[dict]],
+) -> list[Action]:
+    """T292：scope 外的关闭动作降级为只报告并回写 finding 理由。"""
+    if not scope.active:
+        return actions
+    kept: list[Action] = []
+    for action in actions:
+        workspace = _target_workspace(
+            action.target, action.action == "tab close",
+            pane_by_id, tab_by_id, panes_by_tab)
+        if scope.allows(workspace):
+            kept.append(action)
+            continue
+        reason = "跨 workspace 或归属无法确认（不在本项目 scope），只报告"
+        for old in report.old_helm:
+            if old.pane == action.target:
+                old.decision = "report"
+                old.reason = f"{old.reason}；{reason}"
+        for view in report.helm_tabs:
+            if (action.action == "tab close" and view.tab_id == action.target) \
+                    or (action.tab and view.tab_id == action.tab):
+                view.decision = "report"
+                view.reason = f"{view.reason}；{reason}"
+    return kept
+
+
 def reconcile(  # noqa: PLR0913
     snapshot: dict,
     registry: dict,
@@ -386,10 +475,12 @@ def reconcile(  # noqa: PLR0913
     helm_labels: tuple[str, ...],
     empty_probe=None,
     assume: str = "",
+    root: str | Path | None = None,
 ) -> Report:
     current = resolve_current_helm(handoff, registry, snapshot, assume=assume)
     unknown = current.source == "unknown"
     report = Report(current=current)
+    scope = pa.resolve_project_scope(snapshot, root)
 
     tabs, panes, agents, workspace = _filter_workspace(snapshot, current)
     if not workspace and not unknown:
@@ -411,13 +502,15 @@ def reconcile(  # noqa: PLR0913
     )
 
     # ② 旧 helm agent 残留。workspace 已定位时走完整口径；现役 unknown 时
-    # 仍回收已结束（done/closed）的旧 helm，working/blocked/idle 不动（T204-B）。
-    if (not unknown and workspace) or unknown:
+    # 只报告、不执行任何关闭（T292），并保护 registry 最新唯一 helm。
+    protected = assume_protected_helm(registry, current)
+    if unknown or (not unknown and workspace):
         _reconcile_old_helm(
             report, handoff, registry, current, agents_by_name, pane_by_id,
             tab_by_id, panes_by_tab, whitelist_prefixes, protected_tabs,
             planned_panes, tab_candidates, actions,
-            allow_idle=not unknown,
+            allow_close=not unknown,
+            protected=protected,
         )
 
     # ③ tab 关闭统一排到所有 pane 关闭之后（先 pane 后 tab）
@@ -425,6 +518,8 @@ def reconcile(  # noqa: PLR0913
         tab_candidates, current, tab_by_id, panes_by_tab,
         whitelist_prefixes, planned_panes,
     ))
+    actions = _enforce_project_scope(
+        report, actions, scope, pane_by_id, tab_by_id, panes_by_tab)
 
     report.actions = actions
     return report

@@ -150,6 +150,10 @@ guard 存活时脚本立即退出（一次 self-check），每分钟执行无额
   `phase=done result=ok`，记 `recoveredAt`/`recoveredFrom=failed`、清 `error`。
 - `crew-reaper` 读侧同步：failed 不再直接 unknown；registry 唯一最新且可三源定位
   时按 `registry:<name>` 继续（与 T204 phase=done 权威口径一致），否则仍 unknown。
+  T292：phase=done 时同名 handoff pane/tab 漂移同样取 registry 权威并记
+  `handoff_stale`；现役 unknown 时零关闭只报告；herdr `done` 不等于进程退出
+  （旧 helm done 只报告，仅 idle/closed 可回收）；`--assume-current-helm` 仍
+  排除并留痕保护 registry 最新唯一 helm；跨 workspace/归属 scope 外动作只报告。
 - 显式 reset：人工在 `guard.handoff` 写 `reset=1`，下一轮清失败状态为 `ok`。
 - 成功交接（`_handoff_finish`）清空 `error`/`recoveredFrom`/`reset`。
 

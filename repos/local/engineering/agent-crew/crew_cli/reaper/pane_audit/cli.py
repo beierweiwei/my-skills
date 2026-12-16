@@ -20,12 +20,14 @@ from .common import (
     DEFAULT_BLOCKED_GRACE_MINUTES,
     AuditError,
     Finding,
+    ProjectScope,
     filter_workspace,
     format_finding,
     load_fixture,
     load_live_snapshot,
     load_receipts,
     resolve_crew_dir,
+    resolve_project_scope,
 )
 from .flows import (
     load_flow_incomplete,
@@ -66,9 +68,14 @@ def build_parser() -> argparse.ArgumentParser:
             "guard.handoff（started/done 的 new、warn 的 old）→ dispatch registry 最新 "
             "role=helm startedAt 解析；done/started result=failed 一律 unknown、不回退 "
             "registry；无法判定只报告。现役总舵 tab 永不关；旧总舵 tab 仅在非聚焦、"
-            "非白名单、workspace 显式一致、pane 全空或 agent idle/done 时 --apply 经 "
-            "dispatch 回收；旧 helm agent 残留仅 idle/done 且非现役/非聚焦/非白名单/"
-            "同 workspace 时经 dispatch 关 pane；working/blocked/无法确认一律不关。\n"
+            "非白名单、workspace 显式一致、pane 全空或 agent idle/closed 时 --apply 经 "
+            "dispatch 回收（done 是回合结束未查看不是进程退出，默认只报告）；旧 helm "
+            "agent 残留仅 idle/closed 且非现役/非聚焦/非白名单/同 workspace 时经 "
+            "dispatch 关 pane；working/blocked/无法确认一律不关。\n"
+            "项目归属 scope（T292）：未显式 --workspace 时按快照条目 cwd 归属 --root "
+            "项目根（或唯一 workspace）收窄；跨 workspace、归属不明或混合 workspace "
+            "的可关闭项一律降级为只报告，不自动关闭（herdr 列表是全局的）；确需跨 "
+            "workspace 处置用 `--workspace <id>` 显式授权。\n"
             "完成流回收：flow plan（<root>/.planning/<流>/task_plan.md）按 `### Phase` 分段解析 "
             "`**Status:**`，段内缺失/非法默认 pending（非法行在 stderr 告警，该流按未完成处理）；"
             "全部 Phase complete 且 tab 内 agent 全 idle/done、"
@@ -206,6 +213,13 @@ def _emit_findings(findings: list[Finding], args) -> None:
               flush=True)
 
 
+def _resolve_scope(args, snapshot: dict) -> ProjectScope:
+    """T292：未显式 --workspace 时按 cwd/workspace 收窄本项目 scope。"""
+    if args.workspace:
+        return ProjectScope(False, frozenset(), "显式 --workspace 授权")
+    return resolve_project_scope(snapshot, args.root)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = add_arguments(build_parser())
     args = parser.parse_args(argv)
@@ -226,6 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     except AuditError as exc:
         print(f"error: {exc}", file=sys.stderr, flush=True)
         return 1
+    audit_scope = _resolve_scope(args, snapshot)
     for key in ("tabs", "panes", "agents"):
         snapshot[key] = filter_workspace(snapshot[key], args.workspace)
 
@@ -248,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         yolo_entries=collect_qoder_cmdlines(),
         opencode_entries=opencode_permission_missing_entries(
             opencode_registry, args.root),
+        scope=audit_scope,
     )
     if not findings:
         print(

@@ -57,14 +57,18 @@ def build_parser() -> argparse.ArgumentParser:
             "新增的总舵/旧 helm 回收统一走 crew dispatch；pane-audit 既有的一般空 pane / "
             "空 tab / 完成流 tab 回收仍直写 herdr（存量行为，不在本脚本范围）。\n"
             "安全边界：多个总舵 tab 只保留现役；其余仅在全部 pane 为空或 registry agent "
-            "idle/done、无 working/blocked/unknown、tab 非聚焦、tab 非白名单时回收；"
-            "旧 helm 残留同样只回收 idle/done 且非现役者；现役总舵 tab 永不关闭。\n"
+            "idle/closed、无 working/blocked/unknown、tab 非聚焦、tab 非白名单时回收；"
+            "旧 helm 残留同样只回收 idle/closed 且非现役者（herdr done 是回合结束未查看，"
+            "不是进程退出，默认只报告）；现役总舵 tab 永不关闭。\n"
             "跨 workspace：能定位现役总舵所在 workspace 时只对账该 workspace，"
             "其它项目的 tab/agent 一律不触碰（herdr 列表是全局的）；"
-            "定位不到 workspace（快照/字段缺失）时零关闭、只报告。\n"
+            "定位不到 workspace（快照/字段缺失）时零关闭、只报告；项目归属 scope 外的"
+            "动作降级为只报告（T292）。\n"
             "无法判定现役：缺 guard.handoff、handoff 上次交接失败（result=failed）、"
             "registry 无 role=helm、多候选并列、handoff/registry/pane 字段矛盾 → 只报告，"
-            "不执行任何关闭（退出码仍为 0）。\n"
+            "不执行任何关闭（退出码仍为 0）。phase=done 时 registry 唯一最新 helm 为权威"
+            "（含同名但 pane/tab 更新的 handoff 漂移，记 handoff_stale）；"
+            "--assume-current-helm 覆盖仍排除并留痕保护 registry 最新唯一 helm。\n"
             "白名单：tab 标签前缀 Captain· / 流程优化· 整体跳过；可用 --whitelist-prefix "
             "追加。\n"
             "数据源：默认 herdr tab/pane/agent list（只读）；--snapshot 注入 fixture JSON"
@@ -240,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         helm_labels=helm_labels,
         empty_probe=empty_probe,
         assume=args.assume_current_helm,
+        root=root,
     )
     if args.apply:
         execute_actions(report, lambda command: run_dispatch(root, command))

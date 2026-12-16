@@ -223,6 +223,29 @@ def _resolve_assumed(
                        f"assume:{name}")
 
 
+def _registry_authority(  # noqa: PLR0913
+    registry_helm: RegistryHelm,
+    phase: str,
+    handoff: dict[str, str],
+    agents_by_name: dict[str, list[dict]],
+    panes_by_id: dict[str, dict],
+    tab_ids: set[str],
+    stale_name: str,
+) -> CurrentHelm:
+    """phase=done 时以 registry 唯一最新 helm 为权威并标 handoff_stale。"""
+    resolved = _resolve_from_registry(
+        registry_helm, "", phase, handoff, agents_by_name, panes_by_id, tab_ids)
+    if resolved.source != "unknown":
+        return CurrentHelm(
+            resolved.agent, resolved.pane, resolved.tab,
+            resolved.source, handoff_stale=stale_name)
+    return CurrentHelm(
+        source="unknown",
+        reason=(f"{resolved.reason}；handoff stale: {stale_name}"
+                "（registry 权威但无法定位现役）"),
+    )
+
+
 def resolve_current_helm(
     handoff: dict[str, str], registry: dict, snapshot: dict,
     assume: str = "",
@@ -231,6 +254,8 @@ def resolve_current_helm(
 
     T204：phase=done 表示交接已完成，handoff 可能冻结在旧值；此时 registry
     的唯一最新 helm 为权威（source=registry:<name>），并记录 handoff_stale。
+    T292：同名 helm 但 handoff pane/tab 已过期（手工切换/重启）时同样以
+    registry 权威并标 handoff_stale，不因 pane 不一致退回 unknown。
     phase=started/warn 表示交接进行中，冲突仍保守 unknown。
     `assume` 非空时跳过上述推断，按显式指定的现役判定。
     """
@@ -260,21 +285,21 @@ def resolve_current_helm(
         return error
     registry_helm, registry_note = pick_registry_helm(registry)
     if handoff_name:
-        if phase == "done" and registry_helm is not None \
-                and registry_helm.name != handoff_name:
-            # T204-A：done 后 registry 已前进、handoff 仍旧 → registry 权威。
-            resolved = _resolve_from_registry(
-                registry_helm, "", phase, handoff,
+        if phase == "done" and registry_helm is not None:
+            if registry_helm.name != handoff_name:
+                # T204-A：done 后 registry 已前进、handoff 仍旧 → registry 权威。
+                return _registry_authority(
+                    registry_helm, phase, handoff, agents_by_name,
+                    panes_by_id, tab_ids, handoff_name)
+            resolved = _resolve_from_handoff(
+                handoff_name, pane, tab, source, registry_helm,
                 agents_by_name, panes_by_id, tab_ids)
             if resolved.source != "unknown":
-                return CurrentHelm(
-                    resolved.agent, resolved.pane, resolved.tab,
-                    resolved.source, handoff_stale=handoff_name)
-            return CurrentHelm(
-                source="unknown",
-                reason=(f"{resolved.reason}；handoff stale: {handoff_name}"
-                        "（registry 权威但无法定位现役）"),
-            )
+                return resolved
+            # T292：同名 helm 但 handoff pane/tab 过期 → registry 权威 + stale。
+            return _registry_authority(
+                registry_helm, phase, handoff, agents_by_name,
+                panes_by_id, tab_ids, handoff_name)
         return _resolve_from_handoff(
             handoff_name, pane, tab, source, registry_helm,
             agents_by_name, panes_by_id, tab_ids)
@@ -304,3 +329,22 @@ def stale_helm_names(
             names.add(name)
     names.discard(current_name)
     return names
+
+
+def assume_protected_helm(
+    registry: dict, current: CurrentHelm,
+) -> dict[str, str]:
+    """`--assume-current-helm` 显式覆盖下仍需保护的 registry 最新唯一 helm。
+
+    T292：排除 registry 最新唯一 helm 的自动关闭并在报告留痕；无唯一最新
+    或 assume 指向它本身时返回空（现役保护由 current_name 负责）。
+    """
+    if not current.source.startswith("assume:"):
+        return {}
+    latest, _note = pick_registry_helm(registry)
+    if latest is None or latest.name == current.agent:
+        return {}
+    return {
+        latest.name: ("registry 最新唯一 helm，--assume-current-helm 覆盖下"
+                      "仍受保护，不自动关闭"),
+    }

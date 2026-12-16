@@ -4,8 +4,9 @@
 覆盖：
 A 读侧权威分层：phase=done + registry 前进 → registry 权威 + handoff_stale；
   phase=started 冲突仍 unknown；--assume-current-helm 合法/非法。
-B 冲突仍回收：unknown 时已关闭（done/closed）旧 helm 回收，idle/working 不动；
-  handoff.new 不在 registry 但 pane 仍在 → 按名字回收。
+B 冲突口径（T292）：unknown 时零关闭（只报告）；known 现役时旧 helm 仅
+  idle/closed 回收，done/working 只报告；handoff.new 不在 registry 但 pane
+  仍在 → 按名字回收。
 C 写侧：guard.log 嵌 JSON 截断。
 D doctor：handoff.registry 检查注册。
 E preflight/pane-audit 摘要 ≤2KB。
@@ -151,7 +152,7 @@ class ReconcileTest(unittest.TestCase):
         snap = snapshot(
             [tab("tGS"), tab("tGY")],
             [pane("w12:p1", "tGS"), pane("w12:p3", "tGY")],
-            [agent("helm-old", "w12:p1", "tGS", "done"),
+            [agent("helm-old", "w12:p1", "tGS", "idle"),
              agent("helm-new", "w12:p3", "tGY", "idle")],
         )
         registry = {
@@ -165,14 +166,15 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual("registry:helm-new", report.current.source)
         self.assertEqual("helm-stale", report.current.handoff_stale)
         targets = {action.target for action in report.actions}
-        self.assertIn("w12:p1", targets)  # 旧 helm-old 被回收
+        self.assertIn("w12:p1", targets)  # 旧 helm-old idle 被回收
         self.assertNotIn("w12:p3", targets)  # 现役不动
 
-    def test_unknown_reclaims_done_only(self):
+    def test_unknown_reports_only_no_close(self):
+        # T292：unknown 时零关闭（即使旧 helm 明确 closed 也只报告）。
         snap = snapshot(
             [tab("tGS"), tab("tGY")],
             [pane("w12:p1", "tGS"), pane("w12:p3", "tGY")],
-            [agent("helm-old", "w12:p1", "tGS", "done"),
+            [agent("helm-old", "w12:p1", "tGS", "closed"),
              agent("helm-new", "w12:p3", "tGY", "working")],
         )
         # started + registry 唯一最新 helm-other ≠ handoff.new → unknown
@@ -185,9 +187,10 @@ class ReconcileTest(unittest.TestCase):
                    "new": "helm-new", "newPane": "w12:p3", "newTab": "tGY"}
         report = self._report(handoff, registry, snap)
         self.assertEqual("unknown", report.current.source)
-        targets = {action.target for action in report.actions}
-        self.assertIn("w12:p1", targets)  # done 可回收
-        self.assertNotIn("w12:p3", targets)  # working 不动
+        self.assertEqual([], report.actions)
+        old = next(f for f in report.old_helm if f.name == "helm-old")
+        self.assertEqual("report", old.decision)
+        self.assertIn("无法判定", old.reason)
 
     def test_handoff_new_not_in_registry_reclaimed_when_idle(self):
         snap = snapshot(

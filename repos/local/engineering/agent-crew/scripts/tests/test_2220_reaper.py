@@ -6,7 +6,7 @@
 ② 负向：working/blocked/聚焦/白名单/空 pane 无法确认 → 不关；
 ③ 无法判定现役（无 handoff + registry 无 helm / registry 并列 / 两源矛盾）→ 零动作；
 ④ 幂等：--apply 第二遍无动作；
-⑤ 旧 helm 残留回收（idle/done）与 working 不回收；
+⑤ 旧 helm 残留回收（idle/closed）与 working/done 不回收（T292）；
 ⑥ close 只经 dispatch stub（pane close / tab close），无裸 herdr 生命周期。
 """
 
@@ -540,7 +540,7 @@ class IdempotencyTest(ReaperCliBase):
 
 
 class OldHelmResidualTest(ReaperCliBase):
-    """⑤ 旧 helm agent 残留：idle/done 回收，working 不回收。"""
+    """⑤ 旧 helm agent 残留：idle/closed 回收，working/done 只报告（T292）。"""
 
     def test_idle_old_helm_in_plain_tab_reclaimed(self):
         tabs = [tab("tGY", "总舵"), tab("tX", "旧舵工作区")]
@@ -557,17 +557,21 @@ class OldHelmResidualTest(ReaperCliBase):
         finding = next(f for f in payload["findings"] if f["kind"] == "old-helm")
         self.assertEqual("close", finding["decision"])
 
-    def test_done_old_helm_reclaimed(self):
+    def test_done_old_helm_report_only(self):
+        # T292：herdr done 是回合结束未查看，不是进程退出；默认只报告。
         tabs = [tab("tGY", "总舵"), tab("tX", "旧舵工作区")]
         panes = [pane("w12:p3", "tGY"), pane("w12:p1", "tX")]
         agents = [agent("helm-new", "w12:p3", "tGY", "working"),
                   agent("helm-old", "w12:p1", "tX", "done")]
-        rc, _out, err, calls, _payload = self.run_cli(
+        rc, _out, err, calls, payload = self.run_cli(
             snapshot(tabs, panes, agents),
             handoff=CASE_HANDOFF, registry=CASE_REGISTRY, extra=["--apply"],
         )
         self.assertEqual(rc, 0, err)
-        self.assertIn(["pane", "close", "--pane", "w12:p1", "--caller", "crew-reaper"], calls)
+        self.assertEqual([], calls)
+        finding = next(f for f in payload["findings"] if f["kind"] == "old-helm")
+        self.assertEqual("report", finding["decision"])
+        self.assertIn("done", finding["reason"])
 
     def test_working_old_helm_not_reclaimed(self):
         tabs = [tab("tGY", "总舵"), tab("tX", "旧舵工作区")]
