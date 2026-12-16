@@ -9,6 +9,7 @@ import re
 import sys
 from pathlib import Path
 
+from ..core import paths as crew_paths
 from ..core import util as crew_util
 from ..core.paths import crew_dir
 
@@ -331,16 +332,11 @@ def load_config(root: Path) -> dict:
 
 
 def resolve_skill_root(root: Path, config: dict) -> Path:
-    raw = config.get("skillRoot")
-    if not isinstance(raw, str) or not raw.strip():
-        raise DispatchError("配置缺 skillRoot（普通技能安装路径）；先补配置再 dispatch")
-    path = Path(raw).expanduser()
-    if not path.is_absolute():
-        path = (root / path).resolve()
-    if not path.is_dir():
-        raise DispatchError(f"skillRoot 不存在或不可读：{path}")
-    return path
-
+    """Skill root: project skill dir first; legacy config skillRoot fallback."""
+    try:
+        return crew_paths.resolve_skill_root(root, config)
+    except crew_paths.ProjectSkillRootError as exc:
+        raise DispatchError(str(exc)) from exc
 
 
 def config_preflight_errors(root: Path, config: dict) -> list[str]:  # noqa: C901, PLR0912, PLR0915
@@ -414,11 +410,12 @@ def token_context(root: Path, config: dict, skill_root: Path | None = None) -> d
     helm = _as_dict(config.get("helm"))
     captain = config.get("captainDecisions")
     red_lines = config.get("redLines")
+    display = crew_paths.skill_dir_display(root, skill_root)
     values = {
-        "skill_root": str(skill_root),
-        "crew_rules": str(skill_root / "references" / "crew-rules.md"),
-        "crew_acceptance": str(skill_root / "references" / "crew-acceptance.md"),
-        "plan_discipline": str(skill_root / "references" / "plan-discipline.md"),
+        "skill_root": display,
+        "crew_rules": f"{display}/references/crew-rules.md",
+        "crew_acceptance": f"{display}/references/crew-acceptance.md",
+        "plan_discipline": f"{display}/references/plan-discipline.md",
         "project_name": str(config.get("projectName") or root.name),
         "portfolio_dir": str(config.get("portfolioDir") or ".planning/portfolio"),
         "portfolio_match": str(config.get("portfolioMatch") or "*portfolio*"),

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import difflib
 import json
+import shutil
 import sys
 from pathlib import Path
 
 from ... import dispatch as dispatch_lib
 from .. import init as init_lib
+from .. import skill_store
 from .common import (
     CORE_IDS,
     PLAYBOOK_DRIFT_RATIO,
@@ -154,10 +156,7 @@ class InstallChecks:
                               f"install-log.jsonl:{line_no} 缺 result")
         return Result("install.log", "pass", f"{len(lines)} 条安装日志")
 
-    def check_install_version(self) -> Result:
-        config = self.config()
-        if config is None:
-            return Result("install.version", "fail", self._config_error)
+    def _legacy_install_version(self, config: dict) -> Result:
         config_version = config.get("skillVersion")
         if not isinstance(config_version, str) or not config_version:
             return Result("install.version", "fail", "配置缺 skillVersion")
@@ -167,8 +166,7 @@ class InstallChecks:
             frontmatter, _ = dispatch_lib.split_frontmatter(
                 read_text(source / "SKILL.md") or "")
             if frontmatter:
-                source_version = dispatch_lib.scalar(
-                    frontmatter["fields"].get("version", ""))
+                source_version = dispatch_lib.scalar(frontmatter["fields"].get("version", ""))
         if not source_version:
             return Result("install.version", "warn",
                           f"技能源版本不可读（source={source}）",
@@ -186,13 +184,35 @@ class InstallChecks:
         return Result("install.version", "pass",
                       f"config/源/manifest 版本一致：{config_version}")
 
-    def check_install_scripts_source(self) -> Result:  # noqa: C901
-        """受管脚本与安装源一致（T33 假绿防护 + B-1 口径统一）。
+    def check_install_version(self) -> Result:
+        config = self.config()
+        if config is None:
+            return Result("install.version", "fail", self._config_error)
+        manifest = self.manifest() or {}
+        if "cliVersion" not in manifest and self.project_skill_dir() is None:
+            return self._legacy_install_version(config)
+        config_version = config.get("skillVersion")
+        if not isinstance(config_version, str) or not config_version:
+            return Result("install.version", "fail", "配置缺 skillVersion")
+        cli_version = skill_store.cli_version()
+        manifest_version = manifest.get("skillVersion")
+        problems: list[str] = []
+        if config_version != cli_version:
+            problems.append(f"config skillVersion={config_version} != CLI {cli_version}")
+        if manifest_version and manifest_version != cli_version:
+            problems.append(f"manifest skillVersion={manifest_version} != CLI {cli_version}")
+        if problems:
+            return Result("install.version", "fail", "；".join(problems),
+                          next="crew upgrade --apply --confirm")
+        crew_path = shutil.which("crew")
+        if not crew_path:
+            return Result("install.version", "warn",
+                          f"CLI 版本 {cli_version} 与 config/manifest 一致；PATH 未找到 crew",
+                          next="安装 CLI：uv tool install --reinstall <技能源>")
+        return Result("install.version", "pass",
+                      f"CLI {cli_version} = config/manifest；PATH={crew_path}")
 
-        覆盖集=安装源 AST 清单 ∪ manifest entries ∪ 本进程 init 清单（与 upgrade
-        复核同一口径）：源缺失、项目缺失、两侧不一致均 warn；全部存在且一致才
-        pass；不可判定（缺 manifest/源/init）skip。
-        """
+    def _legacy_scripts_source(self) -> Result:  # noqa: C901
         manifest = self.manifest()
         if manifest is None:
             return Result("install.scripts_source", "skip", "未安装（缺 manifest），跳过")
@@ -219,33 +239,34 @@ class InstallChecks:
                 continue
             compared += 1
             try:
-                # 与 manifest 同口径（sha256_text_file：CRLF 归一化 + 补尾换行）
                 if sha256_text_file(project) != sha256_text_file(origin):
                     mismatches.append(rel.as_posix())
             except (OSError, UnicodeDecodeError) as exc:
                 mismatches.append(f"{rel.as_posix()}（读取失败：{exc}）")
         problems: list[str] = []
         if source_missing:
-            problems.append(
-                f"源缺失 {len(source_missing)} 项：{names_preview(source_missing)}")
+            problems.append(f"源缺失 {len(source_missing)} 项：{names_preview(source_missing)}")
         if project_missing:
-            problems.append(
-                f"项目缺失 {len(project_missing)} 项：{names_preview(project_missing)}")
+            problems.append(f"项目缺失 {len(project_missing)} 项：{names_preview(project_missing)}")
         if mismatches:
-            problems.append(
-                f"{len(mismatches)}/{compared} 个受管脚本与安装源不一致："
-                f"{names_preview(mismatches)}")
+            problems.append(f"{len(mismatches)}/{compared} 个受管脚本与安装源不一致："
+                            f"{names_preview(mismatches)}")
         if problems:
-            return Result(
-                "install.scripts_source", "warn", "；".join(problems),
-                evidence={"compared": compared, "sourceMissing": source_missing,
-                          "projectMissing": project_missing,
-                          "mismatches": mismatches},
-                next=("运行 python3 scripts/upgrade.py --apply --confirm 后再核"
-                      "（源新增受管脚本时可能需再跑一次 upgrade）；"
-                      "源不完整时先修复技能源安装"))
+            return Result("install.scripts_source", "warn", "；".join(problems),
+                          evidence={"compared": compared, "sourceMissing": source_missing,
+                                    "projectMissing": project_missing, "mismatches": mismatches},
+                          next=("运行 python3 scripts/upgrade.py --apply --confirm 后再核"
+                                "（源新增受管脚本时可能需再跑一次 upgrade）；"
+                                "源不完整时先修复技能源安装"))
         return Result("install.scripts_source", "pass",
                       f"受管脚本与安装源一致（核对 {compared} 项）")
+
+    def check_install_scripts_source(self) -> Result:
+        manifest = self.manifest()
+        if manifest is not None and ("assets" in manifest or "cliVersion" in manifest):
+            return Result("install.scripts_source", "skip",
+                          "不再分发项目 scripts/ 副本；技能资产校验见 skill.source")
+        return self._legacy_scripts_source()
 
     def check_upgrade_scripts(self) -> Result:
         crew = self.crew()

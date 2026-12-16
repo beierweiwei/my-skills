@@ -36,7 +36,7 @@ REFRESH_HINT = "--refresh-block --confirm"
 def make_skill(target: Path) -> Path:
     """复制当前技能为最小源（scripts+templates+SKILL.md）。"""
     target.mkdir(parents=True)
-    for name in ("scripts", "templates"):
+    for name in ("scripts", "templates", "references"):
         shutil.copytree(SKILL / name, target / name,
                         ignore=shutil.ignore_patterns("__pycache__", "tests"))
     shutil.copy(SKILL / "SKILL.md", target / "SKILL.md")
@@ -88,12 +88,16 @@ class AgentsDriftTest(unittest.TestCase):
 
     def upgrade_template(self) -> None:
         """模拟技能升级：当前模板新增内容，项目块保持旧渲染。"""
-        path = self.skill / "templates/AGENTS-编排节.md"
-        text = path.read_text(encoding="utf-8")
         marker = "<!-- agent-crew:orchestration:end -->"
-        path.write_text(
-            text.replace(marker, "- T35 模板新增行（模拟技能升级）\n" + marker, 1),
-            encoding="utf-8")
+        paths = (
+            self.skill / "templates/AGENTS-编排节.md",
+            self.root / ".qoder/skills/agent-crew/templates/AGENTS-编排节.md",
+        )
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            path.write_text(
+                text.replace(marker, "- T35 模板新增行（模拟技能升级）\n" + marker, 1),
+                encoding="utf-8")
 
     def manifest_block_sha(self) -> str:
         manifest = json.loads(
@@ -189,7 +193,7 @@ class AgentsDriftTest(unittest.TestCase):
         self.assertEqual("", item["next"])
 
     def test_doctor_missing_template_skips(self):
-        (self.skill / "templates/AGENTS-编排节.md").unlink()
+        (self.root / ".qoder/skills/agent-crew/templates/AGENTS-编排节.md").unlink()
         proc, report = self.doctor_report("--only", "agents.drift", "--strict")
         self.assertEqual("skip", self.item(report, "agents.drift")["status"])
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)

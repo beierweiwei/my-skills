@@ -483,7 +483,7 @@ def upgrade_diff(ctx: Context, manifest: dict) -> tuple[list[str], list[str], in
     """复用 upgrade.diff_report：返回 (changed, source_missing, 对比项数)。"""
     source_names = upgrade_lib.source_script_manifest(ctx.source)
     source_missing = upgrade_lib.missing_source_scripts(ctx.source, source_names)
-    report = upgrade_lib.diff_report(
+    report = upgrade_lib.legacy_diff_report(
         ctx.root, manifest, ctx.source_version() or "", ctx.source)
     return list(report["changed"]), source_missing, len(report["scripts"])
 

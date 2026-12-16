@@ -19,7 +19,11 @@ crew = "crew_cli.cli:main"
 packages = ["crew_cli", "crew_cli.core", "crew_cli.docmodel", "crew_cli.dispatch", "crew_cli.guard", "crew_cli.reaper", "crew_cli.reaper.pane_audit", "crew_cli.reaper.worktree", "crew_cli.plan", "crew_cli.receipts", "crew_cli.receipts.msg", "crew_cli.receipts.gate", "crew_cli.ops", "crew_cli.ops.preflight", "crew_cli.ops.read", "crew_cli.admin", "crew_cli.admin.init", "crew_cli.admin.doctor", "crew_cli.admin.crew_lint", "crew_cli.resources"]
 
 [tool.setuptools.package-data]
-"crew_cli.resources" = ["README.md", "SKILL.md", "references/*", "references/**/*", "templates/*", "templates/**/*"]
+"crew_cli.resources" = [
+  "README.md", "SKILL.md",
+  "references/*", "references/*/*", "references/*/*/*",
+  "templates/*", "templates/*/*", "templates/*/*/*", "templates/*/*/*/*",
+]
 
 # Ruff 阈值与项目门禁一致（行宽 100 / 复杂度 ≤10 / 分支 ≤12 / 参数 ≤5 / 语句 ≤50）
 [tool.ruff]

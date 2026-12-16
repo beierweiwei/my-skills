@@ -1,34 +1,29 @@
-"""upgrade.py — v2.1 受管脚本升级 / 回滚（只本地，不做 3-way/baseline）。
+"""upgrade.py — 技能目录重物化 / 版本与旧 skillRoot 迁移 / 回滚。
 
-范围（arch-proposal-v1 §8.2）：
-- 受管脚本集合 = 安装源 `scripts/init.py` 的 SCRIPT_MANIFEST ∪ manifest 中
-  kind:file 条目（scripts/*.py|*.sh）：源新增脚本会被安装并补登 manifest entries
-  （T34，修复 2.2.14 O1「doctor warn → 只能 upgrade」死路）；编排正文与 AGENTS
-  引用行随升级同步（T189），但不碰项目角色文件、项目文案、规则/验收（项目无副本）。
-- `--diff`：只读列出脚本内容/版本差异；`--apply --confirm`：加锁 → 备份到
-  <common>/crew/backups/<UTC>/ + backup-manifest.json（含本版新增脚本 addedFiles）
-  → 原子替换 → 复核受管脚本与安装源一致（不一致 rc=1、不写版本）→ 同步 config 的
-  skillVersion（仅此一项）→ 补登/更新 manifest entries 哈希 → 版本 → install-log。
-- `--rollback <backup-id>`：按备份 manifest 逐字节还原受管脚本并校验 sha256；
-  本版新增（备份中不存在）的脚本在校验未被改动后备份到备份目录 `removed/` 再删除、
-  同步移除 manifest 条目；被改动则拒绝回滚（不静默丢文件）。
-- 不做 3-way、不做 baseline、不做路径/其他配置迁移；除 skillVersion 外不改 orchestration.json。
-
-退出码：0 成功；1 校验/状态错误；2 待人工（缺 --confirm / 锁）；3 环境缺失。
+范围解脱（P4a）：
+- 比对 CLI 版本、项目技能目录版本、配置/清单版本；
+- 不一致或检测到旧 `.crew/orchestration.json.skillRoot` 时，按 CLI 包内资源
+  重物化项目技能目录（默认 `.qoder/skills/agent-crew/`），删除 `skillRoot` 键，
+  同步 config.skillVersion、AGENTS 受管块/指针、manifest（cliVersion/skillVersion/
+  skillDir/assets）；不再同步项目 `scripts/` 副本；
+- `--diff` 只读；`--apply --confirm` 持锁写入并备份；`--rollback` 按备份还原。
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import sys
 from pathlib import Path
 
+from ..core import paths as crew_paths
 from ..core import util as crew_util
 from ..core.paths import CrewPathsError, crew_dir
 from . import init as init_lib
+from . import skill_store
 
 
 class UpgradeError(Exception):
@@ -37,14 +32,18 @@ class UpgradeError(Exception):
 
 utc_now = crew_util.utc_now
 
+
 def source_root(root: Path) -> Path:
-    return init_lib.resolve_source(root)
+    _ = root
+    return skill_store.resources_dir()
 
 
-def skill_version(root: Path) -> str:
-    return init_lib.read_skill_version(source_root(root))
+def skill_version(root: Path | None = None) -> str:
+    _ = root
+    return skill_store.skill_version()
 
 
+# --- legacy script-diff helpers (release-check compatibility; P5 migration) ---
 def source_text(name: str, source_dir: Path) -> str | None:
     path = source_dir / "scripts" / name
     try:
@@ -147,7 +146,7 @@ def names_preview(names: list[str], limit: int = 5) -> str:
     return preview + ("…" if len(names) > limit else "")
 
 
-def diff_report(root: Path, manifest: dict, version: str, source_dir: Path) -> dict:
+def legacy_diff_report(root: Path, manifest: dict, version: str, source_dir: Path) -> dict:
     installed_version = manifest.get("skillVersion")
     rows: list[dict] = []
     for name in managed_script_names(manifest, source_script_manifest(source_dir)):
@@ -172,21 +171,101 @@ def diff_report(root: Path, manifest: dict, version: str, source_dir: Path) -> d
     }
 
 
+def _config_on_disk(root: Path) -> tuple[dict, Path]:
+    path = init_lib.existing_config_path(root)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, path
+    return (data if isinstance(data, dict) else {}), path
+
+
+def _sha_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _skill_dir_rel(root: Path, config: dict) -> str:
+    """目标项目技能目录：已有有效目录复用；否则默认 `.qoder/skills/agent-crew`。"""
+    try:
+        return crew_paths.skill_dir_display(root, crew_paths.discover_skill_root(root))
+    except crew_paths.ProjectSkillRootError:
+        return crew_paths.PROJECT_SKILL_REL
+
+
+def migration_needed(config: dict) -> bool:
+    return "skillRoot" in config and bool(config.get("skillRoot"))
+
+
+def diff_report(root: Path, manifest: dict, version: str,  # noqa: PLR0913
+                source_dir: Path | None = None) -> dict:
+    config, config_path = _config_on_disk(root)
+    skill_rel = _skill_dir_rel(root, config)
+    skill_root = root / skill_rel
+    config_installed = (config.get("skillVersion") if config else manifest.get("skillVersion"))
+    installed_version = manifest.get("skillVersion")
+    try:
+        if (skill_root / "SKILL.md").is_file():
+            installed_version = crew_paths.read_skill_version(skill_root)
+    except crew_paths.ProjectSkillRootError:
+        pass
+    rows: list[dict] = []
+    for rel, origin in skill_store.resource_assets(source_dir):
+        target = skill_root / rel
+        expected = _sha_file(origin)
+        actual = _sha_file(target) if target.is_file() else None
+        status = "missing" if actual is None else ("same" if actual == expected else "changed")
+        rows.append({"path": rel, "status": status,
+                     "installedSha256": actual, "sourceSha256": expected})
+    changed = [f"{skill_rel}/{row['path']}" for row in rows if row["status"] != "same"]
+    migrate = migration_needed(config)
+    version_mismatch = bool(
+        version != (config_installed or installed_version)
+        or manifest.get("skillVersion") != version
+        or manifest.get("cliVersion") != skill_store.cli_version()
+        or manifest.get("skillDir") != skill_rel
+    )
+    if migrate:
+        changed.append(f"{init_lib.CONFIG_REL.as_posix()}#skillRoot")
+    return {
+        "root": str(root),
+        "cliVersion": skill_store.cli_version(),
+        "skillDir": skill_rel,
+        "skillVersion": {
+            "installed": installed_version,
+            "config": config_installed,
+            "source": version,
+        },
+        "assets": rows,
+        "changed": changed,
+        "migrationNeeded": migrate,
+        "versionMismatch": version_mismatch,
+        "_config": config,
+        "_configPath": str(config_path),
+    }
+
+
+def public_report(report: dict) -> dict:
+    return {key: value for key, value in report.items() if not key.startswith("_")}
+
+
 def print_diff(report: dict) -> None:
     version = report["skillVersion"]
-    print(f"版本：installed={version['installed']} source={version['source']}")
-    for row in report["scripts"]:
+    print(f"CLI 版本：{report['cliVersion']}；技能目录：{report['skillDir']}")
+    print(f"版本：installed={version['installed']} config={version['config']} "
+          f"source={version['source']}")
+    if report["migrationNeeded"]:
+        print("[迁移] 检测到旧配置 skillRoot；upgrade 将迁移到项目技能目录并删除该键")
+    for row in report["assets"]:
         mark = {"same": "=", "changed": "~", "missing": "+"}[row["status"]]
         if row["status"] == "changed":
             print(f"[{mark}] {row['path']} 实际={row['installedSha256']} "
                   f"期望={row['sourceSha256']}")
         else:
             print(f"[{mark}] {row['path']}")
-    if not report["changed"]:
-        print("受管脚本已是最新。")
+    if not report["changed"] and not report["versionMismatch"]:
+        print("技能目录已是最新。")
     else:
-        print(f"发现 {len(report['changed'])} 项受管脚本差异；"
-              "修复：python3 scripts/upgrade.py --apply --confirm")
+        print(f"发现 {len(report['changed'])} 项差异；修复：crew upgrade --apply --confirm")
 
 
 def _load_manifest(root: Path) -> dict:
@@ -203,283 +282,152 @@ def _write_manifest(root: Path, manifest: dict) -> None:
     )
 
 
-def _refresh_manifest_hashes(root: Path, manifest: dict) -> None:
-    for entry in manifest.get("entries", []):
-        if not isinstance(entry, dict) or entry.get("kind") != "file":
-            continue
-        target = root / str(entry.get("path") or "")
-        if target.is_file():
-            entry["sha256"] = init_lib.sha256_text(target.read_text(encoding="utf-8"))
-
-
-def _sync_manifest_file_entries(root: Path, manifest: dict,
-                                source_names: list[str]) -> list[str]:
-    """补登源受管清单中项目已存在但 manifest 未登记的 file 条目；返回新增路径。"""
-    entries = [entry for entry in manifest.get("entries", [])
-               if isinstance(entry, dict)]
-    known = {str(entry.get("path") or "") for entry in entries
-             if entry.get("kind") == "file"}
-    added: list[str] = []
-    for name in source_names:
-        rel = Path("scripts") / name
+def _sync_role_stubs(root: Path, manifest: dict) -> None:
+    manifest["composedAgents"] = []
+    stubs: list[dict] = []
+    for role in init_lib.ROLE_ORDER:
+        rel = init_lib.role_stub_path("", role)
         target = root / rel
-        if not name or rel.as_posix() in known or not target.is_file():
-            continue
-        entries.append({"kind": "file", "path": rel.as_posix(),
-                        "sha256": init_lib.sha256_text(
-                            target.read_text(encoding="utf-8"))})
-        known.add(rel.as_posix())
-        added.append(rel.as_posix())
-    manifest["entries"] = entries
-    return added
+        if target.is_file():
+            stubs.append({"path": rel.as_posix(), "managed": False,
+                          "sha256": init_lib.sha256_file_raw(target)})
+    manifest["roleStubs"] = stubs
 
 
-def _sync_manifest_block_entry(root: Path, manifest: dict, version: str) -> None:
-    """T189：block 条目改指向独立编排文件；清理旧 AGENTS.md block 条目。"""
-    path = root / init_lib.ORCHESTRATION_REL
-    if not path.is_file():
-        return
-    scan = init_lib.marker_scan(path.read_text(encoding="utf-8"))
+def _sync_block_entry(root: Path, entries: list[dict], version: str) -> list[dict]:
+    orch = root / init_lib.ORCHESTRATION_REL
+    if not orch.is_file():
+        return entries
+    scan = init_lib.marker_scan(orch.read_text(encoding="utf-8"))
     if scan["state"] != "ok":
-        return
+        return entries
     rel = init_lib.ORCHESTRATION_REL.as_posix()
-    entries = [entry for entry in manifest.get("entries", [])
-               if isinstance(entry, dict)]
     entries = [entry for entry in entries
-               if not (entry.get("kind") == "block"
-                       and entry.get("path") in {"AGENTS.md", rel})]
+               if isinstance(entry, dict)
+               and not (entry.get("kind") == "block"
+                        and entry.get("path") in {"AGENTS.md", rel})]
     entries.append({
         "kind": "block", "path": rel,
         "marker": "agent-crew:orchestration",
         "blockSha256": init_lib.sha256_text(scan["body"]),
         "renderVersion": version,
     })
-    manifest["entries"] = entries
+    return entries
 
 
-def _config_skill_version(config_path: Path) -> str | None:
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return config.get("skillVersion") if isinstance(config, dict) else None
+def _update_manifest(root: Path, manifest: dict, version: str, skill_rel: str) -> None:
+    config, _ = _config_on_disk(root)
+    old_entries = manifest.get("entries") if isinstance(manifest.get("entries"), list) else []
+    entries = [entry for entry in old_entries
+               if not (isinstance(entry, dict) and entry.get("kind") == "file")]
+    manifest["entries"] = _sync_block_entry(root, entries, version)
+    manifest["cliVersion"] = skill_store.cli_version()
+    manifest["skillVersion"] = version
+    manifest["skillDir"] = skill_rel
+    manifest["projectId"] = config.get("projectId") or manifest.get("projectId")
+    manifest["configHash"] = init_lib.config_hash(config)
+    manifest["assets"] = skill_store.asset_hashes(root / skill_rel)
+    _sync_role_stubs(root, manifest)
+    manifest["composedAgents"] = []
+    _write_manifest(root, manifest)
 
 
-def _upgrade_check(root: Path, confirm: bool, version: str, source_dir: Path,
-                   manifest: dict) -> tuple:
-    """应用前检查；返回 (source_names, report, config_path, config_stale, rc|None)。"""
-    if not confirm:
-        print("upgrade --apply 需要 --confirm（不会自动覆盖受管脚本）。")
-        return None, None, None, None, 2
-    source_names = source_script_manifest(source_dir)
-    # T33 覆盖集缺口：源缺失受管脚本时不得早退/写版本（否则版本假绿）
-    missing = missing_source_scripts(source_dir, source_names)
-    if missing:
-        print(
-            f"FAIL: upgrade 中止：安装源缺失受管脚本 {len(missing)} 项"
-            f"（{names_preview(missing)}）；未写入版本 {version}。请修复技能源后重试。",
-            file=sys.stderr)
-        return None, None, None, None, 1
-    report = diff_report(root, manifest, version, source_dir)
-    config_path = init_lib.existing_config_path(root)
-    config_stale = (
-        config_path.is_file() and _config_skill_version(config_path) != version)
-    return source_names, report, config_path, config_stale, None
+def _backup_paths(root: Path, skill_rel: str, config_path: Path) -> list[Path]:
+    paths: list[Path] = []
+    skill_root = root / skill_rel
+    for rel, origin in skill_store.resource_assets():
+        _ = origin
+        target = skill_root / rel
+        if target.is_file():
+            paths.append(target)
+    for candidate in (config_path, root / init_lib.LEGACY_CONFIG_REL,
+                      root / "AGENTS.md", root / init_lib.ORCHESTRATION_REL,
+                      root / init_lib.MANIFEST_REL):
+        if candidate.is_file() and candidate not in paths:
+            paths.append(candidate)
+    return paths
 
 
-def _upgrade_collect(root: Path, names: list[str],
-                     source_dir: Path) -> tuple[dict, dict, list]:
-    before: dict[str, str] = {}
-    contents: dict[str, str] = {}
-    for name in names:
-        rel = Path("scripts") / name
-        target = root / rel
-        before[rel.as_posix()] = (
-            init_lib.sha256_text(target.read_text(encoding="utf-8"))
-            if target.is_file() else ""
-        )
-        content = source_text(name, source_dir)
-        if content is not None:
-            contents[rel.as_posix()] = content
-    # 本版新增脚本（升级前不存在）登记进备份，回滚据此清理（T34）
-    added_files = [
-        {"path": rel, "sha256": init_lib.sha256_text(contents[rel])}
-        for rel in sorted(before) if not before[rel] and rel in contents
-    ]
-    return before, contents, added_files
-
-
-def _upgrade_copy_files(root: Path, names: list[str],
-                        contents: dict[str, str]) -> dict[str, str]:
-    after: dict[str, str] = {}
-    for name in names:
-        rel = Path("scripts") / name
-        target = root / rel
-        content = contents.get(rel.as_posix())
-        if content is None:
-            continue
-        mode = 0o755 if rel.suffix == ".sh" else None
-        init_lib.atomic_write_text(target, content, mode=mode)
-        after[rel.as_posix()] = init_lib.sha256_text(
-            target.read_text(encoding="utf-8"))
-    return after
-
-
-def _upgrade_alignment(root: Path, source_dir: Path, source_names: list[str],
-                       manifest: dict) -> list[str]:
-    # T33/B-1 复核：复制后、写 manifest 版本前确认受管脚本已与安装源对齐。
-    # 覆盖集=本进程 init 清单 ∪ 源 AST 清单 ∪ manifest entries：项目内旧
-    # upgrade 只认本进程清单，源新增脚本必须由源侧清单补核，否则首升假绿。
-    local_names = set(init_lib.SCRIPT_MANIFEST)
-    mismatches = init_lib.script_source_mismatches(root, source_dir)
-    extra_names = [
-        name for name in managed_script_names(
-            manifest,
-            list(dict.fromkeys([*source_names, *init_lib.SCRIPT_MANIFEST])))
-        if name not in local_names
-    ]
-    mismatches += managed_script_mismatches(root, source_dir, extra_names)
-    return mismatches
-
-
-def _upgrade_migrate_layout(root: Path, config_path: Path) -> Path:
-    """T249：升级时迁移旧配置/角色源/运行状态，返回迁移后的配置路径。"""
+def _apply_locked(root: Path, version: str, report: dict, manifest: dict) -> tuple[int | None, dict]:  # noqa: E501
+    """持锁执行升级；返回 (rc|None, info)。"""
+    config, config_path = _config_on_disk(root)
+    skill_rel = report["skillDir"]
+    skill_root = root / skill_rel  # noqa: F841
+    before_files = {target.relative_to(root).as_posix(): _sha_file(target)
+                    for target in _backup_paths(root, skill_rel, config_path)}
+    backup_paths = _backup_paths(root, skill_rel, config_path)
+    backup_id = init_lib.create_backup(
+        root, "upgrade", backup_paths,
+        extra={"skillVersionBefore": manifest.get("skillVersion"),
+               "skillDir": skill_rel})
+    result = skill_store.materialize(root, skill_rel, overwrite=True)
+    # 旧配置/角色/运行状态迁移到 .crew
     init_lib.migrate_legacy_config(root)
     init_lib.migrate_legacy_roles(root)
     init_lib.migrate_legacy_runtime(root)
     init_lib.ensure_runtime_ignored(root)
-    new_config_path = root / init_lib.CONFIG_REL
-    return new_config_path if new_config_path.is_file() else config_path
-
-
-def _upgrade_sync_role_stubs(root: Path, manifest: dict) -> None:
-    """T249：manifest 只登记 `.crew/agents` 单份角色源，组合产物清空。"""
-    manifest["composedAgents"] = []
-    role_stubs: list[dict] = []
-    for role in init_lib.ROLE_ORDER:
-        rel = init_lib.role_stub_path("", role)
-        target = root / rel
-        if target.is_file():
-            role_stubs.append({"path": rel.as_posix(), "managed": False,
-                               "sha256": init_lib.sha256_file_raw(target)})
-    manifest["roleStubs"] = role_stubs
-
-
-def _upgrade_apply_locked(root: Path, version: str, source_dir: Path,  # noqa: PLR0913
-                          source_names: list[str], config_path: Path,
-                          report: dict) -> tuple:
-    """持锁执行升级；返回 (backup_id, registered, rc|None)。"""
-    manifest = _load_manifest(root)
-    names = [Path(row["path"]).name for row in report["scripts"]
-             if row["status"] != "same"]
-    backup_paths = [root / "scripts" / name for name in names]
-    if config_path.is_file():
-        backup_paths.append(config_path)
-    if (root / ".planning/orchestration.json").is_file():
-        backup_paths.append(root / ".planning/orchestration.json")
-    if (root / "AGENTS.md").is_file():
-        backup_paths.append(root / "AGENTS.md")
-    if (root / init_lib.ORCHESTRATION_REL).is_file():
-        backup_paths.append(root / init_lib.ORCHESTRATION_REL)
-    before, contents, added_files = _upgrade_collect(root, names, source_dir)
-    backup_id = init_lib.create_backup(
-        root, "upgrade", backup_paths,
-        extra={"skillVersionBefore": manifest.get("skillVersion"),
-               "addedFiles": added_files})
-    after = _upgrade_copy_files(root, names, contents)
-    # T120：upgrade 后清理项目 scripts 副本内的 Python/测试缓存（只动副本目录）。
-    crew_util.clean_cache_dirs(root / "scripts")
-    mismatches = _upgrade_alignment(root, source_dir, source_names, manifest)
-    if mismatches:
-        print(
-            "FAIL: upgrade 复核失败：受管脚本与安装源仍不一致"
-            f"（{len(mismatches)} 项，如 {'、'.join(mismatches[:3])}）；"
-            f"未写入版本 {version}。修复：检查安装源/写入权限后重试。",
-            file=sys.stderr)
-        return None, [], 1
-    # T249：旧配置/角色/运行状态迁移到 `.crew/`（写入新配置前完成）
-    config_path = _upgrade_migrate_layout(root, config_path)
-    # 版本戳同步（值更新，不改其他配置）；回滚时按备份逐字节还原
-    if config_path.is_file():
-        try:
-            config = json.loads(config_path.read_text(encoding="utf-8"))
-        except ValueError as exc:
-            raise UpgradeError(f"配置损坏：{exc}") from exc
-        if isinstance(config, dict):
-            config["skillVersion"] = version
-            init_lib.atomic_write_text(
-                config_path, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    # T189：编排正文与 AGENTS 引用行随升级一次同步（不依赖 AGENTS 块状态）。
-    # 同步失败不回滚已完成脚本替换；打印单条修复命令，由 init 收敛。
+    config_path = root / init_lib.CONFIG_REL
+    if (root / init_lib.LEGACY_CONFIG_REL).is_file() and not config_path.is_file():
+        init_lib.migrate_legacy_config(root)
+    # 写入配置：删 skillRoot、更新 skillVersion（保留用户值）
     try:
-        init_lib.sync_orchestration(root, source_dir, version)
+        cfg = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
+    except ValueError as exc:
+        raise UpgradeError(f"配置损坏：{exc}") from exc
+    if not isinstance(cfg, dict):
+        cfg = {}
+    cfg.pop("skillRoot", None)
+    cfg["skillVersion"] = version
+    init_lib.atomic_write_text(config_path,
+                               json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+    # 刷新编排正文 / AGENTS 引用行（不碰项目角色文案）
+    try:
+        init_lib.sync_orchestration(root, source_root(root), version)
     except init_lib.InitError as exc:
-        print(
-            f"[警告] 编排文件/AGENTS 引用同步失败：{exc}；"
-            "请运行 python3 scripts/init.py --yes 修复",
-            file=sys.stderr,
-        )
-    _upgrade_sync_role_stubs(root, manifest)
-    registered = _sync_manifest_file_entries(root, manifest, source_names)
-    _sync_manifest_block_entry(root, manifest, version)
-    _refresh_manifest_hashes(root, manifest)
-    manifest["skillVersion"] = version
-    _write_manifest(root, manifest)
+        print(f"[警告] 编排文件/AGENTS 引用同步失败：{exc}；"
+              "请运行 crew init 修复", file=sys.stderr)
+    _update_manifest(root, manifest, version, skill_rel)
+    files = [{"path": f"{skill_rel}/{rel}", "kind": "asset", "status": "updated"}
+             for rel in result["written"]]
     init_lib.append_install_log(root, {
-        "ts": utc_now(),
-        "action": "upgrade",
+        "ts": utc_now(), "action": "upgrade",
         "operator": os.environ.get("USER") or "unknown",
         "projectId": manifest.get("projectId"),
         "skillVersion": version,
-        "root": str(root),
-        "backupId": backup_id,
-        "files": [
-            {"path": rel, "kind": "file", "status": "updated",
-             "beforeSha": before.get(rel, ""), "afterSha": after.get(rel, "")}
-            for rel in sorted(before)
-        ],
-        "conflicts": [],
-        "result": "ok",
+        "root": str(root), "backupId": backup_id,
+        "files": files, "conflicts": [], "result": "ok",
         "next": ("skillVersion 已自动同步为源版本；编排正文与 AGENTS 引用行已同步，"
-                 "如需单独刷新运行 python3 scripts/init.py --refresh-block --confirm"),
+                 "如需单独刷新运行 crew init --refresh-block --confirm"),
     })
-    return backup_id, registered, None
+    return None, {"backupId": backup_id, "before": before_files,
+                  "written": result["written"], "migration": report["migrationNeeded"]}
 
 
-def _upgrade_finish(root: Path, version: str, report: dict,
-                    registered: list[str], backup_id: str) -> int:
-    if report["changed"]:
-        extra = f"；补登 {len(registered)} 个受管脚本条目" if registered else ""
-        print(f"upgrade 完成：{len(report['changed'])} 个受管脚本更新{extra}；"
-              f"backup={backup_id}")
-    elif registered:
-        print(f"upgrade 完成：补登 {len(registered)} 个受管脚本条目；backup={backup_id}")
-    else:
-        print(f"upgrade 完成：仅同步版本戳 {version}；backup={backup_id}")
-    hint = init_lib.guard_absent_hint(root)
-    if hint:
-        print(hint)
-    return 0
+def _needs_upgrade(report: dict) -> bool:
+    return bool(report["changed"] or report["migrationNeeded"]
+                or report["versionMismatch"])
 
 
-def apply_upgrade(root: Path, confirm: bool, version: str, source_dir: Path) -> int:
+def apply_upgrade(root: Path, confirm: bool, version: str,
+                  source_dir: Path | None = None) -> int:  # noqa: PLR0913
     manifest = _load_manifest(root)
-    source_names, report, config_path, config_stale, refused = _upgrade_check(
-        root, confirm, version, source_dir, manifest)
-    if refused is not None:
-        return refused
-    if (not report["changed"] and manifest.get("skillVersion") == version
-            and not config_stale):
-        print("受管脚本已是最新，无需升级。")
+    report = diff_report(root, manifest, version, source_dir)
+    if not confirm:
+        print("upgrade --apply 需要 --confirm（不会自动覆盖技能目录）。")
+        return 2
+    if os.environ.get("CREW_LEGACY_SKILL_DIR") is None and version != skill_store.cli_version():
+        print(f"FAIL: CLI 版本 {skill_store.cli_version()} 与技能资源版本 {version} 不一致；"
+              "请重新安装 CLI（uv tool install --reinstall）", file=sys.stderr)
+        return 1
+    if not _needs_upgrade(report):
+        print("技能目录已是最新，无需升级。")
         hint = init_lib.guard_absent_hint(root)
         if hint:
             print(hint)
         return 0
-    registered: list[str] = []
     try:
         with init_lib.init_lock(root):
-            backup_id, registered, refused = _upgrade_apply_locked(
-                root, version, source_dir, source_names, config_path, report)
+            refused, info = _apply_locked(root, version, report, manifest)
             if refused is not None:
                 return refused
     except init_lib.InitLocked:
@@ -488,153 +436,76 @@ def apply_upgrade(root: Path, confirm: bool, version: str, source_dir: Path) -> 
     except (OSError, UpgradeError, init_lib.InitError) as exc:
         print(f"upgrade 失败：{exc}", file=sys.stderr)
         return 1
-    return _upgrade_finish(root, version, report, registered, backup_id)
+    suffix = "" if not info["migration"] else "；已迁移旧 skillRoot 到项目技能目录"
+    print(f"upgrade 完成：技能目录 {report['skillDir']} 对齐 {version}"
+          f"（{len(info['written'])} 项资产更新）；backup={info['backupId']}{suffix}")
+    hint = init_lib.guard_absent_hint(root)
+    if hint:
+        print(hint)
+    return 0
 
 
-def _rollback_added_files(data: dict) -> list[tuple[str, str]]:
-    # 本版新增脚本（升级前不存在）：回滚恢复升级前状态时移除；被改动则拒绝（T34）
-    added: list[tuple[str, str]] = []
-    for item in data.get("addedFiles") if isinstance(data.get("addedFiles"), list) else []:
-        if not isinstance(item, dict):
-            continue
-        rel = str(item.get("path") or "")
-        if not (rel.startswith("scripts/") and rel.endswith((".py", ".sh"))) \
-                or ".." in Path(rel).parts:
-            continue
-        added.append((rel, str(item.get("sha256") or "").removeprefix("sha256:")))
-    return added
+def _rollback_paths_allowed(root: Path, rel: str, skill_dir: str) -> bool:
+    return (rel == init_lib.CONFIG_REL.as_posix()
+            or rel in {"AGENTS.md", init_lib.ORCHESTRATION_REL.as_posix(),
+                       init_lib.MANIFEST_REL.as_posix()}
+            or rel.startswith(skill_dir.rstrip("/") + "/"))
 
 
 def _rollback_load(root: Path, backup_id: str) -> tuple:
-    """读取备份；返回 (manifest, directory, data, files, added, rc|None)。"""
     manifest = _load_manifest(root)
     try:
         crew = crew_dir(root)
     except CrewPathsError as exc:
         print(f"rollback: {exc}", file=sys.stderr)
-        return None, None, None, None, None, 3
+        return None, None, None, None, 3
     directory = crew / "backups" / backup_id
     backup_manifest = directory / "backup-manifest.json"
     if not backup_manifest.is_file():
         print(f"rollback: 备份不存在：{directory}", file=sys.stderr)
-        return None, None, None, None, None, 1
+        return None, None, None, None, 1
     try:
         data = json.loads(backup_manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         print(f"rollback: 备份 manifest 损坏：{exc}", file=sys.stderr)
-        return None, None, None, None, None, 1
+        return None, None, None, None, 1
     files = data.get("files") if isinstance(data.get("files"), list) else []
-    added = _rollback_added_files(data)
-    return manifest, directory, data, files, added, None
-
-
-def _rollback_apply_locked(root: Path, directory: Path, files: list, added: list,  # noqa: C901, PLR0913, PLR0912
-                           manifest: dict, backup_id: str, data: dict) -> tuple:
-    """持锁还原/移除文件并记日志；返回 (restored, removed)。"""
-    restored: list[str] = []
-    removed: list[str] = []
-    for rel, expected in added:
-        target = root / rel
-        if not target.is_file():
-            continue
-        try:
-            current = init_lib.sha256_text(target.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError) as exc:
-            raise UpgradeError(f"本版新增脚本读取失败：{rel}（{exc}）") from exc
-        if expected and current != expected:
-            raise UpgradeError(
-                f"本版新增脚本已被修改：{rel}；为避免丢失改动，未执行回滚。"
-                "请先备份或移走该文件后重试")
-    for entry in files:
-        rel = str(entry.get("path") or "")
-        if not (rel.startswith("scripts/") or rel == init_lib.CONFIG_REL.as_posix()):
-            continue
-        source = directory / rel
-        if not source.is_file():
-            raise UpgradeError(f"备份缺文件：{rel}")
-        expected = str(entry.get("sha256") or "").removeprefix("sha256:")
-        actual = init_lib.sha256_file_raw(source)
-        if expected and actual != expected:
-            raise UpgradeError(f"备份文件 hash 不一致：{rel}")
-        target = root / rel
-        init_lib.atomic_write(target, source.read_bytes(),
-                              mode=0o755 if target.suffix == ".sh" else None)
-        restored.append(rel)
-    for rel, _expected in added:
-        target = root / rel
-        if not target.is_file():
-            continue
-        # 删除前备份到本次备份目录（X2）：removed/<rel>
-        keep = directory / "removed" / rel
-        try:
-            init_lib.atomic_write(keep, target.read_bytes())
-            target.unlink()
-        except OSError as exc:
-            raise UpgradeError(f"本版新增脚本移除失败：{rel}（{exc}）") from exc
-        removed.append(rel)
-    if removed:
-        entries = [entry for entry in manifest.get("entries", [])
-                   if isinstance(entry, dict)]
-        manifest["entries"] = [
-            entry for entry in entries
-            if not (entry.get("kind") == "file"
-                    and str(entry.get("path") or "") in removed)]
-    _refresh_manifest_hashes(root, manifest)
-    if data.get("skillVersionBefore"):
-        manifest["skillVersion"] = data["skillVersionBefore"]
-    _write_manifest(root, manifest)
-    init_lib.append_install_log(root, {
-        "ts": utc_now(),
-        "action": "rollback",
-        "operator": os.environ.get("USER") or "unknown",
-        "projectId": manifest.get("projectId"),
-        "skillVersion": manifest.get("skillVersion"),
-        "root": str(root),
-        "backupId": backup_id,
-        "files": [{"path": rel, "kind": "file", "status": "restored"}
-                  for rel in restored]
-                 + [{"path": rel, "kind": "file", "status": "removed"}
-                    for rel in removed],
-        "conflicts": [],
-        "result": "ok",
-        "next": "",
-    })
-    return restored, removed
-
-
-def _rollback_verify(root: Path, files: list) -> int | None:
-    # 逐字节校验
-    for entry in files:
-        rel = str(entry.get("path") or "")
-        if not (rel.startswith("scripts/") or rel == init_lib.CONFIG_REL.as_posix()):
-            continue
-        target = root / rel
-        expected = str(entry.get("sha256") or "").removeprefix("sha256:")
-        if expected and init_lib.sha256_file_raw(target) != expected:
-            print(f"rollback 校验失败：{rel}", file=sys.stderr)
-            return 1
-    return None
+    return manifest, directory, data, files, None
 
 
 def rollback(root: Path, backup_id: str) -> int:
-    manifest, directory, data, files, added, refused = _rollback_load(root, backup_id)
+    manifest, directory, data, files, refused = _rollback_load(root, backup_id)
     if refused is not None:
         return refused
+    skill_dir = str(data.get("skillDir") or crew_paths.PROJECT_SKILL_REL)
+    restored: list[str] = []
     try:
         with init_lib.init_lock(root):
-            restored, removed = _rollback_apply_locked(
-                root, directory, files, added, manifest, backup_id, data)
+            for entry in files:
+                rel = str(entry.get("path") or "")
+                if not _rollback_paths_allowed(root, rel, skill_dir):
+                    continue
+                source = directory / rel
+                if not source.is_file():
+                    raise UpgradeError(f"备份缺文件：{rel}")
+                expected = str(entry.get("sha256") or "").removeprefix("sha256:")
+                if expected and init_lib.sha256_file_raw(source) != expected:
+                    raise UpgradeError(f"备份文件 hash 不一致：{rel}")
+                target = root / rel
+                init_lib.atomic_write(target, source.read_bytes())
+                restored.append(rel)
+            restored_manifest = init_lib.MANIFEST_REL.as_posix() in restored
+            if not restored_manifest:
+                if data.get("skillVersionBefore"):
+                    manifest["skillVersion"] = data["skillVersionBefore"]
+                _write_manifest(root, manifest)
     except init_lib.InitLocked:
         print("rollback: 另一个 init/upgrade 正在运行（locked）。", file=sys.stderr)
         return 2
     except (OSError, UpgradeError, init_lib.InitError) as exc:
         print(f"rollback 失败：{exc}", file=sys.stderr)
         return 1
-    refused = _rollback_verify(root, files)
-    if refused is not None:
-        return refused
-    suffix = (f"、{len(removed)} 个本版新增脚本已移除" if removed else "")
-    print(f"rollback 完成：{len(restored)} 个文件逐字节还原{suffix}（backup={backup_id}）")
+    print(f"rollback 完成：{len(restored)} 个文件逐字节还原（backup={backup_id}）")
     return 0
 
 
@@ -658,23 +529,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"错误：目标目录不存在：{root}", file=sys.stderr)
         return 1
     source_dir = source_root(root)
-    version = skill_version(root)
     try:
+        version = skill_version(root)
         if args.rollback:
             return rollback(root, args.rollback)
         manifest = _load_manifest(root)
         report = diff_report(root, manifest, version, source_dir)
         if args.diff:
+            payload = public_report(report)
+            text = json.dumps(payload, ensure_ascii=False, indent=2)
             if args.json:
-                payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
-                if args.out:
-                    init_lib.atomic_write_text(Path(args.out), payload)
-                print(payload, end="")
+                print(text)
             else:
-                print_diff(report)
-                if args.out:
-                    init_lib.atomic_write_text(
-                        Path(args.out), json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+                print_diff(payload)
+            if args.out:
+                init_lib.atomic_write_text(Path(args.out), text + "\n")
             return 0
         return apply_upgrade(root, args.confirm, version, source_dir)
     except UpgradeError as exc:

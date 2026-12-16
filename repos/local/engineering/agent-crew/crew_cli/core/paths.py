@@ -175,6 +175,7 @@ SKILL_DIR_CANDIDATES = (
     ".claude/skills/agent-crew",
     ".opencode/skills/agent-crew",
 )
+PROJECT_SKILL_REL = SKILL_DIR_CANDIDATES[0]
 _SKILL_VERSION_RE = re.compile(r"^version:\s*(\S+)\s*$")
 
 
@@ -237,3 +238,45 @@ def discover_skill_root(project_root: Path | str) -> Path:
                 f"发现多个版本不一致的项目技能目录：{listing}；"
                 "请统一版本（`crew upgrade`）或仅保留一个后重试。")
     return hits[0][1]
+
+
+def legacy_skill_root(root: Path | str, config: dict | None) -> Path | None:
+    """旧配置 `skillRoot`（仅用于迁移前兼容读取与迁移检测）；无则 None。"""
+    raw = (config or {}).get("skillRoot") if isinstance(config, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else (Path(root).expanduser().resolve() / path)
+
+
+def resolve_skill_root(root: Path | str, config: dict | None = None) -> Path:
+    """统一技能根解析：项目技能目录优先；仅无项目技能目录时兼容旧 skillRoot。
+
+    - 存在有效项目技能目录：返回它（多命中版本不一致时抛错，不静默降级）；
+    - 否则若旧配置 skillRoot 存在且可读：返回旧目录（迁移前业务不中断）；
+    - 否则冒泡 discover 的 `crew init` 指引错误。
+    """
+    try:
+        return discover_skill_root(root)
+    except ProjectSkillRootError:
+        legacy = legacy_skill_root(root, config)
+        if legacy is not None and legacy.is_dir():
+            return legacy
+        raise
+
+
+def skill_dir_display(root: Path | str, skill_root: Path | str | None = None) -> str:
+    """技能目录相对路径展示（项目内相对 posix；项目外回退原路径）。"""
+    rootp = Path(root).expanduser().resolve()
+    if skill_root is None:
+        try:
+            skill_path = discover_skill_root(rootp)
+        except ProjectSkillRootError:
+            return PROJECT_SKILL_REL
+    else:
+        skill_path = Path(skill_root).expanduser().resolve()
+    try:
+        return skill_path.relative_to(rootp).as_posix()
+    except ValueError:
+        return str(skill_path)
+

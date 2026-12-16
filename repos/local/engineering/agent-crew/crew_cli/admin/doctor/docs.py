@@ -8,8 +8,10 @@ import time
 from pathlib import Path
 
 from ... import dispatch as dispatch_lib
+from ...core import paths as crew_paths
 from ...core import util as crew_util
 from ...receipts import gate as receipt_gate
+from .. import skill_store
 from .common import (
     CORE_IDS,
     CORE_TOP_KEYS,
@@ -167,26 +169,20 @@ class DocsChecks:
                           evidence={"count": len(duplicates)})
         return Result("docs.duplicate", "pass", f"扫描 {len(files)} 个项目文件，无跨文档重复规则句")
 
-    def check_skill_source(self) -> Result:  # noqa: C901, PLR0912
-        config = self.config()
-        if config is None:
-            return Result("skill.source", "fail", self._config_error)
-        raw = config.get("skillRoot")
-        if not isinstance(raw, str) or not raw.strip():
-            return Result("skill.source", "fail", "配置缺 skillRoot")
-        skill_root = resolve_under(self.root, raw)
+    def _check_legacy_skill_source(self, raw: str) -> Result:  # noqa: C901, PLR0912
+        skill_root = resolve_under(self.root, raw) if False else (
+            Path(raw).expanduser() if Path(raw).is_absolute() else self.root / raw)
         if not skill_root.is_dir():
             return Result("skill.source", "fail", f"skillRoot 不存在或不可读：{skill_root}")
         problems: list[str] = []
         warns: list[str] = []
-        worktree: Path | None = None
+        worktree = None
         if not is_inside(skill_root, self.root):
             worktree = linked_worktree_root(skill_root)
             if worktree is not None:
-                warns.append(f"skillRoot 指向开发 worktree：{worktree}"
-                             "（源随开发分支漂移，安装版本易失配）")
+                warns.append(f"skillRoot 指向开发 worktree：{worktree}（源随开发分支漂移，安装版本易失配）")  # noqa: E501
         if Path(raw).is_absolute():
-            warns.append("skillRoot 是绝对路径（不可移植）")
+            warns.append("skillRoot 是绝对路径（不可移植）；旧配置 skillRoot 未迁移：crew upgrade --apply --confirm")  # noqa: E501
         elif is_inside(skill_root, self.root):
             rel = skill_root.resolve().relative_to(self.root.resolve()).as_posix()
             if not (rel.startswith(".qoder/skills/") or rel.startswith(".opencode/skills/")):
@@ -194,29 +190,85 @@ class DocsChecks:
         copies: list[str] = []
         source_names = set(crew_util.SOURCE_COPY_BASENAMES)
         for path in self.root.rglob("*"):
-            rel = path.relative_to(self.root).as_posix()
-            if not path.is_file() or rel.startswith(".git/") or rel.startswith(".planning/"):
+            relpath = path.relative_to(self.root).as_posix()
+            if not path.is_file() or relpath.startswith(".git/") or relpath.startswith(".planning/"):  # noqa: E501
                 continue
             if self._skip_scan_path(path):
                 continue
-            if rel.startswith(crew_util.PROJECT_SKILLS_PREFIXES):
-                continue  # 项目级 skills 目录由技能安装器管理，不判技能源副本
+            if relpath.startswith(crew_util.PROJECT_SKILLS_PREFIXES):
+                continue
             if path.name in source_names and not is_inside(path, skill_root):
-                if self._is_git_ignored(rel):
-                    continue  # 被 .gitignore 忽略的外部技能源（如 skill-src/）不算项目副本
-                copies.append(rel)
+                if self._is_git_ignored(relpath):
+                    continue
+                copies.append(relpath)
         if copies:
             problems.append(f"项目内出现技能源/规则副本：{sorted(set(copies))}")
         if problems:
             return Result("skill.source", "fail", "；".join(problems))
         if warns:
-            if worktree is not None:
-                next_step = ("将 skillRoot 改指稳定分发副本（如 skills/engineering/agent-crew "
-                             "指向 repos/local 实体），避免依赖开发 worktree 造成版本漂移")
-            else:
-                next_step = "可移植时改用项目相对路径 .qoder/skills/agent-crew"
+            next_step = ("将 skillRoot 改指稳定分发副本（如 skills/engineering/agent-crew 指向 repos/local 实体），避免依赖开发 worktree 造成版本漂移"  # noqa: E501
+                         if worktree is not None else "可移植时改用项目相对路径 .qoder/skills/agent-crew")  # noqa: E501
             return Result("skill.source", "warn", "；".join(warns), next=next_step)
         return Result("skill.source", "pass", f"skillRoot 合法：{skill_root}")
+
+    def check_skill_source(self) -> Result:  # noqa: C901, PLR0912
+        config = self.config()
+        if config is None:
+            return Result("skill.source", "fail", self._config_error)
+        raw_legacy = config.get("skillRoot")
+        if isinstance(raw_legacy, str) and raw_legacy.strip():
+            return self._check_legacy_skill_source(raw_legacy)
+        project = self.project_skill_dir()
+        if project is None:
+            return Result("skill.source", "fail",
+                          "未找到项目技能目录（查找："
+                          + "、".join(crew_paths.SKILL_DIR_CANDIDATES)
+                          + "；需含 SKILL.md 与 references/）；请先运行 crew init",
+                          next="crew init")
+        problems: list[str] = []
+        warns: list[str] = []
+        rel = crew_paths.skill_dir_display(self.root, project)
+        if not is_inside(project, self.root):
+            problems.append(f"项目技能目录不在项目内：{project}")
+        if rel not in crew_paths.SKILL_DIR_CANDIDATES:
+            problems.append(f"项目技能目录位置非法：{rel}（允许：" + " / ".join(crew_paths.SKILL_DIR_CANDIDATES) + "）")  # noqa: E501
+        try:
+            version = crew_paths.read_skill_version(project)
+        except crew_paths.ProjectSkillRootError as exc:
+            problems.append(str(exc))
+            version = ""
+        manifest = self.manifest() or {}
+        is_new = "cliVersion" in manifest or "assets" in manifest
+        cli_v = skill_store.cli_version()
+        if is_new and version and version != cli_v:
+            problems.append(f"项目技能目录版本 {version} != CLI 版本 {cli_v}")
+        if is_new:
+            for problem in skill_store.asset_problems(project):
+                problems.append(problem)
+        copies: list[str] = []
+        source_names = set(crew_util.SOURCE_COPY_BASENAMES)
+        for path in self.root.rglob("*"):
+            relpath = path.relative_to(self.root).as_posix()
+            if not path.is_file() or relpath.startswith(".git/") or relpath.startswith(".planning/"):  # noqa: E501
+                continue
+            if self._skip_scan_path(path):
+                continue
+            if relpath.startswith(crew_util.PROJECT_SKILLS_PREFIXES):
+                continue
+            if path.name in source_names and not is_inside(path, project):
+                if self._is_git_ignored(relpath):
+                    continue
+                copies.append(relpath)
+        if copies:
+            problems.append(f"项目内出现技能源/规则副本：{sorted(set(copies))}")
+        if problems:
+            return Result("skill.source", "fail", "；".join(problems),
+                          next="crew upgrade --apply --confirm")
+        detail = f"项目技能目录合法：{rel}；版本 {version} 与 CLI 一致；资产完整"
+        if warns:
+            return Result("skill.source", "warn", detail + "；" + "；".join(warns),
+                          next="可清理旧用户目录技能副本")
+        return Result("skill.source", "pass", detail)
 
     def check_docs_links(self) -> Result:
         files: list[Path] = []
@@ -271,8 +323,6 @@ class DocsChecks:
         project_id = config.get("projectId")
         if not isinstance(project_id, str) or not dispatch_lib.ROLE_ID_RE.match(project_id):
             problems.append(f"projectId 非法：{project_id!r}")
-        if not isinstance(config.get("skillRoot"), str) or not config.get("skillRoot"):
-            problems.append("缺 skillRoot")
         if not isinstance(config.get("skillVersion"), str) or not config.get("skillVersion"):
             problems.append("缺 skillVersion")
         occupancy = config.get("occupancy")
@@ -497,7 +547,7 @@ class DocsChecks:
         warns: list[str] = []
         skill_root = self.skill_root()
         if not skill_root or not skill_root.is_dir():
-            problems.append(f"skillRoot 不存在：{skill_root}")
+            problems.append(f"项目技能目录不存在：{skill_root}（运行 crew init/upgrade）")
         hooks = config.get("hooks") if isinstance(config.get("hooks"), dict) else {}
         paths = hooks.get("paths") if isinstance(hooks.get("paths"), dict) else {}
         topology = paths.get("topology") or "docs/orchestration/topology.md"

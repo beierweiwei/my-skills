@@ -72,7 +72,7 @@ class InitV21Test(unittest.TestCase):
 
     def doctor(self, check: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(self.root / "scripts/doctor.py"), "--root", str(self.root),
+            [sys.executable, str(_SCRIPTS / "doctor.py"), "--root", str(self.root),
              "--only", check, "--json"],
             capture_output=True, text=True,
         )
@@ -96,7 +96,9 @@ class InitV21Test(unittest.TestCase):
         manifest = json.loads((self.root / "docs/crew/manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["composedAgents"], [])
         self.assertEqual(manifest["manifestVersion"], 1)
-        self.assertEqual({entry["kind"] for entry in manifest["entries"]}, {"file", "block"})
+        self.assertEqual({entry["kind"] for entry in manifest["entries"]}, {"block"})
+        self.assertTrue(manifest["assets"])
+        self.assertIn("skillDir", manifest)
         self.assertEqual(len(manifest["roleStubs"]), 7)
         self.assertTrue(all(item["path"].startswith(".crew/agents/")
                             for item in manifest["roleStubs"]))
@@ -104,11 +106,13 @@ class InitV21Test(unittest.TestCase):
         for rel in ("docs/crew-rules.md", "docs/crew-acceptance.md",
                     "docs/orchestration-guide.md", "docs/plan-discipline.md"):
             self.assertFalse((self.root / rel).exists(), rel)
-        self.assertFalse((self.root / "scripts/crew-lint.py").exists())
+        self.assertFalse((self.root / "scripts").exists())
+        self.assertTrue((self.root / ".qoder/skills/agent-crew/SKILL.md").is_file())
         self.assertFalse((self.root / ".opencode/skills/firstmate-dispatch").exists())
         cfg = json.loads((self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
-        for key in ("projectId", "skillRoot", "skillVersion", "roles", "hooks"):
+        for key in ("projectId", "skillVersion", "roles", "hooks"):
             self.assertIn(key, cfg)
+        self.assertNotIn("skillRoot", cfg)
         self.assertTrue((self.root / "docs/orchestration/topology.md").is_file())
 
     def test_apply_prints_guard_hint_when_absent(self):
@@ -169,12 +173,12 @@ class InitV21Test(unittest.TestCase):
         self.run_init("--yes")
         code, out = self.run_init("--check")
         self.assertEqual(code, 0, out)
-        target = self.root / "scripts/dispatch.py"
+        target = self.root / ".qoder/skills/agent-crew/references/crew-rules.md"
         target.write_text(target.read_text(encoding="utf-8") + "\n# drift\n", encoding="utf-8")
         before = snapshot(self.root, exclude=("docs/crew/install-log.jsonl",))
         code, out = self.run_init("--check")
         self.assertEqual(code, 1)
-        self.assertIn("scripts/dispatch.py", out)
+        self.assertIn("crew-rules.md", out)
         self.assertEqual(snapshot(self.root, exclude=("docs/crew/install-log.jsonl",)), before)
 
     # ---- A2 AGENTS ----
@@ -297,7 +301,7 @@ class InitV21Test(unittest.TestCase):
 
     def test_force_overwrites_script_with_backup(self):
         self.run_init("--yes")
-        target = self.root / "scripts/dispatch.py"
+        target = self.root / ".qoder/skills/agent-crew/references/crew-rules.md"
         target.write_text(target.read_text(encoding="utf-8") + "\n# drift\n", encoding="utf-8")
         h_drift = sha(target)
         b0 = self.backups()
@@ -332,8 +336,7 @@ class InitV21Test(unittest.TestCase):
         # 可移植：块内无绝对 skillRoot，含描述性锚点与相对名
         self.assertNotIn(str(alt), block)
         self.assertNotIn(str(Path(init_mod.SKILL_DIR).resolve()), block)
-        self.assertIn(".crew/orchestration.json", block)
-        self.assertIn("skillRoot", block)
+        self.assertIn("项目技能目录", block)
         self.assertIn("references/crew-rules.md", block)
         for token in ("{{skill_root}}", "{{crew_rules}}", "{{crew_acceptance}}"):
             self.assertNotIn(token, block)
@@ -372,7 +375,7 @@ class InitV21Test(unittest.TestCase):
 
     def test_only_failed_reinstalls_missing_script(self):
         self.run_init("--yes")
-        target = self.root / "scripts/dispatch.py"
+        target = self.root / ".qoder/skills/agent-crew/references/crew-rules.md"
         target.write_text("drift\n", encoding="utf-8")
         code, _ = self.run_init("--yes")
         self.assertEqual(code, 2)

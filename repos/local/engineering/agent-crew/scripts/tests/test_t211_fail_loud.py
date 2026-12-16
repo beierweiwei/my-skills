@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""T211：更新/升级失败必须响，禁止假成功。
-
-覆盖：
-- update-all.sh：更新失败默认非零 + FAIL 汇总；回退仅 --allow-cache-fallback；
-  回退标注缓存版本；安装后逐技能核版本，不一致失败。
-- init --check：受管脚本漂移判失败，输出 path/期望与实际 hash/修复命令。
-- release-check：fail 必须显式 --waive 才不阻断，且输出/JSON 留痕。
-"""
+"""T211: update-all.sh 失败要响，只更新技能源与全局 CLI；drift 门禁与 waiver 留痕。"""
 
 from __future__ import annotations
 
@@ -42,44 +35,36 @@ def _load_module(name: str, filename: str):
     return module
 
 
-def make_update_all_fixture(tmp_path: Path, update_rc: int = 1,
-                            skill: str = "agent-crew",
-                            install_body: str | None = None,
-                            local_md: str | None = None) -> Path:
+def make_update_all_fixture(tmp_path: Path, update_rc: int = 0, uv_rc: int = 0,
+                            with_uv: bool = True) -> Path:
     root = tmp_path / "proj"
     (root / "scripts").mkdir(parents=True)
     shutil.copy(MY_SKILLS / "scripts/update-all.sh", root / "scripts/update-all.sh")
-    _write(root / "skills/engineering" / skill / "SKILL.md",
-           local_md if local_md is not None
-           else f"---\nname: {skill}\nversion: 2.2.82\n---\n")
+    skill_src = root / "repos/local/engineering/agent-crew"
+    (skill_src).mkdir(parents=True)
+    (skill_src / "pyproject.toml").write_text("[project]\nname='crew-cli'\n", encoding="utf-8")
     _write(root / "scripts/update-skills.sh", f"""#!/usr/bin/env bash
-echo "update stub ran"
-echo "Completed with failures: {skill}" >&2
+echo update-ran >> "$UPDATE_MARKER"
+echo "Completed with failures: agent-crew" >&2
 exit {update_rc}
 """)
-    _write(root / "scripts/install-skills.sh", install_body or """#!/usr/bin/env bash
-echo "install stub ran"
-dest="${INSTALL_DEST:?}"
-name="agent-crew"
-mkdir -p "$dest/$name"
-ver="${INSTALL_VERSION:-2.2.82}"
-printf -- '---\\nname: %s\\nversion: %s\\n---\\n' "$name" "$ver" > "$dest/$name/SKILL.md"
-printf '→ %s\\n' "$dest"
-printf '  + engineering/%s\\n' "$name"
+    _write(root / "scripts/install-skills.sh", """#!/usr/bin/env bash
+echo install-ran >> "$INSTALL_MARKER"
 exit 0
 """)
+    if with_uv:
+        _write(root / "bin/uv",
+               f"#!/usr/bin/env bash\necho \"$@\" >> \"$UV_LOG\"\nexit {uv_rc}\n", 0o755)
     return root
 
-
-def run_update_all(root: Path, args: list[str],
-                   env_extra: dict | None = None) -> subprocess.CompletedProcess:
+def run_update_all(root: Path, args: list[str], log_dir: Path) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    env.setdefault("INSTALL_DEST", str(root / "installed"))
-    if env_extra:
-        env.update(env_extra)
-    return subprocess.run(
-        ["bash", str(root / "scripts/update-all.sh"), *args],
-        capture_output=True, text=True, env=env, check=False)
+    env["PATH"] = str(root / "bin") + os.pathsep + env.get("PATH", "")
+    env["UPDATE_MARKER"] = str(log_dir / "update.marker")
+    env["INSTALL_MARKER"] = str(log_dir / "install.marker")
+    env["UV_LOG"] = str(log_dir / "uv.log")
+    return subprocess.run(["bash", str(root / "scripts/update-all.sh"), *args],
+                          capture_output=True, text=True, env=env, check=False)
 
 
 def _output(proc: subprocess.CompletedProcess) -> str:
@@ -89,211 +74,76 @@ def _output(proc: subprocess.CompletedProcess) -> str:
 class T211UpdateAllTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.tmp_path = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
 
-    def tearDown(self):
-        self._tmp.cleanup()
+    def test_success_updates_source_then_reinstalls_cli(self):
+        root = make_update_all_fixture(self.tmp)
+        proc = run_update_all(root, [], self.tmp)
+        self.assertEqual(0, proc.returncode, _output(proc))
+        self.assertTrue((self.tmp / "update.marker").is_file())
+        uv_log = (self.tmp / "uv.log").read_text(encoding="utf-8")
+        self.assertIn("tool install --reinstall", uv_log)
+        self.assertIn("repos/local/engineering/agent-crew", uv_log)
+        self.assertFalse((self.tmp / "install.marker").exists())
 
-    def test_update_failure_default_nonzero_and_no_install(self):
-        root = make_update_all_fixture(self.tmp_path)
-        proc = run_update_all(root, ["--skill", "agent-crew"])
-        out = _output(proc)
-        self.assertNotEqual(proc.returncode, 0, out)
-        self.assertIn("FAIL: 技能库更新失败", out)
-        self.assertIn("FAIL: agent-crew", out)
-        self.assertIn("未回退", out)
-        self.assertFalse((root / "installed").exists())
+    def test_update_failure_nonzero_and_skips_install(self):
+        root = make_update_all_fixture(self.tmp, update_rc=1)
+        proc = run_update_all(root, [], self.tmp)
+        self.assertNotEqual(0, proc.returncode)
+        self.assertIn("FAIL", _output(proc))
+        self.assertFalse((self.tmp / "uv.log").exists())
 
-    def test_fallback_requires_explicit_flag_and_marks_cache_version(self):
-        root = make_update_all_fixture(self.tmp_path)
-        proc = run_update_all(
-            root, ["--allow-cache-fallback", "--skill", "agent-crew"])
-        out = _output(proc)
-        self.assertEqual(proc.returncode, 0, out)
-        self.assertIn("FAIL: agent-crew", out)
-        self.assertIn("CACHE: agent-crew 本地缓存版本=2.2.82", out)
-        self.assertIn("版本核验通过：1 项", out)
-        self.assertTrue((root / "installed/agent-crew/SKILL.md").is_file())
+    def test_cache_fallback_runs_install_after_update_failure(self):
+        root = make_update_all_fixture(self.tmp, update_rc=1)
+        proc = run_update_all(root, ["--allow-cache-fallback"], self.tmp)
+        self.assertEqual(0, proc.returncode, _output(proc))
+        self.assertTrue((self.tmp / "uv.log").is_file())
+        self.assertIn("WARN", proc.stderr)
 
-    def test_fallback_unavailable_without_local_skill(self):
-        root = make_update_all_fixture(self.tmp_path)
-        proc = run_update_all(
-            root, ["--allow-cache-fallback", "--skill", "missing-skill"])
-        out = _output(proc)
-        self.assertNotEqual(proc.returncode, 0, out)
-        self.assertIn("--allow-cache-fallback 不可用", out)
-        self.assertFalse((root / "installed").exists())
+    def test_offline_skips_update(self):
+        root = make_update_all_fixture(self.tmp, update_rc=1)
+        proc = run_update_all(root, ["--offline"], self.tmp)
+        self.assertEqual(0, proc.returncode, _output(proc))
+        self.assertFalse((self.tmp / "update.marker").exists())
+        self.assertTrue((self.tmp / "uv.log").is_file())
 
-    def test_version_mismatch_fails(self):
-        root = make_update_all_fixture(self.tmp_path)
-        proc = run_update_all(
-            root, ["--allow-cache-fallback", "--skill", "agent-crew"],
-            env_extra={"INSTALL_VERSION": "9.9.9"})
-        out = _output(proc)
-        self.assertNotEqual(proc.returncode, 0, out)
-        self.assertIn("FAIL: 版本不一致 engineering/agent-crew", out)
-        self.assertIn("期望=2.2.82 实际=9.9.9", out)
+    def test_legacy_install_args_rejected(self):
+        root = make_update_all_fixture(self.tmp)
+        proc = run_update_all(root, ["--skill", "agent-crew"], self.tmp)
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("不再支持参数", proc.stderr)
 
-    def test_offline_install_verifies_versions(self):
-        root = make_update_all_fixture(self.tmp_path)
-        proc = run_update_all(root, ["--offline", "--skill", "agent-crew"])
-        out = _output(proc)
-        self.assertEqual(proc.returncode, 0, out)
-        self.assertIn("OK: engineering/agent-crew v2.2.82", out)
+    def test_uv_failure_is_nonzero(self):
+        root = make_update_all_fixture(self.tmp, uv_rc=1)
+        proc = run_update_all(root, ["--offline"], self.tmp)
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("FAIL", proc.stderr)
 
-    def test_update_success_runs_install_and_verifies(self):
-        root = make_update_all_fixture(self.tmp_path, update_rc=0)
-        proc = run_update_all(root, ["--skill", "agent-crew"])
-        out = _output(proc)
-        self.assertEqual(proc.returncode, 0, out)
-        self.assertIn("版本核验通过：1 项", out)
-        self.assertTrue((root / "installed/agent-crew/SKILL.md").is_file())
-
-    def test_missing_installed_skill_md_fails(self):
-        install_body = """#!/usr/bin/env bash
-dest="${INSTALL_DEST:?}"
-mkdir -p "$dest/agent-crew"
-printf '→ %s\\n' "$dest"
-printf '  + engineering/agent-crew\\n'
-exit 0
-"""
-        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
-        proc = run_update_all(root, ["--offline", "--skill", "agent-crew"])
-        out = _output(proc)
-        self.assertNotEqual(proc.returncode, 0, out)
-        self.assertIn("FAIL: 无法核版本 engineering/agent-crew", out)
-        self.assertIn("实际=未知", out)
-        self.assertNotIn("版本核验通过", out)
-
-    def test_body_only_version_is_not_parseable(self):
-        install_body = """#!/usr/bin/env bash
-dest="${INSTALL_DEST:?}"
-mkdir -p "$dest/agent-crew"
-printf 'name: agent-crew\\nversion: 2.2.82\\n' > "$dest/agent-crew/SKILL.md"
-printf '→ %s\\n' "$dest"
-printf '  + engineering/agent-crew\\n'
-exit 0
-"""
-        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
-        proc = run_update_all(root, ["--offline", "--skill", "agent-crew"])
-        out = _output(proc)
-        self.assertNotEqual(proc.returncode, 0, out)
-        self.assertIn("FAIL: 无法核版本 engineering/agent-crew", out)
-
-    def test_zero_verified_fails(self):
-        install_body = """#!/usr/bin/env bash
-dest="${INSTALL_DEST:?}"
-printf '→ %s\\n' "$dest"
-exit 0
-"""
-        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
-        proc = run_update_all(root, ["--offline"])
-        out = _output(proc)
-        self.assertNotEqual(proc.returncode, 0, out)
-        self.assertIn("FAIL: 版本核验 0 项", out)
-
-    def test_requested_skill_missing_from_output_fails(self):
-        install_body = """#!/usr/bin/env bash
-dest="${INSTALL_DEST:?}"
-mkdir -p "$dest/other"
-printf -- '---\\nname: other\\nversion: 1.0.0\\n---\\n' > "$dest/other/SKILL.md"
-printf '→ %s\\n' "$dest"
-printf '  + engineering/other\\n'
-exit 0
-"""
-        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
-        proc = run_update_all(root, ["--offline", "--skill", "agent-crew"])
-        out = _output(proc)
-        self.assertNotEqual(proc.returncode, 0, out)
-        self.assertIn("FAIL: 安装输出未包含请求技能 agent-crew", out)
-
-    def test_unmanaged_skill_warns_and_managed_passes(self):
-        install_body = """#!/usr/bin/env bash
-dest="${INSTALL_DEST:?}"
-mkdir -p "$dest/agent-crew" "$dest/extra"
-printf -- '---\\nname: agent-crew\\nversion: 2.2.82\\n---\\n' > "$dest/agent-crew/SKILL.md"
-printf -- '---\\nname: extra\\nversion: 1.0.0\\n---\\n' > "$dest/extra/SKILL.md"
-printf '→ %s\\n' "$dest"
-printf '  + engineering/agent-crew\\n'
-printf '  + engineering/extra\\n'
-exit 0
-"""
-        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
-        proc = run_update_all(
-            root, ["--offline", "--skill", "agent-crew,extra"])
-        out = _output(proc)
-        self.assertEqual(proc.returncode, 0, out)
-        self.assertIn("WARN: 非受管技能 engineering/extra", out)
-        self.assertIn("版本核验通过：1 项", out)
-
-    def test_body_version_does_not_override_frontmatter(self):
-        local_md = "---\nname: agent-crew\nversion: 2.2.82\n---\n\nversion: 9.9.9\n"
-        root = make_update_all_fixture(self.tmp_path, local_md=local_md)
-        proc = run_update_all(root, ["--offline", "--skill", "agent-crew"])
-        out = _output(proc)
-        self.assertEqual(proc.returncode, 0, out)
-        self.assertIn("OK: engineering/agent-crew v2.2.82", out)
-
-    def test_dry_run_skips_version_verification(self):
-        install_body = """#!/usr/bin/env bash
-dest="${INSTALL_DEST:?}"
-printf '→ %s\\n' "$dest"
-printf '  + engineering/agent-crew\\n'
-exit 0
-"""
-        root = make_update_all_fixture(self.tmp_path, install_body=install_body)
-        proc = run_update_all(
-            root, ["--offline", "--dry-run", "--skill", "agent-crew"])
-        out = _output(proc)
-        self.assertEqual(proc.returncode, 0, out)
-        self.assertIn("跳过版本核验", out)
+    def test_missing_uv_fails(self):
+        root = make_update_all_fixture(self.tmp, with_uv=False)
+        env_path = "/usr/bin:/bin"
+        env = os.environ.copy()
+        env["PATH"] = env_path
+        env["UPDATE_MARKER"] = str(self.tmp / "update.marker")
+        proc = subprocess.run(["bash", str(root / "scripts/update-all.sh"), "--offline"],
+                              capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("未找到 uv", proc.stderr)
 
 
 class T211DriftGateTest(unittest.TestCase):
-    def test_init_drift_details_and_fail_message(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            init = _load_module("init_t211", "init.py")
-            root = tmp_path / "proj"
-            source = tmp_path / "source"
-            name = init.SCRIPT_MANIFEST[0]
-            _write(root / "scripts" / name, "project version\n")
-            _write(source / "scripts" / name, "source version\n")
-
-            details = init.script_source_mismatch_details(root, source)
-            self.assertEqual([row["path"] for row in details], [f"scripts/{name}"])
-            self.assertTrue(details[0]["expected"].startswith("sha256:"))
-            self.assertTrue(details[0]["actual"].startswith("sha256:"))
-            self.assertEqual(init.script_source_mismatches(root, source),
-                             [f"scripts/{name}"])
-
-            same_version = init.source_mismatch_problem(
-                details, "2.2.82", "2.2.82")
-            self.assertIn(f"scripts/{name}", same_version)
-            self.assertIn("期望 sha256:", same_version)
-            self.assertIn("实际 sha256:", same_version)
-            self.assertIn("python3 scripts/upgrade.py --apply --confirm",
-                          same_version)
-            self.assertNotIn("manifest 版本", same_version)
-
-            drift_version = init.source_mismatch_problem(
-                details, "2.2.81", "2.2.82")
-            self.assertIn("manifest 版本 2.2.81→2.2.82", drift_version)
-
     def test_release_check_fail_requires_explicit_waiver(self):
         with tempfile.TemporaryDirectory():
             release = _load_module("release_check_t211", "release-check.py")
-
             checks = [release.Check("init", release.FAIL, "drift"),
                       release.Check("doctor", release.PASS, "ok")]
             _, blocking = release.apply_waivers(checks, set())
             self.assertEqual([check.id for check in blocking], ["init"])
-
             waived_checks = [release.Check("init", release.FAIL, "drift")]
             _, blocking = release.apply_waivers(waived_checks, {"init"})
             self.assertEqual(blocking, [])
             self.assertTrue(waived_checks[0].waived)
-
             ctx = release.Context(root=Path("."), source=None, source_note="",
                                   crew=Path("."), timeout=1)
             report = release.build_report(ctx, waived_checks, 0)

@@ -8,8 +8,8 @@ import os
 import sys
 from pathlib import Path
 
-from ...core import util as crew_util
 from ...core.paths import ensure_runtime_ignored
+from .. import skill_store
 from .backup import (
     _backup_before_write,
     _crew_dir,
@@ -34,7 +34,6 @@ from .common import (
     PORTFOLIO_PLAN_TEMPLATE,
     PROGRESS_SKELETON,
     ROLE_ORDER,
-    SCRIPT_MANIFEST,
     InitError,
     InitLocked,
     Item,
@@ -59,8 +58,6 @@ from .roles import (
     render_agents_section,
     role_stub_content,
     role_stub_path,
-    script_source,
-    script_source_mismatches,
 )
 
 
@@ -215,27 +212,6 @@ def _prepare_apply(root: Path, source_dir: Path, templates: Path,  # noqa: C901,
     rendered_body = marker_scan(section)["body"]
     # --force 拒绝项目自有漂移（AGENTS 块 / 项目角色）
     manifest_before = read_manifest(root)
-    # T33 假绿防护：旧脚本 + 新技能源时拒绝把 manifest 打成新版本（写入前判定）
-    source_mismatches = script_source_mismatches(root, source_dir)
-    if manifest_before is not None:
-        manifest_version = str(manifest_before.get("skillVersion") or "")
-        if source_mismatches and manifest_version != skill_version:
-            message = (
-                "受管脚本与安装源不一致"
-                f"（{len(source_mismatches)} 项，如 {'、'.join(source_mismatches[:3])}）；"
-                f"manifest 版本 {manifest_version}→{skill_version}。"
-                "请先运行 python3 scripts/upgrade.py --apply --confirm，再重跑 init"
-            )
-            if dry_run:
-                report.warnings.append(message)
-            else:
-                print(f"错误：{message}。本次零写入。", file=sys.stderr)
-                return None, 1
-        elif source_mismatches:
-            report.warnings.append(
-                "受管脚本与安装源存在本地差异"
-                f"（{len(source_mismatches)} 项，如 {'、'.join(source_mismatches[:3])}）；"
-                "请确认是否需要 upgrade 对齐")
     known_stubs = {
         str(stub.get("path")): str(stub.get("sha256") or "").removeprefix("sha256:")
         for stub in (manifest_before or {}).get("roleStubs", [])
@@ -285,16 +261,31 @@ def _plan_write(root: Path, actions: list, rel: Path, content: str, note: str,  
         actions.append((rel, "新建", note, content))
 
 
-def _plan_scripts_and_roles(root: Path, source_dir: Path, actions: list,  # noqa: PLR0913
-                            force: bool, only: set[Path] | None,
-                            report: Report) -> None:
-    for name in SCRIPT_MANIFEST:
-        src = script_source(name, source_dir)
-        if not src.exists():
-            report.warnings.append(f"技能脚本缺失：scripts/{name}")
+def _plan_skill_and_roles(root: Path, source_dir: Path, actions: list,  # noqa: PLR0913
+                          force: bool, only: set[Path] | None,
+                          report: Report) -> None:
+    """技能资产物化到项目技能目录（不覆写冲突）；项目角色 stub 永不覆盖。"""
+    target_rel = skill_store.target_skill_rel(root)
+    for asset_rel, origin in skill_store.resource_assets(source_dir):
+        rel = Path(target_rel) / asset_rel
+        if only is not None and rel not in only:
             continue
-        _plan_write(root, actions, Path("scripts") / name,
-                    src.read_text(encoding="utf-8"), f"脚本 {name}", force, only)
+        target = root / rel
+        content = origin.read_text(encoding="utf-8")
+        if target.is_file():
+            try:
+                same = target.read_text(encoding="utf-8") == content
+            except (OSError, UnicodeDecodeError):
+                same = False
+            if same:
+                actions.append((rel, "跳过", "技能资产一致", None))
+            elif force:
+                actions.append((rel, "覆盖", "技能资产（--force 受管文件）", content))
+            else:
+                actions.append((rel, "冲突", "技能资产内容不同（默认不覆盖；--force 可覆盖）",
+                                content))
+        else:
+            actions.append((rel, "新建", f"技能资产 {asset_rel}", content))
     for role in ROLE_ORDER:
         rel = role_stub_path("", role)
         if only is not None and rel not in only:
@@ -370,7 +361,7 @@ def _build_apply_actions(root: Path, source_dir: Path, templates: Path,  # noqa:
     cfg = state["cfg"]
     ctx = state["ctx"]
     actions: list[tuple[Path, str, str, str | None]] = []
-    _plan_scripts_and_roles(root, source_dir, actions, force, only, report)
+    _plan_skill_and_roles(root, source_dir, actions, force, only, report)
     _plan_config_and_skeletons(root, templates, actions, cfg, ctx, only)
     _plan_orchestration_actions(actions, root, state, only)
     return actions, False
@@ -415,13 +406,13 @@ def _apply_write_actions(root: Path, actions: list, force: bool,
             report.add(Item(rel, "跳过", note))
         else:
             report.add(Item(rel, "冲突", note))
+    target_rel = skill_store.target_skill_rel(root)
+    (root / target_rel / "references").mkdir(parents=True, exist_ok=True)
     # T189：成功接入引用后清理旧 pending 文件（不再需要人工插入）
     try:
         (root / PENDING_REL).unlink(missing_ok=True)
     except OSError:
         pass
-    # T120：安装后清理项目 scripts 副本内的 Python/测试缓存（只动副本目录）。
-    crew_util.clean_cache_dirs(root / "scripts")
     return backup_id
 
 
@@ -434,20 +425,20 @@ def _scan_agents(agents_path: Path) -> dict:
 
 def _build_apply_manifest(root: Path, final_scan: dict, cfg_on_disk: dict,
                           source_dir: Path, skill_version: str) -> dict:
+    """manifest：记录 CLI/技能版本、项目技能目录相对路径与技能资产 hash（不记脚本 hash）。"""
+    _ = (source_dir, final_scan)
+    skill_rel = skill_store.target_skill_rel(root)
     entries: list[dict] = []
-    for name in SCRIPT_MANIFEST:
-        rel = Path("scripts") / name
-        target = root / rel
-        if target.is_file():
-            entries.append({"kind": "file", "path": rel.as_posix(),
-                            "sha256": sha256_text(target.read_text(encoding="utf-8"))})
-    if final_scan["state"] == "ok":
-        entries.append({
-            "kind": "block", "path": ORCHESTRATION_REL.as_posix(),
-            "marker": "agent-crew:orchestration",
-            "blockSha256": sha256_text(final_scan["body"]),
-            "renderVersion": skill_version,
-        })
+    orch = root / ORCHESTRATION_REL
+    if orch.is_file():
+        scan = marker_scan(orch.read_text(encoding="utf-8"))
+        if scan["state"] == "ok":
+            entries.append({
+                "kind": "block", "path": ORCHESTRATION_REL.as_posix(),
+                "marker": "agent-crew:orchestration",
+                "blockSha256": sha256_text(scan["body"]),
+                "renderVersion": skill_version,
+            })
     role_stubs: list[dict] = []
     for role in ROLE_ORDER:
         rel = role_stub_path("", role)
@@ -455,18 +446,19 @@ def _build_apply_manifest(root: Path, final_scan: dict, cfg_on_disk: dict,
         if target.is_file():
             role_stubs.append({"path": rel.as_posix(), "managed": False,
                                "sha256": sha256_file_raw(target)})
-    composed_agents = []
+    assets = skill_store.asset_hashes(root / skill_rel)
     return {
         "manifestVersion": 1,
+        "cliVersion": skill_store.cli_version(),
         "skillVersion": skill_version,
+        "skillDir": skill_rel,
         "projectId": cfg_on_disk.get("projectId"),
         "configHash": config_hash(cfg_on_disk),
+        "assets": assets,
         "entries": entries,
         "roleStubs": role_stubs,
-        "composedAgents": composed_agents,
+        "composedAgents": [],
     }
-
-
 def _append_init_log(root: Path, cfg_on_disk: dict, skill_version: str,  # noqa: PLR0913
                      backup_id: str | None, manifest: dict, pending: bool,
                      report: Report) -> None:

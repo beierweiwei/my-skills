@@ -729,7 +729,7 @@ class ManifestRegistrationTest(unittest.TestCase):
         self.assertIn("crew-write.py", init_mod.SCRIPT_MANIFEST)
         self.assertIn("crew_approvals.py", init_mod.SCRIPT_MANIFEST)
 
-    def test_init_installs_crew_approvals_and_manifest_entry(self):
+    def test_init_materializes_skill_assets_without_project_scripts(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw) / "proj"
             root.mkdir()
@@ -739,12 +739,13 @@ class ManifestRegistrationTest(unittest.TestCase):
             with redirect_stdout(out), redirect_stderr(err):
                 rc = init_mod.run(["--root", str(root), "--yes"])
             self.assertEqual(0, rc, out.getvalue() + err.getvalue())
-            self.assertTrue((root / "scripts" / "crew_approvals.py").is_file())
+            self.assertFalse((root / "scripts").exists())
             manifest = json.loads(
                 (root / "docs/crew/manifest.json").read_text(encoding="utf-8"))
-            script_paths = {entry.get("path") for entry in manifest.get("entries", [])
-                            if isinstance(entry, dict) and entry.get("kind") == "file"}
-            self.assertIn("scripts/crew_approvals.py", script_paths)
+            paths = [entry.get("path") for entry in manifest.get("assets", [])]
+            self.assertIn("SKILL.md", paths)
+            self.assertFalse([e for e in manifest.get("entries", [])
+                              if isinstance(e, dict) and e.get("kind") == "file"])
 
 
 if __name__ == "__main__":

@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""upgrade.py v2.1：只替换受管脚本、备份/逐字节回滚、无 3-way/baseline。
-
-夹具：把当前技能复制为 v1/v2 两个最小源（scripts+templates+SKILL.md），v2 只改
-scripts/dispatch.py 与版本号；用 v1 安装、v2 升级与回滚。
-"""
-
+"""upgrade.py: skill dir rematerialization, version-only upgrade, migration, rollback."""
 from __future__ import annotations
 
 import hashlib
@@ -25,19 +20,19 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def make_fixture_skill(target: Path, version: str, change_dispatch: bool = False) -> Path:
+def make_fixture_skill(target: Path, version: str, change_rules: bool = False) -> Path:
     target.mkdir(parents=True)
-    for name in ("scripts", "templates"):
+    for name in ("references", "templates", "scripts"):
         shutil.copytree(SKILL / name, target / name,
                         ignore=shutil.ignore_patterns("__pycache__", "tests"))
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     (target / "SKILL.md").write_text(
         re.sub(r"^version: .*$", f"version: {version}", text, count=1, flags=re.M),
         encoding="utf-8")
-    if change_dispatch:
-        dispatch = target / "scripts/dispatch.py"
-        dispatch.write_text(dispatch.read_text(encoding="utf-8") + "\n# v2 change\n",
-                            encoding="utf-8")
+    if change_rules:
+        rules = target / "references/crew-rules.md"
+        rules.write_text(rules.read_text(encoding="utf-8") + "\nV2_RULE_CHANGE\n",
+                         encoding="utf-8")
     return target
 
 
@@ -47,7 +42,7 @@ class UpgradeTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name)
         self.v1 = make_fixture_skill(self.base / "skill-v1", "2.0.0")
-        self.v2 = make_fixture_skill(self.base / "skill-v2", "2.1.0", change_dispatch=True)
+        self.v2 = make_fixture_skill(self.base / "skill-v2", "2.1.0", change_rules=True)
         self.root = self.base / "proj"
         self.root.mkdir()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True)
@@ -65,296 +60,155 @@ class UpgradeTest(unittest.TestCase):
             capture_output=True, text=True)
 
     def make_version_only_skill(self, version: str) -> Path:
-        """复制 v1 脚本（零脚本差异）只改 SKILL.md 版本，模拟版本-only 升级。"""
-        target = self.base / f"skill-{version}"
+        target = self.base / ("skill-" + version)
         shutil.copytree(self.v1, target, dirs_exist_ok=True)
-        text = (target / "SKILL.md").read_text(encoding="utf-8")
-        (target / "SKILL.md").write_text(
-            re.sub(r"^version: .*$", f"version: {version}", text, count=1, flags=re.M),
-            encoding="utf-8")
+        text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        p = target / "SKILL.md"
+        p.write_text(re.sub(r"^version: .*$", f"version: {version}", text, count=1, flags=re.M),
+                     encoding="utf-8")
         return target
-
-    def install_log_rows(self) -> list[dict]:
-        return [
-            json.loads(line) for line in
-            (self.root / "docs/crew/install-log.jsonl").read_text(
-                encoding="utf-8").splitlines()
-        ]
-
-    def manifest(self) -> dict:
-        return json.loads(
-            (self.root / "docs/crew/manifest.json").read_text(encoding="utf-8"))
-
-    def config(self) -> dict:
-        return json.loads(
-            (self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
 
     def apply_version_only(self, version: str = "2.0.1") -> subprocess.CompletedProcess:
         return self.upgrade_from(self.make_version_only_skill(version), "--apply", "--confirm")
 
+    def install_log_rows(self) -> list[dict]:
+        return [json.loads(line) for line in
+                (self.root / "docs/crew/install-log.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def manifest(self) -> dict:
+        return json.loads((self.root / "docs/crew/manifest.json").read_text(encoding="utf-8"))
+
+    def config(self) -> dict:
+        return json.loads((self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
+
     def backups(self) -> list[Path]:
-        directory = self.root / ".crew/runtime/backups"
-        return sorted(directory.iterdir()) if directory.is_dir() else []
+        d = self.root / ".crew/runtime/backups"
+        return sorted(d.iterdir()) if d.is_dir() else []
 
-    def crew_dir(self) -> Path:
-        return self.root / ".crew/runtime"
+    def skill_file(self, rel: str) -> Path:
+        return self.root / ".qoder/skills/agent-crew" / rel
 
-    def test_upgrade_cleans_script_caches(self):
-        """T120：upgrade 后清理项目 scripts 副本缓存，保留普通文件。"""
+    def test_init_does_not_install_scripts(self):
+        self.assertFalse((self.root / "scripts").exists())
+        self.assertTrue(self.skill_file("SKILL.md").is_file())
+        self.assertNotIn("skillRoot", self.config())
+
+    def test_upgrade_does_not_touch_project_scripts(self):
         scripts = self.root / "scripts"
-        (scripts / "__pycache__").mkdir()
-        (scripts / "__pycache__" / "x.pyc").write_text("x", encoding="utf-8")
-        (scripts / ".pytest_cache" / "v").mkdir(parents=True)
+        scripts.mkdir()
         keep = scripts / "keep.txt"
         keep.write_text("k", encoding="utf-8")
+        (scripts / "__pycache__").mkdir()
+        (scripts / "__pycache__" / "x.pyc").write_text("x", encoding="utf-8")
         applied = self.upgrade("--apply", "--confirm")
         self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
-        self.assertFalse((scripts / "__pycache__").exists())
-        self.assertFalse((scripts / ".pytest_cache").exists())
         self.assertTrue(keep.is_file())
+        self.assertTrue((scripts / "__pycache__" / "x.pyc").is_file())
 
-    def test_init_cleans_script_caches(self):
-        """T120：init 安装后清理项目 scripts 副本缓存。"""
-        scripts = self.root / "scripts"
-        (scripts / "__pycache__").mkdir()
-        (scripts / "__pycache__" / "x.pyc").write_text("x", encoding="utf-8")
-        keep = scripts / "keep.txt"
-        keep.write_text("k", encoding="utf-8")
-        proc = subprocess.run(
-            [sys.executable, str(self.v1 / "scripts/init.py"),
-             "--root", str(self.root), "--yes"],
+    def test_apply_requires_confirm(self):
+        before = sha(self.skill_file("references/crew-rules.md"))
+        proc = self.upgrade("--apply")
+        self.assertEqual(2, proc.returncode)
+        self.assertEqual(before, sha(self.skill_file("references/crew-rules.md")))
+
+    def test_diff_apply_rollback(self):
+        diff = self.upgrade("--diff", "--json")
+        self.assertEqual(0, diff.returncode, diff.stderr)
+        report = json.loads(diff.stdout)
+        self.assertIn(".qoder/skills/agent-crew/references/crew-rules.md", report["changed"])
+        self.assertEqual("2.0.0", report["skillVersion"]["installed"])
+        self.assertEqual("2.1.0", report["skillVersion"]["source"])
+        self.assertEqual(".qoder/skills/agent-crew", report["skillDir"])
+        applied = self.upgrade("--apply", "--confirm")
+        self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
+        self.assertEqual("2.1.0", self.config()["skillVersion"])
+        self.assertIn("V2_RULE_CHANGE", self.skill_file("references/crew-rules.md").read_text())
+        self.assertEqual(".qoder/skills/agent-crew", self.manifest()["skillDir"])
+        latest = self.backups()[-1]
+        rolled = self.upgrade("--rollback", latest.name)
+        self.assertEqual(0, rolled.returncode, rolled.stdout + rolled.stderr)
+        self.assertEqual("2.0.0", self.config()["skillVersion"])
+        self.assertNotIn("V2_RULE_CHANGE", self.skill_file("references/crew-rules.md").read_text())
+        doc = subprocess.run(
+            [sys.executable, str(SKILL / "scripts/doctor.py"), "--root", str(self.root),
+             "--only", "manifest.hash.file", "--json"],
             capture_output=True, text=True)
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertFalse((scripts / "__pycache__").exists())
-        self.assertTrue(keep.is_file())
+        self.assertEqual(0, doc.returncode, doc.stdout)
 
-    def test_upgrade_syncs_orchestration_and_restores_single_role_sources(self):
-        # T189/T249：编排正文落独立文件、AGENTS 只留引用行；单份角色源缺失时迁移补齐，
-        # 不再生成任何 runtime 组合产物。
+    def test_upgrade_syncs_orchestration_and_role_sources(self):
         role = self.root / ".crew/agents/builder.md"
         self.assertTrue(role.is_file())
         role.unlink()
-        agents = (self.root / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("@docs/crew/AGENTS-orchestration.md", agents.splitlines())
-        proc = self.upgrade("--apply", "--confirm")
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        applied = self.upgrade("--apply", "--confirm")
+        self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
         self.assertTrue(role.is_file())
-        self.assertFalse((self.root / ".claude/agents/crew-builder.md").exists())
         self.assertTrue((self.root / "docs/crew/AGENTS-orchestration.md").is_file())
-        block = [entry for entry in self.manifest()["entries"]
-                 if entry.get("kind") == "block"][0]
-        self.assertEqual(block["path"], "docs/crew/AGENTS-orchestration.md")
+        block = [e for e in self.manifest()["entries"] if e.get("kind") == "block"][0]
+        self.assertEqual("docs/crew/AGENTS-orchestration.md", block["path"])
+        manifest = self.manifest()
+        for key in ("cliVersion", "skillVersion", "skillDir", "assets"):
+            self.assertIn(key, manifest)
 
-    def test_version_only_upgrade_restores_single_role_sources(self):
-        # FB-121/T249：纯版本戳升级也补齐单份角色源，不依赖 AGENTS 块状态
+    def test_version_only_upgrade_restores_role_sources(self):
         role = self.root / ".crew/agents/builder.md"
         role.unlink()
-        proc = self.apply_version_only("2.0.1")
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        applied = self.apply_version_only("2.0.1")
+        self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
         self.assertTrue(role.is_file())
         self.assertFalse((self.root / ".claude/agents").exists())
 
     def test_apply_prints_guard_hint_when_absent(self):
-        # T249 生产缺陷：init.py guard_absent_hint 在普通 git 仓恒返回 None（见报告）。
         applied = self.apply_version_only()
-        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
         self.assertIn("upgrade 完成", applied.stdout)
         self.assertIn("提示：未检测到值守 guard", applied.stdout)
 
     def test_apply_guard_hint_silent_when_alive(self):
-        crew = self.crew_dir()
+        crew = self.root / ".crew/runtime"
         crew.mkdir(parents=True, exist_ok=True)
         (crew / "guard.lock").write_text(f"{os.getpid()}\n", encoding="utf-8")
         applied = self.apply_version_only()
-        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
         self.assertIn("upgrade 完成", applied.stdout)
         self.assertNotIn("提示：未检测到值守 guard", applied.stdout)
 
-    def test_apply_source_missing_script_fails_without_version_bump(self):
-        # T33 覆盖集：源缺受管脚本 → rc=1、版本不变、零写入（不得早退假绿）
-        broken = self.base / "skill-missing-script"
-        shutil.copytree(self.v2, broken)
-        (broken / "scripts/crew-msg.py").unlink()
-        before_manifest = sha(self.root / "docs/crew/manifest.json")
-        before_config = sha(self.root / ".crew/orchestration.json")
-        proc = self.upgrade_from(broken, "--apply", "--confirm")
-        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("安装源缺失受管脚本", proc.stderr)
-        self.assertIn("scripts/crew-msg.py", proc.stderr)
-        self.assertEqual("2.0.0", self.manifest()["skillVersion"])
-        self.assertEqual("2.0.0", self.config()["skillVersion"])
-        self.assertEqual(before_manifest, sha(self.root / "docs/crew/manifest.json"))
-        self.assertEqual(before_config, sha(self.root / ".crew/orchestration.json"))
-
-    def test_apply_noop_prints_guard_hint_when_absent(self):
-        # T249 生产缺陷：init.py guard_absent_hint 在普通 git 仓恒返回 None（见报告）。
+    def test_apply_version_only_is_noop_when_aligned(self):
         applied = self.apply_version_only()
         self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
-        again = self.upgrade_from(
-            self.make_version_only_skill("2.0.1"), "--apply", "--confirm")
-        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
-        self.assertIn("已是最新", again.stdout)
-        self.assertIn("提示：未检测到值守 guard", again.stdout)
-
-    def test_apply_noop_guard_hint_silent_when_alive(self):
-        crew = self.crew_dir()
-        crew.mkdir(parents=True, exist_ok=True)
-        (crew / "guard.lock").write_text(f"{os.getpid()}\n", encoding="utf-8")
-        applied = self.apply_version_only()
-        self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
-        again = self.upgrade_from(
-            self.make_version_only_skill("2.0.1"), "--apply", "--confirm")
-        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
-        self.assertIn("已是最新", again.stdout)
-        self.assertNotIn("提示：未检测到值守 guard", again.stdout)
-
-    def test_diff_apply_rollback(self):
-        dispatch = self.root / "scripts/dispatch.py"
-        h0 = sha(dispatch)
-        agents = self.root / "AGENTS.md"
-        role = self.root / ".crew/agents/helm.md"
-        agents_sha, role_sha = sha(agents), sha(role)
-
-        diff = self.upgrade("--diff", "--json")
-        self.assertEqual(diff.returncode, 0, diff.stderr)
-        report = json.loads(diff.stdout)
-        self.assertIn("scripts/dispatch.py", report["changed"])
-        self.assertEqual(report["skillVersion"]["installed"], "2.0.0")
-        self.assertEqual(report["skillVersion"]["source"], "2.1.0")
-
-        without_confirm = self.upgrade("--apply")
-        self.assertEqual(without_confirm.returncode, 2)
-        self.assertEqual(sha(dispatch), h0)
-
-        before_backups = len(self.backups())
-        applied = self.upgrade("--apply", "--confirm")
-        self.assertEqual(applied.returncode, 0, applied.stderr)
-        h1 = sha(dispatch)
-        self.assertNotEqual(h1, h0)
-        self.assertGreater(len(self.backups()), before_backups)
-        latest = self.backups()[-1]
-        self.assertTrue((latest / "backup-manifest.json").is_file())
-        self.assertEqual(sha(agents), agents_sha)
-        self.assertEqual(sha(role), role_sha)
-        cfg = json.loads((self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["skillVersion"], "2.1.0")
-        self.assertFalse((self.root / "docs/crew-rules.md").exists())
-
-        rolled = self.upgrade("--rollback", latest.name)
-        self.assertEqual(rolled.returncode, 0, rolled.stderr)
-        self.assertEqual(sha(dispatch), h0)
-        cfg = json.loads((self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["skillVersion"], "2.0.0")
-        doctor = subprocess.run(
-            [sys.executable, str(self.root / "scripts/doctor.py"), "--root", str(self.root),
-             "--only", "manifest.hash.file", "--json"],
-            capture_output=True, text=True)
-        self.assertEqual(doctor.returncode, 0, doctor.stdout)
-
-    def test_diff_report_unions_source_manifest_and_entries(self):
-        # T34：受管集合 = 源 SCRIPT_MANIFEST ∪ manifest entries；entries 不能反向收窄，
-        # 源清单外的额外条目仍按 file 条目纳入 diff。
-        custom_source = self.v2 / "scripts/custom-tool.py"
-        custom_source.write_text("#!/usr/bin/env python3\nprint('custom')\n",
-                                 encoding="utf-8")
-        custom_project = self.root / "scripts/custom-tool.py"
-        custom_project.write_text(custom_source.read_text(encoding="utf-8"),
-                                  encoding="utf-8")
-        manifest_path = self.root / "docs/crew/manifest.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest["entries"] = [
-            entry for entry in manifest["entries"]
-            if entry.get("path") == "scripts/dispatch.py"
-        ] + [{"kind": "file", "path": "scripts/custom-tool.py", "sha256": ""}]
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-                                 encoding="utf-8")
-        diff = self.upgrade("--diff", "--json")
-        self.assertEqual(diff.returncode, 0, diff.stderr)
-        report = json.loads(diff.stdout)
-        paths = [row["path"] for row in report["scripts"]]
-        self.assertIn("scripts/dispatch.py", report["changed"])
-        self.assertIn("scripts/init.py", paths)  # 源清单不被 manifest entries 收窄
-        self.assertIn("scripts/custom-tool.py", paths)  # 额外 entries 仍受管
-        self.assertEqual(["scripts/dispatch.py"], report["changed"])
-
-    def test_apply_install_log_next_not_stale(self):
-        # D：--apply 已自动同步 config 的 skillVersion，install-log next 不再要求手改。
-        applied = self.upgrade("--apply", "--confirm")
-        self.assertEqual(applied.returncode, 0, applied.stderr)
-        rows = [
-            json.loads(line) for line in
-            (self.root / "docs/crew/install-log.jsonl").read_text(
-                encoding="utf-8").splitlines()
-        ]
-        upgrades = [row for row in rows if row.get("action") == "upgrade"]
-        self.assertTrue(upgrades, rows)
-        next_text = upgrades[-1]["next"]
-        self.assertNotIn("如需版本戳一致", next_text)
-        self.assertIn("已自动同步", next_text)
-        self.assertIn("--refresh-block", next_text)
-
-    def test_docstring_matches_apply_config_scope(self):
-        # D：docstring 明确 --apply 只同步 config 的 skillVersion，不再声称不改配置文件。
-        text = (SKILL / "crew_cli" / "admin" / "upgrade.py").read_text(encoding="utf-8")
-        doc = text.split('"""', 2)[1]
-        self.assertIn("skillVersion", doc)
-        self.assertIn("仅此一项", doc)
-        self.assertNotIn("不做路径/配置迁移；不改 orchestration.json", doc)
-
-    def test_apply_syncs_version_when_scripts_unchanged(self):
-        # F1：零脚本差异但版本戳落后时，仍需锁内同步 config/manifest 版本并写 install-log。
-        dispatch = self.root / "scripts/dispatch.py"
-        h0 = sha(dispatch)
-        before_backups = len(self.backups())
-
-        applied = self.apply_version_only()
-        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
-        self.assertEqual(sha(dispatch), h0)  # 脚本未动
-        self.assertEqual(self.config()["skillVersion"], "2.0.1")
-        self.assertEqual(self.manifest()["skillVersion"], "2.0.1")
-        upgrades = [row for row in self.install_log_rows() if row.get("action") == "upgrade"]
-        self.assertTrue(upgrades)
-        self.assertEqual(upgrades[-1]["files"], [])
-        self.assertIn("已自动同步", upgrades[-1]["next"])
-        self.assertEqual(len(self.backups()), before_backups + 1)
-        backup_manifest = json.loads(
-            (self.backups()[-1] / "backup-manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(backup_manifest["skillVersionBefore"], "2.0.0")
-        self.assertIn(".crew/orchestration.json",
-                      [entry["path"] for entry in backup_manifest["files"]])
-
-    def test_apply_version_only_is_noop_when_versions_aligned(self):
-        applied = self.apply_version_only()
-        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         before_backups = len(self.backups())
         before_log = len(self.install_log_rows())
         before_cfg = sha(self.root / ".crew/orchestration.json")
-        before_manifest = sha(self.root / "docs/crew/manifest.json")
-
-        again = self.upgrade_from(
-            self.make_version_only_skill("2.0.1"), "--apply", "--confirm")
-        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        again = self.upgrade_from(self.make_version_only_skill("2.0.1"), "--apply", "--confirm")
+        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
         self.assertIn("已是最新", again.stdout)
-        self.assertEqual(len(self.backups()), before_backups)  # 不再备份
-        self.assertEqual(len(self.install_log_rows()), before_log)  # 不再写日志
-        self.assertEqual(sha(self.root / ".crew/orchestration.json"), before_cfg)
-        self.assertEqual(sha(self.root / "docs/crew/manifest.json"), before_manifest)
+        self.assertEqual(before_backups, len(self.backups()))
+        self.assertEqual(before_log, len(self.install_log_rows()))
+        self.assertEqual(before_cfg, sha(self.root / ".crew/orchestration.json"))
 
     def test_rollback_restores_version_after_version_only_apply(self):
-        # 版本-only 升级的备份可回滚版本戳（无脚本差异时仍可恢复）。
         applied = self.apply_version_only()
-        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
         latest = self.backups()[-1]
-
         rolled = self.upgrade("--rollback", latest.name)
-        self.assertEqual(rolled.returncode, 0, rolled.stdout + rolled.stderr)
-        self.assertEqual(self.config()["skillVersion"], "2.0.0")
-        self.assertEqual(self.manifest()["skillVersion"], "2.0.0")
+        self.assertEqual(0, rolled.returncode, rolled.stdout + rolled.stderr)
+        self.assertEqual("2.0.0", self.config()["skillVersion"])
+        self.assertEqual("2.0.0", self.manifest()["skillVersion"])
 
     def test_rollback_unknown_backup_fails(self):
         proc = self.upgrade("--rollback", "no-such-backup")
-        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(1, proc.returncode)
+
+    def test_apply_install_log_next_and_assets(self):
+        applied = self.upgrade("--apply", "--confirm")
+        self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
+        upgrades = [row for row in self.install_log_rows() if row.get("action") == "upgrade"]
+        self.assertTrue(upgrades)
+        self.assertIn("已自动同步", upgrades[-1]["next"])
+        self.assertIn("--refresh-block", upgrades[-1]["next"])
+        assets = {entry["path"] for entry in self.manifest()["assets"]}
+        self.assertIn("references/crew-rules.md", assets)
+        self.assertNotIn("scripts/init.py", assets)
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()
