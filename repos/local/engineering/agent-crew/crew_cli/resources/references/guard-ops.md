@@ -49,7 +49,7 @@ rm -rf "$tmp"
 | `guard.ctxalert.archive` | 超过 `ctxAlertArchiveMaxLines`（默认 2000 行）保留尾部 |
 
 `guard.ctxalert.json` 的活跃告警仍由既有 `_prune_ctx_alerts` 按 2h TTL / pane
-消失规则归档，不在本清理重复处理。guard/doctor/crew-ops/dispatch/preflight 的 ctx
+消失规则归档，不在本清理重复处理。guard/doctor/crew ops/dispatch/preflight 的 ctx
 统一读 statusline 文件源（`<crew-dir>/ctx/*.json`，session/pane 精确匹配 + TTL），
 不读屏；文件缺失/过期/schema 非法/不匹配一律按未知：guard/doctor 只记录/告警、不自动
 动作，dispatch 未知放行并审计 `ctx_unknown_allowed=1`。
@@ -148,7 +148,7 @@ guard 存活时脚本立即退出（一次 self-check），每分钟执行无额
 - registry 自愈条件：`pick_registry_helm` 唯一最新、agent list 同名唯一、
   pane/tab 可定位且与 registry pane 一致；满足则把 handoff 改写
   `phase=done result=ok`，记 `recoveredAt`/`recoveredFrom=failed`、清 `error`。
-- `crew-reaper` 读侧同步：failed 不再直接 unknown；registry 唯一最新且可三源定位
+- `crew reaper` 读侧同步：failed 不再直接 unknown；registry 唯一最新且可三源定位
   时按 `registry:<name>` 继续（与 T204 phase=done 权威口径一致），否则仍 unknown。
   T292：phase=done 时同名 handoff pane/tab 漂移同样取 registry 权威并记
   `handoff_stale`；现役 unknown 时零关闭只报告；herdr `done` 不等于进程退出

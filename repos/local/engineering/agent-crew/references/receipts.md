@@ -8,7 +8,7 @@
 ## R1 文件真源
 
 - 回执真源是 `<git-common-dir>/crew/inbox/<receipt_id>.json`；先原子落盘再推送，推送失败不影响回执成立。
-- `crew_paths.py` 解析 common-dir：linked worktree 共享主仓 inbox，回执**不需要合并带回**。
+- `crew_cli.core.paths` 解析 common-dir：linked worktree 共享主仓 inbox，回执**不需要合并带回**。
 - 读取用 `crew msg ls --unread`，标记已读用 `crew msg ls --mark-read <id>`（或 `--mark-read --quiet <id>`）；游标只记读取进度，不改回执状态、不删回执文件。
 
 ### 推送注入与通知降噪（T225）
@@ -36,7 +36,7 @@
 | 工位与内容 | `work_slot`、`findings[]`、`summary` |
 | blocked 必填 | `missing[]`（缺的事实/授权/数据/环境） |
 
-闸门/派生可选字段（与 `crew msg`、`receipt_gate.py` 对齐）：
+闸门/派生可选字段（与 `crew msg`、包内 `crew_cli.receipts.gate` 对齐）：
 
 | 类别 | 字段 |
 |---|---|
@@ -49,7 +49,7 @@
 | 闸门结果 | `gate`（写入时附加，只观测，不改变 rc） |
 
 - `handoff_read_bytes`（首报派生字段）：S1 起取「实际读取的 portfolio/快照字节 + 指定回执字节」；degraded 模式另加 `guard.handoff` + Next Step grep + process-index grep + digest 的实际字节。只计实际读入，不计被截断/未读指针；R2 字段名不变，历史回执不追溯。S1 启用前仍取 digest 末 `<!-- digest_bytes=N -->`。
-- 字段增删必须同 commit 改本文与测试；`receipt_gate.py` 是执行真源。
+- 字段增删必须同 commit 改本文与测试；`crew_cli.receipts.gate` 是执行真源。
 - 返工/修复/升级类任务的 `findings[]` 首条写「根因：成立」或「根因：修正为…」，形成派单—回执闭环。
 - 一次性写全；已发回执不改写，发现错误另发更正并说明作废（FB-068）。
 - **待验断言一行（deferred 验证登记，仅交付类回执）**：`kind=work` 且交付中含 defer 时，回执 `summary` 固定写 `待验断言：无`，或 `待验断言：backlog:<ID>[；backlog:<ID>]`（自由文本，不新增 JSON 字段，**不写进 `task_refs`**——`task_refs` 只指向本单实际完成对象，避免闸门把待验项判成本单已完成）。非交付类（review/investigation/design）不要求。helm 核对命令（必须 `-E`，否则 `|` 按字面量匹配不到）：对回执 `summary` 及 `evidence` 中 `report:` 指向的报告执行 `grep -nE '随下一批|另立单|后续|待 e2e|暂不验' <文件>`，命中且 `待验断言：无` → 打回。存量回执不追溯。
@@ -139,7 +139,7 @@
 
 ## 回执与证据落点（唯一正文）
 
-- **回执 inbox**：`<git-common-dir>/crew/inbox/<receipt_id>.json`；`crew_paths.py` 解析 common-dir，linked worktree 共享主仓，不需要合并带回；原子落盘先于推送（R1/P3）。
+- **回执 inbox**：`<git-common-dir>/crew/inbox/<receipt_id>.json`；`crew_cli.core.paths` 解析 common-dir，linked worktree 共享主仓，不需要合并带回；原子落盘先于推送（R1/P3）。
 - **计划级/不可复跑证据**：主仓 `.planning/<task>/evidence/<YYYYMMDD>-<slug>.md`。
 - **可复跑证据**：优先回执指针 `commit:<sha>` + 一行命令结果，不强制落文件。
 - **worktree 代码切片**：证据随分支放 `docs/evidence/<task>/<YYYYMMDD>-<slug>.md`（worktree 差异见 [parallel-worktree.md](parallel-worktree.md) §5.6.4）。
@@ -150,5 +150,5 @@
 
 ## 与闸门的契约
 
-- 本文字段表是人工契约，`receipt_gate.py` 是执行真源；一致性由 `crew-lint` 字段检查守护。
+- 本文字段表是人工契约，`crew_cli.receipts.gate` 是执行真源；一致性由 `crew skill-lint` 字段检查守护。
 - 默认 `mode=enforce`：按判定表在写前打回，错误信息带可执行修复；`mode=warn` 只记录不阻断；`protocolStart` 之前的 legacy 存量只读，不追溯拒收。

@@ -150,7 +150,7 @@ def scan_baseline(root: Path) -> list[dict]:
 
 
 def write_baseline(root: Path, items: list[dict] | None = None) -> tuple[Path, int]:
-    """把基线写入 skills/tools/premerge_baseline.json（一次性工具）。"""
+    """把基线写入 tools/premerge_baseline.json（一次性工具）。"""
     entries = scan_baseline(root) if items is None else list(items)
     path = baseline_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
