@@ -9,14 +9,16 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ...core import paths as crew_paths
 from ...core import util as crew_util
+from .. import skill_store
 
 
 def _origin_skill_dir() -> Path:
     raw = os.environ.get("CREW_LEGACY_SKILL_DIR")
     if raw:
         return Path(raw).resolve()
-    return Path(__file__).resolve().parents[3]
+    return skill_store.resources_dir()
 
 
 SKILL_DIR = _origin_skill_dir()
@@ -179,7 +181,6 @@ DEFAULT_CONFIG: dict = {
     "taskProtocol": "on",
     "projectId": "",
     "projectName": "",
-    "skillRoot": "",
     "skillVersion": "",
     "portfolioDir": ".planning/portfolio",
     "board": {"path": "docs/进度追踪.md", "title": "进度追踪（派生看板）", "archive": ""},
@@ -241,7 +242,6 @@ DEFAULT_CONFIG: dict = {
 PLACEHOLDERS: list[tuple[tuple[str, ...], str]] = [
     (("projectId",), "project_id"),
     (("projectName",), "project_name"),
-    (("skillRoot",), "skill_root"),
     (("portfolioDir",), "portfolio_dir"),
     (("board", "path"), "board_path"),
     (("board", "title"), "board_title"),
@@ -583,22 +583,10 @@ def _script_relative_root(root: Path, source_dir: Path | None = None) -> str:
 
 def resolve_source(root: Path) -> Path:
     """源解析：外部技能副本优先自身目录；安装副本（项目 scripts/）用配置 skillRoot。"""
-    own = SKILL_DIR
-    if own != root.resolve() and (own / "SKILL.md").is_file() and (own / "scripts").is_dir():
-        return own
-    path = existing_config_path(root)
-    if path.is_file():
-        try:
-            config = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            config = {}
-        raw = config.get("skillRoot") if isinstance(config, dict) else None
-        if isinstance(raw, str) and raw.strip():
-            candidate = Path(raw).expanduser()
-            if not candidate.is_absolute():
-                candidate = (root / candidate).resolve()
-            if candidate.is_dir():
-                return candidate
+    _ = root
+    candidate = skill_store.resources_dir()
+    if (candidate / "SKILL.md").is_file():
+        return candidate
     return SKILL_DIR
 
 
@@ -615,11 +603,12 @@ def render_context(cfg: dict, root: Path | None = None) -> dict:
             ctx[name] = "\n".join(f"- {item}" for item in value)
         else:
             ctx[name] = "" if value is None else str(value)
-    skill_root = ctx.get("skill_root", "").rstrip("/")
-    ctx["skill_root"] = skill_root
-    ctx["crew_rules"] = f"{skill_root}/references/crew-rules.md" if skill_root else ""
+    skill_root = (crew_paths.skill_dir_display(root)
+                  if root is not None else crew_paths.PROJECT_SKILL_REL)
+    ctx["skill_root"] = skill_root.rstrip("/")
+    ctx["crew_rules"] = f"{ctx['skill_root']}/references/crew-rules.md"
     ctx["crew_acceptance"] = (
-        f"{skill_root}/references/crew-acceptance.md" if skill_root else ""
+        f"{ctx['skill_root']}/references/crew-acceptance.md"
     )
     return ctx
 

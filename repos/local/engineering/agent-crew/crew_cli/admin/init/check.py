@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 
+from ...core import paths as crew_paths
 from .backup import (
     _backup_before_write,
     append_install_log,
@@ -47,9 +48,6 @@ from .roles import (
     legacy_role_files,
     render_agents_section,
     rendered_agents_block_body,
-    script_source_mismatch_details,
-    script_source_mismatches,
-    source_mismatch_problem,
 )
 from .write import sha256_text_file_matches
 
@@ -162,11 +160,7 @@ def _render_refresh_section(root: Path, templates: Path,
     cfg, _ = load_config(root, templates)
     cfg = prepare_config(root, cfg, None, skill_version,
                          source_dir=resolve_source(root))
-    if not cfg.get("skillRoot"):
-        raise InitError("配置缺 skillRoot")
     return render_agents_section(templates, render_context(cfg, root))
-
-
 def refresh_block(root: Path, templates: Path, skill_version: str, confirm: bool) -> int:  # noqa: C901
     agents_path = root / "AGENTS.md"
     if not agents_path.is_file():
@@ -220,23 +214,6 @@ def refresh_block(root: Path, templates: Path, skill_version: str, confirm: bool
             for line in list(diff)[:80]:
                 print(line)
         return 2
-    # T33 假绿防护：旧脚本 + 新技能源时拒绝改 manifest 版本（写入前判定）
-    source_mismatches = script_source_mismatches(root, resolve_source(root))
-    manifest_version = str(manifest.get("skillVersion") or "")
-    if source_mismatches and manifest_version != skill_version:
-        print(
-            "错误：refresh-block 拒绝写入：受管脚本与安装源不一致"
-            f"（{len(source_mismatches)} 项，如 {'、'.join(source_mismatches[:3])}）；"
-            f"manifest 版本 {manifest_version}→{skill_version}。"
-            "请先运行 python3 scripts/upgrade.py --apply --confirm，再重跑 --refresh-block。"
-            "本次零写入。",
-            file=sys.stderr,
-        )
-        return 1
-    if source_mismatches:
-        print("[警告] 受管脚本与安装源存在本地差异"
-              f"（{len(source_mismatches)} 项，如 {'、'.join(source_mismatches[:3])}）；"
-              "请确认是否需要 upgrade 对齐")
     return _refresh_block_write(root, manifest, section, skill_version)
 
 def _check_manifest_entries(root: Path, manifest: dict,  # noqa: C901
@@ -345,7 +322,7 @@ def _check_hints(root: Path, config_on_disk: dict, template_drift: bool) -> list
         try:
             skill_root_path: Path | None = Path(skill_root_raw).expanduser()
         except RuntimeError:
-            skill_root_path = None  # 无法展开 ~user：跳过该提示，其余检查照常
+            skill_root_path = None
         if skill_root_path is not None:
             if not skill_root_path.is_absolute():
                 skill_root_path = root / skill_root_path
@@ -363,7 +340,6 @@ def _check_hints(root: Path, config_on_disk: dict, template_drift: bool) -> list
                         "下一步：将 skillRoot 改指稳定分发副本（如 skills/engineering/agent-crew "
                         "指向 repos/local 实体）")
     return hints
-
 
 def _check_role_stubs(root: Path, manifest: dict) -> tuple[list[str], list[str], int]:
     problems: list[str] = []
@@ -419,17 +395,15 @@ def _check_composed_agents(root: Path, manifest: dict) -> tuple[list[str], list[
 
 def _check_forbidden_copies(root: Path, templates: Path, source_dir: Path,
                             skill_version: str) -> list[str]:
+    _ = (templates, source_dir)
     try:
-        cfg, _ = load_config(root, templates)
-        cfg = prepare_config(root, cfg, None, skill_version, source_dir=source_dir)
-        copies = forbidden_copies(root, str(cfg.get("skillRoot") or ""))
-        if copies:
-            return ["项目内出现规则/技能源副本：" + ", ".join(copies)]
-    except InitError as exc:
-        return [str(exc)]
+        skill_rel = crew_paths.skill_dir_display(root)
+    except Exception:
+        skill_rel = crew_paths.PROJECT_SKILL_REL
+    copies = forbidden_copies(root, str((root / skill_rel).resolve()))
+    if copies:
+        return ["项目内出现规则/技能源副本：" + ", ".join(copies)]
     return []
-
-
 def _print_check_results(problems: list[str], stale: list[str],
                          modified: list[str], hints: list[str], ok: int) -> None:
     for rel in sorted(set(problems)):
@@ -444,6 +418,57 @@ def _print_check_results(problems: list[str], stale: list[str],
           f"{len(set(stale))} 项过期，{len(set(modified))} 项项目修改。")
 
 
+def _check_manifest_assets(root: Path, manifest: dict, skill_dir: Path) -> tuple[list[str], list[str], int]:  # noqa: E501
+    problems: list[str] = []
+    stale: list[str] = []
+    ok = 0
+    assets = manifest.get("assets")
+    if not isinstance(assets, list):
+        return ["manifest assets 非法"], stale, ok
+    for entry in assets:
+        if not isinstance(entry, dict) or not entry.get("path"):
+            problems.append("manifest assets 条目非对象或缺 path")
+            continue
+        rel = str(entry["path"])
+        target = skill_dir / rel
+        if not target.is_file():
+            problems.append(f"技能资产缺失 {rel}")
+            continue
+        actual = sha256_file_raw(target)
+        expected = str(entry.get("sha256") or "").removeprefix("sha256:")
+        if expected and actual == expected:
+            ok += 1
+        else:
+            stale.append(f"{skill_dir.name}/{rel}#asset")
+    return problems, stale, ok
+
+
+def _check_skill_root(root: Path, manifest: dict, skill_version: str) -> tuple[list[str], list[str], int]:  # noqa: E501
+    problems: list[str] = []
+    if "assets" not in manifest:
+        return problems, [], 0
+    stale: list[str] = []
+    try:
+        skill_dir = crew_paths.discover_skill_root(root)
+    except crew_paths.ProjectSkillRootError as exc:
+        return [str(exc)], stale, 0
+    try:
+        version = crew_paths.read_skill_version(skill_dir)
+    except crew_paths.ProjectSkillRootError as exc:
+        problems.append(str(exc))
+        return problems, stale, 0
+    if manifest.get("skillVersion") not in (None, "", version):
+        stale.append(f"manifest skillVersion({manifest.get('skillVersion')}→{skill_version})")
+    if version != skill_version:
+        stale.append(f"{crew_paths.skill_dir_display(root, skill_dir)}#version {version}→{skill_version}")  # noqa: E501
+    asset_problems, asset_stale, asset_ok = _check_manifest_assets(root, manifest, skill_dir)
+    # 资产完整：以 CLI 包资源为真源，缺资产/被改均算过期
+    for problem in asset_problems:
+        problems.append(problem)
+    stale.extend(asset_stale)
+    return problems, stale, asset_ok
+
+
 def run_check(root: Path, templates: Path, skill_version: str) -> int:  # noqa: PLR0915
     config_path = existing_config_path(root)
     agents_path = root / "AGENTS.md"
@@ -456,23 +481,20 @@ def run_check(root: Path, templates: Path, skill_version: str) -> int:  # noqa: 
         print(f"未安装：缺少 {MANIFEST_REL.as_posix()}")
         return 2
     source_dir = resolve_source(root)
-    source_mismatches = script_source_mismatches(root, source_dir)
-    expected_block_body = rendered_agents_block_body(
+    expected_block_body = None if "assets" not in manifest else rendered_agents_block_body(
         root, templates, skill_version, source_dir)
-    manifest_version = str(manifest.get("skillVersion") or "")
     problems: list[str] = []
     stale: list[str] = []
     modified: list[str] = []
-    # T211：漂移不再只是风险提示——版本号一致也必须判失败（版本一致 ≠ 文件一致）
-    if source_mismatches:
-        problems.append(source_mismatch_problem(
-            script_source_mismatch_details(root, source_dir),
-            manifest_version, skill_version))
     entries_state = _check_manifest_entries(root, manifest, expected_block_body)
     problems.extend(entries_state["problems"])
     stale.extend(entries_state["stale"])
     ok = entries_state["ok"]
-    template_drift = entries_state["template_drift"]
+    skill_problems, skill_stale, skill_ok = _check_skill_root(root, manifest, skill_version)
+    problems.extend(skill_problems)
+    stale.extend(skill_stale)
+    ok += skill_ok
+    template_drift = False if "assets" not in manifest else entries_state["template_drift"]
     pending_state = entries_state["pending_state"]
     marker = _check_agents_ref(root)
     pending_state = pending_state or marker.get("pending_state", False)
@@ -507,7 +529,6 @@ def run_check(root: Path, templates: Path, skill_version: str) -> int:  # noqa: 
     hint = guard_absent_hint(root)
     if hint:
         print(hint)
-    # 优先级：真实校验问题 > AGENTS pending > 仅漂移 > 一致。
     if problems:
         return 1
     if pending_state:
@@ -516,4 +537,3 @@ def run_check(root: Path, templates: Path, skill_version: str) -> int:  # noqa: 
     if stale:
         return 1
     return 0
-

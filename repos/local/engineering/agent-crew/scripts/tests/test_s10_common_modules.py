@@ -296,9 +296,12 @@ class InstallCompletenessTest(unittest.TestCase):
         self.subprocess = subprocess
         self.assertEqual(0, init.run(["--root", str(self.root), "--yes"]))
 
-    def test_modules_installed_and_entries_smoke(self):
-        for name in ("herdr_cli.py", "plan_doc.py", "crew_config.py"):
-            self.assertTrue((self.root / "scripts" / name).is_file(), name)
+    def test_skill_assets_installed_and_cli_smoke(self):
+        skill_dir = self.root / ".qoder/skills/agent-crew"
+        for rel in ("SKILL.md", "references/crew-rules.md",
+                    "templates/agents/qoder/builder.md"):
+            self.assertTrue((skill_dir / rel).is_file(), rel)
+        self.assertFalse((self.root / "scripts").exists())
         smoke = [
             ("dispatch.py", ["--help"]),
             ("plan-status.py", ["--digest", "--root", str(self.root)]),
@@ -307,15 +310,13 @@ class InstallCompletenessTest(unittest.TestCase):
         ]
         for script, args in smoke:
             proc = self.subprocess.run(
-                [sys.executable, str(self.root / "scripts" / script), *args],
+                [sys.executable, str(SCRIPTS / script), *args],
                 capture_output=True, text=True, cwd=str(self.root), timeout=60)
             self.assertEqual(0, proc.returncode, f"{script}: {proc.stderr}")
-        # upgrade 后模块仍在（同一 SCRIPT_MANIFEST 口径）
-        upgrade = self.root / "scripts" / "upgrade.py"
         proc = self.subprocess.run(
-            [sys.executable, str(upgrade), "--root", str(self.root),
+            [sys.executable, str(SCRIPTS / "upgrade.py"), "--root", str(self.root),
              "--apply", "--confirm"],
             capture_output=True, text=True, cwd=str(self.root), timeout=120)
         self.assertEqual(0, proc.returncode, proc.stderr)
-        for name in ("herdr_cli.py", "plan_doc.py", "crew_config.py"):
-            self.assertTrue((self.root / "scripts" / name).is_file(), name)
+        self.assertTrue((skill_dir / "SKILL.md").is_file())
+        self.assertFalse((self.root / "scripts").exists())

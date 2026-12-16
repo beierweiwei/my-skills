@@ -82,7 +82,7 @@ SKILL_POINTER_MARKERS = (
     "references/plan-discipline.md", "SKILL.md",
 )
 DEFAULT_PROJECT_EXT = "docs/crew/project-ext"
-SKILL_ROOT_ANCHORS = (".crew/orchestration.json", "skillRoot")
+SKILL_ROOT_ANCHORS = ("项目技能目录",)
 # 绝对路径形态（家目录/盘符/任意 / 开头路径；URL 的 // 与 :// 不会命中）
 ABS_PATH_RE = re.compile(
     r"(?:^|[\s`'\"「『（(])(?:~/|/|[A-Za-z]:[\\/])[^\s`'\"」』）)]+"
@@ -317,21 +317,17 @@ def has_agents_ref(text: str | None) -> bool:
 def agents_block_pointer_problem(
     body: str, skill_root: Path | None, raw_root: object
 ) -> str | None:
-    """AGENTS 受管块技能指针判定（agents.block / docs.pointers 共用，避免两处漂移）。
-
-    - 描述性块（含全部技能根锚点）：只用技能根相对名；出现任何绝对路径即 stale
-      （即使恰为当前 skillRoot，也不应写进描述性块，保证换机可移植）。
-    - 遗留绝对指针块（无完整锚点）：必须指向当前 skillRoot（配置原值或解析值），
-      否则 stale；裸技能根绝对路径同样可检出。
-    - 块内无技能指针：不判定。
-    """
+    """AGENTS 受管块技能指针判定（agents.block / docs.pointers 共用）。"""
     if not any(name in body for name in SKILL_POINTER_MARKERS):
         return None
-    anchors_present = all(anchor in body for anchor in SKILL_ROOT_ANCHORS)
     has_abs_path = bool(ABS_PATH_RE.search(body))
-    if has_abs_path and anchors_present:
-        return ("块内为描述性指针却出现绝对路径（stale）；"
-                "描述性块应只用技能根相对名")
+    new_anchor = all(anchor in body for anchor in SKILL_ROOT_ANCHORS)
+    old_anchors = (".crew/orchestration.json" in body and "skillRoot" in body)
+    if new_anchor or old_anchors:
+        if has_abs_path:
+            return ("块内为描述性指针却出现绝对路径（stale）；"
+                    "描述性块应只用项目技能目录相对路径")
+        return None
     accepted = {str(skill_root)} if skill_root else set()
     if isinstance(raw_root, str) and raw_root.strip():
         accepted.add(raw_root.strip().rstrip("/"))
@@ -339,9 +335,9 @@ def agents_block_pointer_problem(
         if any(item in body for item in accepted):
             return None
         return "块内指针未指向当前 skillRoot（stale）"
-    if anchors_present:
+    if old_anchors:
         return None
-    return ("块内缺少技能根锚点（" + " / ".join(SKILL_ROOT_ANCHORS)
+    return ("块内缺少技能根锚点（" + " / ".join(("项目技能目录", ".crew/orchestration.json + skillRoot"))  # noqa: E501
             + "）（stale）")
 
 

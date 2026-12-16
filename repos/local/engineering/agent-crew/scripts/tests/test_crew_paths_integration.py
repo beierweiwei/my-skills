@@ -55,14 +55,14 @@ class CrewPathsIntegrationTest(unittest.TestCase):
         self.crew = self.main / ".crew" / "runtime"
 
     def test_worktree_state_msg_ticket_share_common_crew(self):
-        run(self.worktree / "scripts/crew-state.py", "--root", str(self.worktree), "status")
-        run(self.worktree / "scripts/crew-state.py", "--root", str(self.worktree),
+        run(SKILL / "scripts/crew-state.py", "--root", str(self.worktree), "status")
+        run(SKILL / "scripts/crew-state.py", "--root", str(self.worktree),
             "transition", "slot", "s1", "working", "--revision", "r1")
-        run(self.worktree / "scripts/crew-msg.py", "write", "--from", "builder-1",
+        run(SKILL / "scripts/crew-msg.py", "write", "--from", "builder-1",
             "--runtime", "qoder", "--task", "T1", "--status", "done",
             "--evidence", "cmd:test",
             "--summary", "完成", cwd=self.worktree)
-        run(self.worktree / "scripts/crew-ticket.py", "--root", str(self.worktree),
+        run(SKILL / "scripts/crew-ticket.py", "--root", str(self.worktree),
             "close", "--task", "T1")
         self.assertTrue((self.crew / "events.jsonl").is_file())
         self.assertTrue((self.crew / "inbox").is_dir())
@@ -72,7 +72,7 @@ class CrewPathsIntegrationTest(unittest.TestCase):
         self.assertFalse((self.main / ".git/crew").exists())
 
     def test_guard_once_json_reads_worktree_plan(self):
-        proc = run(self.worktree / "scripts/crew-guard.py", "--root", str(self.worktree),
+        proc = run(SKILL / "scripts/crew-guard.py", "--root", str(self.worktree),
                    "--once", "--json")
         payload = json.loads(proc.stdout)
         self.assertEqual(payload["crewDir"], str(self.crew))

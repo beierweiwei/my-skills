@@ -43,6 +43,9 @@ class ManifestChecks:
         for key in ("skillVersion", "projectId"):
             if not isinstance(manifest.get(key), str) or not manifest.get(key):
                 problems.append(f"缺 {key}")
+        for key in ("cliVersion", "skillDir"):
+            if key in manifest and (not isinstance(manifest.get(key), str) or not manifest.get(key)):  # noqa: E501
+                problems.append(f"{key} 非法")
         entries = manifest.get("entries")
         if not isinstance(entries, list):
             problems.append("entries 必须是数组")
@@ -52,8 +55,7 @@ class ManifestChecks:
                 problems.append(f"entries[{index}] kind 必须是 file/block")
                 continue
             path = str(entry.get("path") or "")
-            basename = Path(path).name
-            if basename in crew_util.COPY_BASENAMES:
+            if Path(path).name in crew_util.COPY_BASENAMES:
                 problems.append(f"entries[{index}] 登记了规则/验收副本：{path}")
             if entry["kind"] == "file":
                 for key in ("path", "sha256"):
@@ -63,6 +65,18 @@ class ManifestChecks:
                 for key in ("path", "marker", "blockSha256", "renderVersion"):
                     if not entry.get(key):
                         problems.append(f"entries[{index}] 缺 {key}")
+        if "assets" in manifest:
+            assets = manifest.get("assets")
+            if not isinstance(assets, list):
+                problems.append("assets 必须是数组")
+                assets = []
+            for index, asset in enumerate(assets):
+                if not isinstance(asset, dict) or not asset.get("path") or not asset.get("sha256"):
+                    problems.append(f"assets[{index}] 缺 path/sha256")
+                    continue
+                rel = str(asset["path"])
+                if rel.startswith("/") or ".." in Path(rel).parts:
+                    problems.append(f"assets[{index}] path 越界：{rel}")
         role_stubs = manifest.get("roleStubs", [])
         if not isinstance(role_stubs, list):
             problems.append("roleStubs 必须是数组")
@@ -72,9 +86,7 @@ class ManifestChecks:
         return Result("manifest.schema", "pass",
                       f"manifestVersion=1；entries={len(entries)}")
 
-    def check_manifest_hash_file(self) -> Result:
-        if self.manifest() is None:
-            return Result("manifest.hash.file", "fail", self._manifest_error)
+    def _legacy_hash_file(self) -> Result:
         entries = self.manifest_entries("file")
         problems: list[str] = []
         for entry in entries:
@@ -92,6 +104,33 @@ class ManifestChecks:
         if problems:
             return Result("manifest.hash.file", "fail", "；".join(problems))
         return Result("manifest.hash.file", "pass", f"{len(entries)} 个受管脚本 hash 一致")
+
+    def check_manifest_hash_file(self) -> Result:
+        manifest = self.manifest()
+        if manifest is None:
+            return Result("manifest.hash.file", "fail", self._manifest_error)
+        if "assets" not in manifest:
+            return self._legacy_hash_file()
+        assets = manifest.get("assets")
+        if not isinstance(assets, list):
+            return Result("manifest.hash.file", "fail", "manifest 缺 assets 数组")
+        skill_dir = self.root / str(manifest.get("skillDir") or "")
+        problems: list[str] = []
+        for entry in assets:
+            if not isinstance(entry, dict):
+                problems.append("assets 条目非对象")
+                continue
+            rel = str(entry.get("path") or "")
+            path = skill_dir / rel
+            if not path.is_file():
+                problems.append(f"技能资产缺失 {rel}")
+                continue
+            actual = sha256_bytes(path.read_bytes())
+            if not same_hash(entry.get("sha256"), actual):
+                problems.append(f"{rel} sha256 不一致（manifest={entry.get('sha256')} actual={actual}）")  # noqa: E501
+        if problems:
+            return Result("manifest.hash.file", "fail", "；".join(problems))
+        return Result("manifest.hash.file", "pass", f"{len(assets)} 个技能资产 hash 一致")
 
     def check_manifest_hash_block(self) -> Result:
         if self.manifest() is None:

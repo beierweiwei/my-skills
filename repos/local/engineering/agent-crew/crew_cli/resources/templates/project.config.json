@@ -1,0 +1,101 @@
+{
+  "_readme": "项目配置模板（init 渲染为 <仓根>/.crew/orchestration.json 的默认值母本）。带 _ 前缀的键为说明性注释，运行期忽略。skillVersion/projectId 由 init 写入；技能根由项目技能目录自动解析（无 skillRoot）（已有值保留）；roles/hooks 只承载启用与扩展点，不承载规则正文。",
+  "_placeholders": {
+    "projectId": "稳定 slug（^[a-z][a-z0-9-]*$；init 从目录名派生，已有值保留）",
+    "projectName": "{{project_name}}（角色文案/汇报用显示名；默认=目标目录名）",
+    "skillVersion": "init 写入的技能版本戳（doctor install.version 校验；勿手改）",
+    "portfolioDir": "{{portfolio_dir}}（portfolio plan 目录）",
+    "board.path": "{{board_path}}（派生看板落点；父目录不存在时 --write 自动创建）",
+    "board.title": "{{board_title}}（派生看板标题）",
+    "board.archive": "{{board_archive}}（历史归档路径；空=看板不写归档链接行）",
+    "portfolioMatch": "{{portfolio_match}}（portfolio 目录识别 glob）",
+    "backlog.captainPrefix": "{{captain_prefix}}（待 Captain 编号前缀）",
+    "backlog.agentPrefix": "{{agent_prefix}}（agent 可执行项编号前缀）",
+    "docNames.req": "{{doc_req}}（正文文档名）",
+    "docNames.reqPath": "{{doc_req_path}}（正文文档路径，示例命令用；空=字面占位）",
+    "docNames.accept": "{{doc_accept}}（验收文档名）",
+    "docNames.context": "{{doc_context}}（术语表/上下文文档名）",
+    "captainDecisions": "{{captain_decisions}}（必须找 Captain 决策的事项清单）",
+    "redLines": "{{red_lines}}（项目红线清单）",
+    "dataDir": "{{data_dir}}（原始数据目录约定，数据安全边界用）",
+    "occupancy": "占用提醒策略：warnUnclaimed=false 关闭「有改动无占用记录」的非阻断 warn（默认 true）",
+    "helm.tabLabel": "{{helm_tab_label}}（总舵 tab 标签）",
+    "helm.expectedModel": "{{helm_expected_model}}（总舵期望模型；空=只提示实测值）",
+    "helm.agentName": "空=start-helm 派生 helm-<projectName slug>（同机全局唯一）",
+    "helm.ctxWarn": "总舵 ctx 预警阈值（默认 0.55；写 guard.handoff phase=warn 并带文档交接叫醒）",
+    "helm.ctxHandoff": "总舵 ctx 自动交接阈值（默认 0.6；须大于 ctxWarn）",
+    "guard.wakeMode": "叫醒档位；仅接受 interrupt（默认；notify/silent 旧值按 interrupt 迁移）",
+    "guard.wakeDigest": "叫醒注入附 ≤2KB 回执摘要（from/task/status/summary/证据/receipt_id；默认 true，false 只回计数）",
+    "guard.focusedEmptyInject": "目标 pane 聚焦且输入区为空时允许注入（所有注入入口；默认 true；非法值按关闭处理；需 herdr explain manifest 2026.10.11.1）",
+    "guard.helmMissingRounds": "连续 N 轮找不到总舵即退出（默认 3，夹取 1–60；换舵窗口豁免）",
+    "topic": "{{topic}}（工单主题 slug 模板；未配置时渲染为字面 <topic>）"
+  },
+  "schemaVersion": 1,
+  "projectId": "",
+  "projectName": "",
+  "skillVersion": "",
+  "portfolioDir": ".planning/portfolio",
+  "board": {
+    "path": "docs/进度追踪.md",
+    "title": "进度追踪（派生看板）",
+    "archive": ""
+  },
+  "portfolioMatch": "*portfolio*",
+  "backlog": {
+    "captainPrefix": "C",
+    "agentPrefix": "T",
+    "captainBlocks": {}
+  },
+  "docNames": {
+    "req": "需求.md",
+    "reqPath": "",
+    "accept": "验收.md",
+    "context": "CONTEXT.md"
+  },
+  "captainDecisions": [
+    "推送",
+    "花钱采购",
+    "客户数据与对接人",
+    "法律合规与风险确认",
+    "主数据/架构口径",
+    "范围与验收口径变更"
+  ],
+  "redLines": [
+    "原始数据不全量读取，只读必要列/行",
+    "真实数据验收，模拟/夹具只用于开发测试，不伪造证据"
+  ],
+  "dataDir": "data/raw/",
+  "occupancy": {
+    "warnUnclaimed": true
+  },
+  "helm": {
+    "tabLabel": "总舵",
+    "expectedModel": "",
+    "agentName": "",
+    "ctxWarn": 0.55,
+    "ctxHandoff": 0.6
+  },
+  "retro": {
+    "enabled": true,
+    "periodDays": 7
+  },
+  "guard": {
+    "wakeMode": "interrupt",
+    "wakeDigest": true,
+    "focusedEmptyInject": true,
+    "helmMissingRounds": 3
+  },
+  "roles": {
+    "enabled": ["helm", "firstmate", "builder", "planner", "reviewer", "runner", "scout"],
+    "instances": {}
+  },
+  "hooks": {
+    "paths": {
+      "topology": "docs/orchestration/topology.md"
+    },
+    "roleExt": {},
+    "customRoles": [],
+    "gatePolicy": {"appendGates": []},
+    "projectScripts": []
+  }
+}

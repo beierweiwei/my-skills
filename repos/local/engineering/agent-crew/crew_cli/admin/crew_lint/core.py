@@ -138,7 +138,7 @@ PRIORITY_IGNORES = {"P0"}
 BARE_POINTER_RE = re.compile(r"references/crew-(?:rules|acceptance)\.md")
 AGENTS_TEMPLATE = "templates/AGENTS-编排节.md"
 AGENTS_ABS_TOKEN_RE = re.compile(r"\{\{(?:skill_root|crew_rules|crew_acceptance)\}\}")
-SKILL_ROOT_ANCHORS = (".crew/orchestration.json", "skillRoot")
+SKILL_ROOT_ANCHORS = ("项目技能目录",)
 BOLD_ID_RE = re.compile(
     r"^\s*(?:[-*+]\s+)?\*\*((?:WT|D|R|W|O|F|P|G|S|X)\d+(?:\.\d+)?)\s", re.MULTILINE)
 A_HEADING_RE = re.compile(r"^#{1,6}\s+(A\d+(?:\.\d+)?)\s", re.MULTILINE)

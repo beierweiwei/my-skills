@@ -286,16 +286,18 @@ def _cmd_role(args, root: Path) -> int:
     return 0
 
 
+def _skill_root_of(root: Path) -> Path | None:
+    try:
+        config = crew_config.load_config(root)
+        return crew_paths.resolve_skill_root(root, config)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def _role_catalog_entries(root: Path) -> list[tuple[str, str]]:
     """扫描技能基类模板与项目 `.crew/agents/*.md`，产出 (role, 一行 description)。"""
     found: dict[str, str] = {}
-    skill_root = None
-    try:
-        configured = crew_config.load_config(root).get("skillRoot")
-        if isinstance(configured, str) and configured.strip():
-            skill_root = Path(configured).expanduser()
-    except (OSError, ValueError):
-        skill_root = None
+    skill_root = _skill_root_of(root)
     base_candidates: list[Path] = []
     if skill_root is not None and skill_root.is_dir():
         base_candidates.extend(sorted((skill_root / "templates/agents/claude").glob("*.md")))
@@ -340,12 +342,9 @@ def _cmd_roles(args, root: Path) -> int:
 
 def _references_dir(root: Path) -> Path | None:
     candidates = [root / "references"]
-    try:
-        skill_root = crew_config.load_config(root).get("skillRoot")
-        if isinstance(skill_root, str) and skill_root.strip():
-            candidates.append(Path(skill_root).expanduser() / "references")
-    except (OSError, ValueError):
-        pass
+    skill_root = _skill_root_of(root)
+    if skill_root is not None:
+        candidates.append(skill_root / "references")
     candidates.append(SCRIPT_DIR.parent / "references")
     return next((path for path in candidates if path.is_dir()), None)
 

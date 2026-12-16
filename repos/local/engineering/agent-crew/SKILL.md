@@ -22,7 +22,7 @@ version: 2.2.115
 | 2 | Captain → 对主 agent 说：「在本项目启用 agent-crew 编排」 | agent 执行 `crew init`；需要定制先改 `.crew/orchestration.json` 再重跑 | init 逐产物标注新建/跳过/冲突；无 ERROR |
 | 3 | Captain：「启动总舵」 | agent 执行 `crew start-helm`（内部走 dispatch） | Herdr 出现总舵 tab，总舵 agent 就绪并首报 |
 
-`init` 行为契约（详见 `--help`）：只读检测 git/worktree、角色目录、脚本、`.planning/`、`AGENTS.md`、术语文档与 python3 版本；只写清单内路径（配置、缺失时的角色 stub、受管脚本、AGENTS 编排引用行、`docs/crew/AGENTS-orchestration.md`、portfolio 三文件、术语文档骨架）；不写规则/验收/机制副本、第二份角色文件或组合产物。编排正文落独立文件，AGENTS.md 只维护一行引用；无引用自动追加、旧受管块原位迁移为引用行（块外字节保留），旧标记多对/嵌套/围栏内/缺半 fail closed；幂等，不一致默认不覆盖并列出冲突，`--force` 仅限 `kind:file` 受管文件。
+`init` 行为契约（详见 `--help`）：只读检测 git/worktree、角色目录、脚本、`.planning/`、`AGENTS.md`、术语文档与 python3 版本；只写清单内路径（配置、缺失时的角色 stub、受管脚本、AGENTS 编排引用行、`docs/crew/AGENTS-orchestration.md`、portfolio 三文件、术语文档骨架）；不写规则/验收/机制副本、第二份角色文件或组合产物。编排正文落独立文件，AGENTS.md 只维护一行引用；无引用自动追加、旧受管块原位迁移为引用行（块外字节保留），旧标记多对/嵌套/围栏内/缺半 fail closed；幂等，不一致默认不覆盖并列出冲突，`--force` 仅限 `kind:file` 受管文件。技能资产来自已安装 CLI 包内同 commit `resources/`，`init` 离线物化项目技能目录（默认 `.qoder/skills/agent-crew/`）；配置写 `skillVersion` 不写 `skillRoot`；`upgrade` 重物化技能目录并迁移旧 `skillRoot`；`doctor skill.source` 校验项目技能目录、版本与资产完整性。
 
 ## 角色与继承
 

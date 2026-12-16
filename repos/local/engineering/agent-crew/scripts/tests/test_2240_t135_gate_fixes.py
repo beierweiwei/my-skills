@@ -650,7 +650,8 @@ class InstallManifestTest(unittest.TestCase):
                 capture_output=True, text=True, timeout=180,
                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
             self.assertEqual(0, proc.returncode, proc.stderr[-2000:])
-            self.assertTrue((Path(tmp) / "scripts/crew-report.py").is_file())
+            self.assertFalse((Path(tmp) / "scripts").exists())
+            self.assertTrue((Path(tmp) / ".qoder/skills/agent-crew/SKILL.md").is_file())
 
     def test_lint_flags_unregistered_template_script(self):
         spec = importlib.util.spec_from_file_location(

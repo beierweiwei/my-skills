@@ -934,7 +934,7 @@ class DispatchTest(unittest.TestCase):
         self.write_config()
         rc, report = self.compose("builder", "qoder")
         self.assertEqual(1, rc)
-        self.assertTrue(any("skillRoot" in err for err in report["errors"]), report)
+        self.assertTrue(any("项目技能目录" in err or "crew init" in err for err in report["errors"]), report)
 
     def test_unknown_token_fail_closed(self):
         base = self.skill / "templates/agents/qoder/builder.md"

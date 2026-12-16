@@ -302,7 +302,7 @@ def check_pointers(root: Path, issues: list[tuple[str, int, str, str]]) -> None:
                             1,
                             "pointer",
                             f"missing skill root anchor {anchor}; keep "
-                            ".crew/orchestration.json + skillRoot in AGENTS block",
+                            "项目技能目录 anchor in AGENTS block",
                         )
                     )
 

@@ -16,11 +16,9 @@ from .common import (
     DEFAULT_ROLES,
     INSTALL_LOG_REL,
     MANIFEST_REL,
-    SKILL_DIR,
     InitError,
     InitLocked,
     _deep_merge,
-    _script_relative_root,
     _scrub_hooks,
     atomic_write_text,
     existing_config_path,
@@ -262,8 +260,7 @@ def prepare_config(root: Path, cfg: dict, existing: dict | None, skill_version: 
     cfg = json.loads(json.dumps(cfg))
     cfg["projectName"] = cfg.get("projectName") or root.name
     cfg["projectId"] = cfg.get("projectId") or project_slug(cfg["projectName"])
-    cfg["skillRoot"] = cfg.get("skillRoot") or _script_relative_root(
-        root, source_dir or SKILL_DIR)
+    cfg.pop("skillRoot", None)
     cfg["skillVersion"] = skill_version
     roles = cfg.get("roles")
     if not isinstance(roles, dict) or not isinstance(roles.get("enabled"), list) \

@@ -395,29 +395,22 @@ def render_agents_section(templates: Path, ctx: dict) -> str:
 
 def rendered_agents_block_body(root: Path, templates: Path, skill_version: str,
                                source_dir: Path) -> str | None:
-    """按当前技能模板 + 项目配置渲染 AGENTS 受管块体（T35 模板漂移检查）。
+    """按当前技能模板 + 项目配置渲染 AGENTS 受管块体（模板漂移检查）。
 
-    返回 None 表示不可判定（配置/技能源/模板不可读、skillRoot 无法解析）：
-    调用方按 skip 处理，不误报。渲染口径与 --refresh-block 一致。
+    返回 None 表示不可判定（配置/技能源/模板不可读）：调用方按 skip 处理，不误报。
     """
     try:
         cfg, _ = load_config(root, templates)
         cfg = prepare_config(root, cfg, None, skill_version, source_dir=source_dir)
-        raw_root = cfg.get("skillRoot")
-        if not isinstance(raw_root, str) or not raw_root.strip():
-            return None
-        skill_path = Path(raw_root).expanduser()
-        if not skill_path.is_absolute():
-            skill_path = (root / skill_path).resolve()
-        render_templates = skill_path / "templates"
+        render_templates = Path(source_dir) / "templates"
+        if not (render_templates / "AGENTS-编排节.md").is_file():
+            render_templates = Path(templates)
         if not (render_templates / "AGENTS-编排节.md").is_file():
             return None
         scan = marker_scan(render_agents_section(render_templates, render_context(cfg, root)))
         return scan["body"] if scan["state"] == "ok" else None
     except (InitError, OSError, RuntimeError, UnicodeDecodeError):
         return None
-
-
 def agents_ref_hint() -> str:
     """引用缺失/待迁移时给单条可执行命令（T189 零手动）。"""
     return (

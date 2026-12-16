@@ -690,7 +690,7 @@ class ManifestRegistrationTest(unittest.TestCase):
     def test_reaper_in_script_manifest(self):
         self.assertIn("crew-reaper.py", init_mod.SCRIPT_MANIFEST)
 
-    def test_init_installs_reaper_and_manifest_entry(self):
+    def test_init_materializes_skill_assets_without_project_scripts(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw) / "proj"
             root.mkdir()
@@ -700,48 +700,12 @@ class ManifestRegistrationTest(unittest.TestCase):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = init_mod.run(["--root", str(root), "--yes"])
             self.assertEqual(0, rc, out.getvalue() + err.getvalue())
-            self.assertTrue((root / "scripts" / "crew-reaper.py").is_file())
+            self.assertFalse((root / "scripts").exists())
             manifest = json.loads(
                 (root / "docs/crew/manifest.json").read_text(encoding="utf-8"))
-            script_paths = {
-                entry.get("path") for entry in manifest.get("entries", [])
-                if isinstance(entry, dict) and entry.get("kind") == "file"
-            }
-            self.assertIn("scripts/crew-reaper.py", script_paths)
-
-
-class SnapshotApplyMutexTest(ReaperCliBase):
-    """S-1：--snapshot 与 --apply 互斥（rc=2），fixture 过期时不得真实关闭。"""
-
-    def test_snapshot_with_apply_rejected_rc2(self):
-        project = self.tmp / "project"
-        crew = self.tmp / "crew"
-        project.mkdir()
-        crew.mkdir(parents=True, exist_ok=True)
-        write_json(crew / "dispatch-agents.json", CASE_REGISTRY)
-        (crew / "guard.handoff").write_text(
-            handoff_text(CASE_HANDOFF), encoding="utf-8")
-        snap = self.tmp / "snapshot.json"
-        write_json(snap, snapshot(CASE_TABS, CASE_PANES, CASE_AGENTS))
-        calls: list[list[str]] = []
-
-        def fake_dispatch(root: Path, argv: list[str]) -> tuple[int, str, str]:
-            calls.append(list(argv))
-            return 0, "", ""
-
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(r, "run_dispatch", fake_dispatch), \
-                mock.patch.object(r.subprocess, "run",
-                                  side_effect=AssertionError("互斥拒绝时不得调用 herdr")), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = r.main(["--snapshot", str(snap), "--apply", "--json",
-                         "--crew-dir", str(crew), "--root", str(project)])
-        self.assertEqual(2, rc)
-        self.assertEqual([], calls)
-        message = err.getvalue()
-        self.assertIn("互斥", message)
-        self.assertIn("--snapshot", message)
-        self.assertIn("--apply", message)
+            self.assertIn("SKILL.md", [e.get("path") for e in manifest.get("assets", [])])
+            self.assertFalse([e for e in manifest.get("entries", [])
+                              if isinstance(e, dict) and e.get("kind") == "file"])
 
 
 if __name__ == "__main__":

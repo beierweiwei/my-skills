@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ... import dispatch as dispatch_lib
 from ...core import util as crew_util
-from ...core.paths import CrewPathsError, crew_dir
+from ...core.paths import CrewPathsError, ProjectSkillRootError, crew_dir, discover_skill_root
 from .. import init as init_lib
 from .. import upgrade as upgrade_lib
 from .common import (
@@ -88,7 +88,13 @@ class DoctorBase:
                 self._crew_error = str(exc)
         return self._crew
 
-    def skill_root(self) -> Path | None:
+    def project_skill_dir(self) -> Path | None:
+        try:
+            return discover_skill_root(self.root)
+        except ProjectSkillRootError:
+            return None
+
+    def config_skill_root(self) -> Path | None:
         config = self.config()
         if not config:
             return None
@@ -96,6 +102,12 @@ class DoctorBase:
         if not isinstance(raw, str) or not raw.strip():
             return None
         return resolve_under(self.root, raw)
+
+    def skill_root(self) -> Path | None:
+        project = self.project_skill_dir()
+        if project is not None:
+            return project
+        return self.config_skill_root()
 
     def source_root(self) -> Path | None:
         if self.check_source:

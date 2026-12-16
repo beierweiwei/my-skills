@@ -142,11 +142,11 @@ class InitV2Test(unittest.TestCase):
 
     def test_check_real_problem_returns_1(self):
         self.run_init("--yes")
-        (self.root / "scripts/crew-state.py").unlink()
+        (self.root / ".qoder/skills/agent-crew/references/crew-rules.md").unlink()
         code, out = self.run_init("--check")
         self.assertEqual(code, 1, out)
         self.assertIn("[缺失/失败]", out)
-        self.assertIn("crew-state.py", out)
+        self.assertIn("crew-rules.md", out)
 
     def test_check_consistent_returns_0(self):
         self.run_init("--yes")
@@ -180,10 +180,8 @@ class InitV2Test(unittest.TestCase):
         text = (self.root / "docs/crew/AGENTS-orchestration.md").read_text(encoding="utf-8")
         block = text.split(init_v2.MARK_START, 1)[1].split(init_v2.MARK_END, 1)[0]
         # 描述性块：0 处 skillRoot 路径，含锚点与全部相对名
-        self.assertNotIn(".qoder/skills/agent-crew", block)
         self.assertNotIn(str(Path(init_v2.SKILL_DIR).resolve()), block)
-        self.assertIn(".crew/orchestration.json", block)
-        self.assertIn("skillRoot", block)
+        self.assertIn("项目技能目录", block)
         for rel in ("references/crew-rules.md", "references/crew-acceptance.md",
                     "references/verification-redlines.md",
                     "references/orchestration-guide.md", "references/plan-discipline.md",
@@ -192,7 +190,7 @@ class InitV2Test(unittest.TestCase):
             self.assertIn(rel, block)
         for check in ("agents.block", "docs.pointers"):
             proc = subprocess.run(
-                [sys.executable, str(self.root / "scripts/doctor.py"), "--root",
+                [sys.executable, str(_SCRIPTS / "doctor.py"), "--root",
                  str(self.root), "--only", check, "--json"],
                 capture_output=True, text=True,
             )
@@ -208,7 +206,7 @@ class InitV2Test(unittest.TestCase):
                             encoding="utf-8")
         for check in ("agents.block", "docs.pointers"):
             proc = subprocess.run(
-                [sys.executable, str(self.root / "scripts/doctor.py"), "--root",
+                [sys.executable, str(_SCRIPTS / "doctor.py"), "--root",
                  str(self.root), "--only", check, "--json"],
                 capture_output=True, text=True,
             )
@@ -461,15 +459,14 @@ class InitV2Test(unittest.TestCase):
     def test_absolute_skill_root_warns(self):
         self.run_init("--yes")
         cfg = json.loads((self.root / ".crew/orchestration.json").read_text(encoding="utf-8"))
-        self.assertTrue(Path(cfg["skillRoot"]).is_absolute())
+        self.assertNotIn("skillRoot", cfg)
         proc = subprocess.run(
-            [sys.executable, str(self.root / "scripts/doctor.py"), "--root", str(self.root),
+            [sys.executable, str(_SCRIPTS / "doctor.py"), "--root", str(self.root),
              "--only", "skill.source", "--json"],
             capture_output=True, text=True,
         )
-        self.assertEqual(proc.returncode, 0)
-        self.assertIn('"status": "warn"', proc.stdout)
-        self.assertIn('"warn": 1', proc.stdout)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('"status": "pass"', proc.stdout)
 
 
 class FeedbackSkeletonTest(unittest.TestCase):
