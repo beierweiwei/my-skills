@@ -288,6 +288,7 @@ def render(root: Path, crew_dir: Path, task: str | None = None,  # noqa: PLR0913
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
+        prog="crew_taskstate.py",
         description="任务状态表（执行中/近 1 天完成/待办）与派单查重；只读。")
     parser.add_argument("--root", help="目标仓根（默认 cwd 向上找 .planning）")
     parser.add_argument("--task", help="按 task 查重")

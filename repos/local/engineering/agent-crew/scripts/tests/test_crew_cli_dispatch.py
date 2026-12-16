@@ -93,10 +93,10 @@ class DispatchCliWiringTest(unittest.TestCase):
         self.assertIn("settings", out)
         self.assertIn("panes", out)
 
-    def test_unwired_command_still_rc3(self) -> None:
-        rc, _, err = self._capture(["start-helm"])
-        self.assertEqual(rc, cli.EXIT_ENV)
-        self.assertIn("crew start-helm", err)
+    def test_start_helm_wired(self) -> None:
+        rc, out, _ = self._capture(["start-helm", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("crew start-helm", out)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,10 @@
-"""crew CLI 顶层入口：域注册、统一错误与退出码框架（P2：dispatch/guard/reaper 已接线）。
+"""crew CLI 顶层入口：域注册、统一错误与退出码框架（P3：33 CLI + 3 壳全接线）。
 
 命令映射依据 `.planning/cli-refactor/proposal.md` §4：旧 33 CLI + 3 壳脚本 →
-`crew <域> <命令>`，参数/输出/退出码在 P2/P3 接线时原样保留。已接线：
-`crew dispatch <旧 dispatch.py 全部参数/子命令>`、`crew claude`、`crew model`、
-`crew guard [...]`、`crew handoff <子命令>`、`crew reaper`、`crew pane-audit`、
-`crew worktree-watch`、`crew plan status|archive`、`crew msg [...]`、
-`crew write|report|evidence|ticket|bug`、`crew ops [...]`、`crew state|task|
-workers|preflight|read`；其余命令返回 rc=3「尚未接线」。
+`crew <域> <命令>`，参数/输出/退出码原样保留。P3 已全部接线：
+`crew dispatch [...]`、`crew guard [...]`、`crew handoff [...]`、`crew plan
+status|archive`、`crew msg [...]`、`crew ops [...]` 及全部单命令（含
+`start-agent`/`start-helm`/`taskstate`）。
 """
 
 from __future__ import annotations
@@ -45,12 +43,12 @@ WIRED_SIMPLE_COMMANDS = (
     "write", "report", "evidence", "ticket", "bug",
     "ops", "state", "task", "workers", "preflight", "read",
     "init", "upgrade", "doctor", "release-check", "skill-lint", "lint-ratchet",
-    "helm-name",
+    "helm-name", "start-agent", "start-helm", "taskstate",
 )
 WIRED_DISPATCH_COMMANDS = WIRED_SIMPLE_COMMANDS
 WIRED_GROUPS = ("dispatch", "guard", "handoff", "msg", "plan", "ops")
 
-# 单命令映射（新命令 → 旧入口脚本），未接线占位
+# 单命令映射（新命令 → 旧入口脚本）；P3 全部已接线
 SIMPLE_COMMANDS: dict[str, str] = {
     "reaper": "crew-reaper.py",
     "pane-audit": "pane-audit.py",
@@ -76,6 +74,7 @@ SIMPLE_COMMANDS: dict[str, str] = {
     "lint-ratchet": "lint-ratchet.py",
     "start-agent": "start-agent.sh",
     "start-helm": "start-helm.sh",
+    "taskstate": "crew_taskstate.py",
 }
 
 
@@ -92,9 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
     """构建顶层 `crew` 解析器（域分组 + 占位命令）。"""
     parser = argparse.ArgumentParser(
         prog="crew",
-        description=("agent-crew 单 CLI（P2：dispatch/guard/reaper/plan/msg/ops 域与 "
-                     "claude/model/pane-audit/write/report/evidence/ticket/bug/"
-                     "state/task/workers/preflight/read 与 admin 域 init/upgrade/doctor/release-check/skill-lint/lint-ratchet 已接线）"),  # noqa: E501
+        description=("agent-crew 单 CLI：全部 33 个 Python CLI 与 3 个壳命令已接线"
+                     "（dispatch/guard/handoff/plan/msg/ops 域与 start-agent/"
+                     "start-helm/taskstate 等单命令）。"),
         epilog="旧入口映射见技能 references/ 与 docs/architecture/cli-mapping.md（P4 落盘）。",
     )
     parser.add_argument("--version", action="version",
@@ -169,6 +168,9 @@ _WIRED_MODULES: dict[str, str] = {
     "skill-lint": "crew_cli.admin.crew_lint",
     "lint-ratchet": "crew_cli.admin.lint_ratchet",
     "helm-name": "crew_cli.core.helm_agent_name",
+    "start-agent": "crew_cli.admin.start_agent",
+    "start-helm": "crew_cli.admin.start_helm",
+    "taskstate": "crew_cli.core.taskstate",
 }
 
 
