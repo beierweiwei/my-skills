@@ -22,7 +22,7 @@ version: 2.2.115
 | 2 | Captain → 对主 agent 说：「在本项目启用 agent-crew 编排」 | agent 执行 `crew init`；需要定制先改 `.crew/orchestration.json` 再重跑 | init 逐产物标注新建/跳过/冲突；无 ERROR |
 | 3 | Captain：「启动总舵」 | agent 执行 `crew start-helm`（内部走 dispatch） | Herdr 出现总舵 tab，总舵 agent 就绪并首报 |
 
-`init` 行为契约（详见 `--help`）：只读检测 git/worktree、角色目录、脚本、`.planning/`、`AGENTS.md`、术语文档与 python3 版本；只写清单内路径（配置、缺失时的角色 stub、受管脚本、AGENTS 编排引用行、`docs/crew/AGENTS-orchestration.md`、portfolio 三文件、术语文档骨架）；不写规则/验收/机制副本、第二份角色文件或组合产物。编排正文落独立文件，AGENTS.md 只维护一行引用；无引用自动追加、旧受管块原位迁移为引用行（块外字节保留），旧标记多对/嵌套/围栏内/缺半 fail closed；幂等，不一致默认不覆盖并列出冲突，`--force` 仅限 `kind:file` 受管文件。技能资产来自已安装 CLI 包内同 commit `resources/`，`init` 离线物化项目技能目录（默认 `.qoder/skills/agent-crew/`）；配置写 `skillVersion` 不写 `skillRoot`；`upgrade` 重物化技能目录并迁移旧 `skillRoot`；`doctor skill.source` 校验项目技能目录、版本与资产完整性。
+`init` 行为契约（详见 `--help`）：只读检测 git/worktree、角色目录、项目技能目录、`.planning/`、`AGENTS.md`、术语文档与 python3 版本；只写清单内路径（配置、缺失时的角色 stub、项目技能目录资产、AGENTS 编排引用行、`docs/crew/AGENTS-orchestration.md`、portfolio 三文件、术语文档骨架）；不写规则/验收/机制副本、第二份角色文件或组合产物。编排正文落独立文件，AGENTS.md 只维护一行引用；无引用自动追加、旧受管块原位迁移为引用行（块外字节保留），旧标记多对/嵌套/围栏内/缺半 fail closed；幂等，不一致默认不覆盖并列出冲突，`--force` 仅限 `kind:file` 受管文件。技能资产来自已安装 CLI 包内同 commit `resources/`，`init` 离线物化项目技能目录（默认 `.qoder/skills/agent-crew/`）；配置写 `skillVersion` 不写 `skillRoot`；`upgrade` 重物化技能目录并迁移旧 `skillRoot`；`doctor skill.source` 校验项目技能目录、版本与资产完整性。
 
 ## 角色与继承
 
@@ -44,8 +44,8 @@ version: 2.2.115
 | 命令 | 作用 |
 |---|---|
 | `crew dispatch compose/start/prompt/close/status/list/tab/pane/worktree` | **唯一** Agent 生命周期、工位与 worktree 创建入口；`crew start-agent`/`crew start-helm` 只是薄包装 |
-| `crew init` / `crew upgrade` / `crew doctor --root . --profile release --strict --json` | 安装与受管块重渲染 / 受管脚本升级与回滚 / 只读体检（manifest/AGENTS/指针/角色/发现/运行时） |
-| `python3 scripts/crew_paths.py --print` / `crew state` / `crew msg` / `crew ticket` / `crew guard` | 状态目录解析 / 状态机 / 回执 / 占用与收口 / 值守叫醒 |
+| `crew init` / `crew upgrade` / `crew doctor --root . --profile release --strict --json` | 安装与受管块重渲染 / 项目技能目录重物化与升级（含旧 `skillRoot` 迁移）/ 只读体检（manifest/AGENTS/指针/角色/发现/运行时） |
+| `crew state` / `crew msg` / `crew ticket` / `crew guard` | 状态机（状态目录由包内 `crew_cli.core.paths` 解析）/ 回执 / 占用与收口 / 值守叫醒 |
 | `crew plan status --write/--check-fresh/--selftest/--lint/--digest/--reports/--decisions/--promises/--rotate-scope` | 派生看板 / 结构校验 / 交接摘要 / 回执与承诺视图 / 台账轮转 |
 | `crew ops plan show/next-step --flow <流> [--append T \| --remove T \| --set T]` / `progress tail/append --flow <流>` | 计划/进度只读摘录与统一写入口（Next Step 节 / 自动驾驶里程；原子写、格式校验） |
 | `crew pane-audit` / `crew worktree-watch` / `crew skill-lint --root <技能仓> [--purity]` | 工位巡检 / worktree 告警与合并三验 / 技能资产自检（不安装到项目） |

@@ -109,7 +109,7 @@ class PreflightExposureTest(unittest.TestCase):
 class SingleSourceTest(unittest.TestCase):
     def test_orchestration_core_single_entry(self):
         text = _read("references/orchestration-core.md")
-        self.assertIn("公共操作单一入口（crew-ops，T241）", text)
+        self.assertIn("公共操作单一入口（crew ops，T241）", text)
         self.assertIn("crew ops", text)
         self.assertIn("`crew read task` 仅作启动摘要失败 fallback", text)
 

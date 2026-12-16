@@ -11,7 +11,7 @@
 
 ### Phase 1: 版本五处一致
 - owner: builder
-- [ ] 更新版本五处：SKILL.md frontmatter `version` 与标题、`scripts/init.py` fallback 版本、CHANGELOG.md 新版本段、版本断言测试
+- [ ] 更新版本五处：SKILL.md frontmatter `version` 与标题、`crew_cli/admin/init/common.py` fallback 版本（`SKILL_VERSION_FALLBACK`）、CHANGELOG.md 新版本段、版本断言测试
 - [ ] 用版本断言测试与 grep 复核五处一致，不一致不进入下一步
 - **Status:** pending
 
@@ -19,9 +19,9 @@
 - owner: builder
 - [ ] 核对合并点证据：全量测试与静态检查在合并点只跑一次，证据含命令、日志路径、sha256 与通过计数；发布阶段不重复跑测试套件
 - [ ] **仅定稿点后代码有变才重跑**：在合并点之外重跑一次全量并注明改动与原因；无代码变化不跑
-- [ ] **guard+parser 同版本**：`scripts/crew-guard.py` 与 `scripts/backlog_doc.py` 必须同批安装且都登记 manifest；`crew doctor --only receipt.gate` 通过（缺一、只登其一或模板未含新回执字段即阻断）；禁止旧 guard 配新表（设计 v0.7 §9/§12.10）
+- [ ] **guard+parser 同版本**：guard 与 parser（`backlog_doc`）同属 `crew_cli` 包/项目技能目录同 commit 资产，随 CLI 同版本分发并登记 manifest；`crew doctor --only receipt.gate` 通过（版本不一致、缺解析器或模板未含新回执字段即阻断）；禁止旧 guard 配新表（设计 v0.7 §9/§12.10）
 - [ ] **合并后 worktree 清理（T157）**：基线默认 `crew-v2`，可 `--base`/配置 `worktree.baseBranch` 覆盖；先 `crew worktree-watch --cleanup --dry-run --json` 看动作清单，再 `crew worktree-watch --cleanup --apply`；工具先关空闲 herdr 工作区再删已合入 worktree/分支（分支删除按基线复核祖先关系后用 `-D`，主 checkout 不必停在基线分支）；工作区内有 working/blocked agent、未合入或有未提交改动的树一律跳过并报告；只走非 force 删除，保留项与命令输出并入 `release-evidence.md`
-- [ ] **S4 grep 口径**：验收/清零 grep 一律 `grep -rnw '<词>'` 并限定生产目录（本仓 `references/`、`templates/`、`scripts/`，排除 `scripts/tests/` 的反向断言与常量），不裸 grep 全仓
+- [ ] **S4 grep 口径**：验收/清零 grep 一律 `grep -rnw '<词>'` 并限定生产目录（本仓 `references/`、`templates/`、`crew_cli/`，排除 `tests/` 的反向断言与常量），不裸 grep 全仓
 - **Status:** pending
 
 ### Phase 3: 同步与 push
@@ -42,13 +42,13 @@
 - [ ] **证据要求**：`release-evidence.md`「用户目录」段记录最终命令、update 失败信号（如有）、回退/离线判定、rc、安装后版本对照
 - [ ] 校验用户目录 SKILL.md `version` 与技能源一致（全部已装技能逐项对照）；命令输出并入 `release-evidence.md`「用户目录」段
 - [ ] **S2 diff 口径**：安装/比对用 `diff -rq -x __pycache__ -x .pytest_cache`（或等价排除），`__pycache__`/`.pytest_cache` 噪声不算差异；先记缓存基线再比对
-- [ ] **副本缓存清理校验（T120）**：安装脚本复制后与 `crew upgrade` 应用后都会清理副本内 `__pycache__`/`.pytest_cache`/`*.pyc`；发布自检对安装根与项目 `scripts/` 跑 `find <目录> -type d \( -name __pycache__ -o -name .pytest_cache \)` 应为空（输出并入「用户目录」段）
+- [ ] **副本缓存清理校验（T120）**：`crew init`/`crew upgrade` 物化项目技能目录时跳过 `__pycache__`/`*.pyc`（`.pytest_cache` 不属资产）；发布自检对项目技能目录与 `crew_cli/resources/` 跑 `find <目录> -type d \( -name __pycache__ -o -name .pytest_cache \)` 应为空（输出并入「用户目录」段）
 - **Status:** pending
 
 ### Phase 5: 项目升级与体检
 - owner: firstmate
 - [ ] `crew upgrade --apply --confirm`：自动同步 config `skillVersion` 与 manifest（不要手工改 config，避免「版本已更新而脚本仍旧」的假象），记录 backup id；输出落 `.planning/<task>/evidence/release/upgrade-apply.txt`（机器件，不合并）
-- [ ] **源新增受管脚本时 upgrade 需跑两次**：项目内旧 upgrade（pre-T34，只认本进程清单）首跑复制完旧清单脚本即 rc=0 并写版本，新脚本漏装。判定：首跑后 `crew doctor --only install.scripts_source` 报 `项目缺失 N 项：scripts/...`（或首跑输出无 `补登` 而源清单已增）；处置：再运行一次 `crew upgrade --apply --confirm`（此时项目内 upgrade 已是新版），输出应含 `补登 N 个受管脚本条目` 且 doctor pass；两次 upgrade 输出与 doctor 结果并入 `evidence/release/upgrade-apply.txt`
+- [ ] **旧布局迁移与版本对齐**：`crew upgrade --apply --confirm` 按 CLI 包内同 commit `resources/` 重物化项目技能目录并迁移旧 `skillRoot`（不再分发旧脚本副本）；判定以 `crew doctor --only skill.source` / `install.version` 为准，未对齐则再跑一次 `crew upgrade --apply --confirm` 并复跑 doctor；两次 upgrade 输出与 doctor 结果并入 `evidence/release/upgrade-apply.txt`
 - [ ] **汇总门（发布前）**：`crew release-check --dry-run --snapshot-dir .planning/<task>/evidence/release/config-snapshot-pre`——聚合版本/安装 diff/upgrade/init/doctor/guard 为 pass/fail 表；发布前允许在途 fail，逐项记录由后续哪一步消除（用户目录刷新/upgrade/提交），不替代上述逐步命令；结果并入 `release-evidence.md`「发布前检查」段；`--snapshot-dir` 同步把编排配置全文（`orchestration.json`/`manifest.json` 按字节 + `config-snapshot.json` 含 sha256/ts）快照进证据目录（FB-063：配置被破坏后凭证据可逐字节还原，恢复=`cp <快照>/<file> <项目源路径>` 后跑 `crew init --check` 复核）
 - [ ] `crew init --check`（输出并入 `release-evidence.md`「init-check」段）与 `crew doctor --root . --profile release --strict --json`（机器件落 `evidence/release/doctor-after.json`，不合并）：按当前基线核对通过数/失败数；`--strict` 下 warn 也会使 rc=1（既有语义），判定以 fail=0 为准，warn 计数记录并在证据注明触发原因（含 H2/H3 新增 warn），不得因 warn 停发；仅有未解释的 fail 才停，按输出 `next` 处置
 - [ ] **项目侧使用指南版本行随定版同步**：把 `docs/crew/使用指南-新增技能与编排.md` 顶部 `> 适用版本：<旧版本>` 改为本次版本（一行替换，随项目发布提交）；`test_s6_docs_slim` 在下一合并点校验一致（FB-099）
