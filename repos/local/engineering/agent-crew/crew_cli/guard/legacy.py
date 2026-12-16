@@ -15,6 +15,16 @@ from pathlib import Path
 
 _CACHE: dict[str, object] = {}
 
+# P5：旧 scripts/ 入口已删除；未迁域（reaper/plan/receipts/ops）函数按旧文件
+# 名解析到包内模块（与旧薄委托等价），保持进程内调用语义不变。
+_MODULE_MAP = {
+    "plan-status.py": "crew_cli.plan",
+    "crew-msg.py": "crew_cli.receipts.msg",
+    "crew-reaper.py": "crew_cli.reaper",
+    "crew-preflight.py": "crew_cli.ops.preflight",
+    "pane-audit.py": "crew_cli.reaper.pane_audit",
+}
+
 
 def _candidate_roots(root: Path | None) -> list[Path]:
     roots: list[Path] = []
@@ -75,20 +85,15 @@ def find_script(filename: str, root: Path | None = None) -> Path | None:
 
 # shortcut: T268 过渡薄适配——未搬域（reaper/plan/receipts）迁入包后删除，勿新增重复实现。
 def load_scripts_module(name: str, filename: str, root: Path | None = None):
-    """按文件名加载旧 scripts 模块（缓存），供未搬域函数复用。"""
+    """按旧脚本文件名返回等价包内模块（缓存），供未搬域函数复用。"""
     cached = _CACHE.get(name)
     if cached is not None:
         return cached
-    path = find_script(filename, root)
-    if path is None:
-        raise ImportError(f"未找到旧脚本 scripts/{filename}")
-    loader = importlib.machinery.SourceFileLoader(name, str(path))
-    spec = importlib.util.spec_from_loader(name, loader)
-    if spec is None:
-        raise ImportError(f"无法加载旧脚本 {path}")
-    module = importlib.util.module_from_spec(spec)
+    modname = _MODULE_MAP.get(Path(filename).name)
+    if modname is None:
+        raise ImportError(f"未登记的旧脚本模块：{filename}")
+    module = importlib.import_module(modname)
     sys.modules[name] = module
-    loader.exec_module(module)
     _CACHE[name] = module
     return module
 

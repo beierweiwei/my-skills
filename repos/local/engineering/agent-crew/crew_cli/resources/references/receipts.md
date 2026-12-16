@@ -79,7 +79,7 @@
 - 回执写一行结果（命令 → 通过/失败），失败附输出摘要；不可复跑场景（真实数据、UI、人工确认、发布快照、blocked 复现）保留一个入口。
 - 规则/模板/提示词文本改动以 grep/lint/schema 测试为主证据，安装后 1 个 smoke feature 为辅证。
 - 证据层级与顶层验证口径见 [verification-redlines.md](verification-redlines.md)（VR1/VR5），本文不重复层级判定。
-- **切片长度检查（T149/FB-097）**：代码切片回执的 `evidence[]` 必须含一条函数长度（单函数 >80 行）检查结果——在技能根（agent-crew）下执行 `python3 scripts/tests/test_s12f_function_lengths.py` → 通过/失败（或等价 lint）；缺失视为证据不全，不得报 `done`。
+- **切片长度检查（T149/FB-097）**：代码切片回执的 `evidence[]` 必须含一条函数长度（单函数 >80 行）检查结果——在技能根（agent-crew）下执行 `python3 tests/test_s12f_function_lengths.py` → 通过/失败（或等价 lint）；缺失视为证据不全，不得报 `done`。
 - 工单要求证据文件时，头部按 `templates/evidence-template.md`（任务/根因/改动/验证/风险/未竟项），原始输出作附录；可复跑场景不强制落文件。
 
 ## 写入纪律（O1–O3、P1–P3）

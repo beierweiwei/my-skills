@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"基线已更新：{BASELINE.relative_to(ROOT)}（存量 {total} 条）")
         return 0
     baseline = read_baseline()
-    if not baseline:
+    if not BASELINE.is_file():
         print(
             "未找到 .ruff-baseline.json；"
             "先运行 crew lint-ratchet --update-baseline"

@@ -28,10 +28,36 @@ packages = ["crew_cli", "crew_cli.core", "crew_cli.docmodel", "crew_cli.dispatch
 # Ruff 阈值与项目门禁一致（行宽 100 / 复杂度 ≤10 / 分支 ≤12 / 参数 ≤5 / 语句 ≤50）
 [tool.ruff]
 line-length = 100
-exclude = [".git", ".ruff_cache", "__pycache__", "scripts"]
+exclude = [".git", ".ruff_cache", "__pycache__", "build", "crew_cli.egg-info"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "S", "C90", "PLR0912", "PLR0913", "PLR0915"]
+
+# 测试代码的惯用写法（临时目录/子进程/断言/长断言行/参数化夹具）从宽，
+# 实现代码（crew_cli/tools）仍按全量阈值与安全规则门禁。
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+  "S101",    # assert 是测试断言本体
+  "S108",    # 测试夹具显式 /tmp 路径
+  "S603",    # 测试驱动子进程（参数列表固定）
+  "S607",    # 测试调用 PATH 中工具（git/herdr 桩）
+  "S103",    # 测试夹具临时文件权限
+  "E501",    # 历史用例长断言/夹具行
+  "E741",    # 测试局部变量 o/l 等
+  "PLR0913", # 测试辅助函数参数多
+  "PLR0912", # 测试夹具分支多
+  "B905",    # zip() 历史写法
+  "UP017",   # datetime.timezone.utc 历史写法
+  "UP031",   # 旧 % 格式化历史
+  "UP032",   # f-string 历史
+  "UP015",   # open() 冗余模式
+  "UP037",   # 引号注解历史
+  "UP012",   # encode("utf-8") 历史
+  "E731",    # 测试 lambda 赋值
+  "F541",    # 空 f-string 占位历史
+  "B007",    # 测试循环变量
+  "B023",    # 闭包循环变量历史
+]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10

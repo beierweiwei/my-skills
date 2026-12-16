@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import subprocess
-import sys
 import unicodedata
 from pathlib import Path
 
@@ -13,7 +11,6 @@ from .base import (
     CLAUDE_FIRST_INJECT_TEMPLATE,
     CLAUDE_PERMISSION_MODE_ALIASES,
     FIRST_INJECT_SUMMARY_MAX_BYTES,
-    FIRST_INJECT_SUMMARY_TIMEOUT,
     HERDR_LOCKED_TIMEOUT,
     QODER_INLINE_PROMPT_MAX_BYTES,
     ROLE_DIR_REL,
@@ -255,9 +252,10 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
 
 def first_inject_summary(root: Path, role: str, runtime: str = "claude") -> str:
     """T187：首注入前生成脚本摘要（角色摘要 + 任务表，≤6KB）；失败返回空串降级。"""
-    script = root / "scripts" / "crew-read.py"
-    if not script.is_file():
-        return ""
+    import contextlib  # noqa: PLC0415
+    import importlib  # noqa: PLC0415
+    import io  # noqa: PLC0415
+
     commands: list[tuple[str, ...]] = [
         ("role", role, "--runtime", runtime)]
     # T242：主/副舵启动只注入自己的角色内容 + 可调用角色清单（名+一句话），
@@ -266,16 +264,20 @@ def first_inject_summary(root: Path, role: str, runtime: str = "claude") -> str:
         commands.append(("roles",))
     commands.append(("task",))
     parts: list[str] = []
+    try:
+        read_cli = importlib.import_module("crew_cli.ops.read")
+    except ImportError:
+        return ""
     for args in commands:
+        out, err = io.StringIO(), io.StringIO()
         try:
-            proc = subprocess.run(  # noqa: S603
-                [sys.executable, str(script), *args, "--root", str(root)],
-                cwd=str(root), capture_output=True, text=True,
-                timeout=FIRST_INJECT_SUMMARY_TIMEOUT, check=False)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if proc.returncode == 0 and proc.stdout.strip():
-            parts.append(proc.stdout.strip())
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = int(read_cli.main([*args, "--root", str(root)]))
+        except (Exception, SystemExit):
+            rc = -1
+        text = out.getvalue().strip()
+        if rc == 0 and text:
+            parts.append(text)
     data = "\n\n".join(parts).encode("utf-8")
     if len(data) > FIRST_INJECT_SUMMARY_MAX_BYTES:
         data = data[:FIRST_INJECT_SUMMARY_MAX_BYTES]
