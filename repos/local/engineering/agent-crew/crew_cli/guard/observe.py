@@ -67,7 +67,7 @@ class ObserveMixin:
     def _check_feedback_aging(self) -> None:
         """T83：`待复盘` 且无去向超阈值仍挂着的 FB 记 warn（每进程每 ID 一次）。
 
-        只写 guard.log，不叫醒/不通知；立项动作由总舵用 crew-bug.py 完成。
+        只写 guard.log，不叫醒/不通知；立项动作由总舵用 crew bug 完成。
         """
         try:
             config = load_config(self.root)
@@ -84,7 +84,7 @@ class ObserveMixin:
                 continue
             self.feedback_stale_logged.add(row.id)
             self.log(f"反馈老化：{row.id} 待复盘 {row.age_days} 天未转 T"
-                     f"（用 python3 scripts/crew-bug.py add 立项）")
+                     f"（用 crew bug add 立项）")
 
     def _ctx_observe(self, agents: list[dict], now: float) -> None:
         """2.2.32/T79/D：继任 helm 接手窗口 ctx 观测（只观测不叫醒）。

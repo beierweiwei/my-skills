@@ -32,32 +32,32 @@ P3_FILES = (
 HELP_GOLDEN = {
     "agent-watch.py": (["guard", "watch"], "8aa3d989b984071acab11022cc1fc3579a08e0f899c561d4a82c5c1d74d3609c"),
     "crew-bug.py": (["bug"], "e219a1e8a647a2a3431941a040d93e6662e5b7b6c36a6df60c7569447845bcff"),
-    "crew-claude.py": (["claude"], "0c2a559c4668105e2ab842e824e6d2714fe86faac7f3783107c487c060010f76"),
-    "crew-evidence.py": (["evidence"], "70732118c4c65cbb0784dc5bc0098f15886e87af3c25e63b2d0e0e0b98b48c11"),
+    "crew-claude.py": (["claude"], "975bf038f0b8eea37cd76062f237955761ddce678059bd8c7d7d21d222833eed"),
+    "crew-evidence.py": (["evidence"], "4fe6b99fe65b7b2d8c9c4fe6709c14370aa9722e905cca2b9ed1658a461ae7ef"),
     "crew-guard-watchdog.sh": (["guard", "watchdog"], "63ddcf89c126dcdc091eb93c5093f84ff765d4cdfc06328e310ea23a41dfaf0a"),
-    "crew-guard.py": (["guard"], "8eb228bcc96dd6f96be6f3de47c26036c2248f721735166808382f366dc6612b"),
+    "crew-guard.py": (["guard"], "70c119dfe745bd680844c16821c2698ccdfcbbd5fc97ba1bc9c4cc88a2444948"),
     "crew-handoff.py": (["handoff"], "6110a590e79b90aeda07c78f3d7654a5b5bda16c99a270f16c85bb823be22dc5"),
     "crew-model.py": (["model"], "ff433af3da2c422ffeb8d949d9576e1324f7b89e8250f5209c821596c09491ea"),
     "crew-msg.py": (["msg"], "befe20d165655dd10671072639f8d7a3140229ca474cea17e3fdb93965990046"),
     "crew-ops.py": (["ops"], "c63ae8001b430065eedfd4335c5d7fbcfb97a2f006f574a7f0fe5c0e9df5e6cb"),
     "crew-preflight.py": (["preflight"], "965a3cac3162f1ba16ab3aea3d32866af64d40131d5c62673f94179b112ce21d"),
     "crew-read.py": (["read"], "1aeaf72d1e1d2bc2108fa86b8c2a54e0010dad35615227242346e85133d09734"),
-    "crew-reaper.py": (["reaper"], "42198a78d896c78275fcc0ce8b93c4109dcc9886eaa82213ebcb96bfdfe53495"),
+    "crew-reaper.py": (["reaper"], "7a478a0a60b03a1a9844a1a4ee5db8ff5ea17a1505d900e390cd378ee081bdee"),
     "crew-report.py": (["report"], "2a5953f541838e09e563344b783b256c50291974a512c49b5a2e8d15d9063621"),
     "crew-state.py": (["state"], "cac65c31749bbde857489c37f2b29f4f870f3c271b4a20abc8e19dca40c4578e"),
     "crew-task.py": (["task"], "c748026928dc73d25143282cb7776f462e6b7d25cee7ee41953bca03c6699747"),
     "crew-ticket.py": (["ticket"], "a8258bfd4c5be11ccbbf7aa660d2c9ddb227fc0dba7951829b03987a8752e7dd"),
-    "crew-workers.py": (["workers"], "05bc6c2df90e5fb07e70bc630a176ea4ebf207b5dfca4af92d1544192903fab1"),
-    "crew-write.py": (["write"], "6490cf268871fcccb3331b4e9463e894da9252994206b811f001cf8c050a6170"),
+    "crew-workers.py": (["workers"], "183bb31aadf44085428c07e164b7bd6917f4eac3e1dcc5ab1501c6caba347e20"),
+    "crew-write.py": (["write"], "fb7500b63155c1ad775520825e8754981084d7750b93c65b57bde23fc7530adc"),
     "crew_taskstate.py": (["taskstate"], "2c6f71920f5af44d958f8e35fec181b6c09c651d1f6e75dfa20a845b19e9b182"),
-    "dispatch.py": (["dispatch"], "a6f0aa707fd4cea27c2cba94e3958ea07a385da25b1ea62f7e71938eb3f1f0fa"),
+    "dispatch.py": (["dispatch"], "aadf77a66197d3123d9732f46462432fdb092e1b9e6bbaea22d0cf635ebd1280"),
     "doctor.py": (["doctor"], "c615d3f52c2fa9cb4421991b95a39c317847bcde6b35977b870c0a127b58d6b7"),
     "helm_agent_name.py": (["helm-name"], "dd7533a938f506596e95bdd454425101aa2a373f5ff613819d360961021d4cf7"),
     "herdr-events.py": (["guard", "events"], "1d35611e74ee4e689644f3e369025c6cf5b15419b7f502e016482cd4b212ca07"),
     "pane-audit.py": (["pane-audit"], "f7f33ef644d94c1babc33d274792c8cfa8bf4165bb83f3d2b22d16465b42a6e8"),
     "plan-archive.py": (["plan", "archive"], "8fe222bda0545a216438ab6a1ba4da50bb14ffe0667c94baaf022dcbb4f5d72a"),
     "plan-status.py": (["plan", "status"], "4eb77edd88490e838d9501b42e507d480cd5f5762bbd9535910afb672aa5ed4f"),
-    "release-check.py": (["release-check"], "3a960b2abb48188fbd84a04a7e2666ce865a716c7d7915c739e01427b85b8325"),
+    "release-check.py": (["release-check"], "23eef94282fb99ea9f8197ef40e7ac477a695adf8b77b8a8086c1ba841c2320e"),
     "upgrade.py": (["upgrade"], "80ebaca7164d69791408cab0aadd6757512783093a9414831328e5ab2a57390f"),
     "worktree-watch.py": (["worktree-watch"], "6da21c016d95f9a5cd66821c80cb2b296bf490f509dfdf48a12657bba20424a2"),
 }
@@ -256,7 +256,7 @@ class StartHelmBehaviorTest(unittest.TestCase):
         sync.assert_called_once()
         self.assertIn("总舵已启动：tab「总舵」，agent helm-demo，pane wX:p99", out)
         self.assertIn("切过去：herdr agent focus helm-demo", out)
-        self.assertIn(f"停止：  python3 {self.root}/scripts/dispatch.py", out)
+        self.assertIn(f"停止：  crew dispatch close --root {self.root}", out)
 
     def test_start_failure_closes_created_pane(self) -> None:
         calls: list[list[str]] = []

@@ -209,7 +209,7 @@ def _digest_receipts_guard(root, out) -> None:
             f"task={item['task']}")
     if len(unread) > DIGEST_SHOW:
         receipt_lines.append(
-            f"- …另有 {len(unread) - DIGEST_SHOW} 条（`crew-msg.py ls --unread`）")
+            f"- …另有 {len(unread) - DIGEST_SHOW} 条（`crew msg ls --unread`）")
     elif not unread:
         receipt_lines.append("- 无")
     receipt_lines = [_clip(line, DIGEST_RECEIPT_LINE_MAX) for line in receipt_lines]
@@ -280,7 +280,7 @@ def _digest_promises(root, cfg, plans, out) -> None:
             promise_lines.append(f"- …另有 {hidden_promises} 条")
     else:
         promise_lines.append("- 无登记（portfolio Backlog C 行）")
-    promise_lines.append("- 指针：`python3 scripts/plan-status.py --promises`")
+    promise_lines.append("- 指针：`crew plan status --promises`")
     promise_lines = [_clip(line, DIGEST_RECEIPT_LINE_MAX) for line in promise_lines]
     out += _digest_cap(promise_lines, DIGEST_PROMISE_MAX_BYTES)
 
@@ -375,7 +375,7 @@ def _boot_receipt_lines(root) -> list[str]:
                  for item in unread[:BOOT_RECEIPT_SHOW])
     if len(unread) > BOOT_RECEIPT_SHOW:
         lines.append(f"  - …另有 {len(unread) - BOOT_RECEIPT_SHOW} 条"
-                     "（`crew-msg.py ls --unread`）")
+                     "（`crew msg ls --unread`）")
     return lines
 
 
@@ -437,7 +437,7 @@ def _boot_notice_lines(root, streams) -> list[str]:
             for path, data in notifications[:3])
         suffix = "…" if len(notifications) > 3 else ""
         notice = (f"- 未处理通知 {len(notifications)}：{items}{suffix}"
-                  "（`dispatch.py notify --ack <id>`）")
+                  "（`crew dispatch notify --ack <id>`）")
     else:
         notice = "- 未处理通知：无"
     unsettled = _unsettled_decisions(streams)

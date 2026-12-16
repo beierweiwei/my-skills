@@ -269,7 +269,7 @@ def _qoder_inject(receipt: dict, *, target: str, crew_dir: Path,  # noqa: PLR091
                   verdict: dict | None, state: dict, timeout: float,
                   result: dict) -> dict:
     """执行 herdr 注入或回退 DELEGATE（自 _deliver_qoder_engine 拆出）。"""
-    import crew_wake_crewmsg
+    from ...guard import wake_crewmsg as crew_wake_crewmsg
     message = format_message(receipt)
     if verdict is not None:
         message = crew_prompt_box.prefixed(message)
@@ -338,7 +338,7 @@ def _deliver_qoder_engine(  # noqa: PLR0913
     state: dict,
 ) -> dict:
     """T233 M3b：crew-msg 注入判定整体交给引擎（唯一路径）。"""
-    import crew_wake_crewmsg
+    from ...guard import wake_crewmsg as crew_wake_crewmsg
     rid = str(receipt.get("receipt_id") or receipt.get("id") or "")
     status = str(agent_status or "").strip().lower()
     if status in INJECT_HARD_STATUSES:
@@ -466,7 +466,7 @@ def deliver_qoder(  # noqa: PLR0913
             }
         rid = str(receipt.get("receipt_id") or receipt.get("id") or "")
         try:
-            import crew_wake_crewmsg
+            from ...guard import wake_crewmsg as crew_wake_crewmsg
             crew_wake_crewmsg.audit_error(
                 crew_dir, f"receipt:{rid}", exc, time.time())
             _notify_throttled(

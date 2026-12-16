@@ -411,23 +411,23 @@ class WakeGateMixin:
             lines.append(
                 f"口径：firstmate 预警线 {warn:.0%} / 交接线 {handoff:.0%}；"
                 "该做什么：达预警线停止接新切片并准备 compact/交接，达交接线"
-                "执行 `python3 scripts/crew-ops.py handoff write --flow <flow>` "
+                "执行 `crew ops handoff write --flow <flow>` "
                 "后换副舵；无需翻源码。")
         if "blocked" in reason or "卡住" in reason or "审批" in reason:
             lines.append(
-                "该做什么：按 blocked/审批项处置（`python3 scripts/crew-ops.py "
+                "该做什么：按 blocked/审批项处置（`crew ops "
                 "task show <id>` / pane read），处置后回报；处置前不派新活。")
         elif "完成待核收" in reason or "完成边沿" in reason:
             lines.append(
-                "该做什么：按 inbox 回执核收（`python3 scripts/crew-msg.py read "
+                "该做什么：按 inbox 回执核收（`crew msg read "
                 "<id>` 后标读），核产物/commit；无需翻源码或进度文件。")
         else:
             lines.append(
-                "该做什么：按 plan Next Step / `python3 scripts/crew-ops.py task "
+                "该做什么：按 plan Next Step / `crew ops task "
                 "open` 推进；无待办则无需动作；无需翻源码或进度文件。")
         lines.append(
-            "命令：`python3 scripts/crew-preflight.py`；"
-            "`python3 scripts/crew-ops.py task running|open|ready`")
+            "命令：`crew preflight`；"
+            "`crew ops task running|open|ready`")
         return lines
 
     def _wake_message(self, ctx: dict, reason: str,

@@ -166,7 +166,7 @@ class WakeTextAndMergeTest(unittest.TestCase):
         body = "\n".join(lines[1:])
         self.assertIn("开工前预警线", body)
         self.assertIn("不是总舵交接线", body)
-        self.assertIn("crew-ops.py task", body)
+        self.assertIn("crew ops task", body)
 
     def test_same_round_multi_events_merged_without_loss(self):
         events = self.guard._round_wake_events(
@@ -219,8 +219,8 @@ class WakeTextAndMergeTest(unittest.TestCase):
         self.assertIn("预警线 55%", body)
         self.assertIn("强制换舵线 60%", body)
         self.assertIn("该做什么", body)
-        self.assertIn("crew-ops.py handoff write", body)
-        self.assertIn("无需翻 crew-guard.py 源码", body)
+        self.assertIn("crew ops handoff write", body)
+        self.assertIn("无需翻 crew guard 源码", body)
 
     def test_handoff_brief_has_scope_and_action(self):
         captured = []

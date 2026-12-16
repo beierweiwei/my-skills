@@ -520,7 +520,7 @@ class CrewLintTest(unittest.TestCase):
     def test_shared_body_whitelist_exception_allowed(self):
         self.make_skill()
         self.write("templates/agents/_shared/runner.body.md",
-                   "## 引用\n\n- backend=claude 只走 crew-claude.py。\n")
+                   "## 引用\n\n- backend=claude 只走 crew claude run。\n")
         proc = self.lint()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 

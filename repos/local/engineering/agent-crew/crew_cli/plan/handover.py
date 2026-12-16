@@ -156,7 +156,7 @@ def _handover_cap(summary: int, brief: int, streams: int, feedback: int,  # noqa
 def _pending_notifications(root: Path) -> list[tuple[Path, dict]]:
     """收件方 inbox 未处理跨项目通知（kind=notification 且 status=pending）。
 
-    未处理口径可终结：收件方处置后 `dispatch.py notify --ack <id>` 置 processed，
+    未处理口径可终结：收件方处置后 `crew dispatch notify --ack <id>` 置 processed，
     下一次 handover 不再列出；非通知文件/非 pending/无法解析一律跳过。
     """
     try:
@@ -185,7 +185,7 @@ def _notification_lines(root: Path, items: list[tuple[Path, dict]]) -> list[str]
         return ["## 未处理通知", "- 无"]
     header = (
         f"## 未处理通知（{len(items)} 条；"
-        "`python3 scripts/dispatch.py notify --ack <id>` 标记已处理）")
+        "`crew dispatch notify --ack <id>` 标记已处理）")
     lines = [header]
     for path, data in items[:HANDOVER_MAX_NOTIFICATIONS]:
         try:

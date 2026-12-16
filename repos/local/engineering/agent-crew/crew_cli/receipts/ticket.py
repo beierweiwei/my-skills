@@ -313,8 +313,8 @@ def cmd_claim(ctx: Context, args) -> int:
         if conflicts:
             raise Rejected(
                 "occupancy conflict: " + conflict_text(conflicts)
-                + "；建议：关闭占用工位（dispatch.py close --agent <占用者>）或"
-                " crew-ticket.py release --owner <占用者> <path>；"
+                + "；建议：关闭占用工位（crew dispatch close --agent <占用者>）或"
+                " crew ticket release --owner <占用者> <path>；"
                 f"心跳超 {ttl // 60} 分钟未续且工位已关闭的占用会在下次 claim 自动回收"
                 "（工位仍在 dispatch 注册表中时不回收）")
         if fresh or reclaimed:

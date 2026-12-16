@@ -166,7 +166,7 @@ def build_parser() -> argparse.ArgumentParser:
             "超时：--timeout <秒> 到点终止被采命令（独立进程组）；证据仍落盘并注明"
             "超时；不设则等待命令自然结束。\n"
             "示例：python3 scripts/crew-evidence.py --out /tmp/doctor.txt -- "
-            "python3 scripts/doctor.py --only runtime.guard"
+            "crew doctor --only runtime.guard"
         ),
     )
     parser.add_argument("--out", required=True, help="证据文件路径（父目录自动创建）")

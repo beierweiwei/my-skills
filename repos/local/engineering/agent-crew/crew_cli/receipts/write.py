@@ -336,16 +336,16 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "跨 runtime 口径：\n"
             "  qoder              → --from-transcript（正文写 crew-report 围栏，紧接调用）\n"
-            "  claude             → crew-claude.py run stdout 落盘\n"
+            "  claude             → crew claude run stdout 落盘\n"
             "  opencode/有 Write  → Write 工具\n"
             "  无 Write 且 transcript 不可用 → 分段兜底（单段反引号 ≤40、段内无\n"
             "                     rm/rmdir 词、tie ≤40；禁止拆段/编码规避）\n"
             "退出码：0 成功；1 内容/路径/大小拒绝或写失败（写失败 stderr 首行\n"
             f"  `{WRITE_FAIL_MARK}`）；2 用法错误或缺 crew-report 围栏；\n"
             "  3 环境缺失（herdr/会话 JSONL）。\n"
-            "示例：python3 scripts/crew-write.py --from-transcript "
+            "示例：crew write --from-transcript "
             "--out .planning/<task>/evidence/report.md\n"
-            "自检：python3 scripts/crew-write.py --check-stdin < command.txt"
+            "自检：crew write --check-stdin < command.txt"
         ),
     )
     modes = parser.add_mutually_exclusive_group()

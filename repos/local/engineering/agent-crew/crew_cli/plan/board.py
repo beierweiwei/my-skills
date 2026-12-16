@@ -71,7 +71,7 @@ def _render_header(plans: list[Plan], cfg: dict, archive: str | None) -> list[st
     archive = cfg["board"]["archive"] if archive is None else archive
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     out = [f"# {title}", "",
-           f"> **自动生成，勿手改**（`python3 scripts/plan-status.py --write`，生成于 {now}）。",
+           f"> **自动生成，勿手改**（`crew plan status --write`，生成于 {now}）。",
            "> 唯一真源：`.planning/*/task_plan.md`。", fingerprint_line(plans, cfg)]
     if archive:
         out.append(f"> 历史全文见 `{archive}`。")

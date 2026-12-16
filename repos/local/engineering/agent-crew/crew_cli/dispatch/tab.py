@@ -168,7 +168,7 @@ def _tab_near_move(anchor_tab: str, workspace: str, anchor_idx: int,
             # 4b⑥：move 失败消息附 new_tab id——新 tab 残留在末尾，便于清理。
             raise DispatchError(
                 f"tab.move 失败：新 tab {new_tab} 未移动（残留在 workspace "
-                f"{workspace} 末尾，可 `dispatch.py tab close --tab {new_tab}` "
+                f"{workspace} 末尾，可 `crew dispatch tab close --tab {new_tab}` "
                 f"清理）：{exc}", 3) from exc
         result = resp.get("result") if isinstance(resp, dict) else None
         tabs_final = result.get("tabs") if isinstance(result, dict) else []

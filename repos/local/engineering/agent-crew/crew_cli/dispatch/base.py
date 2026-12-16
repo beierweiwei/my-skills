@@ -443,9 +443,9 @@ def token_context(root: Path, config: dict, skill_root: Path | None = None) -> d
 
 
 REGISTRY_REPAIR_HINT = (
-    "修复：先运行 `python3 scripts/doctor.py --only registry.runtime` 核对；"
-    "清理/修正损坏或并列记录后重新 `python3 scripts/dispatch.py start --role <role>` "
-    "重建注册表（角色/配置缺失先 `python3 scripts/init.py --yes`），"
+    "修复：先运行 `crew doctor --only registry.runtime` 核对；"
+    "清理/修正损坏或并列记录后重新 `crew dispatch start --role <role>` "
+    "重建注册表（角色/配置缺失先 `crew init --yes`），"
     "或显式指定 `--runtime qoder|opencode|claude`"
 )
 
@@ -459,7 +459,7 @@ RECEIPT_LINE = "完成后按角色规则回执（R2）。"
 
 
 
-CLAIM_LINE = ("写前 `crew-ticket.py claim --owner <工位> <路径>`，写完 `release`；"
+CLAIM_LINE = ("写前 `crew ticket claim --owner <工位> <路径>`，写完 `release`；"
               "见 receipts.md O1/O3。")
 
 
@@ -536,16 +536,16 @@ CLAUDE_FIRST_INJECT_TEMPLATE = (
 
 
 CLAUDE_READ_ENTRY = (
-    "启动摘要注入失败时，跑 `python3 scripts/crew-read.py role {role} --json` 只读角色摘要"
-    "（≤2KB），再跑 `python3 scripts/crew-read.py task`（fallback）读任务三视图；"
-    "常规任务查询用 `python3 scripts/crew-ops.py task running|open|ready`（详情 "
-    "`task show <id>`）；不整读角色文件，摘要不足用 `crew-read.py rule <编号|关键词>` "
+    "启动摘要注入失败时，跑 `crew read role {role} --json` 只读角色摘要"
+    "（≤2KB），再跑 `crew read task`（fallback）读任务三视图；"
+    "常规任务查询用 `crew ops task running|open|ready`（详情 "
+    "`task show <id>`）；不整读角色文件，摘要不足用 `crew read rule <编号|关键词>` "
     "或定向读文件片段。"
 )
 
 
 
-CLAUDE_READ_ENTRY_INJECTED = "摘要不足用 crew-read.py 取段。\n"
+CLAUDE_READ_ENTRY_INJECTED = "摘要不足用 crew read 取段。\n"
 
 
 

@@ -304,7 +304,7 @@ class InitV2Test(unittest.TestCase):
         self.assertNotIn("--helm helm-demo", out)
         self.assertNotIn("--interval 120", out)
         self.assertIn("提示：未检测到值守 guard", out)
-        self.assertIn("python3 scripts/crew-guard.py", out)
+        self.assertIn("crew guard", out)
 
     def test_check_guard_hint_silent_when_alive(self):
         base = Path(self._tmp.name) / "fx"

@@ -56,7 +56,7 @@ class WakeTextGoldenTest(GuardTestBase):
         body = "\n".join(lines[1:])
         self.assertIn("开工前预警线", body)
         self.assertIn("不是总舵交接线", body)
-        self.assertIn("crew-ops.py task", body)
+        self.assertIn("crew ops task", body)
 
     def test_pending_and_blocked_details_are_not_attached(self):
         pending = [SimpleNamespace(label=".planning/a/task_plan.md · 待办A")]

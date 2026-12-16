@@ -5,14 +5,14 @@
 汇报或响应 guard 叫醒前现场取证 —— 禁止凭早前一次采样推断。
 
 用法：
-  python3 scripts/crew-workers.py                   # 默认只列 active 工位
-  python3 scripts/crew-workers.py --all             # 全量（含 idle/missing/历史）
-  python3 scripts/crew-workers.py --json            # JSON（含 claudeRuns/后台 shell）
-  python3 scripts/crew-workers.py --crew-dir <crew> # 显式指定运行时目录
+  crew workers                   # 默认只列 active 工位
+  crew workers --all             # 全量（含 idle/missing/历史）
+  crew workers --json            # JSON（含 claudeRuns/后台 shell）
+  crew workers --crew-dir <crew> # 显式指定运行时目录
 
 判定要点（与 G4 三源一致）：
 - Herdr `agent_status=working`；
-- `<crew-dir>/runs/` 存活注册（headless `crew-claude.py run`，存活 pid + cmdline 校验）；
+- `<crew-dir>/runs/` 存活注册（headless `crew claude run`，存活 pid + cmdline 校验）；
 - 后台 shell 仍在跑 / 未消费回执 / 排队任务；
 - 计数去重：活跃工位 pane 前台进程 pid 与 runs 注册 pid 相同 → 同一物理 run 只计
   一次（优先算工位，明细标「已并入工位」）；拿不到 pid 时各源相加、不去重；
@@ -34,7 +34,7 @@ EXIT_OK, EXIT_UNKNOWN = 0, 3
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crew-workers.py",
-        description="在跑工位单一口径（Herdr 状态 + `crew-claude.py run` 存活注册"
+        description="在跑工位单一口径（Herdr 状态 + `crew claude run` 存活注册"
                     " + 后台 shell + 未消费回执/在途任务）")
     parser.add_argument("--root", help="仓根（含 .git）；默认从 cwd 向上查找")
     parser.add_argument("--crew-dir", help="crew 运行时目录（默认 <git-common-dir>/crew）")

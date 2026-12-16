@@ -199,7 +199,7 @@ def _reuse_agent_candidate(agent: dict, *, root: Path, crew: Path,  # noqa: C901
         # T203/T223：ctx 未知不排除，prompt 门默认放行并审计
         # ctx_unknown_allowed=1，无需再带 --allow-unknown-ctx。
         "ctx_unknown": ratio is None,
-        "suggestion": (f"python3 scripts/dispatch.py prompt --agent {name} "
+        "suggestion": (f"crew dispatch prompt --agent {name} "
                        f"--message-file <工单文件>{task_arg} --force"),
     }, None
 
@@ -249,7 +249,7 @@ def _reuse_text(data: dict) -> str:
              f"role={data['role'] or '不限'}，task_kind={data.get('task_kind') or '不限'}"
              f"{flow_label}）：{len(candidates)}"]
     if not candidates:
-        lines.append("- 无候选：先 `dispatch.py start` 新建，或确认目标 idle/done、"
+        lines.append("- 无候选：先 `crew dispatch start` 新建，或确认目标 idle/done、"
                      "无在途/占用、ctx 未超阈；可只给 --role 重查同角色工位")
     for item in candidates[:6]:
         label = "（可复用，不同 task）" if item.get("cross_task") else ""

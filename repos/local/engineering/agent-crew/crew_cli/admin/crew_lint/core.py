@@ -153,9 +153,7 @@ SHARED_DIR = "templates/agents/_shared"
 SHARED_RUNTIME_WORDS = ("qoder", "opencode", "claude", "decline", "审批")
 SHARED_RUNTIME_EXCEPTIONS = {
     "templates/agents/_shared/runner.body.md": (
-        "crew-claude.py", "backend=claude", "claude flag"),
-    "templates/agents/_shared/builder.body.md": (
-        "crew-claude.py",),
+        "crew claude run", "backend=claude", "claude flag"),
 }
 # 汇报分流：日常三句与进度三块名称近似，helm/firstmate 常读面必须显式分流。
 REPORTING_SPLIT_FILES = (

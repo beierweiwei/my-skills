@@ -229,7 +229,7 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
         "mode: primary\n"
         "---\n"
         f"先读 `.crew/agents/{outcome.role_id}.md` 并按它履职；"
-        "角色基类与项目扩展装配用 `python3 scripts/crew-read.py role "
+        "角色基类与项目扩展装配用 `crew read role "
         f"{outcome.role_id} --runtime opencode` 取原文。\n"
     )
     shim.write_text(shim_text, encoding="utf-8")
@@ -340,7 +340,7 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR09
     except DispatchError:
         raise DispatchError(  # noqa: B904
             f"{name} 已启动但角色装配未注入（herdr prompt 失败）；人工补注入："
-            f"herdr agent prompt {name} '先跑 python3 scripts/crew-read.py role "
+            f"herdr agent prompt {name} '先跑 crew read role "
             f"{outcome.role_id} --json 读角色摘要，再按其履职'")
     # T135/P2-3：首注入也记 digest，供队列 flush 跨渠道对账（不只认 _prompt_deliver）。
     # T143：kind=first-report 为首报识别标记（新旧判据切换）。

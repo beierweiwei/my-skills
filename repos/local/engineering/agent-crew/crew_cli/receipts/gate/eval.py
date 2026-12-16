@@ -273,7 +273,7 @@ def _base_checks(config: dict, outcome: GateOutcome) -> None:
         f"warnUntil:{config.get('warnUntil') or '-'}",
     ])
     if config.get("mode") == "enforce":
-        # 硬拒在 crew-msg.py 写前按 compliance_issues 执行；闸门仍只记录判定。
+        # 硬拒在 crew msg 写前按 compliance_issues 执行；闸门仍只记录判定。
         outcome.checks.append("mode:enforce")
     if config.get("warnUntil") and crew_util.utc_now()[:10] > str(
             config["warnUntil"]):

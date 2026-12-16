@@ -36,7 +36,7 @@ HELP_GOLDEN = {
     "crew-task.py": (["task", "--help"],
                      "c748026928dc73d25143282cb7776f462e6b7d25cee7ee41953bca03c6699747"),
     "crew-workers.py": (["workers", "--help"],
-                        "05bc6c2df90e5fb07e70bc630a176ea4ebf207b5dfca4af92d1544192903fab1"),
+                        "183bb31aadf44085428c07e164b7bd6917f4eac3e1dcc5ab1501c6caba347e20"),
     "crew-preflight.py": (["preflight", "--help"],
                           "965a3cac3162f1ba16ab3aea3d32866af64d40131d5c62673f94179b112ce21d"),
     "crew-read.py": (["read", "--help"],
@@ -222,7 +222,7 @@ class OpsCliWiringTest(unittest.TestCase):
         self.assertIn("crew-ops.py", out)
         rc, out, err = _capture(["ops"])
         self.assertEqual(0, rc, err)
-        self.assertIn("crew-ops：公共操作", out)
+        self.assertIn("crew ops：公共操作", out)
         old_cols = os.environ.get("COLUMNS")
         os.environ["COLUMNS"] = "100"
         try:

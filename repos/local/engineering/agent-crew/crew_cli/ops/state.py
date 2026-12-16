@@ -23,18 +23,18 @@
   registry.json       工位路由瘦表：{<slot>: {...}} 或 {"slots": {...}}
 
 用法：
-  python3 scripts/crew-state.py transition task T-1 ready --revision 1 \\
+  crew state transition task T-1 ready --revision 1 \\
       --title 任务名 --priority 2 [--depends-on T-0]
-  python3 scripts/crew-state.py transition task T-1 running --revision 1 --slot builder-1
-  python3 scripts/crew-state.py transition task T-1 blocked --revision 1 \\
+  crew state transition task T-1 running --revision 1 --slot builder-1
+  crew state transition task T-1 blocked --revision 1 \\
       --reason need:decision
-  python3 scripts/crew-state.py transition task T-1 done --revision 1 \\
+  crew state transition task T-1 done --revision 1 \\
       --evidence cmd:"pytest -q" --owner builder-1
-  python3 scripts/crew-state.py transition task V-1 done --revision 1 \\
+  crew state transition task V-1 done --revision 1 \\
       --type verification --verdict PASS --evidence report:review.md
-  python3 scripts/crew-state.py transition task T-1 cancelled --revision 1 --note 原因
-  python3 scripts/crew-state.py transition slot builder-1 working --revision 1
-  python3 scripts/crew-state.py status|derive|history|validate|recover|ready|migrate
+  crew state transition task T-1 cancelled --revision 1 --note 原因
+  crew state transition slot builder-1 working --revision 1
+  crew state status|derive|history|validate|recover|ready|migrate
 """
 
 from __future__ import annotations

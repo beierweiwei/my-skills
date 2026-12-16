@@ -174,7 +174,7 @@ def _render_brief(root: Path, cfg: dict, plans: list[Plan]) -> tuple[list[str], 
     if hygiene:
         out += ["",
                 f"> lint 提醒 {len(hygiene)} 条"
-                "（`python3 scripts/plan-status.py --lint` 查看，不阻断）。"]
+                "（`crew plan status --lint` 查看，不阻断）。"]
     exceeded = 0
     if len(out) > BRIEF_MAX_LINES:
         exceeded = len(out)
@@ -229,7 +229,7 @@ def reports(root: Path, cfg: dict, plans: list[Plan]) -> int:
         "",
         "> 派生口径：最新回执按 task/work_slot 含流目录名匹配；`待决策`＝该回执 "
         "`decisions_needed` 条数；待 Captain 全量用 `--decisions`，未读回执用 "
-        "`crew-msg.py ls --unread`。",
+        "`crew msg ls --unread`。",
     ]
     sys.stdout.write("\n".join(_fit_board(out, pdir)) + "\n")
     return 0

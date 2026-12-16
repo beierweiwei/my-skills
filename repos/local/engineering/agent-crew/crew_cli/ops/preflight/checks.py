@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from ...core import capacity as crew_capacity
 from ...core import config as crew_config
 from ...core import gitops as crew_gitops
 from ...core import helm_agent_name
@@ -114,7 +115,6 @@ def check_capacity(root: Path, herdr_bin: str = "herdr") -> dict:
     ok ≤warn / warn >warn / hard ≥hard（满编，dispatch 拒新增口径）；仅展示，
     不改变既有检查项结构与退出码语义。工单 08 B-3：读 config 传 helm_name（总舵排除）
     并剥 herdr result 包装——四处同数字。"""
-    import crew_capacity
     helm_name = ""
     try:
         cfg_path = root / ".crew" / "orchestration.json"
@@ -253,7 +253,7 @@ def check_helm_tab(root: Path, herdr_bin: str = "herdr") -> dict:
     return _check(
         "helmtab", available=True, ok=False,
         value=f"{len(offenders)} 个工位在总舵 tab：{names}", source=source,
-        detail=("worker 一律 `dispatch.py tab create` 建独立 tab（<流>·<角色>）后迁出；"
+        detail=("worker 一律 `crew dispatch tab create` 建独立 tab（<流>·<角色>）后迁出；"
                 "禁止 split 总舵 tab（T118/FB-087）"))
 
 
@@ -391,8 +391,8 @@ def check_taskclass(root: Path, herdr_bin: str = "herdr") -> dict:
         "taskclass", available=True, ok=False,
         value=crew_taskclass.summary(findings), source=source,
         detail=_cap_lines(lines)
-        + "\n处置：先 `dispatch.py reuse --task <id> --task-kind <kind>` 复用；"
-          "存量补录 `crew-task.py kind <T-ID> <kind>`（不自动 close）")
+        + "\n处置：先 `crew dispatch reuse --task <id> --task-kind <kind>` 复用；"
+          "存量补录 `crew task kind <T-ID> <kind>`（不自动 close）")
 
 
 def _plan_status_check_fresh(root: Path) -> tuple[int, str, str]:
@@ -499,7 +499,7 @@ def check_guard(crew: Path | None, crew_error: str = "") -> dict:
 
 
 def _dispatch_calls(command: str) -> list[str]:
-    """从一条 Bash 命令拆出真正派单段（`dispatch.py prompt|start`，排除 --help）。"""
+    """从一条 Bash 命令拆出真正派单段（`crew dispatch prompt|start`，排除 --help）。"""
     parts = re.split(r"[;&|]+", command)
     return [part.strip() for part in parts
             if DISPATCH_COMMAND_RE.search(part)
@@ -588,7 +588,7 @@ def summarize_session(path: Path) -> dict:
 
     首报锚点＝会话内第一条带 `--handoff-read-bytes` 的 Bash 命令（crew-helm 首报
     协议硬要求，契约唯一机械锚点）；未检测到时不做首报前判定（避免把开场白当首报）。
-    T187：另以任意 `crew-msg.py write` 为首报锚点统计「首报前直读文件数」与 >20KB
+    T187：另以任意 `crew msg write` 为首报锚点统计「首报前直读文件数」与 >20KB
     的 Read 大文件；tool_result 按 tool_use_id 去重取 max。
     """
     state = {
@@ -692,7 +692,7 @@ def check_session_budget(path: Path, history_warn: bool = True) -> dict:  # noqa
             warnings.append("首报前派单：" + "；".join(summary["dispatch_commands"]))
         if history_warn and not summary.get("history_before_report"):
             warnings.append(
-                "接手首报未查历史（T195）：先 `crew-read.py history <关键词>` "
+                "接手首报未查历史（T195）：先 `crew read history <关键词>` "
                 "并引用 commit/工单/回执")
         report_part = (f"首报前命令 {before}/{FIRST_REPORT_MAX_COMMANDS}（已首报）；"
                        f"首报前派单：{'是' if summary['dispatch_before_report'] else '无'}；"
@@ -755,8 +755,8 @@ def check_helm_name(root: Path, crew: Path | None, crew_error: str = "") -> dict
         "helmname", available=True, ok=False,
         value=f"配置 helm.agentName={configured} ≠ 活 helm {active}",
         source=source,
-        detail=(f"运行 bash scripts/start-helm.sh 或完成交接；手动同步："
-                f"python3 scripts/helm_agent_name.py --set {active} ."))
+        detail=(f"运行 crew start-helm 或完成交接；手动同步："
+                f"crew helm-name --set {active} ."))
 
 
 def _herdr_agents(herdr_bin: str = "herdr") -> list[dict] | None:
@@ -869,7 +869,7 @@ def check_claim(root: Path, crew: Path | None,
     sample = " ".join(uncovered[:5])
     detail = (
         f"未覆盖改动（{len(uncovered)} 项，样例）：{sample}\n"
-        "提示：写前在对应仓库执行 python3 scripts/crew-ticket.py claim "
+        "提示：写前在对应仓库执行 crew ticket claim "
         "--owner <工位> " + " ".join(uncovered[:3]) + " 声明占用（O1），"
         "写完 release（O3）。")
     return _check("claim", available=True, ok=False,
@@ -901,7 +901,7 @@ def check_layout(root: Path) -> dict:
             "layout", available=True, ok=False,
             value="；".join(problems[:5]),
             source=str(root),
-            detail=("迁移：python3 scripts/init.py --yes；"
+            detail=("迁移：crew init --yes；"
                     "说明见 references/role-extension.md"),
         )
     return _check("layout", available=True, ok=True,

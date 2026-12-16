@@ -2,7 +2,7 @@
 """T185：任务状态表 + 派单前查重（只读）。
 
 三段：执行中（agent-log 有派单、无对应回执）/ 近 1 天已完成（inbox done）/
-待办（portfolio Backlog 未终态）。供 `dispatch.py prompt/notify` 发送前查重，
+待办（portfolio Backlog 未终态）。供 `crew dispatch prompt/notify` 发送前查重，
 也可独立输出 ≤2KB 状态表。
 
 用法:

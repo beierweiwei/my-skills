@@ -155,12 +155,16 @@ LARGE_OUTPUT_BYTES = 20 * 1024        # T187 追加：单条命令输出 warn �
 INLINE_QUERY_CMD_RE = re.compile(r"python3?\s+(?:-c\b|-\s*<<)")
 ORCHESTRATION_DATA_RE = re.compile(
     r"inbox|agent-log|agent_log|prompt-queue|task_plan|progress\.md|回执")
-DISPATCH_COMMAND_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\b")
-DISPATCH_HELP_RE = re.compile(r"dispatch\.py\s+(?:prompt|start)\s+(?:--help|-h)\b")
+DISPATCH_COMMAND_RE = re.compile(
+    r"(?:dispatch\.py|crew\s+dispatch)\s+(?:prompt|start)\b")
+DISPATCH_HELP_RE = re.compile(
+    r"(?:dispatch\.py|crew\s+dispatch)\s+(?:prompt|start)\s+(?:--help|-h)\b")
 FIRST_REPORT_RE = re.compile(r"--handoff-read-bytes\b")  # 首报回执唯一机械锚点
-FIRST_REPORT_ANY_RE = re.compile(r"crew-msg\.py\s+write\b")  # T187：任意角色首报锚点（直读统计用）
+FIRST_REPORT_ANY_RE = re.compile(
+    r"(?:crew-msg\.py|crew\s+msg)\s+write\b")  # T187：任意角色首报锚点（直读统计用）
 # T195：接手/新会话首报前必须查历史（crew-read.py history 或 crew-history.py）
-HISTORY_CMD_RE = re.compile(r"(?:crew-read(?:\.py)?\s+history|crew-history(?:\.py)?)\b")
+HISTORY_CMD_RE = re.compile(
+    r"(?:crew-read(?:\.py)?|crew\s+read)\s+history\b")
 SESSION_COMMAND_CLIP = 120
 
 

@@ -192,7 +192,7 @@ class DoctorAgentsTest(unittest.TestCase):
         self.assertEqual("fail", item["status"])
         self.assertIn("docs/crew/project-ext", item["detail"])
         self.assertIn("不存在", item["detail"])
-        self.assertIn("python3 scripts/init.py --yes", item["next"])
+        self.assertIn("crew init --yes", item["next"])
 
         (self.fx.root / "docs/crew/project-ext").mkdir(parents=True)
         rc, report = self.fx.doctor_json("--only", "docs.pointers")
@@ -231,7 +231,7 @@ class DoctorAgentsTest(unittest.TestCase):
         self.assertEqual("fail", item["status"])
         self.assertIn(".crew/agents/builder.md", item["detail"])
         self.assertIn("docs/crew/project-ext/", item["detail"])
-        self.assertIn("python3 scripts/init.py --yes", item["next"])
+        self.assertIn("crew init --yes", item["next"])
 
 
 class DoctorAgentsBudgetTest(unittest.TestCase):

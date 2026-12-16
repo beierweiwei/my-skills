@@ -323,7 +323,7 @@ def _multiple_helm_tab_findings(  # noqa: PLR0913
                     findings.append(Finding(
                         "multiple-helm-tabs", tab_id, _label(tab),
                         f"{detail}；判定：仅报告（{reason or '无法确认'}）", None,
-                        f"人工确认后关闭：`python3 scripts/dispatch.py tab close "
+                        f"人工确认后关闭：`crew dispatch tab close "
                         f"--tab {tab_id}`（现役总舵 tab {current_tab} 永不关）",
                     ))
         else:
@@ -333,7 +333,7 @@ def _multiple_helm_tab_findings(  # noqa: PLR0913
                 f"（来源 {context.source}"
                 f"{'：' + context.reason if context.reason else ''}）；{summaries}",
                 None,
-                "人工确认现役总舵后关闭旧 tab（`python3 scripts/dispatch.py tab "
+                "人工确认现役总舵后关闭旧 tab（`crew dispatch tab "
                 "close --tab <旧tab>`）；handoff/registry 缺失或矛盾时本项只报告",
             ))
     return findings
@@ -409,7 +409,7 @@ def _residual_old_helm_finding(  # noqa: C901, PLR0912, PLR0913
     next_step = (
         "执行 `python3 scripts/pane-audit.py --apply` 经 dispatch 关闭旧 helm pane"
         if safe else
-        "人工确认后关闭：`python3 scripts/dispatch.py pane close --pane "
+        "人工确认后关闭：`crew dispatch pane close --pane "
         f"{old_pane}`（working/blocked/聚焦/白名单不自动关）"
     )
     return Finding(

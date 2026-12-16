@@ -177,7 +177,7 @@ def _tab_audit_findings(  # noqa: PLR0913
                     "empty-tab", tab_id, label, "无 pane（总舵 tab 仅报告，不自动关）",
                     None,
                     "确认总舵已迁出后手动关闭："
-                    f"`python3 scripts/dispatch.py tab close --tab {tab_id}`",
+                    f"`crew dispatch tab close --tab {tab_id}`",
                 ))
             elif len(child_panes) > 1:
                 findings.append(Finding(
@@ -365,7 +365,7 @@ def _explicit_entry_findings(
             f"{name} 的 qodercli 进程缺 --permission-mode bypass_permissions"
             "（D8 YOLO 派单；自动驾驶会卡权限确认）",
             None,
-            "dispatch.py close 后按 D8 重启：start 显式带 "
+            "crew dispatch close 后按 D8 重启：start 显式带 "
             "--permission-mode bypass_permissions",
         ))
     for name, path in opencode_entries or []:

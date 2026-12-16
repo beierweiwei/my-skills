@@ -12,7 +12,7 @@
 - `heartbeat` / `meta` 为独立 kind，不参与任务状态派生，from/to 固定空串；
 - 默认 `taskProtocol=on`：写状态事件、guard 对账生效；回执校验仍只 warn。
 
-本模块只依赖 stdlib 与 crew_paths/crew_util；CLI 入口见 crew-state.py。
+本模块只依赖 stdlib 与 crew_paths/crew_util；CLI 入口见 crew state。
 """
 
 from __future__ import annotations

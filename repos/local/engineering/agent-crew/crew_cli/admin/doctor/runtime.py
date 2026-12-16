@@ -61,7 +61,7 @@ class RuntimeChecks:
         if hits:
             return Result("role.runtime-direct", "fail",
                           "禁止绕过 dispatch 直启：" + "；".join(hits[:20]),
-                          next="改用 python3 scripts/dispatch.py start/prompt/close")
+                          next="改用 crew dispatch start/prompt/close")
         return Result("role.runtime-direct", "pass", "未发现 runtime 直启/生命周期命令")
 
     def check_role_orphan(self) -> Result:  # noqa: C901
@@ -226,7 +226,7 @@ class RuntimeChecks:
         return Result(
             "runtime.helm_tab", "warn",
             f"{len(offenders)} 个非 helm 工位在总舵 tab：{names}",
-            next="用 `python3 scripts/dispatch.py tab create` 建独立 tab"
+            next="用 `crew dispatch tab create` 建独立 tab"
                  "（<流>·<角色>）后迁出；禁止 split 总舵 tab（T118/FB-087）")
 
     def check_runtime_repo_guard(self) -> Result:  # noqa: C901, PLR0912
@@ -372,7 +372,7 @@ class RuntimeChecks:
             detail=crew_taskclass.summary(findings) + "\n" + "\n".join(lines[:10]),
             evidence=evidence,
             next="先 `dispatch.py reuse --task <id> --task-kind <kind>` 复用同一"
-                 "工位；存量任务补录 `crew-task.py kind <T-ID> <kind>`；"
+                 "工位；存量任务补录 `crew task kind <T-ID> <kind>`；"
                  "不自动 close（T237）")
 
     def check_runtime_helm_name(self) -> Result:
@@ -410,8 +410,8 @@ class RuntimeChecks:
             "runtime.helm_name", "warn",
             f"配置 helm.agentName={configured} ≠ 活 helm {active}",
             evidence={"configured": configured, "active": active},
-            next=(f"运行 bash scripts/start-helm.sh 或完成交接；手动同步："
-                  f"python3 scripts/helm_agent_name.py --set {active} ."))
+            next=(f"运行 crew start-helm 或完成交接；手动同步："
+                  f"crew helm-name --set {active} ."))
 
     def check_runtime_legacy_registry(self) -> Result:
         """R7（T57）：dispatch-agents.json 旧过渡记录（actualRuntime 双轨）一次性

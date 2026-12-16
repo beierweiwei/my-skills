@@ -62,7 +62,7 @@ class HandoffMixin:
         if resources:
             if step in HANDOFF_CREATE_FAILURE_STEPS:
                 body += (f"\n已创建资源：{'，'.join(resources)}；"
-                         "请人工确认后清理（dispatch.py pane close / tab close）。")
+                         "请人工确认后清理（crew dispatch pane close / tab close）。")
             else:
                 body += (f"\n继任资源：{'，'.join(resources)}；"
                          "请保留，人工确认后处置（不要当作孤儿资源）。")
@@ -435,12 +435,12 @@ class HandoffMixin:
             f"{ctx['ctx_k']:g}k/1M（{ctx['pct']:.0%}）。\n"
             "口径：ctxWarn/ctxHandoff（默认 55%/60%）是极端兜底，换舵按工作单元/主题/班次轮换；\n"
             "该做什么：按下列入口接手，无需翻源码确认阈值；\n"
-            "首报前 ≤2 命令：`python3 scripts/crew-handoff.py read --json --strict`"
+            "首报前 ≤2 命令：`crew handoff read --json --strict`"
             "（读快照 .planning/<flow>/handoff-state.md；>1 活跃流同批读 portfolio + ≤2 快照，"
             "单流不读 portfolio）；仅当快照缺 pending_receipts 时读指定回执前 ≤3 条。"
             "快照是唯一交接状态源。\n"
             "禁翻进度文件/看板（progress/看板给 Captain，"
-            "状态查询走 crew-ops/plan-status --brief）；"
+            "状态查询走 crew ops / crew plan status --brief）；"
             "禁整读 task_plan/feedback/findings/历史流 plan/共识；"
             "单文件 >20KB 禁 Read；Next Step 取快照字段。\n"
             "读取预算（硬）：单流 ≤8.5KB、多流 ≤9.5KB、输出 ≤1KB；累计 >64KB 停手收口；"

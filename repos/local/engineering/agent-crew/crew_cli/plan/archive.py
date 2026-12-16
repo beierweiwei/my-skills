@@ -4,7 +4,7 @@
 取舍（依据 plan-discipline §5.2 正文，非照搬）：
 - 归档对象：CASE 一次处理 task_plan+progress（CASE 模板段名）；本版 `--task <slug>`
   指定流，处理 `.planning/<task>/{task_plan,progress}.md`；portfolio progress 仍归
-  `plan-status.py --rotate`（§5.2：portfolio 由总舵归档，--rotate 已覆盖），两锁并存
+  `crew plan status --rotate`（§5.2：portfolio 由总舵归档，--rotate 已覆盖），两锁并存
   （`.plan-archive.lock` / `.plan-rotate.lock`）互不冲突。
 - progress 阈值：CASE >400 行（HARD_CAP）；本版按 §5.2 保留粒度 ≥40KB 或 ≥100 条目
   （与 plan-status PROGRESS_WARN 同口径），400 行口径弃用；保留最近 `--keep` 条
@@ -393,9 +393,9 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
             # 与本脚本「最新在底部」裁剪方向不符，防裁错方向不处理）
             targets = [f for f in targets if f != "progress.md"]
             if not targets:
-                return fail("portfolio progress 归 plan-status.py --rotate（§5.2），"
+                return fail("portfolio progress 归 crew plan status --rotate（§5.2），"
                             "plan-archive 只处理 portfolio task_plan.md")
-            print("[note] portfolio progress 跳过（归 plan-status.py --rotate，§5.2）")
+            print("[note] portfolio progress 跳过（归 crew plan status --rotate，§5.2）")
         if not targets:
             return fail(f"{task_dir} 内无 task_plan.md / progress.md")
         any_moved = False

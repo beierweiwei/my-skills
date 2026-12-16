@@ -119,7 +119,7 @@ class SignalsMixin:
     def _claude_runs(self) -> list[dict]:  # noqa: C901, PLR0912
         """读 `<crew-dir>/runs/*.json` 的存活注册（FB-040）。
 
-        `crew-claude.py run` 用普通子进程跑 claude，不在 herdr 注册；这里按 os.kill
+        `crew claude run` 用普通子进程跑 claude，不在 herdr 注册；这里按 os.kill
         判活计入在跑 worker。死 pid 顺手删除；坏 JSON / 缺 pid 忽略并记一行日志；
         超出 pid_t 范围的 pid 视为无效并删除（不因 OverflowError 中断整轮）。
         存活注册再做进程身份/年龄核验（互检建议-2）：cmdline 可读且不含 crew-claude
@@ -196,7 +196,7 @@ class SignalsMixin:
     def _active_workers(self, registry: dict, agents: list[dict]) -> dict | None:
         """T130：三源在跑快照（working / 后台 shell / 未消费回执+在途任务）。
 
-        与 `crew-workers.py` 共用 `crew_workers.evaluate` 唯一实现；取数失败返回
+        与 `crew workers` 共用 `crew_workers.evaluate` 唯一实现；取数失败返回
         None（不额外阻断既有叫醒路径，异常记日志）。
         """
         try:
@@ -447,7 +447,7 @@ class SignalsMixin:
                 items = self.stuck_detect(agents, now)
             elif pending_approvals is None:
                 self._approval_log(
-                    "审批等待检测器不可用（crew_approvals.py 缺失），跳过检测")
+                    "审批等待检测器不可用（crew_cli.core.approvals 缺失），跳过检测")
                 return []
             else:
                 items = pending_approvals(agents, now, log=self._approval_log)

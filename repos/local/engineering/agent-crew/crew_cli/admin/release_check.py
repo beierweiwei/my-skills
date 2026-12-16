@@ -16,6 +16,7 @@ from pathlib import Path
 from ..core import identity as crew_identity
 from ..core import paths as crew_paths
 from ..core import util as crew_util
+from . import skill_store
 from . import upgrade as upgrade_lib
 
 
@@ -74,7 +75,7 @@ class Context:
 
     def guard_start(self) -> str:
         # 2.2.34/14：零参数即可长驻（helm 读配置 helm.agentName，间隔默认 120s）。
-        return "python3 scripts/crew-guard.py"
+        return "crew guard"
 
 
 # ---------------------------------------------------------------------------
@@ -136,8 +137,16 @@ def skill_root_of(root: Path, config: dict | None) -> Path | None:
     return path
 
 
+def project_skill_dir(root: Path) -> Path | None:
+    """新布局项目技能目录（`.qoder/skills/agent-crew` 等候选）；未找到返回 None。"""
+    try:
+        return crew_paths.discover_skill_root(root)
+    except crew_paths.ProjectSkillRootError:
+        return None
+
+
 def resolve_source(root: Path, explicit: str | None) -> tuple[Path | None, str]:
-    """源解析：显式 --source 优先；其次脚本自身所在技能副本；最后配置 skillRoot。"""
+    """源解析：显式 --source 优先；其次技能源自身；再项目技能目录；最后旧 skillRoot。"""
     if explicit:
         candidate = Path(explicit).expanduser().resolve()
         if not candidate.is_dir():
@@ -148,12 +157,14 @@ def resolve_source(root: Path, explicit: str | None) -> tuple[Path | None, str]:
     own = _SKILL_DIR
     if own != root and (own / "SKILL.md").is_file() and (own / "scripts").is_dir():
         return own, "脚本自身所在技能副本"
+    project = project_skill_dir(root)
+    if project is not None and project.is_dir():
+        return project, "项目技能目录（无独立开发源）"
     config, _ = load_config(root)
     skill_root = skill_root_of(root, config)
     if skill_root is not None and skill_root.is_dir():
-        return skill_root, "配置 skillRoot（无独立开发源）"
-    return None, "不可用（无 --source 且配置 skillRoot 不可读）"
-
+        return skill_root, "配置 skillRoot（旧布局，无独立开发源）"
+    return None, "不可用（无 --source 且未找到项目技能目录）"
 
 def tree_files(base: Path) -> dict[str, bytes]:
     """递归收集文件内容：排除缓存目录与字节码后缀；读失败记空字节（按差异处理）。"""
@@ -312,7 +323,7 @@ def last_line(text: str) -> str:
 def check_version_source(ctx: Context) -> Check:
     if ctx.source is None:
         return Check("version.source", SKIP, ctx.source_note,
-                     "传 --source <技能源目录> 或修正配置 skillRoot")
+                     "传 --source <技能源目录> 后重跑")
     skill_md = read_text(ctx.source / "SKILL.md")
     if skill_md is None:
         return Check("version.source", FAIL, f"源缺 SKILL.md：{ctx.source}",
@@ -321,14 +332,15 @@ def check_version_source(ctx: Context) -> Check:
     title_match = TITLE_VERSION_RE.search(skill_md)
     changelog = read_text(ctx.source / "CHANGELOG.md") or ""
     changelog_match = CHANGELOG_VERSION_RE.search(changelog)
-    init_py = read_text(ctx.source / "scripts/init.py") or ""
-    fallback_match = FALLBACK_VERSION_RE.search(init_py)
     versions = [
         ("SKILL.md", front),
         ("标题", title_match.group(1) if title_match else ""),
         ("CHANGELOG", changelog_match.group(1) if changelog_match else ""),
-        ("init fallback", fallback_match.group(1) if fallback_match else ""),
     ]
+    init_py = read_text(ctx.source / "scripts/init.py")
+    if init_py is not None:
+        fallback_match = FALLBACK_VERSION_RE.search(init_py)
+        versions.append(("init fallback", fallback_match.group(1) if fallback_match else ""))
     if not front:
         return Check("version.source", FAIL,
                      "源 SKILL.md 缺 frontmatter version",
@@ -347,11 +359,11 @@ def check_version_project(ctx: Context) -> Check:
     if ctx.config is None:
         status = SKIP if ctx.config_error.startswith("缺少") else FAIL
         return Check("version.project", status, ctx.config_error,
-                     "运行 python3 scripts/init.py")
+                     "运行 crew init --yes")
     project_version = ctx.config.get("skillVersion")
     if not isinstance(project_version, str) or not project_version:
         return Check("version.project", FAIL, "配置缺 skillVersion",
-                     "修正 .crew/orchestration.json 后重跑 upgrade")
+                     "修正 .crew/orchestration.json 后重跑 crew upgrade")
     source_version = ctx.source_version()
     if not source_version:
         return Check("version.project", SKIP, "源版本不可读，无法比较",
@@ -359,7 +371,7 @@ def check_version_project(ctx: Context) -> Check:
     if project_version != source_version:
         return Check("version.project", FAIL,
                      f"项目 skillVersion={project_version} != 源 {source_version}",
-                     "python3 scripts/upgrade.py --apply --confirm")
+                     "crew upgrade --apply --confirm")
     return Check("version.project", PASS,
                  f"项目 skillVersion=源版本={source_version}")
 
@@ -367,11 +379,15 @@ def check_version_project(ctx: Context) -> Check:
 def check_version_installed(ctx: Context) -> Check:
     if ctx.config is None:
         return Check("version.installed", SKIP, ctx.config_error,
-                     "运行 python3 scripts/init.py")
+                     "运行 crew init --yes")
+    project = project_skill_dir(ctx.root)
+    if project is not None:
+        return _check_version_project_skill(ctx, project)
     installed = skill_root_of(ctx.root, ctx.config)
     if installed is None:
-        return Check("version.installed", SKIP, "配置缺 skillRoot",
-                     "修正 .crew/orchestration.json 的 skillRoot")
+        return Check("version.installed", SKIP,
+                     "未找到项目技能目录；配置无 skillRoot",
+                     "运行 crew init --yes 物化项目技能目录")
     if not installed.is_dir():
         return Check("version.installed", SKIP, f"用户目录不可读：{installed}",
                      "bash update-all.sh --skill agent-crew --agent qoder-cn,claude")
@@ -397,6 +413,32 @@ def check_version_installed(ctx: Context) -> Check:
     return Check("version.installed", PASS,
                  f"已装=源={installed_version}（{installed}）")
 
+
+def _check_version_project_skill(ctx: Context, installed: Path) -> Check:
+    """新布局：项目技能目录版本与 CLI（物化源）一致。"""
+    if not installed.is_dir():
+        return Check("version.installed", SKIP,
+                     f"项目技能目录不可读：{installed}",
+                     "运行 crew init --yes 物化项目技能目录")
+    text = read_text(installed / "SKILL.md")
+    if text is None:
+        return Check("version.installed", SKIP,
+                     f"项目技能目录缺 SKILL.md：{installed}",
+                     "运行 crew upgrade --apply --confirm")
+    installed_version = frontmatter_version(text) or ""
+    if not installed_version:
+        return Check("version.installed", SKIP,
+                     f"项目技能目录 SKILL.md 版本不可读：{installed}")
+    if ctx.source == installed:
+        return Check("version.installed", PASS,
+                     f"同源（项目技能目录={installed_version}），无独立开发源可对照")
+    cli_version = skill_store.cli_version()
+    if installed_version != cli_version:
+        return Check("version.installed", FAIL,
+                     f"项目技能目录={installed_version} != CLI {cli_version}（{installed}）",
+                     "crew upgrade --apply --confirm")
+    return Check("version.installed", PASS,
+                 f"项目技能目录=CLI={installed_version}（{installed}）")
 
 def check_source_git_clean(ctx: Context) -> Check:  # noqa: PLR0912
     """技能源与 my-skills 工作区必须干净（2.2.15 漏检：dirty-but-copied 不可见）。"""
@@ -446,10 +488,14 @@ def check_source_git_clean(ctx: Context) -> Check:  # noqa: PLR0912
 def check_install_source_user(ctx: Context) -> Check:
     if ctx.config is None:
         return Check("install.source_user", SKIP, ctx.config_error,
-                     "运行 python3 scripts/init.py")
+                     "运行 crew init --yes")
+    project = project_skill_dir(ctx.root)
+    if project is not None:
+        return _check_project_skill_assets(ctx, project)
     installed = skill_root_of(ctx.root, ctx.config)
     if installed is None:
-        return Check("install.source_user", SKIP, "配置缺 skillRoot")
+        return Check("install.source_user", SKIP,
+                     "未找到项目技能目录；配置无 skillRoot")
     if ctx.source is None:
         return Check("install.source_user", SKIP, ctx.source_note,
                      "传 --source <技能源目录> 后重跑")
@@ -479,6 +525,35 @@ def check_install_source_user(ctx: Context) -> Check:
                  f"源 vs 用户副本逐文件一致（{scope}）")
 
 
+def _check_project_skill_assets(ctx: Context, installed: Path) -> Check:
+    """新布局：CLI 包内资源资产 vs 项目技能目录逐文件一致。"""
+    _ = ctx
+    if not installed.is_dir():
+        return Check("install.source_user", SKIP,
+                     f"项目技能目录不可读：{installed}",
+                     "运行 crew init --yes 物化项目技能目录")
+    expected = {
+        rel: origin.read_bytes()
+        for rel, origin in skill_store.resource_assets()
+    }
+    actual = tree_files(installed)
+    common = sorted(set(expected) & set(actual))
+    changed = [rel for rel in common if expected[rel] != actual[rel]]
+    missing = sorted(set(expected) - set(actual))
+    extra = sorted(set(actual) - set(expected))
+    scope = ("排除 __pycache__/.pytest_cache/.git/*.pyc；"
+             f"CLI 资源 {len(expected)} 文件")
+    if changed or missing or extra:
+        detail = [f"changed={len(changed)}", f"missing={len(missing)}",
+                  f"extra={len(extra)}"]
+        names = changed + missing + extra
+        return Check("install.source_user", FAIL,
+                     f"CLI 资源 vs 项目技能目录不一致：{' '.join(detail)}"
+                     f"（{preview(names)}）；{scope}",
+                     "crew upgrade --apply --confirm")
+    return Check("install.source_user", PASS,
+                 f"CLI 资源 vs 项目技能目录逐文件一致（{scope}）")
+
 def upgrade_diff(ctx: Context, manifest: dict) -> tuple[list[str], list[str], int]:
     """复用 upgrade.diff_report：返回 (changed, source_missing, 对比项数)。"""
     source_names = upgrade_lib.source_script_manifest(ctx.source)
@@ -489,20 +564,23 @@ def upgrade_diff(ctx: Context, manifest: dict) -> tuple[list[str], list[str], in
 
 
 def check_install_project_source(ctx: Context) -> Check:
+    manifest, error = load_manifest(ctx.root)
+    if manifest is not None and ("assets" in manifest or "cliVersion" in manifest):
+        return Check("install.project_source", SKIP,
+                     "新布局无项目受管脚本（技能资产一致性由 install.source_user 校验）")
     if ctx.source is None:
         return Check("install.project_source", SKIP, ctx.source_note,
                      "传 --source <技能源目录> 后重跑")
-    manifest, error = load_manifest(ctx.root)
     if manifest is None:
         status = SKIP if error.startswith("缺少") else FAIL
         return Check("install.project_source", status, error,
-                     "运行 python3 scripts/init.py")
+                     "运行 crew init --yes")
     try:
         changed, source_missing, compared = upgrade_diff(ctx, manifest)
     except Exception as exc:  # noqa: BLE001 - 单检查异常不得打崩聚合器
         return Check("install.project_source", FAIL,
                      f"读取 upgrade 口径失败：{type(exc).__name__}: {exc}",
-                     "检查 scripts/upgrade.py 后重跑")
+                     "检查 crew upgrade 后重跑")
     problems: list[str] = []
     if source_missing:
         problems.append(f"源缺失受管脚本 {len(source_missing)} 项"
@@ -513,17 +591,21 @@ def check_install_project_source(ctx: Context) -> Check:
     if problems:
         return Check("install.project_source", FAIL,
                      "；".join(problems) + "（sha256_text 口径）",
-                     "python3 scripts/upgrade.py --apply --confirm"
+                     "crew upgrade --apply --confirm"
                      "（源新增受管脚本时可能需再跑一次）")
     return Check("install.project_source", PASS,
                  f"受管脚本与源一致（{compared} 项，sha256_text 口径）")
-
 
 def check_upgrade(ctx: Context) -> Check:
     manifest, error = load_manifest(ctx.root)
     if manifest is None:
         status = SKIP if error.startswith("缺少") else FAIL
-        return Check("upgrade", status, error, "运行 python3 scripts/init.py")
+        return Check("upgrade", status, error, "运行 crew init --yes")
+    if "assets" in manifest or "cliVersion" in manifest:
+        return Check("upgrade", SKIP,
+                     "新布局技能目录由 CLI 物化（manifest cliVersion/skillDir/assets）；"
+                     "一致性见 version.installed/install.source_user",
+                     "crew upgrade --apply --confirm")
     if ctx.source is None:
         return Check("upgrade", SKIP, ctx.source_note,
                      "传 --source <技能源目录> 后重跑")
@@ -534,7 +616,7 @@ def check_upgrade(ctx: Context) -> Check:
     except Exception as exc:  # noqa: BLE001
         return Check("upgrade", FAIL,
                      f"读取 upgrade 口径失败：{type(exc).__name__}: {exc}",
-                     "检查 scripts/upgrade.py 后重跑")
+                     "检查 crew upgrade 后重跑")
     problems: list[str] = []
     if changed:
         problems.append(f"待升级 {len(changed)} 项（{preview(changed)}）")
@@ -542,22 +624,25 @@ def check_upgrade(ctx: Context) -> Check:
         problems.append(f"manifest skillVersion={installed_version} != 源 {source_version}")
     if problems:
         return Check("upgrade", FAIL, "；".join(problems),
-                     "python3 scripts/upgrade.py --apply --confirm")
+                     "crew upgrade --apply --confirm")
     return Check("upgrade", PASS,
                  f"已是最新（manifest=源={source_version}，无待升级脚本；"
                  "版本一致不替代文件一致，文件哈希见 install.project_source）")
 
-
 def check_init(ctx: Context) -> Check:
     script = ctx.root / "scripts/init.py"
     if not script.is_file():
+        if project_skill_dir(ctx.root) is not None:
+            return Check("init", SKIP,
+                         "新布局无项目 scripts/init.py（init 由全局 crew CLI 承担）",
+                         "运行 crew init --check 复核")
         return Check("init", SKIP, "项目缺 scripts/init.py（未安装）",
-                     "运行 python3 scripts/init.py --yes")
+                     "运行 crew init --yes")
     rc, stdout, stderr = run_script(
         script, ["--root", str(ctx.root), "--check"], ctx.root, ctx.timeout)
     if rc is None:
         return Check("init", FAIL, f"init --check 执行失败：{stderr.strip()[:200]}",
-                     "检查 scripts/init.py 可执行性后重跑")
+                     "检查 init 可执行性后重跑")
     fail_lines = [
         line.strip() for line in stdout.splitlines()
         if line.startswith(("[缺失/失败]", "[过期]"))
@@ -573,16 +658,18 @@ def check_init(ctx: Context) -> Check:
         if "未接入编排引用" in detail:
             return Check("init", FAIL,
                          f"已安装但编排接入待修复（rc=2）：{detail}",
-                         "python3 scripts/init.py --yes（脚本自动补引用行/编排文件）")
+                         "crew init --yes（自动补引用行/编排文件）")
         return Check("init", SKIP, f"未安装/待初始化（rc=2）：{detail}",
-                     "python3 scripts/init.py --yes")
+                     "crew init --yes")
     return Check("init", FAIL, f"init --check rc={rc}：{detail}",
-                 "按 init 输出修复后重跑 python3 scripts/init.py --check")
-
+                 "按 init 输出修复后重跑 crew init --check")
 
 def _doctor_json(ctx: Context, extra: list[str]) -> tuple[dict | None, str, int | None]:
     script = ctx.root / "scripts/doctor.py"
     if not script.is_file():
+        if project_skill_dir(ctx.root) is not None:
+            return None, ("新布局无项目 scripts/doctor.py"
+                          "（doctor 由全局 crew CLI 承担，未安装）"), None
         return None, "项目缺 scripts/doctor.py（未安装）", None
     rc, stdout, stderr = run_script(
         script,
@@ -604,7 +691,7 @@ def check_doctor(ctx: Context) -> Check:
     data, error, _ = _doctor_json(ctx, [])
     if data is None:
         status = SKIP if "未安装" in error else FAIL
-        return Check("doctor", status, error, "运行 python3 scripts/init.py --yes"
+        return Check("doctor", status, error, "运行 crew init --yes"
                      if status == SKIP else "修复 doctor 后重跑")
     summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
     fail_count = int(summary.get("fail") or 0)
@@ -616,7 +703,7 @@ def check_doctor(ctx: Context) -> Check:
                  if isinstance(item, dict) and item.get("status") == "fail"]
         ids = preview([str(item.get("id")) for item in items[:5]])
         return Check("doctor", FAIL, f"fail={fail_count}（{ids}）；{counts}",
-                     "python3 scripts/doctor.py --root . --profile release --strict")
+                     "crew doctor --root . --profile release --strict")
     return Check("doctor", PASS, f"fail=0（{counts}）")
 
 
@@ -664,7 +751,7 @@ def check_guard_helm(ctx: Context) -> Check:
     if actual != expected:
         return Check("guard.helm", FAIL,
                      f"运行中 guard --helm={actual} != 现役舵 {expected}（{how}）",
-                     f"以现役舵重启 guard：python3 scripts/crew-guard.py"
+                     f"以现役舵重启 guard：crew guard"
                      f"（换舵后可显式 --helm {expected} 覆盖）")
     return Check("guard.helm", PASS, f"guard --helm={actual} 与现役舵一致（{how}）")
 
@@ -674,14 +761,14 @@ def check_guard_doctor(ctx: Context) -> Check:
     if data is None:
         status = SKIP if "未安装" in error else FAIL
         return Check("guard.doctor", status, error,
-                     "运行 python3 scripts/init.py --yes" if status == SKIP
+                     "运行 crew init --yes" if status == SKIP
                      else "修复 doctor 后重跑")
     items = [item for item in data.get("items", [])
              if isinstance(item, dict) and item.get("id") == "runtime.guard"]
     if not items:
         return Check("guard.doctor", FAIL,
                      f"doctor 未返回 runtime.guard 项（rc={rc}）",
-                     "python3 scripts/doctor.py --only runtime.guard 排查")
+                     "crew doctor --only runtime.guard 排查")
     item = items[0]
     status = str(item.get("status") or "")
     detail = str(item.get("detail") or "")
@@ -826,7 +913,7 @@ def build_parser() -> argparse.ArgumentParser:
                 "git-common-dir 的宿主工作区 → 同级 my-skills 目录；定位不到 skip 注明。"))
     parser.add_argument("--root", default=".", help="项目仓根（默认 cwd）")
     parser.add_argument(
-        "--source", help="技能源目录（默认：脚本自身所在技能副本，其次配置 skillRoot）")
+        "--source", help="技能源目录（默认：技能源自身，其次项目技能目录，最后旧 skillRoot）")
     parser.add_argument("--dry-run", action="store_true",
                         help="只读模式（默认行为；兼容发布剧本显式传参）")
     parser.add_argument(

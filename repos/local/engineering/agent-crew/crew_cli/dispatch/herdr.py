@@ -406,7 +406,7 @@ def check_worker_ctx(name: str, role: str | None,  # noqa: C901, PLR0912, PLR091
             raise DispatchError(
                 f"目标 firstmate {name} ctx {ratio:.0%} ≥{handoff:.0%} 交接线："
                 "停止派新切片；请其完成当前切片后按交接通道移交"
-                "（`crew-msg.py write --status done --to <helm> --via herdr`），"
+                "（`crew msg write --status done --to <helm> --via herdr`），"
                 "并换副舵（启动新副舵接替）。", 1)
         if ratio >= warn:
             if compact:
@@ -414,7 +414,7 @@ def check_worker_ctx(name: str, role: str | None,  # noqa: C901, PLR0912, PLR091
             raise DispatchError(
                 f"目标 firstmate {name} ctx {ratio:.0%} ≥{warn:.0%} 预警线："
                 "停止接新切片；请其完成当前切片后按交接通道移交"
-                "（`crew-msg.py write --status done --to <helm> --via herdr`），"
+                "（`crew msg write --status done --to <helm> --via herdr`），"
                 "或先降低上下文再续派。", 1)
         return ratio, f"ctx {ratio:.0%}"
     if ratio is None:
@@ -432,7 +432,7 @@ def check_worker_ctx(name: str, role: str | None,  # noqa: C901, PLR0912, PLR091
             return ratio, f"ctx {ratio:.0%}（compact 投递放行）"
         raise DispatchError(
             f"目标 {name} ctx {ratio:.0%} >40%：拒绝派新切片，先让 worker "
-            f"/compact（用 `dispatch.py prompt --agent {name} --compact` 投递，"
+            f"/compact（用 `crew dispatch prompt --agent {name} --compact` 投递，"
             "compact 前按保真清单写全 plan/progress/findings），"
             "compact 后重试。" + COMPACT_CHECKLIST, 1)
     return ratio, f"ctx {ratio:.0%}"
@@ -871,9 +871,9 @@ def _helm_tab_hint(root: Path, role: str, info: dict) -> str:
     workspace = info.get("workspace") or "<ws>"
     return (
         "worker 请用独立 tab：\n"
-        f"  python3 scripts/dispatch.py --root {root} tab create "
+        f"  crew dispatch --root {root} tab create "
         f"--workspace {workspace} --label <流>·<角色> --cwd {root}\n"
-        f"  python3 scripts/dispatch.py --root {root} start --role {role} "
+        f"  crew dispatch --root {root} start --role {role} "
         "--pane <新pane>")
 
 
@@ -949,7 +949,7 @@ def _warn_pane_split_helm_tab(root: Path, pane: str) -> None:
     print(
         "dispatch: 警告：源 pane "
         f"{pane} 在总舵 tab「{info['label'] or info['tab']}」——仅为临时操作，"
-        "worker 请用独立 tab（dispatch.py tab create ...，见 dispatch.py start --help）。",
+        "worker 请用独立 tab（crew dispatch tab create ...，见 crew dispatch start --help）。",
         file=sys.stderr)
     _log_helm_tab(root, "split", info, pane=pane, result="warn", source=pane)
 

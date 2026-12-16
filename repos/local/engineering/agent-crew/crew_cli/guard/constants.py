@@ -29,7 +29,7 @@ CLAUDE_RUN_MAX_AGE_SECONDS = 24 * 3600
 # os.kill 的 pid_t 为 32 位有符号；超出范围（如 2**63）报 OverflowError，按无效 pid 处理
 PID_MAX_VALID = 2 ** 31 - 1
 
-# 交接启动前 progress 轮转保留条数（与 plan-status.py --rotate 默认一致；显式常量便于审计）
+# 交接启动前 progress 轮转保留条数（与 crew plan status --rotate 默认一致；显式常量便于审计）
 ROTATE_KEEP = 10
 
 PROBE_NAME_PREFIXES = ("s9-", "probe-", "test-")
@@ -258,9 +258,9 @@ UNCONSUMED_LOG_WINDOW = 400
 
 UNCONSUMED_WAKE_TEMPLATE = (
     "[guard 未消费唤醒] 你名下有 {count} 项未消费回执/被拒派单：\n{items}\n"
-    "请运行 `python3 scripts/crew-msg.py ls --unread` 消费并处置；"
+    "请运行 `crew msg ls --unread` 消费并处置；"
     "被拒派单明细见 <crew>/agent-log.jsonl 的 result=refused 行"
-    "（重投：`dispatch.py prompt --message-file <文件>`）。")
+    "（重投：`crew dispatch prompt --message-file <文件>`）。")
 
 # T141：工位接单后停滞——done 且本任务无回执、completion_seq 连续
 # STALL_MIN_SECONDS 未变（无新输出）交由引擎决策（重投/升级）。
@@ -279,7 +279,7 @@ APPROVAL_RESIDUAL_MINUTES = 30
 # 紧跟数字（call_01 / call_00_<随机> 均合法，call_x 为日志侧产物）。
 CALL_ID_NORMAL_RE = re.compile(r"call_\d")
 
-# T69②（2.2.28 Captain 口径，与 dispatch.py 同值同清单）：worker ctx 扫描阈值——
+# T69②（2.2.28 Captain 口径，与 crew dispatch 同值同清单）：worker ctx 扫描阈值——
 # >40% 收进 reason（唤醒只留原因，动作见 ctxalert/派单门）。helm 由 _excluded
 # 排除；firstmate 纳入扫描（T169/FB-106），阈值读 helm.ctxWarn/helm.ctxHandoff
 # （默认 0.55/0.60，`>=` 语义、等值先判 handoff），告警写独立 kind=firstmate_ctx。

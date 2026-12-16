@@ -1,4 +1,4 @@
-"""crew guard CLI：原 crew-guard.py 参数/输出/退出码等价；子命令 night/watch/events/watchdog。"""
+"""crew guard CLI：原 crew guard 参数/输出/退出码等价；子命令 night/watch/events/watchdog。"""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ GUARD_EPILOG = """\
 零参数长驻：helm 取配置 helm.agentName（缺省派生 helm-<project slug>），轮询默认
 120s；--root/--helm/--interval 均可选，仅在排障或换舵后显式覆盖。
 
-叫醒口径：有待办 + 无在跑 worker 连续 2 轮（在跑三源见 crew-workers.py：working
+叫醒口径：有待办 + 无在跑 worker 连续 2 轮（在跑三源见 crew workers：working
 + 后台 shell 在跑 + 未消费回执/在途任务；非 working 在途同样不算空闲）；完成差集边沿
 （FB-057①）——任一
 worker 从 working 消失（探针排除）即叫醒核收（不要求全部转 idle/有待办；受
@@ -50,7 +50,7 @@ guard.wakeCooldownMinutes 全局冷却，默认 10 分钟；被吞边沿持久�
 不受全局冷却门限制；补发前核对回执已消费则丢弃，无法判定照常补发但保留待再核），
 interrupt 档注入失败按心跳重试、3 次后按通知契约落 helm inbox 兜底）；无回执
 的完成在叫醒正文点名工位（总舵据此读 pane 催办），有回执只报计数；新工位排队
-派单（<crew-dir>/prompt-queue）在 worker idle 后自动 `dispatch.py prompt --flush`
+派单（<crew-dir>/prompt-queue）在 worker idle 后自动 `crew dispatch prompt --flush`
 重投（失败 10 分钟重试）；中断残留 `.inflight-*` 在下次 flush 恢复并重投
 （at-least-once，损坏转人工）；
 blocked 与 awaiting_approval 单独叫醒；pending 真 idle 按
@@ -73,16 +73,16 @@ Backlog ⏸ 两态：含外部条件语义（待 Captain/待 C/留 Captain/待�
 （文本带阻塞列全文，供到期解析）；
 在跑 worker = Herdr agent_status == working + `<crew-dir>/runs/` 存活注册 +
 非 working 在途工位（后台 shell 在跑 / 未消费回执 / prompt-queue 在途；唯一实现
-`crew_workers.py`，CLI `crew-workers.py --active`；读不到标 unknown 不默认 idle）
-（`crew-claude.py run` 写入；死 pid/坏 JSON/缺 pid 忽略并记日志；存活注册需进程
+`crew_workers.py`，CLI `crew workers --active`；读不到标 unknown 不默认 idle）
+（`crew claude run` 写入；死 pid/坏 JSON/缺 pid 忽略并记日志；存活注册需进程
 身份/年龄核验，pid 复用按死处理并删除注册）；
 排除总舵自身与 Captain*（按 agent 名）；blocked 判定排除测试探针（agent 名
 s9-/probe-/test- 前缀，或 cwd 在 /tmp 下），真实 blocked 仍叫醒。cwd 隔离：统计
 cwd 在本仓或 linked worktree（git worktree list --porcelain）内的 agent，以及
 dispatch-agents.json 托管（按 pane/名字命中，role=helm 除外）的工位；外部项目
 非托管 agent 忽略；cwd 缺失/不可解析时沿用旧口径包含。优先 herdr agent prompt <helm>；总舵 pane
-聚焦时写 <crew-dir>/guard.wake + 通知。叫醒时执行 plan-status.py --check-fresh；
-每 5 分钟顺带执行 plan-status.py --write。正常零 stdout，事件写 <crew-dir>/guard.log。
+聚焦时写 <crew-dir>/guard.wake + 通知。叫醒时执行 crew plan status --check-fresh；
+每 5 分钟顺带执行 crew plan status --write。正常零 stdout，事件写 <crew-dir>/guard.log。
 
 guard.wake 过期：首行 `generated_at: <ISO8601 Z>`（兼容旧格式裸 ISO 首行）；
 超过 7200s 或首行无法解析的遗留 wake 在每轮开始时删除并记 guard.log（fail-safe），
@@ -121,7 +121,7 @@ guard.ctxalert 并持久化计数）；pane 先按 agent 名解析，名字缺�
 解析不到时 fail-safe 不动作）。
 ctxWarn（默认 55%）写 <crew-dir>/guard.handoff phase=warn 并通知/叫醒，此后每 +5%（50k）
 或 30 分钟重提醒一次（文案带当前值与距交接线差值），同步 guard.wake 留痕；
-ctxHandoff（默认 60%）一次性 `dispatch.py tab create` 新 tab（配置 helm.tabLabel
+ctxHandoff（默认 60%）一次性 `crew dispatch tab create` 新 tab（配置 helm.tabLabel
 默认「总舵」）→ `start --name <继任>` → `prompt` → 首报后 close 旧 pane，确认旧 tab
 无剩余 pane 后 close 旧 tab；guard.handoff 记录 oldTab/newTab（旧文件缺字段时只关旧 pane）；
 总舵 tab 永不 split。旧舵按 handoff old 身份判定且不杀：working 时保持 started 等待；
@@ -143,7 +143,7 @@ mismatch / missing_handoff_tab），反查不到（pane/agent 消失）不按未
 pane/tab 非现役、非聚焦、非白名单时经 dispatch 关 pane（tab 无剩余 pane 再关 tab）；
 其余只记日志；每份 handoff 只尝试/记录一次（handoff reclaim 标记，重启不重复）。
 周期回收（D-7）：每 REAPER_EVERY_ROUNDS（默认 15）轮调用
-`crew-reaper.py --apply --json`；脚本不存在/失败只记 guard.log，不阻断值守。
+`crew reaper --apply --json`；脚本不存在/失败只记 guard.log，不阻断值守。
 
 周复盘兜底：仅当 feedback 复盘信箱 `待复盘` >0、无在跑 worker 且最近 retro 报告超期
 （config retro.periodDays，默认 7，夹取 1–30）时叫醒，每日最多一次
@@ -155,7 +155,7 @@ fail-safe 到 3 并记日志）轮找不到 --helm agent 时，guard.log 记「�
 warn/started（换舵窗口）不累计、不退出，phase 缺失/done 正常累计。退出走正常
 返回流程，guard.lock 由 main 的 finally 释放。
 
-兜底建议：30–60 分钟 cron 只检查 guard 进程存活（如 pgrep -f crew-guard.py），
+兜底建议：30–60 分钟 cron 只检查 guard 进程存活（如 pgrep -f crew guard），
 本脚本不自动创建 cron。
 """
 

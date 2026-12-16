@@ -10,14 +10,14 @@
 默认只读工具白名单 + 超时，报告/stderr/rc/meta 一次落盘，失败快速报并非零退出。
 
 用法：
-  python3 scripts/crew-claude.py run --role <role> --prompt <prompt.md> \\
+  crew claude run --role <role> --prompt <prompt.md> \\
       --out-dir <证据目录> [--name <文件前缀>] [--playbook <剧本>] \\
       [--timeout 1500] [--config <orchestration.json>] [--root <项目根>] \\
       [--claude-bin <claude 可执行文件>]
 
 模型解析优先级：`agents.playbooks.<playbook>.roles.<role>` >
 `agents.roles.<role>` > `agents.default`；命中条目的 backend 必须是 claude，否则拒绝
-并提示改用对应通道（qoder/opencode 用 `dispatch.py start`）。
+并提示改用对应通道（qoder/opencode 用 `crew dispatch start`）。
 
 产出（`<out-dir>/<name>.{md,stderr,rc,meta.json}`）：
   .md         claude stdout（报告原文）
@@ -160,9 +160,9 @@ def validate_agent(entry: dict, source: str, role: str) -> tuple[str, str]:
     backend = backend.strip() if isinstance(backend, str) else ""
     if backend != "claude":
         hint = {
-            "qoder": "用 python3 scripts/dispatch.py start --runtime qoder ...",
-            "opencode": "用 python3 scripts/dispatch.py start --runtime opencode ...",
-        }.get(backend, "改用对应 backend 的通道（dispatch.py start --runtime <runtime>）")
+            "qoder": "用 crew dispatch start --runtime qoder ...",
+            "opencode": "用 crew dispatch start --runtime opencode ...",
+        }.get(backend, "改用对应 backend 的通道（crew dispatch start --runtime <runtime>）")
         raise UsageError(
             f"role={role} 命中 {source} 的 backend={backend or '<空>'}，不是 claude；{hint}")
     model = entry.get("model")
@@ -218,7 +218,7 @@ def register_run(root: Path, role: str, backend: str, model: str,
             "started_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "out_dir": str(out_dir.resolve()),
             "root": str(root),
-            "command": "crew-claude.py run",
+            "command": "crew claude run",
         }
         crew_util.atomic_write_text(
             path, json.dumps(payload, ensure_ascii=False))
@@ -469,7 +469,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="crew-claude.py",
         description="backend=claude 统一执行器：按 --model（缺省取配置 agents）选择模型、只读+超时、证据一次落盘。",  # noqa: E501
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="示例：python3 scripts/crew-claude.py run --role adversary "
+        epilog="示例：crew claude run --role adversary "
                "--prompt .scratch/prompt.md --out-dir .planning/x/evidence")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="执行一次只读 claude 调用并落盘证据")

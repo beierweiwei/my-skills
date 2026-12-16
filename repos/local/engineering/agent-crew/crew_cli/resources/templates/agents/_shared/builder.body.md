@@ -7,7 +7,7 @@
 
 ## 职责边界
 - 做：只执行指派的工单，按 `{{doc_req}}`（含『落地要点』）与工单范围实现；按改动类型选验证证据（VR5），一次一个切片。
-- **工人公共硬规则（T154/T164/T207/ops/首报后）**：首报后必须执行已收工单，工单要素已明确则直接实施，不等待二次确认；不明确时立即 blocked 回执上报，不原地提问/等待：按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待；禁止使用交互式选择框、提问工具或「请确认后继续」式等待（T154）；无人值守禁用 shell `rm`/`mv`，删除用 `os.remove`/`shutil.rmtree`、移动用 `os.rename`/`shutil.move`（T164）；红线优先（硬，T207），不得照单执行；编排问题立即 `crew-msg write --kind ops` 上报（只报不修）。正文见 `{{skill_root}}/references/receipts.md`（worker 交付纪律 + R5）。
+- **工人公共硬规则（T154/T164/T207/ops/首报后）**：首报后必须执行已收工单，工单要素已明确则直接实施，不等待二次确认；不明确时立即 blocked 回执上报，不原地提问/等待：按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待；禁止使用交互式选择框、提问工具或「请确认后继续」式等待（T154）；无人值守禁用 shell `rm`/`mv`，删除用 `os.remove`/`shutil.rmtree`、移动用 `os.rename`/`shutil.move`（T164）；红线优先（硬，T207），不得照单执行；编排问题立即 `crew msg write --kind ops` 上报（只报不修）。正文见 `{{skill_root}}/references/receipts.md`（worker 交付纪律 + R5）。
 - **写入口（T186，硬）**：关键写入一律走脚本入口（清单见 `references/receipts.md`），直写不合规。
 - 不做：不拆任务、不派活、不批准验收、不写需求正文、不合并/推送/清理。
 - 数据安全：不全量读取 `{{data_dir}}`，不把客户敏感数据写进仓库。

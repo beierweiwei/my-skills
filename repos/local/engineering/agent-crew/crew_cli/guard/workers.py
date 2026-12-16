@@ -8,7 +8,7 @@ dispatch 启在外部 worktree 的工位；总舵又凭早前一次采样断言�
 本模块是唯一判据（G4 三源同刻）：枚举 `<crew-dir>/dispatch-agents.json` 的托管工位
 （排除 role=helm），同一时刻核对——
 1. Herdr `agent_status`：working 即 active；找不到/解析失败标 unknown，不默认 idle；
-2. `<crew-dir>/runs/` 存活注册（headless `crew-claude.py run`）：存活 pid 即 active，
+2. `<crew-dir>/runs/` 存活注册（headless `crew claude run`）：存活 pid 即 active，
    存活须过 cmdline 校验（pid 复用剔除）；死 pid/坏 JSON 忽略，runs 目录不可读标 unknown；
    与 dispatch 工位合并计数：活跃工位 pane 前台进程 pid 与 runs 注册 pid 相同时
    只计一次（优先算工位），拿不到 pid 时各源相加、不去重；
@@ -17,7 +17,7 @@ dispatch 启在外部 worktree 的工位；总舵又凭早前一次采样断言�
 
 输出每个工位 `{name,pane,role,agent_status,background_shells,background_unknown,
 receipt_pending,in_flight,active,reasons}` 与 headless 运行明细 `claudeRuns`，
-供 CLI（crew-workers.py）与 guard 共用。纯函数 `evaluate` 不读盘，`collect` 负责取数；
+供 CLI（crew workers）与 guard 共用。纯函数 `evaluate` 不读盘，`collect` 负责取数；
 进程/注册读取失败一律降 unknown，不把「看不到」当「空闲」。
 """
 
@@ -48,7 +48,7 @@ HELPER_MARKERS = ("mcp-server", "z_ai", "modelcontextprotocol")
 KNOWN_STATUSES = frozenset(
     {"working", "idle", "done", "blocked", "starting", "unknown", "missing"})
 
-# headless 运行注册（`crew-claude.py run` 写入 `<crew-dir>/runs/*.json`）：
+# headless 运行注册（`crew claude run` 写入 `<crew-dir>/runs/*.json`）：
 # 与 guard `_claude_runs` 同一口径——cmdline 含 marker 才算本人，超龄且无法核验剔除。
 CLAUDE_PROCESS_MARKER = "crew-claude"
 CLAUDE_RUN_MAX_AGE_SECONDS = 24 * 3600
@@ -209,7 +209,7 @@ def _run_age_seconds(started_at: object, now: float) -> float | None:
 
 
 def read_claude_runs(crew_dir: Path, *, now: float | None = None) -> dict:  # noqa: C901
-    """`<crew-dir>/runs/*.json` 的存活注册（headless `crew-claude.py run`）。
+    """`<crew-dir>/runs/*.json` 的存活注册（headless `crew claude run`）。
 
     返回 `{"runs": [...], "unknown": bool}`：
     - 存活判定与 guard `_claude_runs` 同口径：pid 存活（PermissionError 视为活）、

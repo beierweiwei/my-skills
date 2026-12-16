@@ -180,7 +180,7 @@ def flow_active_finding(
         f"归属活跃流：{detail}；只报告不自动关闭（FB-061）", None,
         "流收口（全部 Phase complete）后由 pane-audit 自动回收，"
         "或人工确认后关闭："
-        f"`python3 scripts/dispatch.py tab close --tab {tab_id}`",
+        f"`crew dispatch tab close --tab {tab_id}`",
     )
 
 
@@ -320,7 +320,7 @@ def flow_reclaim_finding(  # noqa: C901, PLR0913
             "flow-complete-tab", tab_id, label, f"{detail}；tab 当前聚焦，仅报告",
             None,
             "确认无在看在用后关闭："
-            f"`python3 scripts/dispatch.py tab close --tab {tab_id}`",
+            f"`crew dispatch tab close --tab {tab_id}`",
         )
     return Finding(
         "flow-complete-tab", tab_id, label, detail, "tab",

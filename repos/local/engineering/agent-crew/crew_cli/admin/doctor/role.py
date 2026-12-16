@@ -349,7 +349,7 @@ class RoleChecks:
         return Result("role.overlay_budget", "pass", detail)
 
     def _handover_required_bytes(self) -> tuple[int | None, str]:
-        """跑技能自带 plan-status.py --handover，解析「本次必读字节」；不可用返回 None+原因。
+        """跑技能自带 crew plan status --handover，解析「本次必读字节」；不可用返回 None+原因。
         portfolio 目录按配置 portfolioDir（缺省 .planning/portfolio），不硬编码。"""
         config = self.config() or {}
         pdir = str(config.get("portfolioDir") or ".planning/portfolio").rstrip("/")
@@ -406,7 +406,7 @@ class RoleChecks:
             return Result(
                 "role.composed", "fail",
                 "旧 runtime 角色文件残留：" + "、".join(legacy[:8])
-                + f"（共 {len(legacy)} 个）；迁移：python3 scripts/init.py --yes",
+                + f"（共 {len(legacy)} 个）；迁移：crew init --yes",
             )
         entries = self.role_entries()
         return Result(
@@ -525,7 +525,7 @@ class RoleChecks:
         if legacy:
             return Result("role.discovery.qoder", "fail",
                           "旧 Qoder 角色文件残留：" + "、".join(legacy[:5])
-                          + "；迁移：python3 scripts/init.py --yes")
+                          + "；迁移：crew init --yes")
         return Result("role.discovery.qoder", "pass",
                       "角色源统一在 .crew/agents，不依赖 Qoder 注册文件")
 
@@ -539,7 +539,7 @@ class RoleChecks:
         if legacy:
             return Result("role.discovery.opencode", "fail",
                           "旧 opencode 角色文件残留：" + "、".join(legacy[:5])
-                          + "；迁移：python3 scripts/init.py --yes")
+                          + "；迁移：crew init --yes")
         return Result("role.discovery.opencode", "pass",
                       "角色源统一在 .crew/agents；opencode 仅运行时注册 shim（.crew/runtime）")
 
@@ -554,7 +554,7 @@ class RoleChecks:
         if legacy:
             return Result("role.discovery.claude", "fail",
                           "旧 claude 角色文件残留：" + "、".join(legacy[:5])
-                          + "；迁移：python3 scripts/init.py --yes")
+                          + "；迁移：crew init --yes")
         return Result("role.discovery.claude", "pass",
                       "角色源统一在 .crew/agents，不依赖 .claude/agents 角色文件")
 
@@ -576,8 +576,8 @@ class RoleChecks:
             return Result(
                 "role.progress_guard", "fail",
                 f"{len(hits)} 处直接读写 progress.md 指引：{'、'.join(hits[:8])}",
-                next=("progress 是 Captain 面：读取走 crew-ops.py progress tail / "
-                      "plan-status.py --brief，写入走 crew-ops.py progress append；"
+                next=("progress 是 Captain 面：读取走 crew ops progress tail / "
+                      "crew plan status --brief，写入走 crew ops progress append；"
                       "见 references/role-extension.md"),
             )
         return Result("role.progress_guard", "pass", "角色文件无直接读写 progress.md 指引")
@@ -602,8 +602,8 @@ class RoleChecks:
             return Result(
                 "role.legacy_layout", "fail",
                 "；".join(problems[:10]),
-                next=("迁移：python3 scripts/upgrade.py --apply --confirm "
-                      "（或 python3 scripts/init.py --yes）；旧 .git/crew → .crew/runtime，"
+                next=("迁移：crew upgrade --apply --confirm "
+                      "（或 crew init --yes）；旧 .git/crew → .crew/runtime，"
                       "旧 runtime 角色文件清理；说明见 references/role-extension.md"),
             )
         return Result("role.legacy_layout", "pass", "无旧布局残留（.crew 统一布局）")

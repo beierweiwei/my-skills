@@ -511,5 +511,5 @@ def check_project_layout(skill_root: Path, project: Path | None,  # noqa: C901, 
                 if pattern.search(line):
                     issues.append((
                         rel, lineno, "progress-guard",
-                        "角色文件不得教直接读写 progress.md；改走 crew-ops.py progress tail/append",
+                        "角色文件不得教直接读写 progress.md；改走 crew ops progress tail/append",
                     ))

@@ -157,7 +157,7 @@ class DoctorRuntimeTest(unittest.TestCase):
         item = self.fx.item(report, "runtime.guard")
         self.assertEqual("warn", item["status"], item)
         self.assertIn("guard.lock 缺失", item["detail"])
-        self.assertIn("python3 scripts/crew-guard.py", item["next"])
+        self.assertIn("crew guard", item["next"])
         self.assertNotIn("--helm", item["next"])
         self.assertNotIn("--interval", item["next"])
 
@@ -200,7 +200,7 @@ class DoctorRuntimeTest(unittest.TestCase):
         rc, report = self.fx.doctor_json("--only", "runtime.guard")
         self.assertEqual(0, rc, report)
         next_step = self.fx.item(report, "runtime.guard")["next"]
-        self.assertIn("python3 scripts/crew-guard.py", next_step)
+        self.assertIn("crew guard", next_step)
         self.assertNotIn("--helm", next_step)
         self.assertNotIn("--interval", next_step)
 

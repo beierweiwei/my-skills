@@ -119,7 +119,7 @@ class MaintenanceMixin:
         self.handoff_stale_rounds = 0
 
     def _maybe_run_reaper(self) -> None:
-        """D-7：按固定轮次间隔调用 `crew-reaper.py --apply --json`。
+        """D-7：按固定轮次间隔调用 `crew reaper --apply --json`。
 
         脚本不存在/退出非 0/异常只记 guard.log，不阻断值守、不影响待办与叫醒。
         """
@@ -534,7 +534,7 @@ class MaintenanceMixin:
                 f"guard 容量超限：crew 工位 {total2} > hard={cfg['hard']}，"
                 "安全回收后仍超限，dispatch start 已拒建新工位。必须关闭清单：\n"
                 f"{listing}\n"
-                "处置：逐个 `python3 scripts/dispatch.py close <agent>`（working/"
+                "处置：逐个 `crew dispatch close <agent>`（working/"
                 "blocked 先人工处置），或人工评估后 `dispatch start --force`。")
             if should_escalate:
                 message += ("\n超限已持续 ≥60 分钟，升级通知 Captain。")

@@ -76,7 +76,7 @@ def cmd_close(args: argparse.Namespace, root: Path) -> int:
                 args.force and (args.reason or "").strip()):
             message = (
                 f"拒绝关闭：{args.agent} 当前 {agent_status}（在跑任务/阻塞中）。"
-                "确认要关请用：dispatch.py close --agent <名> --force"
+                "确认要关请用：crew dispatch close --agent <名> --force"
                 " --reason '<原因>'（留痕）；或等其转 idle/done 再关。")
             print(f"[拒绝] {message}", file=sys.stderr)
             append_log(root, {

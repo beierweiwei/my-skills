@@ -99,7 +99,7 @@ crew dispatch --root <主仓根> worktree create \
 | 当前树归属 | `crew worktree-watch --whereami --expect-path/--expect-branch`（可用） | 开工/合并前必跑，输出写证据 |
 | worktree 改了 `.planning` | `crew worktree-watch --check-scope`（T93：**base diff + 工作区**联合检测，已提交或未提交的 `.planning/` 变更均 rc=1；base 优先级 sidecar `base` 分支 → 主仓 HEAD → sidecar `base_commit` 兜底，`git diff <base>...HEAD` 三点以 merge-base 为准，主仓侧 plan 提交不算本树越界；`--no-renames` 使 rename-out 也检出） | 开工/收口前跑；有输出即停，plan 回主仓写 |
 | 回执闸门 plan 引用指向哪棵树 | `resolve_gate_root()` 优先 `git worktree list` 首项（主仓）`.planning`；主仓缺失才 fail-open 回退；`gate.gateRoot` 记实际根 | 回执 `gate.gateRoot` 应为主仓路径 |
-| 越界写文件 | `crew-ticket precommit` 有 numstat 提示（不阻断） | 工单写明只写路径；收口核验 diff 范围 |
+| 越界写文件 | `crew ticket precommit` 有 numstat 提示（不阻断） | 工单写明只写路径；收口核验 diff 范围 |
 
 ## 收尾四步
 

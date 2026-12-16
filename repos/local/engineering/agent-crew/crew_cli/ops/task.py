@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """统一任务域薄 CLI：人和 agent 共用。
 
-只做参数映射与查询展示；写操作复用 `crew-state.py transition`（内部即
+只做参数映射与查询展示；写操作复用 `crew state transition`（内部即
 `crew_protocol` 事件），不复制状态机/权限/依赖逻辑。默认输出人类表格，
 `--json` 供自动化。
 """
@@ -442,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit:
         raise
     except protocol.CorruptEventLog as exc:
-        print(f"corrupt: {exc}; run crew-state.py recover", file=sys.stderr)
+        print(f"corrupt: {exc}; run crew state recover", file=sys.stderr)
         return 3
     return 0
 

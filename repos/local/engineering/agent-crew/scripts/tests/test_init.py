@@ -122,7 +122,7 @@ class InitV21Test(unittest.TestCase):
         code, out = self.run_init("--yes")
         self.assertEqual(code, 0, out)
         self.assertIn("提示：未检测到值守 guard", out)
-        self.assertIn("crew-guard.py", out)
+        self.assertIn("crew guard", out)
 
     def test_apply_guard_hint_silent_when_alive(self):
         crew = self.crew()
@@ -223,7 +223,7 @@ class InitV21Test(unittest.TestCase):
         before = agents.read_bytes()
         code, _out, err = self.run_init_capture("--yes")
         self.assertEqual(code, 1)
-        self.assertIn("python3 scripts/init.py --repair-agents", err)
+        self.assertIn("crew init --repair-agents", err)
         self.assertEqual(before, agents.read_bytes())
         code, out, err = self.run_init_capture("--repair-agents")
         self.assertEqual(code, 0, out + err)
