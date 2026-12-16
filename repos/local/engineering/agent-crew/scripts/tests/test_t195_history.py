@@ -215,7 +215,7 @@ class RoleRuleContractTest(unittest.TestCase):
         self.assertIn("快照", helm)
         firstmate = (SKILL / "templates/agents/_shared/firstmate.body.md").read_text(
             encoding="utf-8")
-        self.assertIn("crew-read.py history", firstmate)
+        self.assertIn("crew read history", firstmate)
         self.assertIn("未查不得断言", firstmate)
 
     def test_session_pickup_includes_history_step(self):

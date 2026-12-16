@@ -200,7 +200,7 @@ class G2RulesTextTest(unittest.TestCase):
     def test_g2_idle_wake_rounds_points_to_config(self):
         g2 = self.read_g2()
         self.assertIn("idleWakeRounds", g2, "G2 须保留空闲兜底开关")
-        self.assertIn("crew-guard.py --help", g2, "G2 参数默认值须指向可查来源")
+        self.assertIn("crew guard --help", g2, "G2 参数默认值须指向可查来源")
 
 
 if __name__ == "__main__":

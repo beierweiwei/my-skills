@@ -107,9 +107,9 @@ class SkillChecklistTest(unittest.TestCase):
         chunk = section(text, "### Phase 6:", "\n### Phase 7:")
         for phrase in (
             PHRASE,
-            "python3 scripts/doctor.py --only runtime.guard",
+            "crew doctor --only runtime.guard",
             "status=pass 且 detail 带 pid",
-            "python3 scripts/crew-guard.py",
+            "crew guard",
             "不得报发布收口",
         ):
             self.assertIn(phrase, chunk, f"release Phase 6 缺少：{phrase}")
@@ -142,7 +142,7 @@ class SkillChecklistTest(unittest.TestCase):
                 self.assertIn("升级", line)
                 self.assertIn("换舵", line)
                 self.assertIn("runtime.guard", line)
-                self.assertIn("python3 scripts/crew-guard.py", line)
+                self.assertIn("crew guard", line)
                 self.assertNotIn("--interval 120", line)
 
     def test_helm_templates_handover_checks_guard(self):
@@ -153,7 +153,7 @@ class SkillChecklistTest(unittest.TestCase):
                 with self.subTest(rel=rel):
                     self.assertIn("交接", line)
                     self.assertIn("runtime.guard", line)
-                    self.assertIn("python3 scripts/crew-guard.py", line)
+                    self.assertIn("crew guard", line)
                     self.assertNotIn("--interval 120", line)
 
     def test_firstmate_templates_rebuild_checks_guard(self):
@@ -165,13 +165,13 @@ class SkillChecklistTest(unittest.TestCase):
                     self.assertIn("换舵", line)
                     self.assertIn("重建", line)
                     self.assertIn("runtime.guard", line)
-                    self.assertIn("python3 scripts/crew-guard.py", line)
+                    self.assertIn("crew guard", line)
                     self.assertNotIn("--interval 120", line)
 
     def test_session_pickup_rebuild_phase_checks_guard(self):
         text = read("templates/playbooks/session-pickup.md")
         chunk = section(text, "### Phase 2:", "\n### Phase 3:")
-        for phrase in (PHRASE, "runtime.guard", "python3 scripts/crew-guard.py"):
+        for phrase in (PHRASE, "runtime.guard", "crew guard"):
             self.assertIn(phrase, chunk, f"session-pickup Phase 2 缺少：{phrase}")
         self.assertNotIn("--interval 120", chunk)
 
@@ -220,7 +220,7 @@ class ProjectChecklistTest(unittest.TestCase):
 
     def test_user_guide_mentions_guard_presence(self):
         text = self.read_project(PROJECT_GUIDE)
-        for phrase in (PHRASE, "runtime.guard", "python3 scripts/crew-guard.py"):
+        for phrase in (PHRASE, "runtime.guard", "crew guard"):
             self.assertIn(phrase, text, f"使用指南缺少：{phrase}")
         self.assertNotIn("--helm <当前舵>", text)
         self.assertIn("值守叫醒", text)

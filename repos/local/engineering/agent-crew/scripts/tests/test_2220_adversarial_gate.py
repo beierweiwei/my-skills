@@ -116,7 +116,7 @@ class RoleTemplateGateTest(unittest.TestCase):
         for rel in ROLE_FILES:
             lines = [
                 line for line in read(rel).splitlines()
-                if "pane-audit.py --apply" in line and "crew-reaper.py --apply --json" in line
+                if "crew pane-audit --apply" in line and "crew reaper --apply --json" in line
             ]
             with self.subTest(rel=rel):
                 self.assertTrue(lines, f"{rel} 定时自检未接入 crew-reaper 对账回收")

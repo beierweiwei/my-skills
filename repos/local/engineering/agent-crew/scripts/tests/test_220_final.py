@@ -165,9 +165,9 @@ class BugRegressionTest(unittest.TestCase):
         for forbidden in ("herdr agent start", "herdr agent prompt", "herdr tab create"):
             self.assertNotIn(forbidden, code, f"示例仍直写 {forbidden}")
         for required in (
-            "dispatch.py tab create",
-            "start-agent.sh",
-            "dispatch.py prompt",
+            "crew dispatch tab create",
+            "crew start-agent",
+            "crew dispatch prompt",
             "仅人工恢复",
         ):
             self.assertIn(required, text, f"缺少 {required}")

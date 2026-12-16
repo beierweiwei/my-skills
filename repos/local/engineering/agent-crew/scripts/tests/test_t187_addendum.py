@@ -195,7 +195,7 @@ class TemplateAndRoleTest(AddendumTestBase):
     def test_templates_and_startup_have_inbox_rule(self):
         shared = SCRIPTS.parent / "templates/agents/_shared"
         core = (SCRIPTS.parent / "references/orchestration-core.md").read_text(encoding="utf-8")
-        for phrase in ("首报只回", "禁止 `crew-msg.py ls` 全量", "长输出落"):
+        for phrase in ("首报只回", "禁止 `crew msg ls` 全量", "长输出落"):
             self.assertIn(phrase, core, "orchestration-core.md")
         for name in ("helm", "firstmate", "builder", "runner", "reviewer",
                      "scout", "planner"):
@@ -210,7 +210,7 @@ class TemplateAndRoleTest(AddendumTestBase):
         self.assertLessEqual(
             len(dispatch.CLAUDE_FIRST_INJECT_TEMPLATE.encode("utf-8")), 160)
         role_text = (shared / "builder.body.md").read_text(encoding="utf-8")
-        self.assertIn("crew-read.py", role_text)
+        self.assertIn("crew read", role_text)
 
     def test_role_runtime_variant(self):
         # T249：项目角色统一落 `.crew/agents/builder.md`（runtime 无关），

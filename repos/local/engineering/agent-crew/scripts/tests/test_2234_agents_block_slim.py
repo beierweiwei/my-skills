@@ -63,14 +63,14 @@ class AgentsBlockSlimTest(unittest.TestCase):
             "`references/crew-acceptance.md`",
             "`references/verification-redlines.md`",
             "`templates/playbooks/real-action-verification.md`",
-            "`python3 scripts/dispatch.py`",
-            "`python3 scripts/init.py`",
-            "`python3 scripts/upgrade.py`",
-            "`python3 scripts/doctor.py --json`",
+            "`crew dispatch`",
+            "`crew init`",
+            "`crew upgrade`",
+            "`crew doctor --json`",
             "必核 guard 存在",
             "runtime.guard",
-            "python3 scripts/crew-guard.py",
-            "plan-status.py --write",
+            "`crew guard`",
+            "crew plan status --write",
             "`templates/playbooks/`",
             "`.planning/playbooks/`",
             "F4/F6",
@@ -90,7 +90,7 @@ class AgentsBlockSlimTest(unittest.TestCase):
         lines = [line for line in read_template().splitlines() if "必核 guard 存在" in line]
         self.assertEqual(1, len(lines))
         for phrase in ("升级", "换舵", "runtime.guard",
-                       "python3 scripts/crew-guard.py"):
+                       "`crew guard`"):
             self.assertIn(phrase, lines[0])
 
     def test_init_render_succeeds(self):

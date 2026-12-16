@@ -128,8 +128,8 @@ class Nf003CheatsheetDispatchTest(unittest.TestCase):
 
     def test_dispatch_examples_and_readonly_commands_present(self):
         text = read(CHEATSHEET)
-        self.assertIn("dispatch.py prompt", text)
-        self.assertIn("dispatch.py tab create", text)
+        self.assertIn("crew dispatch prompt", text)
+        self.assertIn("crew dispatch tab create", text)
         for token in ("herdr agent list", "herdr agent get", "herdr agent read",
                       "herdr tab list", "herdr pane list", "send-keys", "仅人工恢复"):
             self.assertIn(token, text)

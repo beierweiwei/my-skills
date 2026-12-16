@@ -464,7 +464,7 @@ class HandoverBudgetTest(unittest.TestCase):
 
     def test_rules_f11_has_read_budget(self):
         line = rule_text("F11")
-        for keyword in ("上下文预算", "plan-status.py --brief", "32KB",
+        for keyword in ("上下文预算", "crew plan status --brief", "32KB",
                         "Decisions", "Deviation", "Backlog", "不整读"):
             self.assertIn(keyword, line, f"F11 缺少：{keyword}")
 
@@ -473,7 +473,7 @@ class HandoverBudgetTest(unittest.TestCase):
         line = next(
             line for line in text.splitlines() if line.startswith("4. **交接一屏优先**")
         )
-        for keyword in ("白名单", "plan-status.py --brief", "32KB",
+        for keyword in ("白名单", "crew plan status --brief", "32KB",
                         "Decisions", "Deviation", "Backlog", "不整读"):
             self.assertIn(keyword, line, f"§5.1 第 4 条缺少：{keyword}")
 
@@ -502,13 +502,13 @@ class ModelSelectionTest(unittest.TestCase):
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
         rules = read(DISPATCH)
-        self.assertIn("`python3 scripts/dispatch.py start --model <model>`", rules)
+        self.assertIn("`crew dispatch start --model <model>`", rules)
         readme = read("templates/playbooks/README.md")
         self.assertIn("references/dispatch.md", readme)
         cheatsheet = read("references/herdr-cheatsheet.md")
         for keyword in (
             "backend=claude",
-            "`python3 scripts/crew-claude.py run ...`",
+            "`crew claude run ...`",
             "不手拼 claude flag",
             "headless",
             "--runtime claude",
@@ -529,7 +529,7 @@ class ModelSelectionTest(unittest.TestCase):
             "`agents.playbooks.<playbook>.roles.<role>`",
             "`agents.default`",
             "`model` 为空＝该通道默认",
-            "`python3 scripts/dispatch.py start --model <model>`",
+            "`crew dispatch start --model <model>`",
             "空 model 不传",
             "切换/切回",
             "1–2 行",
@@ -543,9 +543,9 @@ class ModelSelectionTest(unittest.TestCase):
             "安装命令的 runtime 目标",
             "claude 通道",
             "两条通路",
-            "`python3 scripts/dispatch.py start --role <role> --runtime claude`",
+            "`crew dispatch start --role <role> --runtime claude`",
             "--kind claude",
-            "crew-claude.py run",
+            "crew claude run",
             "禁止绕过统一入口",
         ):
             self.assertIn(keyword, text, f"dispatch 缺少：{keyword}")

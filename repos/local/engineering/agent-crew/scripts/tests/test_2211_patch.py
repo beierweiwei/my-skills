@@ -72,7 +72,7 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
                     "Captain 口头/会话决策",
                     "当轮",
                     "progress.md",
-                    "crew-ops.py progress append --flow portfolio",
+                    "crew ops progress append --flow portfolio",
                     "已落盘条目",
                     "生效口径与时间",
                     "未落盘不得当作已决执行",
@@ -288,14 +288,14 @@ class Fb012NotifyRuleTest(unittest.TestCase):
 
     def test_dispatcher_list_includes_notify(self):
         rules = read(CORE)
-        self.assertIn("dispatch.py", rules)
+        self.assertIn("crew dispatch", rules)
         self.assertIn("notify", rules)
 
     def test_cross_project_notify_boundary(self):
         rules = read(CORE)
         for phrase in (
             "跨项目通知（外部 agent）",
-            "dispatch.py notify",
+            "crew dispatch notify",
             "只收文件路径",
             "不 start/close",
             "禁止直写 `herdr agent prompt`",

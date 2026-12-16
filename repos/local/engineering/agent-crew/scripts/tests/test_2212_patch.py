@@ -157,7 +157,7 @@ class RulesDocConsistencyTest(unittest.TestCase):
 
     def test_notify_new_mode_documented(self):
         text = read("references/orchestration-core.md")
-        self.assertIn("dispatch.py notify", text)
+        self.assertIn("crew dispatch notify", text)
         self.assertIn("只收文件路径", text)
         self.assertIn("收件方", text)
         self.assertIn("inbox", text)

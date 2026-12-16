@@ -79,7 +79,7 @@ class ReviewScopeDocsTest(unittest.TestCase):
                     "templates/agents/_shared/firstmate.body.md"):
             text = read(rel)
             self.assertIn("所有执行类工单", text, rel)
-            self.assertIn("crew-preflight.py --ticket", text, rel)
+            self.assertIn("crew preflight --ticket", text, rel)
             self.assertIn("rc≠0 不派", text, rel)
 
     def test_parallel_worktree_scope_all_exec(self):
@@ -90,7 +90,7 @@ class ReviewScopeDocsTest(unittest.TestCase):
     def test_dispatch_d10_wiring(self):
         d10 = section_after(read("references/dispatch.md"), "**D10")
         self.assertIn("所有执行类工单", d10)
-        self.assertIn("crew-preflight.py --ticket", d10)
+        self.assertIn("crew preflight --ticket", d10)
 
     def test_preflight_checklist_wiring(self):
         phase2 = section_after(

@@ -450,7 +450,7 @@ class TemplateClauseTest(unittest.TestCase):
     )
     NEW_SIGNATURES = (
         "禁止正文进 Bash 命令文本",
-        "crew-write.py --from-transcript",
+        "crew write --from-transcript",
         "审批等待不可自救",
     )
 
@@ -481,7 +481,7 @@ class TemplateClauseTest(unittest.TestCase):
 
     def test_opencode_reviewer_allows_crew_write(self):
         text = self.read("templates/agents/opencode/reviewer.md")
-        self.assertIn('"python3 scripts/crew-write.py*": allow', text)
+        self.assertIn('"crew write*": allow', text)
 
 
 class HelpTest(unittest.TestCase):

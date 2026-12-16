@@ -30,8 +30,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 CLAUSE = (
     "禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；"
-    "qoder 用 `python3 scripts/crew-write.py --from-transcript --out 目标路径`"
-    "（正文放 crew-report 围栏并紧接调用），claude 走 crew-claude.py stdout，"
+    "qoder 用 `crew write --from-transcript --out 目标路径`"
+    "（正文放 crew-report 围栏并紧接调用），claude 走 crew claude stdout，"
     "opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底"
     "（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；"
     "审批等待不可自救，检测归 guard 卡死检测"
@@ -63,7 +63,7 @@ POINTER_TARGETS = (*FIRSTMATE_TARGETS, "templates/playbooks/release.md")
 CLAUSE_POINTER = "templates/playbooks/maintain-verification.md"
 CLAUSE_SIGNATURES = (
     "禁止正文进 Bash 命令文本",
-    "crew-write.py --from-transcript",
+    "crew write --from-transcript",
     "审批等待不可自救",
 )
 

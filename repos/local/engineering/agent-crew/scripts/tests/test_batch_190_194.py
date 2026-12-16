@@ -41,7 +41,7 @@ class Batch190194Test(unittest.TestCase):
         for rel in ("templates/agents/_shared/helm.body.md",
                     "templates/agents/_shared/firstmate.body.md"):
             text = read(rel)
-            self.assertIn("编排查询只用 crew-* 入口", text, rel)
+            self.assertIn("编排查询只用 `crew` 子命令入口", text, rel)
             self.assertIn("禁止临时 python/内联脚本", text, rel)
             self.assertIn("≤2KB", text, rel)
 

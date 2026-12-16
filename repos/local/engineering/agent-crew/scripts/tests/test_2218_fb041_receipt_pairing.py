@@ -101,7 +101,7 @@ class ReviewerHardGateTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 line = line_with(chunk, GATE_NEEDLE, rel)
                 for phrase in (
-                    "crew-msg.py write",
+                    "crew msg write",
                     "报告路径",
                     "PASS/BLOCK",
                     "P0/P1/P2",
@@ -168,7 +168,7 @@ class OpencodeReviewerReceiptPermissionTest(unittest.TestCase):
             len(bash_lines), 1, f"{OPENCODE_REVIEWER} 应恰有 1 行 bash 权限")
         line = bash_lines[0]
         self.assertIn(
-            '"python3 scripts/crew-msg.py write*": allow', line,
+            '"crew msg write*": allow', line,
             "回执命令未设为 allow：无人值守发回执会逐条弹确认",
         )
         self.assertIn('"*": ask', line, "bash 底限不再是 ask")

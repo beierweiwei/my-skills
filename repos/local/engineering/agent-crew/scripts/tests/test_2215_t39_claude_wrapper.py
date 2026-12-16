@@ -72,15 +72,17 @@ STUB = textwrap.dedent(
                      "## 来源\\n- 本地 stub 固定输出（无外部访问）。\\n")
     ''')
 
-UNIFIED_ENTRY_FILES = [
-    "templates/agents/qoder/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/qoder/runner.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/opencode/firstmate.md",
-    "templates/agents/opencode/runner.md",
-    "references/dispatch.md",
-]
+UNIFIED_ENTRY_FILES = {
+    "templates/agents/qoder/helm.md": "crew claude run",
+    "templates/agents/qoder/firstmate.md": "crew claude run",
+    # T287 白名单：_shared/runner.body.md:13 因 crew_lint SHARED_RUNTIME_EXCEPTIONS
+    # 兼容保留旧指针（P5 lint 迁移时统一为 crew claude run）。
+    "templates/agents/qoder/runner.md": "python3 scripts/crew-claude.py run",
+    "templates/agents/opencode/helm.md": "crew claude run",
+    "templates/agents/opencode/firstmate.md": "crew claude run",
+    "templates/agents/opencode/runner.md": "crew claude run",
+    "references/dispatch.md": "crew claude run",
+}
 
 
 def agents_config(default_model: str = "default-model",
@@ -338,25 +340,25 @@ class ClaudeWrapperTest(unittest.TestCase):
         self.assertEqual(("Edit", "Write", "NotebookEdit"), cc.DISALLOWED_TOOLS)
 
     def test_templates_use_unified_entry_only(self):
-        for rel in UNIFIED_ENTRY_FILES:
+        for rel, entry in UNIFIED_ENTRY_FILES.items():
             with self.subTest(doc=rel):
                 text = template_loader.read_template(rel, SKILL)
-                self.assertIn("crew-claude.py run", text)
+                self.assertIn(entry, text)
                 self.assertNotIn("claude -p", text)
                 lines = [line for line in text.splitlines()
-                         if "crew-claude.py run" in line]
+                         if entry in line]
                 for line in lines:
                     # 只校验 headless 统一入口这一段：交互工位 dispatch start
                     # 允许经 `-- --model` 透传，不属于手拼 claude flag。
-                    clause = line.split("crew-claude.py run", 1)[-1]
-                    self.assertIn("crew-claude.py run", line)
+                    clause = line.split(entry, 1)[-1]
+                    self.assertIn(entry, line)
                     self.assertNotIn("--allowedTools", clause)
                     self.assertNotIn("--model", clause)
                     self.assertNotIn("--timeout", clause)
 
     def test_cheatsheet_has_usage_line(self):
         text = (SKILL / "references/herdr-cheatsheet.md").read_text(encoding="utf-8")
-        self.assertIn("crew-claude.py run", text)
+        self.assertIn("crew claude run", text)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ class ClaimTemplateTest(unittest.TestCase):
         self.assertIn("O1", text)
         self.assertIn("claim", text)
         receipts = (REPO_ROOT / "references/receipts.md").read_text(encoding="utf-8")
-        self.assertIn("crew-ticket.py claim --owner", receipts)
+        self.assertIn("crew ticket claim --owner", receipts)
         self.assertIn("**O3", receipts)
         self.assertIn("`release`", receipts)
 
@@ -43,14 +43,14 @@ class ClaimTemplateTest(unittest.TestCase):
         for stack in ("qoder", "claude", "opencode"):
             text = read(f"templates/agents/{stack}/firstmate.md")
             with self.subTest(stack=stack):
-                self.assertIn("crew-ticket.py claim --owner", text)
-                self.assertIn("crew-ticket.py release --owner", text)
+                self.assertIn("crew ticket claim --owner", text)
+                self.assertIn("crew ticket release --owner", text)
 
     def test_ticket_points_to_receipts_with_claim_and_mark_read(self):
         text = TICKET.read_text(encoding="utf-8")
         self.assertIn("references/receipts.md", text)
         receipts = (REPO_ROOT / "references/receipts.md").read_text(encoding="utf-8")
-        self.assertIn("crew-ticket.py claim --owner", receipts)
+        self.assertIn("crew ticket claim --owner", receipts)
         self.assertIn("**O3", receipts)
         self.assertIn("`release`", receipts)
         self.assertIn("read --mark-read", receipts)

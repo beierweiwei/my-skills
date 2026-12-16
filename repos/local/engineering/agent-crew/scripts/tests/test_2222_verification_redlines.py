@@ -46,7 +46,7 @@ A31_SNAPSHOT = (
     "- **A3.1 四要素**：声明「已完成 / 可验收」必须同时具备：\n"
     "  1. **目标入口可访问**：交给 Captain 的入口现场可打开或可执行；只有本机旁路能通不算；\n"
     "  2. **版本一致**：入口实际运行的版本与声明交付的版本一致（`SKILL.md` 版本、配置 "
-    "`skillVersion` 与 manifest 一致，由 `doctor.py` 的 `install.version`/`skill.source` "
+    "`skillVersion` 与 manifest 一致，由 `crew doctor` 的 `install.version`/`skill.source` "
     "复核；预览 = 交付）；预览/快照在提交后刷新并核对指纹，不用旧快照冒充；\n"
     "  3. **抽验与映射齐全**：A1 抽验表、A2 自验结果、A4 验收口径映射齐备，每条能给出当次操作或可复跑命令；\n"
     "  4. **未竟项列出**：未做、未验、待 Captain 的逐条列；没有写「无」。\n"

@@ -47,11 +47,11 @@ RELEASE = "templates/playbooks/release.md"
 MAINTAIN = "templates/playbooks/maintain-verification.md"
 TICKET = "templates/_templates/ticket.md"
 
-PREFLIGHT_CMD = "python3 scripts/crew-preflight.py"
-EVIDENCE_CMD = "python3 scripts/crew-evidence.py --out <file> -- <命令>"
+PREFLIGHT_CMD = "crew preflight"
+EVIDENCE_CMD = "crew evidence --out <file> -- <命令>"
 EVIDENCE_FIELDS = "命令/rc/stdout/stderr/时间/git status"
 EVIDENCE_FALLBACK = "缺该工具时手写落盘仍有效"
-PANE_AUDIT_CMD = "python3 scripts/pane-audit.py --apply"
+PANE_AUDIT_CMD = "crew pane-audit --apply"
 
 
 def read(rel: str) -> str:
@@ -134,7 +134,7 @@ class ReceiptCursorIntegrationTest(unittest.TestCase):
     def test_r1_documents_unread_cursor(self):
         line = rule_text("R1")
         for phrase in (
-            "crew-msg.py ls --unread",
+            "crew msg ls --unread",
             "--mark-read",
             "不改回执状态、不删回执文件",
         ):
@@ -158,7 +158,7 @@ class ReceiptCursorIntegrationTest(unittest.TestCase):
         for rel in (*HELM, *FIRSTMATE):
             text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn("python3 scripts/crew-msg.py ls --mark-read --all", text)
+                self.assertIn("crew msg ls --mark-read --all", text)
                 self.assertIn("初始化游标", text)
                 self.assertIn("一次性", text)
 
@@ -170,7 +170,7 @@ class EvidenceToolIntegrationTest(unittest.TestCase):
         for rel in RUNNER:
             text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn("crew-evidence.py", text)
+                self.assertIn("crew evidence", text)
                 self.assertIn("可选", text)
                 self.assertNotIn(EVIDENCE_FIELDS, text)
 
@@ -216,7 +216,7 @@ class ReleaseCheckIntegrationTest(unittest.TestCase):
             chunk = release_phase(text, number)
             with self.subTest(phase=number):
                 self.assertIn(
-                    "release-check.py --dry-run", chunk,
+                    "crew release-check --dry-run", chunk,
                     f"release Phase {number} 缺少聚合核验",
                 )
         self.assertIn("「发布前检查」段", release_phase(text, 5))
@@ -226,7 +226,7 @@ class ReleaseCheckIntegrationTest(unittest.TestCase):
 
     def test_stepwise_commands_kept(self):
         phase5 = release_phase(read(RELEASE), 5)
-        for phrase in ("upgrade.py --apply --confirm", "init.py --check", "doctor.py"):
+        for phrase in ("crew upgrade --apply --confirm", "crew init --check", "crew doctor"):
             self.assertIn(phrase, phase5, f"Phase 5 逐步命令被替换：{phrase}")
 
 

@@ -32,7 +32,7 @@ FIRSTMATE_TEMPLATES = (
 )
 
 PORTFOLIO_OWNER_CLAUSE = "portfolio 台账由总舵写，本舵不写 portfolio"
-FLOW_HANDOVER = "按 `plan-status.py --handover` 交接"
+FLOW_HANDOVER = "按 `crew plan status --handover` 交接"
 FLOW_MILEAGE = 'progress append --flow <流> --entry "<单行>"'
 MILEAGE_SECTION = "「自动驾驶里程」节"
 

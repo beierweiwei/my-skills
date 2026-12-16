@@ -63,9 +63,9 @@ ORIGINAL_STEP_SNAPSHOTS = {
     "同步与 push": ("git push --dry-run", "origin/master"),
     "用户目录刷新": ("update-all.sh --skill agent-crew", "用户目录 SKILL.md"),
     "项目升级与体检": (
-        "upgrade.py --apply --confirm",
-        "init.py --check",
-        "doctor.py --root . --profile release --strict --json",
+        "crew upgrade --apply --confirm",
+        "crew init --check",
+        "crew doctor --root . --profile release --strict --json",
     ),
     "升级后重启与可交接检查": (
         "先无锁取证、再启动 guard",
@@ -73,7 +73,7 @@ ORIGINAL_STEP_SNAPSHOTS = {
         "statusline ctx 文件值",
         "证据落点：机器件保留在 `.planning/<task>/evidence/release/`",
     ),
-    "收口回执": ("按 R2 写回执", "plan-status.py --write"),
+    "收口回执": ("按 R2 写回执", "crew plan status --write"),
 }
 
 
@@ -328,7 +328,7 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
             "含 README",
             "适用版本",
             "路径与篇数以项目为准",
-            "doctor.py --only verify.version",
+            "crew doctor --only verify.version",
             "随项目发布提交",
         ):
             self.assertIn(phrase, chunk, f"Phase「项目升级与体检」缺少：{phrase}")
@@ -351,8 +351,8 @@ class ReleaseDeliveryGateTest(unittest.TestCase):
         chunk = phase_by_title(self.text, "合并点证据核对（不跑测试套件）")
         for phrase in (
             "合并后 worktree 清理（T157）",
-            "worktree-watch.py --cleanup --dry-run --json",
-            "worktree-watch.py --cleanup --apply",
+            "crew worktree-watch --cleanup --dry-run --json",
+            "crew worktree-watch --cleanup --apply",
             "herdr 工作区",
             "working/blocked",
             "非 force",

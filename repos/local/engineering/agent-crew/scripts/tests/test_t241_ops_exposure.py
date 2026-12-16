@@ -34,9 +34,9 @@ def _load(name: str, filename: str):
 
 
 OPS_MARKERS = (
-    "crew-ops.py task running|open|ready",
-    "crew-ops.py handoff read|write",
-    "crew-ops.py receipt pending",
+    "crew ops task running|open|ready",
+    "crew ops handoff read|write",
+    "crew ops receipt pending",
 )
 ROLE_FILES = (
     "templates/agents/qoder/helm.md",
@@ -58,27 +58,27 @@ class RoleExposureTest(unittest.TestCase):
     def test_helm_handoff_has_brief_and_task_show(self):
         for rel in ROLE_FILES[:3]:
             text = _read(rel)
-            self.assertIn("plan-status.py --brief", text, rel)
+            self.assertIn("crew plan status --brief", text, rel)
             self.assertIn("task show <id>", text, rel)
 
     def test_shared_bodies_route_queries_to_ops(self):
         helm = _read("templates/agents/_shared/helm.body.md")
         mate = _read("templates/agents/_shared/firstmate.body.md")
-        self.assertIn("任务/交接/回执查 `crew-ops.py`", helm)
-        self.assertIn("任务/交接/回执查 `crew-ops.py`", mate)
+        self.assertIn("任务/交接/回执查 `crew ops`", helm)
+        self.assertIn("任务/交接/回执查 `crew ops`", mate)
 
 
 class TicketExposureTest(unittest.TestCase):
     def test_ticket_template_task_pointer(self):
         text = _read("templates/_templates/ticket.md")
-        self.assertIn("crew-ops.py task show <id> --file", text)
-        self.assertIn("crew-ops.py task running|open|ready", text)
+        self.assertIn("crew ops task show <id> --file", text)
+        self.assertIn("crew ops task running|open|ready", text)
 
     def test_dispatch_guides_task_pointer(self):
         for rel in ("references/dispatch.md",
                     "templates/playbooks/dispatch-preflight.md"):
             text = _read(rel)
-            self.assertIn("crew-ops.py task show <id> --file", text, rel)
+            self.assertIn("crew ops task show <id> --file", text, rel)
 
 
 class PreflightExposureTest(unittest.TestCase):
@@ -108,8 +108,8 @@ class SingleSourceTest(unittest.TestCase):
     def test_orchestration_core_single_entry(self):
         text = _read("references/orchestration-core.md")
         self.assertIn("公共操作单一入口（crew-ops，T241）", text)
-        self.assertIn("crew-ops.py", text)
-        self.assertIn("`crew-read.py task` 仅作启动摘要失败 fallback", text)
+        self.assertIn("crew ops", text)
+        self.assertIn("`crew read task` 仅作启动摘要失败 fallback", text)
 
     def test_read_task_kept_as_fallback_only(self):
         # T267：dispatch 实现在 crew_cli/dispatch/ 包，拼接包内模块检查

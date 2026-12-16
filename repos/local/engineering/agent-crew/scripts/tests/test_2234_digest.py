@@ -276,7 +276,7 @@ class TemplateReadDisciplineTest(unittest.TestCase):
                               if line.startswith("1. "))
                 if "firstmate" in rel:
                     self.assertIn("--digest", action)
-                    self.assertIn("crew-read.py rule", action)
+                    self.assertIn("crew read rule", action)
                     self.assertIn("20KB", action)
                 else:
                     # S1：helm 动作 1 读快照 + 指定回执，不再读 digest/整份 portfolio。

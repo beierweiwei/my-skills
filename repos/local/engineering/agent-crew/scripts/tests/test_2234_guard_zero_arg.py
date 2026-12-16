@@ -194,7 +194,7 @@ class PromptTextTest(unittest.TestCase):
         for rel in self.SKILL_FILES:
             text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn("crew-guard.py", text)
+                self.assertIn("crew guard", text)
                 self.assertNotIn("--helm <当前舵>", text)
                 self.assertNotIn("--helm {helm}", text)
                 self.assertNotIn("--interval 120", text)

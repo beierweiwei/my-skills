@@ -541,7 +541,7 @@ class DocsContractTest(unittest.TestCase):
 
     def test_orchestration_core_writes_independent_tab_rule(self):
         text = self.read("references/orchestration-core.md")
-        self.assertIn("dispatch.py tab create", text)
+        self.assertIn("crew dispatch tab create", text)
         self.assertIn("fail-closed", text)
 
     def test_herdr_cheatsheet_writes_guard(self):

@@ -94,7 +94,7 @@ class RulesDeliveryAndRunsTest(unittest.TestCase):
     def test_r1_documents_receipt_delivery_semantics(self):
         text = read("references/receipts.md")
         for phrase in (
-            "crew-msg.py ls --unread",
+            "crew msg ls --unread",
             "--mark-read",
             "已读 ≠ 已处置",
             "不需要合并带回",
@@ -108,7 +108,7 @@ class RulesDeliveryAndRunsTest(unittest.TestCase):
             "<crew-dir>/runs/` 存活注册",
             "死 pid",
             "坏 JSON",
-            "crew-workers.py --active",
+            "crew workers --active",
             "不默认 idle",
             "idle/done 且无在途才算空闲",
         ):
@@ -138,7 +138,7 @@ class CheatsheetSyncTest(unittest.TestCase):
         for phrase in (
             "orchestration-core.md",
             "G4",
-            "crew-workers.py --active",
+            "crew workers --active",
             "claudeRuns",
         ):
             self.assertIn(phrase, line, f"cheatsheet guard 段缺少：{phrase}")
@@ -186,7 +186,7 @@ class GuideSyncTest(unittest.TestCase):
 
     def test_guard_section_references_g4_runs_scope(self):
         line = rule_text("G4")
-        for phrase in ("G4", "runs/` 存活注册", "crew-workers.py --active",
+        for phrase in ("G4", "runs/` 存活注册", "crew workers --active",
                        "不默认 idle"):
             self.assertIn(phrase, line, f"守卫段缺少在跑口径：{phrase}")
 
@@ -215,7 +215,7 @@ class RoleTemplateSyncTest(unittest.TestCase):
                     "guard 在跑口径",
                     "G4",
                     "三源",
-                    "crew-workers.py --active",
+                    "crew workers --active",
                     "工位存在 / 在跑 / 完成待回执",
                 ):
                     self.assertIn(phrase, line, f"{rel} 值守行缺少：{phrase}")
