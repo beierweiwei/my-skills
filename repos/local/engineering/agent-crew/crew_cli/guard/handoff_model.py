@@ -630,7 +630,10 @@ def record_degraded(root: Path, flow: str, *, valid: bool,
 
 def record_degraded_for_current_state(root: Path, *,
                                       now: datetime | None = None) -> dict:
-    """guard 首报时调用：按当前快照有效性记账（无快照记 helm=degraded）。"""
+    """guard 首报时调用：按当前快照有效性记账。
+
+    无活跃流且无快照＝没有待交接状态，不记 degraded 并清除历史 helm 哨兵行（T282）。
+    """
     now = now or utc_now()
     try:
         streams, _portfolio, _cfg = load_context(root)
@@ -640,8 +643,10 @@ def record_degraded_for_current_state(root: Path, *,
     flows = sorted(active) if active else list_snapshot_flows(root)
     event = _guard_report_event(root)
     if not flows:
-        return {"flows": ["helm"], "rows": {"helm": record_degraded(
-            root, "helm", valid=False, now=now, event=event)}}
+        # 无活跃流且无快照：没有待交接状态，不是降级（T282）；
+        # 清掉历史 helm 哨兵行，避免旧记账残留继续被读侧聚合。
+        record_degraded(root, "helm", valid=True, now=now)
+        return {"flows": [], "rows": {}}
     rows: dict[str, dict] = {}
     # 已有真实流快照后，清除首报前的 helm 哨兵行，避免恢复后仍残留。
     record_degraded(root, "helm", valid=True, now=now)
@@ -697,8 +702,9 @@ def _pickup_selection(root: Path, now: datetime) -> dict:  # noqa: C901, PLR0912
         active_flows = [plan.path.parent.name for _name, plan in streams]
     except Exception:  # noqa: BLE001 - 无法派生时退化为快照目录计数
         active_flows = list(flows)
-    if not flows and not active_flows:
-        reasons.append("snapshot-missing")
+    # 无活跃流＝没有待交接状态（T282）：不判 snapshot-missing，读取视为 clean；
+    # 有活跃流时缺快照仍逐流记 snapshot-missing:<flow> 并走 fail-closed 兜底。
+    expect_snapshots = bool(active_flows)
     multi = len(active_flows) > 1
     for flow in active_flows:
         if not snapshot_path(root, flow).is_file():
@@ -763,7 +769,7 @@ def _pickup_selection(root: Path, now: datetime) -> dict:  # noqa: C901, PLR0912
             "portfolio_rows": portfolio_rows, "portfolio_read": portfolio_read,
             "snapshots": snapshots, "snapshot_bytes": snapshot_bytes,
             "valid_flows": valid_flows, "degraded_flows": degraded_flows,
-            "deferred": deferred}
+            "expect_snapshots": expect_snapshots, "deferred": deferred}
 
 
 def _degraded_state(root: Path, sel: dict, *, ctx: int | None,
@@ -810,9 +816,11 @@ def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
                 receipt_ids.append(rid)
     if not receipt_ids and not snapshots:
         receipt_ids = [row["id"] for row in _receipt_rows(root, limit=3)]
+    # 无活跃流时 valid_flows 为空属正常（没有待交接状态），不据此判 degraded（T282）。
+    degraded = bool(reasons) or (sel["expect_snapshots"] and not valid_flows)
     read_ids, receipt_bytes, receipt_count = _read_receipts(
-        root, receipt_ids, degraded=not valid_flows, reasons=reasons)
-    degraded = bool(reasons) or not valid_flows
+        root, receipt_ids, degraded=degraded, reasons=reasons)
+    degraded = degraded or bool(reasons)
     degraded_rows: dict[str, dict] = {}
     fail_closed = False
     extra_bytes = 0

@@ -2,6 +2,12 @@
 
 ## 未发布
 
+### T282 无活跃流交接读取误判 degraded/fail-closed（FB-162）
+
+- **根因**：交接快照只按活跃流生成，而 `read_pickup` 在无活跃流时仍 append `snapshot-missing` 且 `degraded = bool(reasons) or not valid_flows` 恒为 true；`record_degraded_for_current_state` 无流时写 `helm` 哨兵行持续累计，最终 strict 下 fail-closed 阻断首报后派活。
+- **修复**：无活跃流＝没有待交接状态（`expect_snapshots=false`），不判 `snapshot-missing`、不判 `degraded`/`fail_closed`/`block`，`write_all` 保持 no-op（ok=true）；有活跃流时语义不变——缺快照仍逐流记 `snapshot-missing:<flow>` 并按既有计数 fail-closed。`record_degraded_for_current_state` 无流时不再写哨兵行，并清除历史 `helm` 残留行；读侧仍只观测不写。
+- 回归：`scripts/tests/test_s1_handoff_state.py` 新增无活跃流 clean/no-op/清除残留哨兵用例；degraded 计数与事件键用例改用「有活跃流缺快照」夹具保持原语义断言。
+
 ### T278 guard 完成边沿误触发四缺陷根因修复（FB-160，依据 T274 根因报告）
 
 - **RC1 完成序号/身份**：完成序号采集从 herdr `working` 名单扩到全部本仓 workers（working 无 `completion_seq`，done/idle 轮才有）；缺失或同工位复用序号时生成单调 epoch（`Guard.completion_epoch`），工位回到 working 后重臂（`completion_rearmed`）确保二次完成生成不同 `event_id`；`_ingest_edges` 跳过 None 序号、遇旧 resolved/superseded 键改递增 epoch 不吞同工位后续完成；消息不再出现 `#None`。T86 抑制（同 seq 已叫且已读/已消费）继续生效并与 RC4 消费判定共用。

@@ -280,13 +280,16 @@ class ReadBudgetTest(unittest.TestCase):
         self.assertIn("首报输出截断", text)
 
     def test_degraded_whitelist_then_fail_closed(self):
-        """按「接班次数」计数：read 只观测，guard 每次接手首报 +1。"""
+        """按「接班次数」计数：read 只观测，guard 每次接手首报 +1。
+
+        夹具用「有活跃流但缺快照」保持 degraded 语义；无活跃流属 clean（T282）。
+        """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".planning").mkdir()
+            make_repo(root, {"f1": body("F1")})  # 不 write_all → f1 缺快照
             first = h.read_pickup(root, runtime="claude", ctx=22000, strict=True)
             self.assertTrue(first["degraded"]["active"])
-            self.assertIn("snapshot-missing", first["degraded"]["reasons"])
+            self.assertIn("snapshot-missing:f1", first["degraded"]["reasons"])
             self.assertEqual(first["commands"], 3)
             self.assertLessEqual(first["handoff_read_bytes"], h.DEGRADED_TOTAL)
             self.assertFalse(first["degraded"]["fail_closed"])
@@ -306,7 +309,7 @@ class ReadBudgetTest(unittest.TestCase):
             self.assertTrue(fourth["degraded"]["fail_closed"])
             self.assertTrue(fourth["degraded"]["block"])
             path = root / ".crew" / "runtime" / "handoff-degraded.json"
-            row = json.loads(path.read_text(encoding="utf-8"))["helm"]
+            row = json.loads(path.read_text(encoding="utf-8"))["f1"]
             self.assertEqual(row["count"], 2)
             self.assertIsNotNone(h.parse_iso(row["first_at"]))
             self.assertIsNotNone(h.parse_iso(row["last_at"]))
@@ -314,7 +317,7 @@ class ReadBudgetTest(unittest.TestCase):
     def test_strict_off_default_only_observes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".planning").mkdir()
+            make_repo(root, {"f1": body("F1")})  # 有活跃流缺快照 → degraded
             handoff_event(root, "2026-12-11T00:00:00Z")
             h.record_degraded_for_current_state(root)
             handoff_event(root, "2026-12-11T00:10:00Z")
@@ -359,30 +362,33 @@ class ReadBudgetTest(unittest.TestCase):
         """真实 guard.handoff（key=value）：同一 firstReportAt 两次 → count=1。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            make_repo(root, {"f1": body("F1")})  # 活跃流缺快照 → 有 degraded 行
             handoff_event(root, "2026-12-11T00:00:00Z")
             h.record_degraded_for_current_state(root)
             h.record_degraded_for_current_state(root)
             path = root / ".crew" / "runtime" / "handoff-degraded.json"
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))
-                             ["helm"]["count"], 1)
+                             ["f1"]["count"], 1)
             handoff_event(root, "2026-12-11T00:10:00Z")
             h.record_degraded_for_current_state(root)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))
-                             ["helm"]["count"], 2)
+                             ["f1"]["count"], 2)
 
     def test_guard_report_event_colon_compatible(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            make_repo(root, {"f1": body("F1")})
             handoff_event(root, "2026-12-11T00:00:00Z", sep=":")
             h.record_degraded_for_current_state(root)
             h.record_degraded_for_current_state(root)
             row = json.loads((root / ".crew" / "runtime" / "handoff-degraded.json")
-                             .read_text(encoding="utf-8"))["helm"]
+                             .read_text(encoding="utf-8"))["f1"]
             self.assertEqual(row["count"], 1)
 
     def test_event_falls_back_to_agent_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            make_repo(root, {"f1": body("F1")})
             log = root / ".crew" / "runtime" / "agent-log.jsonl"
             log.parent.mkdir(parents=True)
             log.write_text(json.dumps({
@@ -393,37 +399,83 @@ class ReadBudgetTest(unittest.TestCase):
             h.record_degraded_for_current_state(root)
             path = root / ".crew" / "runtime" / "handoff-degraded.json"
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))
-                             ["helm"]["count"], 1)
+                             ["f1"]["count"], 1)
             with log.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps({
                     "action": "handoff-first-report",
                     "firstReportAt": "2026-12-11T00:10:00Z"}) + "\n")
             h.record_degraded_for_current_state(root)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))
-                             ["helm"]["count"], 2)
+                             ["f1"]["count"], 2)
 
     def test_event_missing_is_not_counted_per_call(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".planning").mkdir()
+            make_repo(root, {"f1": body("F1")})
             h.record_degraded_for_current_state(root)
             h.record_degraded_for_current_state(root)
             row = json.loads((root / ".crew" / "runtime" / "handoff-degraded.json")
-                             .read_text(encoding="utf-8"))["helm"]
+                             .read_text(encoding="utf-8"))["f1"]
             self.assertEqual(row["count"], 1)
             self.assertEqual(row["event"], "event-missing")
 
     def test_valid_snapshot_clears_degraded(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".planning").mkdir()
+            make_repo(root, {"f1": body("F1")})  # 先缺快照 → 有 degraded 行
             h.record_degraded_for_current_state(root)
             path = root / ".crew" / "runtime" / "handoff-degraded.json"
             self.assertTrue(path.is_file())
-            make_repo(root, {"f1": body("F1")})
             h.write_all(root)
             h.record_degraded_for_current_state(root)
             self.assertFalse(path.exists())
+
+    def test_no_active_flows_read_is_clean(self):
+        """无活跃流＝无待交接状态（T282）：strict 下也不 degraded/fail-closed。
+        历史 helm 哨兵行残留不得再污染读侧结论。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            crew_dir = root / ".crew" / "runtime"
+            crew_dir.mkdir(parents=True)
+            (crew_dir / "handoff-degraded.json").write_text(json.dumps({
+                "helm": {"count": 2, "first_at": "2026-12-11T00:00:00Z",
+                         "last_at": "2026-12-11T00:10:00Z"}}), encoding="utf-8")
+            picked = h.read_pickup(root, runtime="claude", ctx=22000, strict=True)
+            self.assertEqual(picked["first_report"], "无")
+            self.assertFalse(picked["degraded"]["active"])
+            self.assertFalse(picked["degraded"]["fail_closed"])
+            self.assertFalse(picked["degraded"]["block"])
+            self.assertEqual(picked["degraded"]["reasons"], [])
+            self.assertFalse(any("snapshot-missing" in reason
+                                 for reason in picked["degraded"]["reasons"]))
+            self.assertEqual(picked["commands"], 2)
+
+    def test_no_active_flows_write_is_noop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            result = h.write_all(root)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["flows"], [])
+
+    def test_no_active_flows_clears_stale_helm_row(self):
+        """guard 首报记账：无活跃流不写 degraded，并清掉历史 helm 哨兵行。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".planning").mkdir()
+            crew_dir = root / ".crew" / "runtime"
+            crew_dir.mkdir(parents=True)
+            path = crew_dir / "handoff-degraded.json"
+            path.write_text(json.dumps({
+                "helm": {"count": 1, "first_at": "2026-12-11T00:00:00Z",
+                         "last_at": "2026-12-11T00:00:00Z"}}), encoding="utf-8")
+            result = h.record_degraded_for_current_state(root)
+            self.assertEqual(result, {"flows": [], "rows": {}})
+            self.assertFalse(path.exists())
+            picked = h.read_pickup(root, runtime="claude", strict=True)
+            self.assertFalse(picked["degraded"]["active"])
+            self.assertFalse(picked["degraded"]["block"])
 
     def test_stale_snapshot_is_degraded(self):
         with tempfile.TemporaryDirectory() as tmp:
