@@ -19,6 +19,8 @@ from .helpers import (
 from .parsing import scan_todos
 from .runtime import _flush_prompt_queue_one
 
+COMPLETION_CONFIRM_ROUNDS = 2
+
 
 class LoopMixin:
     def _collect_round(self, agents: list[dict], guard_cfg: dict, now: float) -> dict:
@@ -88,32 +90,104 @@ class LoopMixin:
             "active_workers": active_workers,
         }
 
+    def _completion_epoch_next(self, key: str, floor: int, now: float) -> int:
+        """T278/RC1：兜底单调完成序号（herdr 缺 completion_seq 时仍唯一、可比较）。"""
+        base = max(int(self.completion_epoch or 0), int(now), int(floor or 0),
+                   int(self.prev_completion_seq.get(key) or 0),
+                   int(self.emitted_completion_seq.get(key) or 0))
+        seq = base + 1
+        self.completion_epoch = seq
+        return seq
+
+    def _completion_seq(self, key: str, observed: int | None, now: float) -> int:
+        """T278/RC1：完成边沿序号——优先 herdr completion_seq，缺失/复用生成 epoch。"""
+        last = self.emitted_completion_seq.get(key)
+        rearmed = key in self.completion_rearmed
+        if isinstance(observed, int) and not isinstance(observed, bool):
+            if last is not None and observed == last and rearmed:
+                return self._completion_epoch_next(key, observed, now)
+            return observed
+        if last is not None and not rearmed:
+            return last
+        return self._completion_epoch_next(key, 0, now)
+
+    def _confirmed_finished(self, working_keys: set[str]) -> set[str]:
+        """T278/RC3：连续 COMPLETION_CONFIRM_ROUNDS 轮非 working 才确认完成。
+
+        工位在 working↔非 working 间抖动时（herdr 状态瞬态回落）不产生完成边沿；
+        回到 working 即清除候选；确认后仍正常发边沿（最多慢一轮采样间隔）。
+        """
+        for key in working_keys:
+            if key in self.emitted_completion_seq:
+                self.completion_rearmed.add(key)
+        candidates = self.completion_candidates
+        for key in list(candidates):
+            if key in working_keys:
+                candidates.pop(key, None)
+            else:
+                candidates[key] = int(candidates[key]) + 1
+        finished: set[str] = set()
+        for key in (self.prev_working - working_keys):
+            if key in candidates:
+                continue
+            candidates[key] = 1
+        for key, rounds in list(candidates.items()):
+            if rounds >= COMPLETION_CONFIRM_ROUNDS:
+                finished.add(key)
+                candidates.pop(key)
+        return finished
+
+    def _finished_completion_seqs(self, finished: set[str], seqs: dict[str, int],
+                                  now: float) -> dict[str, int]:
+        """T278/RC1：为确认完成生成稳定序号，并记账已发出序号/二次完成重臂。"""
+        result: dict[str, int] = {}
+        for key in finished:
+            seq = self._completion_seq(key, seqs.get(key), now)
+            result[key] = seq
+            self.emitted_completion_seq[key] = seq
+            self.completion_rearmed.discard(key)
+        return result
+
+    def _suppressed_completions(self, finished: set[str],
+                                finished_seqs: dict[str, int]) -> set[str]:
+        """T86 + T278/RC4：同序号已叫过且已消费/已关闭/跨通道已唤醒→不重复叫。"""
+        suppressed = set()
+        for key in finished:
+            entry = self.woken_completion.get(key) or {}
+            if entry.get("seq") != finished_seqs.get(key):
+                continue
+            if (self._edge_consumed_state({"worker": key, "queuedAt": 0}) is True
+                    or self._worker_receipts_all_read(key)):
+                suppressed.add(key)
+        if suppressed:
+            self.log(f"完成边沿已叫且回执已标读，跳过：{sorted(suppressed)}")
+        return suppressed
+
     def _update_signals(self, ctx: dict, guard_cfg: dict, now: float) -> None:
         """更新完成边沿/连续轮数/安静期/状态指纹（原 run_once 中段逻辑）。"""
         pending, running = ctx["pending"], ctx["running"]
         claude_runs, blocked, stuck = ctx["claude_runs"], ctx["blocked"], ctx["stuck"]
         working_keys = self._working_keys(running, claude_runs)
+        # T278/RC1：herdr working agent 无 completion_seq，完成序号在 done/idle 轮
+        # 才可见；从全部本仓 workers 收集，claude runs 走兜底 epoch。
         seqs = {
-            key: seq for agent in running
+            key: seq for agent in (ctx.get("workers") or running)
             if (key := self._blocked_key(agent))
-            and isinstance(seq := agent.get("completion_seq"), int)}
-        finished = self.prev_working - working_keys
-        finished_seqs = {key: self.prev_completion_seq.get(key) for key in finished}
-        # T86：同一 completion_seq 已叫过且该 worker 回执已全部标读 → 不重复叫。
-        suppressed = {
-            key for key in finished
-            if (entry := self.woken_completion.get(key) or {})
-            and entry.get("seq") == finished_seqs.get(key)
-            and self._worker_receipts_all_read(key)}
-        if suppressed:
-            self.log(f"完成边沿已叫且回执已标读，跳过：{sorted(suppressed)}")
-            finished -= suppressed
+            and isinstance(seq := agent.get("completion_seq"), int)
+            and not isinstance(seq, bool)}
+        finished = self._confirmed_finished(working_keys)
+        finished_seqs = self._finished_completion_seqs(finished, seqs, now)
+        suppressed = self._suppressed_completions(finished, finished_seqs)
+        finished -= suppressed
+        for key in suppressed:
+            finished_seqs.pop(key, None)
         # 完成后再出现同一 seq 的边沿时仍需可比对：保留历史 seq（T176：聚合窗口
         # 会让叫醒轮与边沿轮错开，中间轮无 finished 时不得清掉去重依据）。
         carry = {key: value for key, value in self.prev_completion_seq.items()
                  if key not in seqs}
         self.prev_completion_seq = {**carry, **seqs}
-        fast_wake = bool(finished)
+        for key, seq in finished_seqs.items():
+            self.prev_completion_seq.setdefault(key, seq)
         self.prev_working = working_keys
         active_extra = self._active_extra_workers(ctx, running, pending, claude_runs)
         condition = guard_core.wake_condition(
@@ -150,20 +224,14 @@ class LoopMixin:
             self._write_idle_state(buckets, pending_notify)
         else:
             self._write_idle_state(buckets, None)
-        edge_owned = True
-        if edge_owned:
-            edge_facts = {"finished": set(finished),
-                          "finished_seqs": {key: finished_seqs.get(key)
-                                            for key in finished}}
-            due_edges: list[tuple[str, dict]] = []
-            display_due_edges: list[tuple[str, dict]] = []
-            fast_wake = False
+        edge_facts = {"finished": set(finished),
+                      "finished_seqs": {key: finished_seqs.get(key)
+                                        for key in finished}}
         ctx.update({"working_keys": working_keys, "finished": finished,
                     "finished_seqs": {key: finished_seqs.get(key)
                                       for key in finished},
-                    "fast_wake": fast_wake, "pending_idle": pending_idle,
-                    "due_edges": due_edges,
-                    "display_due_edges": display_due_edges,
+                    "fast_wake": False, "pending_idle": pending_idle,
+                    "due_edges": [], "display_due_edges": [],
                     "edge_facts": edge_facts,
                     "active_extra": active_extra,
                     "idle_wake_cfg": idle_wake_cfg, "idle_quiet": idle_quiet,

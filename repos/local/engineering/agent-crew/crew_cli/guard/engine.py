@@ -136,6 +136,13 @@ class Guard(
     # worker 回执已全部标读时不重复叫（进程内记忆；重启后无 prev_working 边沿）。
     woken_completion: dict[str, dict] = field(default_factory=dict, init=False)
     prev_completion_seq: dict[str, int] = field(default_factory=dict, init=False)
+    # T278/RC1：完成边沿身份状态——每工位已发出的完成序号（不与旧 resolved 键
+    # 撞键）、离开 working 后是否又回到 working（区分同工位二次完成）、
+    # 连续非 working 确认计数（RC3 抖动滞回）与兜底单调 epoch。
+    emitted_completion_seq: dict[str, int] = field(default_factory=dict, init=False)
+    completion_rearmed: set[str] = field(default_factory=set, init=False)
+    completion_candidates: dict[str, int] = field(default_factory=dict, init=False)
+    completion_epoch: int = field(default=0, init=False)
     # T176 A1：聚合窗口内累积的 finished_seqs（flush 叫醒时回写 woken_completion）。
     digest_finished_seqs: dict[str, int] = field(default_factory=dict, init=False)
     _digest_consume_seqs: dict[str, int] = field(default_factory=dict, init=False)

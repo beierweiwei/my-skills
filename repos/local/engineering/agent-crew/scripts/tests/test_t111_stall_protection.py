@@ -470,6 +470,7 @@ class GuardNoReceiptTest(GuardTestBase):
         guard = self.make_guard()
         guard.run_once()
         self.agents = [{"name": "w-1", "agent_status": "idle"}]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         self.assertTrue(guard.run_once()["woke"])
         self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
         self.assertIn("w-1", self.prompt_calls[0][1])
@@ -480,6 +481,7 @@ class GuardNoReceiptTest(GuardTestBase):
         guard = self.make_guard()
         guard.run_once()
         self.agents = [{"name": "w-1", "agent_status": "idle"}]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         self.assertTrue(guard.run_once()["woke"])
         self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
 
@@ -511,6 +513,7 @@ class GuardNoReceiptTest(GuardTestBase):
         guard = self.make_guard()
         guard.run_once()
         self.agents = [{"name": "w-1", "agent_status": "idle"}]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         self.assertTrue(guard.run_once()["woke"])
         self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
         self.assertIn("w-1", self.prompt_calls[0][1])
@@ -523,7 +526,8 @@ class GuardNoReceiptTest(GuardTestBase):
         guard.run_once()
         self.agents = [{"name": "w-1", "agent_status": "idle"}]
         # T233：本任务回执已全部标读（已消费）→ edge 直接 resolved，不再计数叫醒。
-        self.assertFalse(guard.run_once()["woke"])
+        guard.run_once()  # T278：确认第 1 轮
+        self.assertFalse(guard.run_once()["woke"])  # 确认第 2 轮仍消费抑制
         self.assertEqual([], self.prompt_calls)
 
     def test_mixed_finished_lists_only_no_receipt(self):
@@ -538,6 +542,7 @@ class GuardNoReceiptTest(GuardTestBase):
             {"name": "w-1", "agent_status": "idle"},
             {"name": "w-2", "agent_status": "idle"},
         ]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         self.assertTrue(guard.run_once()["woke"])
         self.assertIn("完成边沿待核收（2 条）", self.prompt_calls[0][1])
         self.assertIn("w-1", self.prompt_calls[0][1])

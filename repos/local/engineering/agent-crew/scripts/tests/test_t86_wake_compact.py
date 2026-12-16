@@ -99,7 +99,9 @@ class CompletionDedupTest(GuardTestBase):
         self.agents[1]["agent_status"] = "done"
         self._write_receipt()
         self.now[0] = 100
-        guard.run_once()
+        guard.run_once()  # T278：非 working 确认第 1 轮
+        self.assertEqual([], self.prompt_calls)
+        guard.run_once()  # 确认第 2 轮 → 真实完成叫醒
         self.assertEqual(1, len(self.prompt_calls))
         # T226 契约更新：focused 不再决定注入通道，统一走输入区注入并加
         # `[guard 叫醒]` 前缀（原未聚焦直投路径已移除）。
@@ -115,7 +117,8 @@ class CompletionDedupTest(GuardTestBase):
             encoding="utf-8")
         guard.prev_working = {"w-1"}
         self.now[0] = 2000
-        guard.run_once()
+        guard.run_once()  # 确认第 1 轮
+        guard.run_once()  # 确认第 2 轮 → T86 抑制
         self.assertEqual(1, len(self.prompt_calls), "已读回执 + 同 seq 不得重复叫")
         self.assertTrue(any("完成边沿已叫" in line for line in self.logs), self.logs)
 

@@ -218,27 +218,121 @@ class MaintenanceMixin:
             f"generated_at: {utc_now()}\n{body}\n",
         )
 
-    def _edge_consumed_state(self, edge: dict) -> bool | None:
-        """该边沿对应的回执是否已被消费（T140）。
+    def _worker_closed_since(self, worker: str, since: float | None) -> bool | None:
+        """T278/RC4：agent-log 最近一条 close(result=ok) 是否在当前任务起点之后。
 
-        True=已消费（该 worker 本任务回执全部标读），False=未消费（仍有未读，
-        或本任务尚无回执），None=无法判定（无任务起点且仅有已读历史回执）。
-        task 起点取 agent-log 最近一次 start/成功派单，排除上一任务旧回执误判；
-        无起点时留队列待可判定后再处理。
+        状态来源＝`<crew-dir>/agent-log.jsonl`（dispatch close 真源）；
+        True=已关闭，False=当前任务未见成功 close，None=日志不可读（失败回退到
+        回执/游标判定，不据此丢弃提醒）。
+        """
+        try:
+            lines = (self.crew_dir / "agent-log.jsonl").read_text(
+                encoding="utf-8").splitlines()
+        except OSError:
+            return None
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("agent") or "") != worker:
+                continue
+            if row.get("action") != "close" or row.get("result") != "ok":
+                continue
+            ts = parse_iso_ts(row.get("ts"))
+            if since is None or ts is None or ts >= since:
+                return True
+            return False
+        return False
+
+    @staticmethod
+    def _unconsumed_receipt_woken(receipt_ids: list[str], woken) -> bool:
+        for rid in receipt_ids:
+            for key in (f"receipt|{rid}", f"receipt:{rid}"):
+                entry = woken.get(key) if isinstance(woken, dict) else None
+                if isinstance(entry, dict) and entry.get("done"):
+                    return True
+        return False
+
+    @staticmethod
+    def _receipt_item_delivered(raw: dict, wanted: set[str]) -> bool:
+        if str(raw.get("scope") or "") != "receipt":
+            return False
+        if str(raw.get("event_id") or "") not in wanted:
+            return False
+        outcome = str(raw.get("delivered_outcome") or "")
+        return (float(raw.get("delivered_at") or 0) > 0
+                or raw.get("phase") in ("resolved", "superseded")
+                and outcome in ("delivered", "episode", "probe-delivered",
+                                "notify", "inbox"))
+
+    def _receipt_wake_delivered(self, receipt_ids: list[str]) -> bool | None:
+        """T278/RC4：回执是否已由其它通道（crew-msg/unconsumed/guard-main）唤醒。
+
+        状态来源＝wake-state.json 的 scope=receipt 项（delivered_at/终态交付）
+        + 内存 `unconsumed_woken` 的 `receipt|<id>` done 记账；None=状态仓不可读
+        （失败回退到回执标读/送达字段/close 判定）。
+        """
+        if not receipt_ids:
+            return False
+        woken = getattr(self, "unconsumed_woken", None) or {}
+        if self._unconsumed_receipt_woken(receipt_ids, woken):
+            return True
+        path = self.crew_dir / "wake-state.json"
+        if not path.is_file():
+            return False
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, dict):
+            return None
+        wanted = {f"receipt:{rid}" for rid in receipt_ids}
+        return any(isinstance(raw, dict)
+                   and self._receipt_item_delivered(raw, wanted)
+                   for raw in items.values())
+
+    @staticmethod
+    def _receipt_direct_delivered(receipt: dict) -> bool:
+        """回执投递字段表明已直接推给总舵（非仅通知/inbox 落盘）。"""
+        return str(receipt.get("delivery") or "") in ("herdr", "http", "queue")
+
+    def _edge_consumed_state(self, edge: dict) -> bool | None:  # noqa: C901
+        """该完成边沿是否已消费/已关闭/已由其它通道唤醒（T140 + T278/RC4）。
+
+        可复算状态来源（按优先级）：
+        1. agent-log close(result=ok) 时间 ≥ 任务起点 → 工位已关闭；
+        2. 相关回执已被其它唤醒通道交付（wake-state receipt 项/unconsumed_woken）
+           或回执投递字段为直接推送（herdr/http/queue）；
+        3. 现有 inbox-read-cursor.json 已读游标（全部相关回执已标读）。
+        True=已消费（不再叫醒），False=未消费/已有回执待核收，None=无法判定
+        （无任务起点且仅有已读历史回执；保留排队待可判定）。日志/状态仓不可读时
+        回退到下一来源，不静默当作已消费。
         """
         worker = str(edge.get("worker") or "").strip()
         if not worker:
             return None
         start = self._worker_task_starts({worker}).get(worker)
+        queued = edge.get("queuedAt")
+        since = start if start is not None else (
+            float(queued) if isinstance(queued, (int, float)) and queued else None)
+        if self._worker_closed_since(worker, since) is True:
+            return True
         receipts = [receipt for receipt in self._inbox_receipts()
                     if str(receipt.get("from") or "") == worker]
         read_ids = self._read_cursor_ids()
         if start is None:
-            # 无任务起点：有未读回执/无回执=未消费；只剩已读历史回执=无法判定。
             if not receipts:
                 return False
-            if any(str(receipt.get("receipt_id") or "") not in read_ids
-                   for receipt in receipts):
+            ids = [str(r.get("receipt_id") or "") for r in receipts]
+            if self._receipt_wake_delivered(ids) is True:
+                return True
+            if any(self._receipt_direct_delivered(r) for r in receipts):
+                return True
+            if any(str(r.get("receipt_id") or "") not in read_ids for r in receipts):
                 return False
             return None
         relevant: list[dict] = []
@@ -249,8 +343,12 @@ class MaintenanceMixin:
             relevant.append(receipt)
         if not relevant:
             return False  # 本任务无回执 → 未消费，照常提醒核收
-        return all(str(receipt.get("receipt_id") or "") in read_ids
-                   for receipt in relevant)
+        ids = [str(r.get("receipt_id") or "") for r in relevant]
+        if all(rid in read_ids for rid in ids):
+            return True
+        if self._receipt_wake_delivered(ids) is True:
+            return True
+        return any(self._receipt_direct_delivered(r) for r in relevant)
 
     def _wake_delivered(self, outcome: str) -> bool:
         """叫醒是否真正送达：统一 inject，必须注入成功。"""

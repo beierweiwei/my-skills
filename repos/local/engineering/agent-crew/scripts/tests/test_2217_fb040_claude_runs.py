@@ -304,6 +304,11 @@ class GuardClaudeRunsTest(unittest.TestCase):
         """
         child = self.spawn_marked_claude()
         agents = [{"name": "w", "agent_status": "working", "pane_id": "p1"}]
+        # T278：完成边沿需 1 轮确认，夹具总计 3 轮，拉高 helmMissingRounds
+        # 避免第 3 轮触发 helm 缺失退出（本用例只验证完成边沿）。
+        (self.root / ".crew/orchestration.json").write_text(json.dumps({
+            "guard": {"wakeMode": "interrupt", "wakeDigestMinutes": 0,
+                      "helmMissingRounds": 60}}), encoding="utf-8")
         guard = self.make_guard()
         guard.list_agents = lambda: list(agents)
         guard.run_once()
@@ -311,6 +316,7 @@ class GuardClaudeRunsTest(unittest.TestCase):
         self.write_run("claude-2-bb.json", {
             "pid": child.pid, "role": "adversary",
             "started_at": "2026-11-12T00:00:00Z"})
+        guard.run_once()  # T278：非 working 确认第 1 轮
         result = guard.run_once()
         self.assertTrue(result["woke"], "herdr worker 完成边沿必须叫醒")
         self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])

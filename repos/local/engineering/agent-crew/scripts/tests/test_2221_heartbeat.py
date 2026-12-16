@@ -114,6 +114,7 @@ class HeartbeatTest(GuardHarness):
         guard.last_wake_at = self.now[0] - 60
 
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         self.assertFalse(guard.run_once()["woke"])
         self.assertEqual([], self.prompt_calls)
         self.assertTrue(any("冷却中" in line for line in self.logs))
@@ -143,6 +144,7 @@ class HeartbeatTest(GuardHarness):
         self.assertFalse(guard.run_once()["woke"])
         self.now[0] += 120
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         self.assertTrue(guard.run_once()["woke"])
         self.assertEqual(2, len(self.prompt_calls))
         self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[-1][1])

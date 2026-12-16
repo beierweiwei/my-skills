@@ -48,6 +48,7 @@ class FastWakeDiffEdgeTest(GuardHarness):
             {"name": "worker-a", "agent_status": "idle"},
             {"name": "worker-b", "agent_status": "working"},
         ]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         result = guard.run_once()
         self.assertTrue(self.prompt_calls, "部分完成也必须触发快速叫醒")
         self.assertEqual(1, len(self.prompt_calls))
@@ -62,6 +63,7 @@ class FastWakeDiffEdgeTest(GuardHarness):
         self.assertFalse(guard.run_once()["woke"])
 
         self.agents = [{"name": "worker-a", "agent_status": "idle"}]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         result = guard.run_once()
         self.assertTrue(self.prompt_calls, "无待办完成边沿必须叫醒核收")
         self.assertIn("完成边沿待核收（1 条）：worker-a",
@@ -81,6 +83,7 @@ class FastWakeDiffEdgeTest(GuardHarness):
             {"name": "worker-a", "agent_status": "idle"},
             {"name": "worker-b", "agent_status": "done"},
         ]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         self.assertTrue(guard.run_once()["woke"] or self.prompt_calls)
         self.assertEqual(1, len(self.prompt_calls))
         self.assertIn("完成边沿待核收（2 条）", self.prompt_calls[0][1])
@@ -106,6 +109,7 @@ class FastWakeDiffEdgeTest(GuardHarness):
         guard.last_wake_at = self.now[0] - 60  # 冷却（默认 10 分钟）内
 
         self.agents = [{"name": "worker-a", "agent_status": "idle"}]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         self.assertFalse(guard.run_once()["woke"])
         self.assertTrue(
             any("完成边沿" in line for line in self.logs),
@@ -134,6 +138,7 @@ class FastWakeDiffEdgeTest(GuardHarness):
         registry.unlink()  # run 结束（注册清理）
         with mock.patch.object(cg, "pid_alive", return_value=True), \
                 mock.patch.object(cg, "proc_cmdline", side_effect=fake_cmdline):
+            guard.run_once()  # T278：非 working 确认第 1 轮
             result = guard.run_once()
         self.assertTrue(self.prompt_calls, "claude run 完成边沿必须触发快速叫醒")
 

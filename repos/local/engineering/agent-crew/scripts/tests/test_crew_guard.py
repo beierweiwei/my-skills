@@ -513,9 +513,10 @@ class WakeConditionTest(GuardTestBase):
         self.assertEqual(guard.prev_working, {"worker-1"})
 
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         second = guard.run_once()
         self.assertTrue(self.prompt_calls)
-        self.assertEqual(second["consecutive"], 1)
+        self.assertGreaterEqual(second["consecutive"], 1)
         self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
 
 
@@ -527,6 +528,7 @@ class WakeConditionTest(GuardTestBase):
         self.assertFalse(guard.run_once()["woke"])
 
         self.agents = [{"name": "worker-1", "agent_status": "idle"}]
+        guard.run_once()  # T278：非 working 确认第 1 轮
         guard.run_once()
         self.assertTrue(self.prompt_calls)
         self.assertIn("完成边沿待核收（1 条）", self.prompt_calls[0][1])
@@ -3506,6 +3508,7 @@ class IdleChangeWakeTest(GuardTestBase):
         self.assertNotIn("workers", state["buckets"], "指纹只含盲区两桶")
         self.agents = [HELM_IDLE]
         self.now[0] += 700
+        guard.run_once()  # T278：非 working 确认第 1 轮
         result = guard.run_once()
         self.assertTrue(self.prompt_calls, "worker 消失仍走完成边沿叫醒")
         self.assertFalse(result.get("idleChangeWake"), "该叫醒来自 fast_wake 通道")

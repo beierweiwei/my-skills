@@ -468,6 +468,9 @@ class WakeGateMixin:
         reason, ctx_alerts = self._build_reason(ctx, now)
         result = self._build_result(ctx, reason, rework, promises, now)
         if self._handoff_gate(result, ctx, agents, guard_cfg):
+            # T278：交接轮不产生完成边沿（含新总舵替换）；清空本轮候选，避免
+            # 交接态稳定后被下一轮误当作 worker 完成叫醒。
+            self.completion_candidates.clear()
             return result
         if self._retro_gate(result, ctx, agents, now):
             return result

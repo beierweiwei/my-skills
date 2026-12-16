@@ -2,6 +2,14 @@
 
 ## 未发布
 
+### T278 guard 完成边沿误触发四缺陷根因修复（FB-160，依据 T274 根因报告）
+
+- **RC1 完成序号/身份**：完成序号采集从 herdr `working` 名单扩到全部本仓 workers（working 无 `completion_seq`，done/idle 轮才有）；缺失或同工位复用序号时生成单调 epoch（`Guard.completion_epoch`），工位回到 working 后重臂（`completion_rearmed`）确保二次完成生成不同 `event_id`；`_ingest_edges` 跳过 None 序号、遇旧 resolved/superseded 键改递增 epoch 不吞同工位后续完成；消息不再出现 `#None`。T86 抑制（同 seq 已叫且已读/已消费）继续生效并与 RC4 消费判定共用。
+- **RC2 冷却跳过→1h 强制补发**：`_apply_inject` 冷却跳过按冷却剩余（`last_wake_at + wakeCooldownMinutes`）排期，不再套 `pendingHeartbeatMinutes`；清空 `first_blocked_at/first_failure_at`（0=无阻塞/失败计时），到期首次投递为普通 `inject`、1h 后不误判 `force-after`；`_edge_from_item`/`_edge_decisions`/`_apply_retry` 读持久化计时与 `_apply_inject` 同口径；`_due_edges` 到期前先判消费/关闭，已消费/已关闭 deferred 边沿直接取消不补发；遗留活跃 `edge:*|None` 项标 `superseded` 不再注入。
+- **RC3 单轮状态抖动提前叫醒**：完成边沿需连续 2 轮非 working 确认（`COMPLETION_CONFIRM_ROUNDS=2`）；`working→非working→working` 抖动清除候选不产生边沿；真实完成最多慢一轮采样（约 2 分钟）后正常叫醒；交接轮清空候选不产生误边沿。
+- **RC4 消费判定陈旧游标/跨通道不互斥**：`_edge_consumed_state` 在已读游标之外纳入 `agent-log` close(result=ok 且≥任务起点)、回执直接投递（delivery herdr/http/queue）、回执已由其它通道唤醒（wake-state `scope=receipt` 终态交付 / `unconsumed_woken` done）；各来源可复算，日志/状态仓不可读时回退到下一来源、不静默当作已消费；保持「guard 不代标读」契约，游标仍归 helm/crew-msg。
+- 回归：新增 `scripts/tests/test_t278_edge_fixes.py`（13 用例覆盖 RC1–RC4 + 潜在漏叫：真实 seq/无 `#None`/兜底 epoch、二次完成不同 event_id、旧 resolved 不吞、遗留 None superseded、冷却按剩余排期与 1h 不误 force、消费取消 deferred、抖动不叫、真实完成两轮叫醒、close/回执送达/跨通道消费、未消费仍叫醒）；既有单轮完成边沿用例补确认轮（T86 同步补二次完成抑制断言），语义不削弱；`references/orchestration-core.md` G2 同步口径。
+
 ### T280 qoder 内联参数安全单行化 + pane 就绪等待（FB-161，herdr 0.9.5）
 
 - **一层：herdr AGENT_ARG 编码拒绝**：`dispatch.py start` 的 qoder 内联角色提示经 `_herdr_safe_agent_arg` 将 Unicode Cc 控制字符（换行/CR/制表/C0/C1/DEL）替换为空格折叠单行，保留 `.crew/agents/<role>.md` 真源指针与完整装配正文；折叠后为空或 UTF-8 > 100000B fail-loud（rc=1 + 可执行提示）。`herdr agent start` 返回 `invalid_agent_argument` 或 `timeout` 时产出简明 `DispatchError`（rc≠0，不 dump 10KB argv）并提示核对 `herdr --version ≥0.9.5`、参数编码/长度与 pane 就绪。
