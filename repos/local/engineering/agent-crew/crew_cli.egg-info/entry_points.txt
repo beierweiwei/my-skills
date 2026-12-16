@@ -1,0 +1,2 @@
+[console_scripts]
+crew = crew_cli.cli:main

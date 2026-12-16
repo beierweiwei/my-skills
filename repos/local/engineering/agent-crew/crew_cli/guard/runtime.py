@@ -69,7 +69,7 @@ def herdr_process_info(pane: str) -> dict:
         raise RuntimeError(str(exc)) from exc
 
 def run_dispatch(root: Path, args: list[str]) -> tuple[int, str, str]:
-    """进程内调用 dispatch 包 CLI（等价旧子进程 dispatch.py 调用）。"""
+    """进程内调用 dispatch 包 CLI（等价旧子进程 crew dispatch 调用）。"""
     from ..dispatch import cli as dispatch_cli
     from .legacy import run_main_capture
     return run_main_capture(dispatch_cli, ["--root", str(root), *args])
@@ -83,7 +83,7 @@ def run_reaper_apply(root: Path, crew_dir: Path) -> tuple[int, str]:
     try:
         module = load_scripts_module("crew_reaper_legacy", "crew-reaper.py", root=root)
     except ImportError:
-        return -1, "crew-reaper.py 不存在（跳过周期回收）"
+        return -1, "crew reaper 不存在（跳过周期回收）"
     rc, out, err = run_main_capture(
         module, ["--root", str(root), "--crew-dir", str(crew_dir),
                  "--apply", "--json"])

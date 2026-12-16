@@ -78,7 +78,7 @@ def _add_start_parser(sub) -> None:
     start_p = sub.add_parser(
         "start", help="启动角色（组合 + 运行时交付）",
         description="启动角色（组合 + 运行时交付）。worker 必须先用 "
-                    "`dispatch.py tab create --workspace <ws> --label <流>·<角色> "
+                    "`crew dispatch tab create --workspace <ws> --label <流>·<角色> "
                     "--cwd <项目根>` 建独立 tab，再对该 tab 的 pane start；"
                     "在总舵 agent 所在 tab 启动会被拒绝（rc=2，仅 "
                     "--allow-helm-tab 显式放行并留痕，T118/FB-087）。")
@@ -234,7 +234,7 @@ def _add_capacity_parser(sub) -> None:
         "capacity",
         help="本仓 crew 工位计数（07B）：含 firstmate/worker pane；排除总舵、"
              "Captain·/流程优化· 白名单工位、无 name 个人 TUI；跨 workspace 不误计；"
-             "headless crew-claude.py run 不占 pane 不计入；与 preflight/guard/"
+             "headless crew claude run 不占 pane 不计入；与 preflight/guard/"
              "pane-audit 同口径")
     cap_p.add_argument("--json", action="store_true")
     cap_p.set_defaults(func=cmd_capacity)
@@ -282,7 +282,7 @@ def _add_pane_parser(sub) -> None:
     pane_split = pane_sub.add_parser(
         "split",
         description="临时拆 pane。worker 请勿用 split 建工位：先用 "
-                    "`dispatch.py tab create --workspace <ws> --label <流>·<角色> "
+                    "`crew dispatch tab create --workspace <ws> --label <流>·<角色> "
                     "--cwd <项目根>`；源 pane 在总舵 tab 时仅告警不阻断"
                     "（T118/FB-087）。")
     pane_split.add_argument("--pane", required=True)
@@ -346,7 +346,7 @@ def _add_worktree_parser(sub) -> None:
 
 # 固定顶层 usage 换行，避免 argparse 3.12/3.14 对 `...` 折行差异（输出与基线一致）
 _DISPATCH_USAGE = (
-    "dispatch.py [-h] [--root ROOT]\n"
+    "crew dispatch [-h] [--root ROOT]\n"
     "                   {compose,start,prompt,notify,close,status,capacity,list,"
     "tab,pane,reuse,worktree} ..."
 )
@@ -408,6 +408,6 @@ def main(argv: list[str] | None = None) -> int:
         rc = 3
     except KeyboardInterrupt:
         rc = 130
-    crew_config.debug_event(root, "dispatch.py", raw_argv, rc=rc,
+    crew_config.debug_event(root, "crew dispatch", raw_argv, rc=rc,
                             started=started)
     return rc

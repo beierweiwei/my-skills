@@ -40,7 +40,7 @@ class OpsChecks:
         agent = self._resolve_helm_agent(agents, name)
         if agent is None:
             return Result("ctx.helm", "warn", f"总舵 agent 不在 herdr 列表：{name}",
-                          next="确认总舵在跑（bash scripts/start-helm.sh）后重跑")
+                          next="确认总舵在跑（crew start-helm）后重跑")
         pane = str(agent.get("pane_id") or agent.get("pane") or "").strip()
         if not pane:
             return Result("ctx.helm", "warn", f"总舵 agent 缺 pane_id：{name}",
@@ -161,7 +161,7 @@ class OpsChecks:
     @staticmethod
     def _guard_start_command() -> str:
         # 2.2.34/14：零参数即可长驻（helm 读配置 helm.agentName，间隔默认 120s）。
-        return "python3 scripts/crew-guard.py"
+        return "crew guard"
 
     def check_registry_runtime(self) -> Result:
         """registry 记录 runtime 与当前配置（agents.roles > default）不符 → warn。
@@ -242,7 +242,7 @@ class OpsChecks:
             f"helm={helm.name} 不一致",
             evidence={"handoff_new": handoff_new, "registry_helm": helm.name},
             next="guard 下一轮巡检会自愈；可先 "
-                 "`python3 scripts/crew-reaper.py --json` 核对两源")
+                 "`crew reaper --json` 核对两源")
 
     def check_runtime_capacity(self) -> Result:
         """运行时工位容量（2.2.31 工单 08 建议 2）：>warn=warn、>hard=fail。
@@ -287,7 +287,7 @@ class OpsChecks:
                 f"crew 工位 {total} > hard={cfg['hard']}（warn={cfg['warn']}）：{names}",
                 evidence={"total": total, "names": cap["names"]},
                 next="必须关闭清单（working/blocked 先人工处置）：\n" + listing
-                     + "\n逐个 `python3 scripts/dispatch.py close <agent>`；"
+                     + "\n逐个 `crew dispatch close <agent>`；"
                        "人工评估后可 `dispatch start --force`（留痕）；"
                        "单项复查 `doctor --only runtime.capacity`")
         if total > cfg["warn"]:
@@ -295,7 +295,7 @@ class OpsChecks:
                 "runtime.capacity", "warn",
                 f"crew 工位 {total} 超 warn={cfg['warn']}（hard={cfg['hard']}）：{names}",
                 evidence={"total": total, "names": cap["names"]},
-                next="建议关闭空闲工位：`python3 scripts/dispatch.py close <agent>`"
+                next="建议关闭空闲工位：`crew dispatch close <agent>`"
                      "（working/blocked 先人工处置；guard 会对 >hard 强制回收）")
         return Result("runtime.capacity", "pass",
                       f"crew 工位 {total}（warn={cfg['warn']} hard={cfg['hard']}）",
@@ -347,7 +347,7 @@ class OpsChecks:
             "claim.coverage", "warn",
             f"工作区 {len(changed)} 项改动，未覆盖 {len(uncovered)} 项无占用记录",
             evidence={"changed": uncovered[:20]},
-            next=("写前在对应仓库用 python3 scripts/crew-ticket.py claim "
+            next=("写前在对应仓库用 crew ticket claim "
                   f"--owner <工位> {sample} 声明；写后 release 释放；可在配置设 "
                   "occupancy.warnUnclaimed=false 关闭"),
         )

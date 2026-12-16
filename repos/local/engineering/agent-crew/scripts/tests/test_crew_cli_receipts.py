@@ -32,11 +32,11 @@ HELP_GOLDEN = {
     "crew-bug.py": (["bug", "--help"],
                     "e219a1e8a647a2a3431941a040d93e6662e5b7b6c36a6df60c7569447845bcff"),
     "crew-write.py": (["write", "--help"],
-                      "6490cf268871fcccb3331b4e9463e894da9252994206b811f001cf8c050a6170"),
+                      "fb7500b63155c1ad775520825e8754981084d7750b93c65b57bde23fc7530adc"),
     "crew-report.py": (["report", "--help"],
                        "2a5953f541838e09e563344b783b256c50291974a512c49b5a2e8d15d9063621"),
     "crew-evidence.py": (["evidence", "--help"],
-                         "70732118c4c65cbb0784dc5bc0098f15886e87af3c25e63b2d0e0e0b98b48c11"),
+                         "4fe6b99fe65b7b2d8c9c4fe6709c14370aa9722e905cca2b9ed1658a461ae7ef"),
     "crew-ticket.py": (["ticket", "--help"],
                        "a8258bfd4c5be11ccbbf7aa660d2c9ddb227fc0dba7951829b03987a8752e7dd"),
 }

@@ -141,7 +141,7 @@ def _start_capacity_guard(args: argparse.Namespace, root: Path,
                     "永不关；评审循环中的 reviewer 工位保留，先回收 one-shot "
                     "builder/runner）：\n" + listing
                     + "\n人工确认后可 --force 强制创建（留痕）："
-                    "python3 scripts/dispatch.py start --role <role> --pane <pane> "
+                    "crew dispatch start --role <role> --pane <pane> "
                     "--force\n提示：勿先 tab create（tab create 不在拒建范围，"
                     "空 tab 只会加重容量）。")
                 if args.json:
@@ -195,7 +195,7 @@ def _start_station_reuse_warn(args: argparse.Namespace, root: Path) -> None:
     task = str(getattr(args, "task", "") or "").strip()
     flow_arg = f" --flow {task}" if task else ""
     print(f"dispatch: 提示：同仓已有 idle 同角色工位 {'、'.join(idle[:5])}；"
-          f"新建前先复用 `python3 scripts/dispatch.py reuse --role {role}"
+          f"新建前先复用 `crew dispatch reuse --role {role}"
           f"{flow_arg}`（只提示，不阻断，T239）。", file=sys.stderr)
 
 
@@ -658,7 +658,7 @@ def _start_handle_first_message(args: argparse.Namespace, root: Path,  # noqa: P
         queue_path = prompt_queue_path(root, name)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         recovery = (f"mv {queue_path} {queue_path}.corrupt-{stamp} && "
-                    f"python3 scripts/dispatch.py prompt --agent {name} "
+                    f"crew dispatch prompt --agent {name} "
                     f"--message-file {getattr(args, 'message_file', '<file>')}")
         append_log(root, {
             "ts": utc_now(), "action": "prompt", "agent": name,

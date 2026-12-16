@@ -36,7 +36,7 @@ def budget_line(text: str) -> str:
 class HandoffPackUnifiedTest(unittest.TestCase):
     def test_guard_handoff_message_uses_snapshot_and_s1_budget(self):
         block = handoff_brief_block()
-        self.assertIn("crew-handoff.py read", block)
+        self.assertIn("crew handoff read", block)
         self.assertIn("handoff-state.md", block)
         self.assertIn("handoff_read_bytes", block)
         self.assertIn("快照是唯一交接状态源", block)

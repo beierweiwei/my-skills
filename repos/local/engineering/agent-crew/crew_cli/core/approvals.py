@@ -526,7 +526,7 @@ if __name__ == "__main__":  # 人工抽查：按扩展名解析 segment / 旧 ru
 
     if len(sys.argv) < 2:
         raise SystemExit(
-            "用法: python3 scripts/crew_approvals.py <segment.jsonl|qodercli.log> [...]")
+            "用法: python3 -m crew_cli.core.approvals <segment.jsonl|qodercli.log> [...]")
     current = datetime.now(UTC).timestamp()
     for raw in sys.argv[1:]:
         if Path(raw).suffix == ".jsonl":

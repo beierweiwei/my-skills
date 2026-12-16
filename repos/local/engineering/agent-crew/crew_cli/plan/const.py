@@ -19,7 +19,7 @@ PLAN_REF_RE = re.compile(r"^\s*-\s*plan:\s*`([^`]+)`")
 BOARD_VERSION = "v2"
 FINGERPRINT_RE = re.compile(r"^<!--\s*plan-sources:\s*(.*?)\s*-->$")
 CONFIG_REL = ".crew/orchestration.json"
-WRITE_HINT = "请运行 `python3 scripts/plan-status.py --write` 重刷看板"
+WRITE_HINT = "请运行 `crew plan status --write` 重刷看板"
 
 # —— 交接瘦身（2.2.7）：--handover 摘要 / --rotate 归档 / --write 体量告警 ——
 # rotate 归档集按条目时间戳排序决定（2.2.32/T77/FB-058）：日期 + 条目首行可解析的

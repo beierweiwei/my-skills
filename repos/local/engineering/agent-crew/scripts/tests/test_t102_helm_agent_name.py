@@ -195,7 +195,7 @@ class DoctorHelmNameTest(unittest.TestCase):
         item = self.fx.item(report, "runtime.helm_name")
         self.assertEqual("warn", item["status"])
         self.assertIn("helm-old", item["detail"])
-        self.assertIn("helm_agent_name.py --set", item.get("next", ""))
+        self.assertIn("crew helm-name --set", item.get("next", ""))
 
     def test_no_registry_helm_skips(self):
         rc, report = self.fx.doctor_json("--only", "runtime.helm_name")
@@ -241,7 +241,7 @@ class PreflightHelmNameTest(unittest.TestCase):
         diff = pf.check_helm_name(root, crew)
         self.assertFalse(diff["ok"])
         self.assertIn("helm-b", diff["value"])
-        self.assertIn("helm_agent_name.py --set", diff["detail"])
+        self.assertIn("crew helm-name --set", diff["detail"])
 
     def test_no_registry_helm_skips(self):
         root = make_root(self.base, {"projectName": "probe"})

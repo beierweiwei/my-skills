@@ -141,7 +141,7 @@ class DoctorInstallTest(unittest.TestCase):
         self.assertEqual("warn", item["status"], item)
         self.assertIn(f"1/{len(names)}", item["detail"])
         self.assertIn("scripts/dispatch.py", item["detail"])
-        self.assertIn("upgrade.py --apply --confirm", item["next"])
+        self.assertIn("crew upgrade --apply --confirm", item["next"])
         proc = self.fx.doctor("--only", "install.scripts_source", "--strict", "--json")
         self.assertEqual(1, proc.returncode, proc.stdout)
 

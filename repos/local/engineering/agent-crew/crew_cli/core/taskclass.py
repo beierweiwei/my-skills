@@ -401,7 +401,7 @@ def lint_work_items(root: Path, *, live_names: set[str] | None = None,
         findings["unrecorded"].append({
             "type": "task", "id": ident,
             "owner": str(rec.get("owner") or "-"), "task": ident,
-            "suggestion": f"python3 scripts/crew-task.py kind {ident} <task-kind>",
+            "suggestion": f"crew task kind {ident} <task-kind>",
         })
     for station in stations:
         if station["taskKind"] or station["role"] == "helm":
@@ -472,8 +472,8 @@ def missing_kind_message(cfg: dict) -> str:
     kinds = "/".join(cfg.get("kinds") or [])
     return (
         f"同类单工位护栏：新建工位/新任务必须声明事项类别 task_kind"
-        f"（{kinds}）。命令：dispatch.py start ... --task-kind <kind>；"
-        f"已有任务补录：python3 scripts/crew-task.py kind <T-ID> <kind>"
+        f"（{kinds}）。命令：crew dispatch start ... --task-kind <kind>；"
+        f"已有任务补录：crew task kind <T-ID> <kind>"
         "（配置 taskClassGuard.requireTaskKind=true，T237；helm 启动豁免此门）。")
 
 
@@ -495,10 +495,10 @@ def block_message(kind: str, entries: list[dict], cfg: dict,
             f"owner={item['owner'] or '-'} 来源={item['source']}")
     first = entries[0] if entries else {"task": "<T-ID>", "owner": "<owner>"}
     lines.append(
-        f"复用查询：python3 scripts/dispatch.py reuse --task "
+        f"复用查询：crew dispatch reuse --task "
         f"{first['task'] or '<T-ID>'} --task-kind {kind}")
     lines.append(
-        f"派活复用：python3 scripts/dispatch.py prompt --agent "
+        f"派活复用：crew dispatch prompt --agent "
         f"{first['owner'] or '<owner>'} --message-file <工单文件> --task "
         f"{first['task'] or '<T-ID>'}")
     lines.append(

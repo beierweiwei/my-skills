@@ -37,7 +37,7 @@ def cmd_capacity(args: argparse.Namespace, root: Path) -> int:
     herdr agent 满足——cwd 在本仓或 linked worktree（跨项目不误计；cwd 缺失
     沿用包含）、name 非空（个人 TUI 自然排除）、非总舵（helm 名/Captain 前缀）、
     非白名单工位（Captain·/流程优化· 按名前缀；tab label 不作为判定——可伪造）。
-    headless crew-claude.py run 不占 pane 不计入。
+    headless crew claude run 不占 pane 不计入。
     """
     config = load_config(root)
     helm_name = str((config.get("helm") or {}).get("agentName") or "").strip()

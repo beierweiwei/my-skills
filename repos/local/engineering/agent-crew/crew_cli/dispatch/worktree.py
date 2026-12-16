@@ -22,7 +22,7 @@ def _worktree_watch():
 
 
 def _crew_ticket():
-    """占用释放原语（T122；包内唯一实现，替代按路径加载 crew-ticket.py）。"""
+    """占用释放原语（T122；包内唯一实现，替代按路径加载 crew ticket）。"""
     from ..core import occupancy
     return occupancy
 

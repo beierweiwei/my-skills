@@ -495,7 +495,7 @@ class HelpTest(unittest.TestCase):
         self.assertEqual(0, proc.returncode, proc.stderr)
         # argparse 按终端宽度换行，可能把 `crew-\nclaude.py` 折开；去换行后再核对。
         compact = proc.stdout.replace("\n", "")
-        for token in ("--from-transcript", "crew-claude.py", "Write",
+        for token in ("--from-transcript", "crew claude run", "Write",
                       "分段兜底", "反引号 ≤40", "rm/rmdir", "--check-stdin"):
             with self.subTest(token=token):
                 self.assertIn(token, compact)

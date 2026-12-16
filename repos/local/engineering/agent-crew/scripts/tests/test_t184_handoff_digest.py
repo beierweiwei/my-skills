@@ -92,7 +92,7 @@ class DigestTest(CrewDirTestBase):
         self.assertEqual(0, code, err)
         self.assertIn("已核收 2 条", out + err)
         self.assertIn("blocked=1", out)
-        self.assertIn("crew-msg.py ack <id> --confirm", err)
+        self.assertIn("crew msg ack <id> --confirm", err)
         self.assertEqual({"d1", "d2"}, self._read_ids())
 
     def test_digest_no_ack_preview(self):

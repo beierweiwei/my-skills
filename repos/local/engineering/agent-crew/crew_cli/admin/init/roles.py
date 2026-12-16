@@ -265,7 +265,7 @@ def sync_orchestration(root: Path, source_dir: Path,
         "state": "missing", "body": "", "errors": []}
     if scan["state"] == "invalid":
         raise InitError("AGENTS.md 标记非法，拒绝写入：" + "；".join(scan["errors"])
-                        + "；单条修复：python3 scripts/init.py --repair-agents")
+                        + "；单条修复：crew init --repair-agents")
     items: list[Item] = []
     target = root / ORCHESTRATION_REL
     text = orchestration_text(section)
@@ -316,7 +316,7 @@ def role_stub_content(runtime: str, role: str, overlay: str = "") -> str:
         f"# {title}\n\n"
         "项目角色唯一真源 `.crew/agents/<role>.md`：只在此追加项目增量；"
         "基类与扩展规范见技能 `references/role-extension.md`，"
-        "完整角色装配用 `python3 scripts/crew-read.py role "
+        "完整角色装配用 `crew read role "
         f"{role}`（基类 + 本扩展）。\n"
     )
     if overlay.strip():
@@ -377,8 +377,8 @@ def source_mismatch_problem(details: list[dict], manifest_version: str,
     return (
         f"受管脚本与安装源不一致（{len(details)} 项）：{shown}{more}；"
         f"{version_note}"
-        "修复：python3 scripts/upgrade.py --apply --confirm，"
-        "再重跑 python3 scripts/init.py --check")
+        "修复：crew upgrade --apply --confirm，"
+        "再重跑 crew init --check")
 
 
 def render_agents_section(templates: Path, ctx: dict) -> str:
@@ -414,7 +414,7 @@ def rendered_agents_block_body(root: Path, templates: Path, skill_version: str,
 def agents_ref_hint() -> str:
     """引用缺失/待迁移时给单条可执行命令（T189 零手动）。"""
     return (
-        "AGENTS.md 未接入编排引用。单条修复：python3 scripts/init.py --yes"
+        "AGENTS.md 未接入编排引用。单条修复：crew init --yes"
         f"（自动追加引用行，编排正文落到 {ORCHESTRATION_REL.as_posix()}）"
     )
 

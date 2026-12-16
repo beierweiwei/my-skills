@@ -266,7 +266,7 @@ class AllRoleReportingTest(unittest.TestCase):
                     self.assertIn("编排问题", text)
                     self.assertIn("总舵", text)
                 if name != "helm":
-                    self.assertIn("crew-msg write --kind ops", text)
+                    self.assertIn("crew msg write --kind ops", text)
                     self.assertIn("只报不修", text)
 
     def test_helm_summarizes_and_reports_captain(self):

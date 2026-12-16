@@ -333,7 +333,7 @@ class LoopMixin:
         queue_path = self.crew_dir / "prompt-queue" / f"{name}.json"
         base = (f"工位 {name} 排队首单未投递（reason={kind}）：{reason}；"
                 f"连续 {state['count']} 次/已等待 {int(age)}s；队列 {queue_path}。"
-                f"请人工确认后执行 `dispatch.py prompt --agent {name} --flush`。")
+                f"请人工确认后执行 `crew dispatch prompt --agent {name} --flush`。")
         if not state["notified"]:
             status, ident = self._write_notification(
                 base, receipt_required=True)

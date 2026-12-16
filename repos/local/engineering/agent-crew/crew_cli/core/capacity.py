@@ -8,7 +8,7 @@
   跨 workspace 项目不误计）；②agent name 非空（个人 TUI 无 name 自然排除）；
 ③非总舵（name == helm 或 Captain 前缀）；④非白名单工位（Captain·/流程优化·
 按 agent 名前缀；tab label 不作为白名单判定——可伪造）。headless
-`crew-claude.py run` 不占 pane，不计入。白名单 tab 不参与计数判定。
+`crew claude run` 不占 pane，不计入。白名单 tab 不参与计数判定。
 
 配置：`orchestration.json` `capacity: {warn, hard}`，缺省 7/10（Captain 直令
 「超 7 警告、超 10 强制」）；夹取 warn ≥ 1、hard ≥ warn；非法值回退缺省。

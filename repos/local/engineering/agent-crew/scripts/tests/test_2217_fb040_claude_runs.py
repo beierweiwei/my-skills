@@ -147,7 +147,7 @@ class ClaudeRunsRegistrationTest(unittest.TestCase):
         self.assertTrue(data["started_at"].endswith("Z"), data["started_at"])
         self.assertEqual(str(self.out.resolve()), data["out_dir"])
         self.assertEqual(str(self.root.resolve()), data["root"])
-        self.assertEqual("crew-claude.py run", data["command"])
+        self.assertEqual("crew claude run", data["command"])
         self.assertEqual(1, len(self.registry_files()))
 
         code, _, err = self.finish(proc)

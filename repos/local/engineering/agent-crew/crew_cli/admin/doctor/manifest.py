@@ -259,7 +259,7 @@ class ManifestChecks:
         text = read_text(path)
         if text is None:
             return Result("agents.markers", "fail", "AGENTS.md 不存在",
-                          next="python3 scripts/init.py --yes")
+                          next="crew init --yes")
         info = marker_info(text)
         if info["starts"] or info["ends"]:
             # 旧受管块（兼容）：可读但提示迁移到独立编排文件
@@ -267,21 +267,21 @@ class ManifestChecks:
             if errors:
                 return Result("agents.markers", "fail", "；".join(errors),
                               evidence={"lines": info["starts"] + info["ends"]},
-                              next="python3 scripts/init.py --yes")
+                              next="crew init --yes")
             return Result("agents.markers", "pass",
                           "旧受管块（兼容）；下次 init/upgrade 迁移为独立编排文件")
         if not has_agents_ref(text):
             return Result("agents.markers", "fail", "AGENTS.md 无编排引用",
-                          next="python3 scripts/init.py --yes")
+                          next="crew init --yes")
         orch_text = read_text(self.root / ORCHESTRATION_REL)
         if orch_text is None:
             return Result("agents.markers", "fail", f"缺 {ORCHESTRATION_REL}",
-                          next="python3 scripts/init.py --yes")
+                          next="crew init --yes")
         _, errors = block_body(orch_text)
         if errors:
             return Result("agents.markers", "fail",
                           "独立编排文件标记非法：" + "；".join(errors),
-                          next="python3 scripts/init.py --refresh-block --confirm")
+                          next="crew init --refresh-block --confirm")
         return Result("agents.markers", "pass",
                       "AGENTS 引用行 + 独立编排文件标记合法")
 
@@ -296,7 +296,7 @@ class ManifestChecks:
             orch_text = read_text(self.root / ORCHESTRATION_REL)
             if orch_text is None:
                 return Result("agents.block", "fail", f"缺 {ORCHESTRATION_REL}",
-                              next="python3 scripts/init.py --yes")
+                              next="crew init --yes")
             body, errors = block_body(orch_text)
             target = ORCHESTRATION_REL
         if errors:
@@ -373,7 +373,7 @@ class ManifestChecks:
                 "（技能模板已升级或渲染配置已变更）",
                 evidence={"blockSha256": sha256_bytes(body.encode("utf-8")),
                           "renderedSha256": sha256_bytes(rendered.encode("utf-8"))},
-                next="python3 scripts/init.py --refresh-block --confirm",
+                next="crew init --refresh-block --confirm",
             )
         return Result("agents.drift", "pass", "独立编排文件与当前技能模板渲染一致")
 
@@ -452,10 +452,10 @@ class ManifestChecks:
         text = read_text(self.root / "AGENTS.md")
         if text is None:
             return Result("agents.pending", "fail", "AGENTS.md 不存在",
-                          next="python3 scripts/init.py --yes")
+                          next="crew init --yes")
         if has_agents_ref(text) and (self.root / ORCHESTRATION_REL).is_file():
             return Result("agents.pending", "pass", "AGENTS.md 已接入独立编排文件")
         if marker_info(text)["starts"]:
             return Result("agents.pending", "pass", "旧受管块（兼容）")
         return Result("agents.pending", "fail", "无编排引用且无旧受管块",
-                      next="python3 scripts/init.py --yes")
+                      next="crew init --yes")

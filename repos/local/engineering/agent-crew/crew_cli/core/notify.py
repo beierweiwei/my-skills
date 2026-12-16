@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""crew_wake_dispatch.py — T233 M2 第五片：dispatch notify 通道引擎接线。
+"""crew_wake_crew dispatch — T233 M2 第五片：dispatch notify 通道引擎接线。
 
-统一唤醒引擎恒接管 `dispatch.py:_notify_deliver` 的注入判定：
+统一唤醒引擎恒接管 `crew dispatch:_notify_deliver` 的注入判定：
 - 事件键 `notify:<notification_id>`（内容寻址，同通知幂等、新 id 新建）；
 - 硬门（working/blocked/awaiting_approval）、approval、content/unknown/degraded、
   force（60m 或显式 `--force-inject`）统一走 `decide_wake`；

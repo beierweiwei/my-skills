@@ -174,7 +174,7 @@ def refresh_block(root: Path, templates: Path, skill_version: str, confirm: bool
     scan = marker_scan(current)
     if scan["state"] == "invalid":
         print("refresh-block: 标记非法，拒绝写入：" + "；".join(scan["errors"])
-              + "；单条修复：python3 scripts/init.py --repair-agents", file=sys.stderr)
+              + "；单条修复：crew init --repair-agents", file=sys.stderr)
         return 1
     try:
         section = _render_refresh_section(root, templates, skill_version)
@@ -316,7 +316,7 @@ def _check_hints(root: Path, config_on_disk: dict, template_drift: bool) -> list
     if template_drift:
         hints.append(
             "独立编排文件与当前技能模板渲染不一致（技能模板已升级或渲染配置已变更）；"
-            "下一步：python3 scripts/init.py --refresh-block --confirm 重渲染编排文件")
+            "下一步：crew init --refresh-block --confirm 重渲染编排文件")
     skill_root_raw = config_on_disk.get("skillRoot")
     if isinstance(skill_root_raw, str) and skill_root_raw.strip():
         try:
@@ -518,12 +518,12 @@ def run_check(root: Path, templates: Path, skill_version: str) -> int:  # noqa: 
         problems.append(
             "旧 runtime 角色文件残留（T249 单一真源）："
             + "、".join(legacy_roles[:5])
-            + f"（共 {len(legacy_roles)} 个）；迁移：python3 scripts/init.py --yes"
+            + f"（共 {len(legacy_roles)} 个）；迁移：crew init --yes"
         )
     if (root / LEGACY_CONFIG_REL).is_file():
         hints.append(
             f"配置仍在旧路径 {LEGACY_CONFIG_REL.as_posix()}；"
-            f"迁移：python3 scripts/init.py --yes（写入 {CONFIG_REL.as_posix()} 并移除旧文件）"
+            f"迁移：crew init --yes（写入 {CONFIG_REL.as_posix()} 并移除旧文件）"
         )
     _print_check_results(problems, stale, modified, hints, ok)
     hint = guard_absent_hint(root)

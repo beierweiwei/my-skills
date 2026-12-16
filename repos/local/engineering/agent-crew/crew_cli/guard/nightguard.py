@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""过夜值守（bootstrap）：总舵停摆时叫醒它。v2 的 crew-guard.py 完成后由总舵替换。"""
+"""过夜值守（bootstrap）：总舵停摆时叫醒它。v2 的 crew guard 完成后由总舵替换。"""
 from __future__ import annotations
 
 import fcntl

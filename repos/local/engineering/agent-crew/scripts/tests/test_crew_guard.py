@@ -1658,7 +1658,7 @@ class HandoffTest(GuardTestBase):
         self.assertIn("--message-file", prompts[0])
         message_arg = prompts[0][prompts[0].index("--message-file") + 1]
         message = Path(message_arg).read_text(encoding="utf-8")
-        for token in ("crew-handoff.py read", "handoff-state.md", "Next Step",
+        for token in ("crew handoff read", "handoff-state.md", "Next Step",
                       "禁整读", "8.5KB", "9.5KB", "20KB",
                       "禁翻进度文件/看板", "handoff_read_bytes", "首报"):
             self.assertIn(token, message)

@@ -170,8 +170,8 @@ def render_text(root: Path, crew: Path | None, crew_error: str,  # noqa: C901, P
             for alert in item.get("detail", "").splitlines()[:3]:
                 if alert.strip():
                     lines.append(f"   告警：{alert.strip()}")
-    lines.append("查询入口：crew-ops.py task running|open|ready|show｜"
-                 "crew-ops.py handoff read|write｜crew-ops.py receipt pending")
+    lines.append("查询入口：crew ops task running|open|ready|show｜"
+                 "crew ops handoff read|write｜crew ops receipt pending")
     return "\n".join(lines) + "\n"
 
 

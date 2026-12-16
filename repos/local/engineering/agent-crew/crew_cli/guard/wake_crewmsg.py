@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """crew_wake_crewmsg.py — T233 M2 第六片：crew-msg 回执推送引擎接线。
 
-统一唤醒引擎恒接管 `crew-msg.py:deliver_qoder` 的注入判定：
+统一唤醒引擎恒接管 `crew msg:deliver_qoder` 的注入判定：
 - 事件键 `receipt:<receipt_id>`（与 unconsumed 同键，先到先得、后到 W）；
 - 硬门（working/blocked/awaiting_approval）、approval、content/unknown/degraded、
   60m force 统一走 `decide_wake`；

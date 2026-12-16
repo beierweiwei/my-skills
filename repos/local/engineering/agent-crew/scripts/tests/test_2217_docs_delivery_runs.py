@@ -250,7 +250,7 @@ class HelpOutputTest(unittest.TestCase):
         out = compact(help_text("crew-guard.py"))
         for phrase in (
             "runs/`存活注册",
-            "crew-claude.pyrun",
+            "crewclauderun",
             "死pid/坏JSON/缺pid忽略",
             "claudeRuns",
         ):

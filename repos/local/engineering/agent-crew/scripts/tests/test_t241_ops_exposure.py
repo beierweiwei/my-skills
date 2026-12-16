@@ -92,16 +92,16 @@ class PreflightExposureTest(unittest.TestCase):
             {"id": "b", "available": True, "ok": False, "detail": "坏了" * 200},
         ]
         text = self.pf.render_summary(checks, None)
-        self.assertIn("crew-ops.py task running|open|ready|show", text)
-        self.assertIn("crew-ops.py handoff read|write", text)
-        self.assertIn("crew-ops.py receipt pending", text)
+        self.assertIn("crew ops task running|open|ready|show", text)
+        self.assertIn("crew ops handoff read|write", text)
+        self.assertIn("crew ops receipt pending", text)
         self.assertLessEqual(len(text.encode("utf-8")), 2048)
 
     def test_full_text_has_pointer(self):
         checks = [{"id": "c0", "title": "项0", "available": True, "ok": True,
                    "value": "v", "source": "s", "detail": ""}]
         text = self.pf.render_text(Path("."), None, "", checks)
-        self.assertIn("crew-ops.py task running|open|ready|show", text)
+        self.assertIn("crew ops task running|open|ready|show", text)
 
 
 class SingleSourceTest(unittest.TestCase):

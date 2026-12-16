@@ -1,4 +1,4 @@
-"""crew reaper CLI：原 crew-reaper.py 全部参数/子命令/输出/退出码等价。"""
+"""crew reaper CLI：原 crew reaper 全部参数/子命令/输出/退出码等价。"""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
             "分工：本脚本只处理「总舵 tab」与「旧 helm agent 残留」；完成流 tab、一般空 "
             "pane / 空 tab 的巡检回收仍由 pane-audit 负责（working 永不关、聚焦/白名单"
             "跳过、空 pane 用 process-info 确认空闲交互 shell）。本脚本与 guard/pane-audit "
-            "新增的总舵/旧 helm 回收统一走 dispatch.py；pane-audit 既有的一般空 pane / "
+            "新增的总舵/旧 helm 回收统一走 crew dispatch；pane-audit 既有的一般空 pane / "
             "空 tab / 完成流 tab 回收仍直写 herdr（存量行为，不在本脚本范围）。\n"
             "安全边界：多个总舵 tab 只保留现役；其余仅在全部 pane 为空或 registry agent "
             "idle/done、无 working/blocked/unknown、tab 非聚焦、tab 非白名单时回收；"
@@ -69,13 +69,13 @@ def build_parser() -> argparse.ArgumentParser:
             "追加。\n"
             "数据源：默认 herdr tab/pane/agent list（只读）；--snapshot 注入 fixture JSON"
             "（仅 dry-run，与 --apply 互斥；不调用 herdr，空 pane 一律按无法确认只报告）。\n"
-            "关闭动作：统一走 dispatch.py（pane close / tab close），禁止裸 herdr 生命周期；"
+            "关闭动作：统一走 crew dispatch（pane close / tab close），禁止裸 herdr 生命周期；"
             "dispatch 调用失败只记录并继续其余安全项，最终退出码仍为 0。\n"
             "best-effort 边界：回收基于本轮快照，关闭前不重新取数/二次复检——快照与"
             "关闭之间被人工开始使用的 pane/tab 仍可能被关；workspace 无法判定时"
             "零关闭只报告；先跑 dry-run 核对再 --apply。\n"
             "守卫接线：guard 周期调用由 crew-guard 负责（建议 --apply --json，失败只记日志）；"
-            "人工一键用 `python3 scripts/crew-reaper.py --apply`。\n"
+            "人工一键用 `crew reaper --apply`。\n"
             "队列卫生（T164/FB-105）：`--cleanup-queues` 只清理失效工位的 "
             "prompt-queue 残留与失效 dispatch 登记；默认 dry-run，`--apply` 才归档到 "
             "_stale-queue-<日期>/ 并追写 queue-cleanup.log.jsonl；agent 仍存活 / pane "
@@ -84,9 +84,9 @@ def build_parser() -> argparse.ArgumentParser:
             "退出码：0 成功（含无可清理/无法判定现役；逐候选归档失败见 actions=failed）；"
             "1 参数/数据错误或受控 I/O 错误（registry 锁/读取、审计、队列目录准备失败）；"
             "2 --snapshot 与 --apply 互斥；3 --cleanup-queues 时 registry 锁忙（零动作）。\n"
-            "示例：python3 scripts/crew-reaper.py --apply --json\n"
-            "      python3 scripts/crew-reaper.py --snapshot snap.json --crew-dir <crew-dir>\n"
-            "      python3 scripts/crew-reaper.py --cleanup-queues --apply --json"
+            "示例：crew reaper --apply --json\n"
+            "      crew reaper --snapshot snap.json --crew-dir <crew-dir>\n"
+            "      crew reaper --cleanup-queues --apply --json"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

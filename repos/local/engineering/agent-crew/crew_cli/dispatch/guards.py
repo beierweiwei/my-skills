@@ -393,9 +393,9 @@ def _repo_guard_block_message(action: str, info: dict, role: str = "",
             f"跨仓护栏：目标 pane 的 cwd={info.get('targetCwd')} 属于另一仓库"
             f"（{target_root}），与项目根 {info.get('fromRoot')} 不同仓。\n"
             "请在目标仓建独立 tab 后启动：\n"
-            f"  python3 scripts/dispatch.py --root {target_root} tab create "
+            f"  crew dispatch --root {target_root} tab create "
             f"--workspace {workspace} --label <流>·{role_text} --cwd {target_root}\n"
-            f"  python3 scripts/dispatch.py --root {target_root} start --role "
+            f"  crew dispatch --root {target_root} start --role "
             f"{role_text} --pane <新pane>\n"
             "确需在此启动：helm/firstmate/手工 CLI 加 "
             "`--force-cross-repo --reason <≥10 字理由>`。")

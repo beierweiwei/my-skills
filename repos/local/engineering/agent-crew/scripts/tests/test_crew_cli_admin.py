@@ -37,7 +37,7 @@ HELP_GOLDEN = {
     "doctor.py": (["doctor", "--help"],
                   "c615d3f52c2fa9cb4421991b95a39c317847bcde6b35977b870c0a127b58d6b7"),
     "release-check.py": (["release-check", "--help"],
-                         "3a960b2abb48188fbd84a04a7e2666ce865a716c7d7915c739e01427b85b8325"),
+                         "23eef94282fb99ea9f8197ef40e7ac477a695adf8b77b8a8086c1ba841c2320e"),
 }
 
 

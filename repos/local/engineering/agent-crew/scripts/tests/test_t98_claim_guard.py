@@ -143,7 +143,7 @@ class PreflightClaimCheckTest(unittest.TestCase):
         self.assertTrue(item["available"])
         self.assertFalse(item["ok"])
         self.assertIn("未覆盖 1 项", item["value"])
-        self.assertIn("crew-ticket.py claim", item["detail"])
+        self.assertIn("crew ticket claim", item["detail"])
         self.assertIn("a.py", item["detail"])
 
     def test_claimed_passes(self):

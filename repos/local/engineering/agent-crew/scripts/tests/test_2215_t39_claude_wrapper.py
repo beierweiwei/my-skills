@@ -75,9 +75,7 @@ STUB = textwrap.dedent(
 UNIFIED_ENTRY_FILES = {
     "templates/agents/qoder/helm.md": "crew claude run",
     "templates/agents/qoder/firstmate.md": "crew claude run",
-    # T287 白名单：_shared/runner.body.md:13 因 crew_lint SHARED_RUNTIME_EXCEPTIONS
-    # 兼容保留旧指针（P5 lint 迁移时统一为 crew claude run）。
-    "templates/agents/qoder/runner.md": "python3 scripts/crew-claude.py run",
+    "templates/agents/qoder/runner.md": "crew claude run",
     "templates/agents/opencode/helm.md": "crew claude run",
     "templates/agents/opencode/firstmate.md": "crew claude run",
     "templates/agents/opencode/runner.md": "crew claude run",
@@ -282,7 +280,7 @@ class ClaudeWrapperTest(unittest.TestCase):
         code, _, err = self.run_cli()
         self.assertEqual(2, code, err)
         self.assertIn("不是 claude", err)
-        self.assertIn("dispatch.py start", err)
+        self.assertIn("crew dispatch start", err)
         self.assertFalse(self.record.exists())
         self.assertFalse(self.out.exists())
 

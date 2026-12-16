@@ -55,7 +55,7 @@ class DebugSwitchTest(unittest.TestCase):
             log = on_root / ".crew" / "runtime" / "debug.jsonl"
             self.assertTrue(log.is_file())
             event = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
-            self.assertEqual("crew-ops.py", event["script"])
+            self.assertEqual("crew ops", event["script"])
             self.assertEqual(0, event["rc"])
             self.assertIn("task", event["argv"])
             self.assertIn("running", event["argv"])

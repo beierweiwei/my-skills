@@ -131,7 +131,7 @@ def read_message_argument(args: argparse.Namespace) -> str:
         raise DispatchError(
             f"{flag} 只接受已存在的文件路径（收到: {raw!r}；内联文本不再接受）。"
             "请先把消息写入临时文件再传路径，例如：printf '%s\\n' '...' > /tmp/msg.md"
-            " && dispatch.py prompt --message-file /tmp/msg.md", 1)
+            " && crew dispatch prompt --message-file /tmp/msg.md", 1)
     try:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -352,7 +352,7 @@ def _notify_stale_prompt_queue(root: Path, agent: str, queued: list[dict],
         f"工位 {agent} 的排队消息超过 {PROMPT_QUEUE_MAX_AGE_SECONDS}s 未投递"
         f"（最旧 {oldest}s），已降级人工确认：{path}；共 {len(queued)} 条，"
         f"task={','.join(tasks)}。请确认该工位状态后执行 "
-        f"`dispatch.py prompt --agent {agent} --flush`。")
+        f"`crew dispatch prompt --agent {agent} --flush`。")
     source_project = project_identity(root)
     from_agent = sender_agent_name()
     # 稳定幂等材料：aging 秒数每次 flush 都变，不能进 id。
@@ -720,7 +720,7 @@ def _prompt_check_focus(args: argparse.Namespace, info: dict, ctx_note: str,
             f"目标 {args.agent} 的 pane 聚焦且输入区不可注入"
             f"（{verdict.get('reason')}）：已拒绝注入，避免并入 Captain 正在写的内容。"
             "请让 Captain 清空输入区或切走焦点后重试，"
-            "或改用 crew-msg.py write 落 inbox + 通知。", 2)
+            "或改用 crew msg write 落 inbox + 通知。", 2)
     if focused is not False:
         append_log(root, {
             "ts": utc_now(),
@@ -741,7 +741,7 @@ def _prompt_check_focus(args: argparse.Namespace, info: dict, ctx_note: str,
             raise DispatchError(
                 f"目标 {args.agent} 的 pane 当前聚焦（Captain 正在使用）：已拒绝注入，"
                 "避免覆盖输入。请让 Captain 切走焦点后重试，"
-                "或改用 crew-msg.py write 落 inbox + 通知。", 2)
+                "或改用 crew msg write 落 inbox + 通知。", 2)
         raise DispatchError(
             f"无法判定目标 {args.agent} 的 pane 聚焦状态（{focus_reason}）："
             "按 fail-safe 拒绝注入。先检查 `herdr pane list`，恢复后重试。", 2)
@@ -760,7 +760,7 @@ def _prompt_check_approvals(args: argparse.Namespace, info: dict, ctx_note: str,
         f"目标有未闭合审批（{args.agent}，callId {first.get('call_id') or '?'}，"
         f"tool={first.get('tool') or '?'}，等待 {age_minutes} 分钟）："
         "已拒绝注入，避免注入被审批对话框消费为批准。"
-        "请先人工处置对话框，或改用 crew-msg.py write 落 inbox + 通知。")
+        "请先人工处置对话框，或改用 crew msg write 落 inbox + 通知。")
     append_log(root, {
         "ts": utc_now(),
         "action": "prompt",
@@ -821,7 +821,7 @@ def _compact_refresh_hint(agent: str, refresh: dict) -> str:
         f"compact 已投递但 ctx 状态行在 {limit:g}s 内未刷新"
         f"（当前 {after}，基线 {before}；{refresh.get('reason') or '未刷新'}）。"
         "请勿立即重试普通派单（仍会被 ctx 门拒绝）：等待约 5–10s 后重试派单，"
-        f"或再次执行 `python3 scripts/dispatch.py prompt --agent {agent} --compact` "
+        f"或再次执行 `crew dispatch prompt --agent {agent} --compact` "
         "确认状态行（最多重试 2 次）；仍不刷新请检查 statusline/工位状态。")
 
 

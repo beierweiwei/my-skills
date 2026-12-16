@@ -252,14 +252,14 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual("corrupt", resolution["errorKind"])
         self.assertIn("注册表不可读/损坏", resolution["error"])
         self.assertIn(str(path), resolution["error"])
-        self.assertIn("doctor.py --only registry.runtime", resolution["error"])
+        self.assertIn("crew doctor --only registry.runtime", resolution["error"])
         self.assertIn("--runtime", resolution["error"])
         rc, report, _ = self.compose("builder")
         self.assertEqual(1, rc, report)
         message = "\n".join(report["errors"])
         self.assertIn("注册表不可读/损坏", message)
         self.assertIn(str(path), message)
-        self.assertIn("doctor.py --only registry.runtime", message)
+        self.assertIn("crew doctor --only registry.runtime", message)
         self.assertIsNone(report["runtime"])
         self.assertIsNone(report["runtimeResolvedFrom"])
 
@@ -317,7 +317,7 @@ class ComposeRuntimeTest(unittest.TestCase):
         message = "\n".join(report["errors"])
         self.assertIn("并列", message)
         self.assertIn("歧义", message)
-        self.assertIn("doctor.py --only registry.runtime", message)
+        self.assertIn("crew doctor --only registry.runtime", message)
         self.assertIsNone(report["runtime"])
         self.assertIsNone(report["runtimeResolvedFrom"])
         # 显式 --runtime 优先且不读注册表，不被 registry 异常覆盖
@@ -377,7 +377,7 @@ class ComposeRuntimeTest(unittest.TestCase):
         message = "\n".join(payload.get("errors") or [])
         self.assertIn("注册表不可读/损坏", message)
         self.assertIn(str(path), message)
-        self.assertIn("doctor.py --only registry.runtime", message)
+        self.assertIn("crew doctor --only registry.runtime", message)
         self.assertIsNone(payload.get("runtime"))
         self.assertEqual(
             [], [c for c in self.herdr_calls() if c[:2] == ["agent", "start"]],
@@ -428,7 +428,7 @@ class ComposeRuntimeTest(unittest.TestCase):
         self.assertEqual(1, rc)
         message = "\n".join(report["errors"])
         self.assertIn(".crew/agents/builder.md", message)
-        self.assertIn("init.py --yes", message)
+        self.assertIn("crew init --yes", message)
 
     def test_explicit_runtime_beats_config_backend(self):
         self.set_agents(roles={"builder": {"backend": "claude"}})

@@ -289,7 +289,7 @@ class UnconsumedWakeTest(unittest.TestCase):
         self.assertEqual("proj-worker-1", name)
         self.assertIn("[guard 未消费唤醒]", message)      # 固定模板
         self.assertIn("r-b2-1", message)                  # 清单拼接
-        self.assertIn("crew-msg.py ls --unread", message)  # 消费指引
+        self.assertIn("crew msg ls --unread", message)  # 消费指引
 
     def test_refused_prompt_wakes_target_when_idle(self):
         self.write_refused("proj-worker-1")

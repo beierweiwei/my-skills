@@ -334,7 +334,7 @@ def parse_helm_seq(name: str) -> int:
     return int(match.group(1)) if match else 0
 
 def _strip_comments(lines: list[str]):
-    """逐行产出非 HTML 注释行（与 plan-status.py 同口径）。"""
+    """逐行产出非 HTML 注释行（与 crew plan status 同口径）。"""
     in_comment = False
     for raw in lines:
         line = raw.rstrip()

@@ -42,7 +42,7 @@ _lock_text_pid = crew_util.lock_text_pid
 
 GUARD_START_HINT = (
     "提示：未检测到值守 guard（guard.lock 缺失或 pid 不活）；自动叫醒不会发生。"
-    "启动：python3 scripts/crew-guard.py"
+    "启动：crew guard"
 )
 
 
@@ -221,7 +221,7 @@ def _backup_before_write(root: Path, action: str, paths: list[Path]) -> str | No
     备份落 `<crew-dir>/backups/<UTC>/`（含 sha256 清单），同 action 保留最近
     BACKUP_KEEP 份；无既有文件（全新写入）返回 None。
     人工回滚：`cp <crew-dir>/backups/<id>/<相对路径> <项目>/<相对路径>`；
-    orchestration.json 类备份亦可用 `python3 scripts/upgrade.py --rollback <id>`
+    orchestration.json 类备份亦可用 `crew upgrade --rollback <id>`
     （upgrade 只还原 scripts/ 与 orchestration.json，不含 manifest）。
     """
     backup_id = create_backup(root, action, paths)

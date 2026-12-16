@@ -136,7 +136,7 @@ def locate_role(root: Path, role_id: str,
     path = role_file_path(root, None, role_id, role_id not in CORE_ROLES)
     if not path.is_file():
         legacy = _legacy_role_hint(root, role_id)
-        hint = f"；检测到旧 runtime 角色文件 {legacy}，先运行 python3 scripts/init.py --yes 迁移到 {ROLE_DIR_REL}/" if legacy else f"；先运行 python3 scripts/init.py --yes 生成 {ROLE_DIR_REL}/{role_id}.md"  # noqa: E501
+        hint = f"；检测到旧 runtime 角色文件 {legacy}，先运行 crew init --yes 迁移到 {ROLE_DIR_REL}/" if legacy else f"；先运行 crew init --yes 生成 {ROLE_DIR_REL}/{role_id}.md"  # noqa: E501
         raise DispatchError(
             f"角色文件不存在：{ROLE_DIR_REL}/{role_id}.md（单份角色源）{hint}")
     custom = role_id not in CORE_ROLES
@@ -277,7 +277,7 @@ def _validate_descriptor_identity(  # noqa: C901
     if "runtime" in descriptor:
         errors.append(
             f"{rel}: 旧描述符含 runtime 字段（T249 单份角色文件 runtime 无关）；"
-            "删掉 runtime 并运行 python3 scripts/init.py --yes 迁移")
+            "删掉 runtime 并运行 crew init --yes 迁移")
     extends = descriptor.get("extends")
     base_role = extends[6:] if isinstance(extends, str) and extends.startswith("skill:") else None
     if base_role is None:

@@ -317,7 +317,7 @@ class CtxGateTest(CtxGateHarness):
         self.assertEqual(1, code)
         self.assertIn("停止接新切片", err)
         self.assertIn("交接", err)
-        self.assertIn("crew-msg", err)
+        self.assertIn("crew msg", err)
         self.assertNotIn("/compact", err, "firstmate 拒派不得给 worker 的 compact 语义")
         self.assertNotIn("关闭重建", err)
 

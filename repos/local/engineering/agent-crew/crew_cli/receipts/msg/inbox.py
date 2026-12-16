@@ -230,7 +230,7 @@ def _ls_json_output(args, scope: dict, receipts: list[dict], mark_result) -> Non
         payload = dict(mark_result)
         payload["receipts"] = [_short_receipt(item) for item in receipts]
         _emit_json(payload, LS_ALL_MAX_BYTES,
-                   pointer="完整：crew-msg.py ls --all --json")
+                   pointer="完整：crew msg ls --all --json")
         return
     offset = max(0, int(getattr(args, "offset", 0) or 0))
     page = (receipts[offset:offset + LS_ALL_MAX_LINES] if args.all
@@ -244,7 +244,7 @@ def _ls_json_output(args, scope: dict, receipts: list[dict], mark_result) -> Non
         "truncated": offset + len(page) < len(receipts),
     }
     _emit_json(payload, LS_ALL_MAX_BYTES if args.all else LS_SUMMARY_MAX_BYTES,
-               pointer="全量：crew-msg.py ls --all（分页）",
+               pointer="全量：crew msg ls --all（分页）",
                next_pointer=bool(args.all))
 
 
@@ -333,11 +333,11 @@ def _cmd_todo(args, crew_dir: Path) -> int:
             "status_counts": counts,
             "receipts": [_short_receipt(item) for item in actionable[:TODO_MAX_LINES]],
             "truncated": len(actionable) > TODO_MAX_LINES,
-        }, TODO_MAX_BYTES, pointer="完整列表：crew-msg.py ls --unread --json")
+        }, TODO_MAX_BYTES, pointer="完整列表：crew msg ls --unread --json")
         return EXIT_OK
     head = (f"# 待处置回执（{len(actionable)} 条；"
             + " ".join(f"{key}={value}" for key, value in sorted(counts.items())) + "）")
-    pointer = f"…另有 {max(0, len(actionable) - TODO_MAX_LINES)} 条（crew-msg.py ls --unread --json）"  # noqa: E501
+    pointer = f"…另有 {max(0, len(actionable) - TODO_MAX_LINES)} 条（crew msg ls --unread --json）"  # noqa: E501
     lines, _truncated = _cap_lines(
         [_clip_text(_short_line(item), 40) for item in actionable],
         TODO_MAX_BYTES, TODO_MAX_LINES, pointer)
@@ -379,19 +379,19 @@ def _cmd_digest(args, crew_dir: Path) -> int:
             "kind_counts": kinds,
             "receipts": [_short_receipt(item) for item in actionable[:DIGEST_MAX_LINES]],
             "truncated": len(actionable) > DIGEST_MAX_LINES,
-        }, DIGEST_MAX_BYTES, pointer="完整列表：crew-msg.py ls --unread --json")
+        }, DIGEST_MAX_BYTES, pointer="完整列表：crew msg ls --unread --json")
         return EXIT_OK
     head = (f"# 回执汇总（待处置 {len(actionable)} 条；已核收 {len(processed)} 条；"
             + " ".join(f"{key}={value}" for key, value in sorted(counts.items()))
             + "）")
-    pointer = f"…另有 {max(0, len(actionable) - DIGEST_MAX_LINES)} 条（crew-msg.py ls --unread --json）"  # noqa: E501
+    pointer = f"…另有 {max(0, len(actionable) - DIGEST_MAX_LINES)} 条（crew msg ls --unread --json）"  # noqa: E501
     lines, _truncated = _cap_lines(
         [_clip_text(_short_line(item), 48) for item in actionable],
         DIGEST_MAX_BYTES, DIGEST_MAX_LINES, pointer)
     print("\n".join([head, *lines]))
     if processed:
         print(f"已自动核收 {len(processed)} 条 done 回执（blocked/captain 用 "
-              f"`crew-msg.py ack <id> --confirm`）", file=sys.stderr)
+              f"`crew msg ack <id> --confirm`）", file=sys.stderr)
     return EXIT_OK
 
 
@@ -426,7 +426,7 @@ def _cmd_ack(args, crew_dir: Path) -> int:
         print(f"已读取 {args.receipt_id}（status={status}，未标读）")
         print(
             f"blocked/captain 需人工确认后加 --confirm 再标读："
-            f"crew-msg.py ack {args.receipt_id} --confirm", file=sys.stderr)
+            f"crew msg ack {args.receipt_id} --confirm", file=sys.stderr)
     return EXIT_OK
 
 

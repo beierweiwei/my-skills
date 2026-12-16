@@ -1,4 +1,4 @@
-"""统一读入口 history 子命令（T272 从 crew-read.py 拆出，保持行为一致）。"""
+"""统一读入口 history 子命令（T272 从 crew read 拆出，保持行为一致）。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from ...core import paths as crew_paths
 from .common import _cap_lines, _text_bytes
 
 HISTORY_MAX_BYTES = 2048
-HISTORY_POINTER = "〔已截断：`crew-read.py history <关键词> --all` 看全量〕"
+HISTORY_POINTER = "〔已截断：`crew read history <关键词> --all` 看全量〕"
 HISTORY_LIMITS = {"commits": 6, "plans": 6, "receipts": 4}
 HISTORY_SKIP_DIRS = {"_archive", "node_modules", ".git", "__pycache__"}
 

@@ -2,28 +2,28 @@
 """crew-ops：所有角色共用的公共操作工具（只读查询 + handoff 整份读写）。
 
 用法：
-  python3 scripts/crew-ops.py                       # L0 地图（≤1KB）
-  python3 scripts/crew-ops.py agent list [--all] [--cross-repo]
-  python3 scripts/crew-ops.py agent show <name> [--json] [--full]
-  python3 scripts/crew-ops.py task running|open|ready [--all] [--cross-repo]
-  python3 scripts/crew-ops.py task show <id> [--file]
-  python3 scripts/crew-ops.py receipt pending [--all] [--cross-repo]
+  crew ops                       # L0 地图（≤1KB）
+  crew ops agent list [--all] [--cross-repo]
+  crew ops agent show <name> [--json] [--full]
+  crew ops task running|open|ready [--all] [--cross-repo]
+  crew ops task show <id> [--file]
+  crew ops receipt pending [--all] [--cross-repo]
       [--json] [--limit N] [--fields a,b]
-  python3 scripts/crew-ops.py receipt show <id> [--file] [--json]
+  crew ops receipt show <id> [--file] [--json]
       [--fields a,b] [--verify]
-  python3 scripts/crew-ops.py wait --for <unread-receipt|agent-idle|
+  crew ops wait --for <unread-receipt|agent-idle|
       agent-done|task-change> [--target X] [--timeout N] [--interval S] [--json]
-  python3 scripts/crew-ops.py plan show --flow F [--query KW] [--section H2] [--full]
-  python3 scripts/crew-ops.py plan next-step --flow F (--append ENTRY |
+  crew ops plan show --flow F [--query KW] [--section H2] [--full]
+  crew ops plan next-step --flow F (--append ENTRY |
       --remove MATCH | --set ENTRY [--set ENTRY ...])
-  python3 scripts/crew-ops.py progress tail --flow F [--lines N]
-  python3 scripts/crew-ops.py handoff read [--flow F] [--all] [--file]
-  python3 scripts/crew-ops.py handoff write --flow F [--file PATH]  # stdin 亦可
+  crew ops progress tail --flow F [--lines N]
+  crew ops handoff read [--flow F] [--all] [--file]
+  crew ops handoff write --flow F [--file PATH]  # stdin 亦可
 
 分层：L0 地图 ≤1KB；L1 列表/摘要 ≤2KB；L2 单条详情 ≤2KB；L3 只回 path。
 默认 = 本仓 + active + 字节帽；--all 全状态、--cross-repo 跨仓、--full 解帽
 三者独立。超帽落 .scratch/crew-ops/ 并只回指针。本工具不写任务/回执，
-写入口分别是 crew-task.py / crew-msg.py；仅 handoff 允许整份覆写。
+写入口分别是 crew task / crew msg；仅 handoff 允许整份覆写。
 """
 
 from __future__ import annotations
@@ -154,7 +154,7 @@ def _emit(text: str, cap: int, name: str, root: Path, *, full: bool = False) -> 
 
 def _l0_map() -> str:
     return (
-        "crew-ops：公共操作（默认本仓+active+字节帽）\n"
+        "crew ops：公共操作（默认本仓+active+字节帽）\n"
         "agent   list|show          在跑/占用/待回执/ctx/compact 工位\n"
         "task    running|open|ready|show  任务\n"
         "receipt pending|show       未消费回执（--json/--fields/--verify）\n"
@@ -164,8 +164,8 @@ def _l0_map() -> str:
         "plan next-step --append/--remove/--set  写 Next Step 条目\n"
         "分层：L0 地图 ≤1KB｜L1/L2 ≤2KB｜L3 只回 path\n"
         "参数：--all 全状态｜--cross-repo 跨仓｜--full 解帽｜--json\n"
-        "下一跳：crew-ops task running｜crew-ops receipt pending｜"
-        "crew-ops wait --help\n")
+        "下一跳：crew ops task running｜crew ops receipt pending｜"
+        "crew ops wait --help\n")
 
 
 def _agent_rows(root: Path, *, include_all: bool,
@@ -214,14 +214,14 @@ def _cmd_agent(name: str, args, root: Path) -> int:
                 lines.append(
                     f"{item['name']} status={item['status']} cwd={item['cwd']}")
         if not rows and not cross:
-            lines.append("无；下一跳 crew-workers.py --all")
+            lines.append("无；下一跳 crew workers --all")
         return _emit("\n".join(lines), CAP_L1, "agent-list", root,
                      full=args.full)
     result = crew_workers.collect(root)
     worker = next((w for w in result.get("workers") or []
                    if str(w.get("name")) == args.target), None)
     if worker is None:
-        raise OpsError(f"agent 不存在: {args.target}；下一跳 crew-ops agent list --all")
+        raise OpsError(f"agent 不存在: {args.target}；下一跳 crew ops agent list --all")
     return crew_ops_ext.cmd_agent_show(worker, args, root)
 
 
@@ -296,7 +296,7 @@ def _cmd_task(name: str, args, root: Path) -> int:  # noqa: C901
     if name == "show":
         rec = tasks.get(args.target)
         if rec is None:
-            raise OpsError(f"task 不存在: {args.target}；下一跳 crew-ops task running")
+            raise OpsError(f"task 不存在: {args.target}；下一跳 crew ops task running")
         if args.file:
             paths = _task_files(root, args.target, rec)
             if not paths:
@@ -323,7 +323,7 @@ def _cmd_task(name: str, args, root: Path) -> int:  # noqa: C901
     lines = [f"task {name}（{'全量' if args.all else 'active'}）{len(rows)}"]
     lines.extend(_fmt_task(row) for row in rows)
     if not rows:
-        lines.append("无；下一跳 crew-task.py list --all")
+        lines.append("无；下一跳 crew task list --all")
     if args.cross_repo:
         lines.append("跨仓：task 仅本仓（任务事件按仓库存放）")
     return _emit("\n".join(lines), CAP_L1, f"task-{name}", root,
@@ -488,7 +488,7 @@ def _handoff_overview(states: dict[str, dict], groups: dict[str, dict],
             lines.extend(names)
         else:
             lines.append(f"## {kind} {len(names)}（--full 列名）")
-    lines.append("下一跳：crew-ops handoff read --flow <flow>")
+    lines.append("下一跳：crew ops handoff read --flow <flow>")
     return "\n".join(lines)
 
 
@@ -678,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912
         print(f"crew-ops: {exc}", file=sys.stderr)
         rc = 1
     finally:
-        crew_config.debug_event(root, "crew-ops.py", raw_argv, rc=rc,
+        crew_config.debug_event(root, "crew ops", raw_argv, rc=rc,
                                 started=started)
     return rc
 

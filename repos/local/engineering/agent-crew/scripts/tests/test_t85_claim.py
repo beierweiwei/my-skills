@@ -112,7 +112,7 @@ class ClaimCoverageDoctorTest(unittest.TestCase):
         self.assertEqual(0, rc)
         self.assertEqual("warn", item["status"], item)
         self.assertIn("无占用记录", item["detail"])
-        self.assertIn("crew-ticket.py claim", item["next"])
+        self.assertIn("crew ticket claim", item["next"])
 
     def test_occupancy_record_passes(self):
         """T98 返工：覆盖比对按改动路径；把实际改动（除 .planning）全部声明。"""

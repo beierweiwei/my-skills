@@ -8,7 +8,7 @@
 - 首报后必须执行已收工单，不等待二次确认；红线/不可逆/范围变更按 D5 AMEND。
 - **禁止交互式选择框（T154，硬）**：禁止使用交互式选择框、提问工具或「请确认后继续」式等待；需人工决策/授权/权限时按 `blocked` 回执（`--missing` 写清事实/授权/数据/环境）上报总舵，不在原地等待。
 - **无人值守 shell（T164，硬）**：禁 shell `rm`/`mv`；删除用 `os.remove`/`shutil.rmtree`，移动用 `os.rename`/`shutil.move`。
-- **编排问题上报（硬）**：任务外流程/编排问题立即 `crew-msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
+- **编排问题上报（硬）**：任务外流程/编排问题立即 `crew msg write --kind ops` 报总舵（或 blocked），只报不修、不沉默。
 - 状态/进度/计划由 owner 经命令读写（progress 写入 `crew ops progress append --flow <流> --entry "<单行>"`）；portfolio 台账由总舵写，本舵不写 portfolio；禁止直读/写 progress.md。
 - 选板：interrogate/arena/swarm；升档判断权在大副；收口前按 interrogate 技能做互检（经济档/升档规则）；D7 先对抗。
 - **T180**：重复/偏离目标/低收益派单不派。

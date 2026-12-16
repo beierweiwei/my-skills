@@ -2,14 +2,14 @@
 """统一读入口（T187/FB-119）：角色/规则/任务/回执/证据一律摘要读取。
 
 用法:
-    python3 scripts/crew-read.py role <角色|路径> [--runtime <栈>] [--section <标题|序号>]
-    python3 scripts/crew-read.py roles      # 可调用角色清单（名 + 一句话描述，≤2KB）
-    python3 scripts/crew-read.py rule <D7|R2|VR5|关键词>
-    python3 scripts/crew-read.py receipt [--since 24h] [--agent NAME]
-    python3 scripts/crew-read.py evidence <path|task>
-    python3 scripts/crew-read.py agents
-    python3 scripts/crew-read.py task     # 启动摘要失败 fallback（常规任务查询用 crew-ops.py task）
-    python3 scripts/crew-read.py history <关键词> [--all]
+    crew read role <角色|路径> [--runtime <栈>] [--section <标题|序号>]
+    crew read roles      # 可调用角色清单（名 + 一句话描述，≤2KB）
+    crew read rule <D7|R2|VR5|关键词>
+    crew read receipt [--since 24h] [--agent NAME]
+    crew read evidence <path|task>
+    crew read agents
+    crew read task     # 启动摘要失败 fallback（常规任务查询用 crew ops task）
+    crew read history <关键词> [--all]
 
 全部子命令支持 --json；输出有硬上限（角色/回执/证据/任务 ≤2KB、规则/agents ≤1KB），
 超限确定性截断并给原文指针（role --section / rule / 原命令）。
@@ -49,13 +49,13 @@ TASK_MAX_ITEMS = 10
 TASK_LINE_CHARS = 40
 ROLE_LINE_CHARS = 120
 
-ROLE_POINTER = "〔已截断：`crew-read.py role <角色> --section <标题>` 取原文〕"
-RULE_POINTER = "〔已截断：`crew-read.py rule <编号|关键词>` 或按 path:line 取原文〕"
-RECEIPT_POINTER = "〔已截断：`crew-msg.py ls` 看摘要；全量用 `crew-msg.py ls --all` 分页〕"
+ROLE_POINTER = "〔已截断：`crew read role <角色> --section <标题>` 取原文〕"
+RULE_POINTER = "〔已截断：`crew read rule <编号|关键词>` 或按 path:line 取原文〕"
+RECEIPT_POINTER = "〔已截断：`crew msg ls` 看摘要；全量用 `crew msg ls --all` 分页〕"
 EVIDENCE_POINTER = "〔已截断：直接查看原文件或缩小 --task 范围〕"
-AGENTS_POINTER = "〔已截断：`crew-read.py agents --json` 或 `crew-workers.py --active`〕"
-ROLES_POINTER = "〔已截断：`crew-read.py roles --json` 看全量角色清单〕"
-TASK_POINTER = "〔已截断：`plan-status.py --brief` 或各流 plan 取全量〕"
+AGENTS_POINTER = "〔已截断：`crew read agents --json` 或 `crew workers --active`〕"
+ROLES_POINTER = "〔已截断：`crew read roles --json` 看全量角色清单〕"
+TASK_POINTER = "〔已截断：`crew plan status --brief` 或各流 plan 取全量〕"
 
 ROLE_SECTIONS = ("动作清单", "职责边界", "回复格式", "上下文与工位", "引用")
 ROLE_CANDIDATES = {
@@ -166,11 +166,11 @@ def _resolve_role(name: str, root: Path, runtime: str = "") -> Path:
     if legacy:
         raise FileNotFoundError(
             f"角色文件仍在旧 runtime 布局：{legacy[0]}；"
-            "先运行 python3 scripts/init.py --yes 迁移到 .crew/agents/"
+            "先运行 crew init --yes 迁移到 .crew/agents/"
         )
     raise FileNotFoundError(
         f"角色文件不存在：{name}（查找 .crew/agents/{stem}.md；"
-        "先运行 python3 scripts/init.py --yes 生成/迁移）")
+        "先运行 crew init --yes 生成/迁移）")
 
 
 def _compose_role_text(path: Path, root: Path, runtime: str) -> str | None:
@@ -241,7 +241,7 @@ def _role_summary(lines: list[str]) -> list[str]:
                 if count >= limits[section]:
                     break
     out.append("〔角色文件 .crew/agents/<role>.md（技能基类+项目扩展装配）；先读并按它履职；"
-               "按节取：`crew-read.py role <角色> --section <标题>`〕")
+               "按节取：`crew read role <角色> --section <标题>`〕")
     return out
 
 
@@ -325,8 +325,8 @@ def _cmd_roles(args, root: Path) -> int:
     lines.extend(
         f"- {name}: {_clip_chars(desc, ROLE_LINE_CHARS)}"
         for name, desc in entries)
-    lines.append("〔派单/查角色清单用 `crew-read.py roles`；"
-                 "按需取段用 `crew-read.py role <本角色>`〕")
+    lines.append("〔派单/查角色清单用 `crew read roles`；"
+                 "按需取段用 `crew read role <本角色>`〕")
     text, truncated = _cap_lines(lines, ROLES_MAX_BYTES, ROLES_POINTER)
     if args.json:
         print(json.dumps({
@@ -686,7 +686,7 @@ def _cmd_task(args, root: Path) -> int:
 
 
 HANDOFF_MAX_BYTES = 2048
-HANDOFF_POINTER = ("〔已截断：`plan-status.py --handover` / `crew-msg.py todo` / "
+HANDOFF_POINTER = ("〔已截断：`crew plan status --handover` / `crew msg todo` / "
                    "`crew_taskstate.py` 取全量〕")
 
 
@@ -871,7 +871,7 @@ def build_parser() -> argparse.ArgumentParser:
                              help="交接包（活跃流/待处置回执/在途/guard/未决，≤2KB）")
     handoff.add_argument(
         "--with-boot", action="store_true",
-        help="T204-E：在同一命令内追加 plan-status.py --digest --boot（≤8KB）")
+        help="T204-E：在同一命令内追加 crew plan status --digest --boot（≤8KB）")
     handoff.set_defaults(func=_cmd_handoff)
 
     history = sub.add_parser("history", parents=[common],
@@ -888,7 +888,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = _resolve_root(args.root)
     rc = args.func(args, root)
-    crew_config.debug_event(root, "crew-read.py", raw_argv, rc=rc,
+    crew_config.debug_event(root, "crew read", raw_argv, rc=rc,
                             started=started)
     return rc
 

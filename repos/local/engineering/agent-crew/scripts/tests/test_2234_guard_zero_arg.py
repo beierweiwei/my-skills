@@ -203,7 +203,7 @@ class PromptTextTest(unittest.TestCase):
         init_mod = load_module("init_2234_zero_arg", "init.py")
         self.assertEqual(
             "提示：未检测到值守 guard（guard.lock 缺失或 pid 不活）；"
-            "自动叫醒不会发生。启动：python3 scripts/crew-guard.py",
+            "自动叫醒不会发生。启动：crew guard",
             init_mod.GUARD_START_HINT)
 
     def test_release_check_guard_start_uses_zero_arg_command(self):
@@ -211,7 +211,7 @@ class PromptTextTest(unittest.TestCase):
         ctx = rc_mod.Context(
             root=Path("/tmp/proj"), source=None, source_note="",
             crew=Path("/tmp/crew"), timeout=1)
-        self.assertEqual("python3 scripts/crew-guard.py", ctx.guard_start())
+        self.assertEqual("crew guard", ctx.guard_start())
 
 
 class StartHelmGuardTest(unittest.TestCase):

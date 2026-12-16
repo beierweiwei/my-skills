@@ -51,8 +51,8 @@ def render_summary(checks: list[dict], crew_error: str | None) -> str:
               if not item.get("available") or not item.get("ok")]
     lines = [f"# preflight 摘要：{len(checks)} 项，失败 {len(failed)}"]
     lines.append(
-        "- 查询入口：crew-ops.py task running|open|ready|show｜"
-        "crew-ops.py handoff read|write｜crew-ops.py receipt pending"
+        "- 查询入口：crew ops task running|open|ready|show｜"
+        "crew ops handoff read|write｜crew ops receipt pending"
         "（见 references/orchestration-core.md）")
     if crew_error:
         lines.append(f"- crew-dir：{str(crew_error)[:160]}")
@@ -135,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         scope = next(item for item in checks if item.get("id") == "task_scope")
         if scope.get("mode") == "enforce" and scope.get("enforce_block"):
             rc = 1
-    crew_config.debug_event(root, "crew-preflight.py", raw_argv, rc=rc,
+    crew_config.debug_event(root, "crew preflight", raw_argv, rc=rc,
                             started=started)
     return rc
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""CTX-HANDOFF S1 CLI：快照生成 / 首报读取 / 校验 / degraded 观测（原 crew-handoff.py）。
+"""CTX-HANDOFF S1 CLI：快照生成 / 首报读取 / 校验 / degraded 观测（原 crew handoff）。
 
 用法：
-  python3 scripts/crew-handoff.py write [--flow F ...] [--json]
-  python3 scripts/crew-handoff.py read [--runtime claude|qoder|opencode] [--ctx N] [--json] [--strict]
-  python3 scripts/crew-handoff.py check [--json]
-  python3 scripts/crew-handoff.py degraded [--json]
-  python3 scripts/crew-handoff.py observe --ctx N [--dispatch N] [--calls N] [--json]
+  crew handoff write [--flow F ...] [--json]
+  crew handoff read [--runtime claude|qoder|opencode] [--ctx N] [--json] [--strict]
+  crew handoff check [--json]
+  crew handoff degraded [--json]
+  crew handoff observe --ctx N [--dispatch N] [--calls N] [--json]
 """  # noqa: E501
 
 from __future__ import annotations

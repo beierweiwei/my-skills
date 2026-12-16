@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """T243：crew-ops 扩展（agent show 详情 / wait / receipt 字段化与校验 / plan / progress）。
 
-crew-ops.py 调用 bind_ops(module) 注入自身后复用其数据读取/输出帽/错误类型，
+crew ops 调用 bind_ops(module) 注入自身后复用其数据读取/输出帽/错误类型，
 不复制现有实现；测试可继续在 crew-ops 模块上 mock 数据源。
 """
 
@@ -389,7 +389,7 @@ def _emit_verify_result(args, path: Path, receipt, result: dict,
                     "task_id", "task", "commit", "summary"):
             if key in receipt:
                 lines.append(f"{key}={_fmt_value(receipt.get(key), 160)}")
-    lines.append("详情: crew-ops.py receipt show <id> --json")
+    lines.append("详情: crew ops receipt show <id> --json")
     _o()._emit("\n".join(lines), _o().CAP_L2, "receipt-verify",
           _o()._resolve_root(getattr(args, "root", None)))
     return 0 if result["ok"] else 1
@@ -626,7 +626,7 @@ def _plan_next_step_path(root: Path, flow: str) -> Path:
         return _resolve_flow_file(root, flow, ("task_plan.md", "plan.md"))
     except ops.OpsError as exc:
         raise ops.OpsError(
-            f"{exc}；下一步：核对 --flow（`crew-ops.py plan show --flow <流>`），"
+            f"{exc}；下一步：核对 --flow（`crew ops plan show --flow <流>`），"
             "或先在 .planning/<流>/ 建 task_plan.md") from exc
 
 
@@ -661,7 +661,7 @@ def _apply_next_step_remove(args, entries: list[str]) -> str:
         current = "；".join(entries[:5]) or "（空）"
         raise ops.OpsError(
             f"未找到匹配条目: {needle}；现有: {current}；"
-            "可先 `crew-ops.py plan show --flow <流> --section 'Next Step' --full` 核对")
+            "可先 `crew ops plan show --flow <流> --section 'Next Step' --full` 核对")
     if len(matches) > 1:
         raise ops.OpsError(
             f"匹配到 {len(matches)} 条（{needle}），请用更精确的整条文本")
@@ -692,14 +692,14 @@ def _cmd_plan_next_step(args, root: Path) -> int:
     except OSError as exc:
         raise ops.OpsError(
             f"plan 不可读: {path}: {exc}；下一步：检查权限或 "
-            f"`crew-ops.py plan show --flow {flow}`") from exc
+            f"`crew ops plan show --flow {flow}`") from exc
     lines = text.splitlines()
     span = _next_step_span(lines)
     if span is None:
         raise ops.OpsError(
             f"plan 缺少 `## Next Step` 节: {path}；下一步：按 "
             "`templates/plans/stream-task_plan.md` 补骨架或 "
-            f"`crew-ops.py plan show --flow {flow}` 核对章节")
+            f"`crew ops plan show --flow {flow}` 核对章节")
     entries = _next_step_entries(lines, span)
     if getattr(args, "append", None) is not None:
         action = _apply_next_step_append(args, entries)
@@ -730,7 +730,7 @@ def _receipt_show(args, crew: Path, root: Path, fields) -> int:
     path = crew / "inbox" / f"{args.target}.json"
     if not path.is_file():
         raise ops.OpsError(
-            f"receipt 不存在: {args.target}；下一跳 crew-ops receipt pending")
+            f"receipt 不存在: {args.target}；下一跳 crew ops receipt pending")
     if args.file:
         sys.stdout.write(f"path: {path}\n")
         return 0
@@ -758,7 +758,7 @@ def _receipt_show(args, crew: Path, root: Path, fields) -> int:
                     "task", "ts", "summary", "evidence", "missing"):
             if key in receipt:
                 lines.append(f"{key}={receipt.get(key)}")
-    lines.append(f"详情: crew-ops.py receipt show {args.target} --json")
+    lines.append(f"详情: crew ops receipt show {args.target} --json")
     return ops._emit("\n".join(lines), ops.CAP_L2, "receipt-show", root,
                      full=args.full)
 
@@ -800,7 +800,7 @@ def _receipt_pending(args, root: Path, fields) -> int:
     header = (f"receipt pending（{'全量' if args.all else '未消费'}"
               f"{'+跨仓' if args.cross_repo else ''}）{total}")
     if not rows:
-        return ops._emit(header + "\n无；下一跳 crew-msg.py ls --all",
+        return ops._emit(header + "\n无；下一跳 crew msg ls --all",
                          ops.CAP_L1, "receipt-pending", root, full=args.full)
     show_n = total if args.full else min(
         total, ops.PENDING_PREVIEW if limit is None else limit)

@@ -34,7 +34,7 @@ LOCK_NAME = "dispatch-ledger.lock"
 ACTIVE_STATUSES = frozenset({"intent", "queued", "consumed", "delivered"})
 TERMINAL_STATUSES = frozenset({"failed", "superseded", "expired", "done", "blocked"})
 
-# 角色自动追加的装饰行（与 dispatch.py 常量同口径，避免反向 import 循环）。
+# 角色自动追加的装饰行（与 crew dispatch 常量同口径，避免反向 import 循环）。
 _DECORATION_RES = (
     re.compile(r"^写项目文件前先 `python3 scripts/crew-ticket\.py claim"),
     # 2.2.109/P0：claim 提示压缩后的新形态

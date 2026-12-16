@@ -103,7 +103,7 @@ def release_station_owners(crew_dir: Path | None,
 
 def make_dispatch_runner(root: str | Path,
                          caller: str = "") -> Callable[[str, str], bool]:
-    """总舵/旧 helm 回收统一走 `dispatch.py pane|tab close`（禁止直写 herdr 生命周期）。
+    """总舵/旧 helm 回收统一走 `crew dispatch pane|tab close`（禁止直写 herdr 生命周期）。
 
     caller：close 归因（FB-061）；缺省 pane-audit，guard 等调用方经
     `--caller` 传入自身名（工单 08 B-1：归因链穿透到最终 dispatch 记录）。"""

@@ -438,12 +438,12 @@ class WakeReceiptMixin:
         note = ""
         if omitted:
             note = (f"…另有 {omitted} 条见 inbox"
-                    "（`crew-msg.py ls --unread`）。\n")
+                    "（`crew msg ls --unread`）。\n")
             while lines and used + len(note.encode("utf-8")) > budget:
                 used -= len(lines.pop().encode("utf-8"))
                 omitted += 1
                 note = (f"…另有 {omitted} 条见 inbox"
-                        "（`crew-msg.py ls --unread`）。\n")
+                        "（`crew msg ls --unread`）。\n")
         if used + len(note.encode("utf-8")) > budget:
             return ""
         return intro + "".join(lines) + note

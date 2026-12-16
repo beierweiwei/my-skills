@@ -202,7 +202,7 @@ def _prepare_apply(root: Path, source_dir: Path, templates: Path,  # noqa: C901,
     }
     if scan["state"] == "invalid":
         print("错误：AGENTS.md 标记非法，fail closed（零写入）：" + "；".join(scan["errors"])
-              + "；单条修复：python3 scripts/init.py --repair-agents", file=sys.stderr)
+              + "；单条修复：crew init --repair-agents", file=sys.stderr)
         return None, 1
     try:
         section = render_agents_section(templates, ctx)

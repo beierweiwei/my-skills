@@ -112,9 +112,9 @@ class DocsChecks:
             if any("stale" in item for item in problems):
                 next_steps.append("init --refresh-block --confirm")
             if any("正文引用" in item for item in problems):
-                next_steps.append("修正指针或运行 python3 scripts/init.py --yes")
+                next_steps.append("修正指针或运行 crew init --yes")
             elif any("目录不存在" in item for item in problems):
-                next_steps.append("python3 scripts/init.py --yes")
+                next_steps.append("crew init --yes")
             return Result("docs.pointers", "fail", "；".join(problems[:20]),
                           evidence={"count": len(problems)}, next="；".join(next_steps))
         return Result("docs.pointers", "pass", f"扫描 {len(files)} 个项目文件，无残留 token/断链")
@@ -429,7 +429,7 @@ class DocsChecks:
         return Result(
             "history.pickup", "warn",
             f"接手首报未见历史引用（{path.name}）",
-            next="先跑 `python3 scripts/crew-read.py history <关键词>`，"
+            next="先跑 `crew read history <关键词>`，"
                  "把 commit/工单/回执指针写进首报；不需要时配置 "
                  "history.pickupWarn=false")
 

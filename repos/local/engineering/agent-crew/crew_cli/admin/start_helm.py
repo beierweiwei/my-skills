@@ -29,7 +29,7 @@ from ..dispatch import cli as dispatch_cli
 GUARD_WAIT_POLLS = 25
 GUARD_WAIT_INTERVAL = 0.2
 HANDOFF_MESSAGE = "\n".join([
-    "接手总舵。首报前 ≤2 命令：1) python3 scripts/crew-handoff.py read --json --strict（读交接快照 .planning/<flow>/handoff-state.md；>1 活跃流同批读 portfolio 索引 ≤2KB + 快照 ≤2 份，单流不读 portfolio）；快照是唯一交接状态源；2) 仅当快照缺 pending_receipts 时，读指定回执前 ≤3 条（每条 ≤1KB），不跑 crew-msg.py ls 全量。命令 1 输出的 handoff_read_bytes=<n> 是实际读取字节，首报原样引用，不自报。"  # noqa: E501
+    "接手总舵。首报前 ≤2 命令：1) crew handoff read --json --strict（读交接快照 .planning/<flow>/handoff-state.md；>1 活跃流同批读 portfolio 索引 ≤2KB + 快照 ≤2 份，单流不读 portfolio）；快照是唯一交接状态源；2) 仅当快照缺 pending_receipts 时，读指定回执前 ≤3 条（每条 ≤1KB），不跑 crew msg ls 全量。命令 1 输出的 handoff_read_bytes=<n> 是实际读取字节，首报原样引用，不自报。"  # noqa: E501
     "首报协议（R2）：只回「已收工单/无」+ handoff_read_bytes=<n>，不派新活；首报格式不变：状态/Next Step/待回执与待 Captain ≤3 放到首报后增量（§4.4）。"  # noqa: E501
     "读取范围（硬）：快照 + 指定回执 + <crew-dir>/guard.handoff；禁止 --digest --boot / history / process-index 作为首报必读；禁整读 >20KB、看板/progress/task_plan/feedback/findings/历史流 plan；长输出落文件。"  # noqa: E501
     "读取预算（硬）：单流 ≤8.5KB（快照 5 + 回执 3 + ctx 0.5）；多流 ≤9.5KB（portfolio 2 + 快照 2×2 + 回执 3 + ctx 0.5）；输出 ≤1KB；累计 >64KB 停手收口。"  # noqa: E501
@@ -86,7 +86,7 @@ def _ensure_guard(root: Path) -> int:
             return 0
         time.sleep(GUARD_WAIT_INTERVAL)
     return _die("值守 guard 启动失败（见 <crew-dir>/guard.log；复查："
-                "python3 scripts/doctor.py --only runtime.guard）")
+                "crew doctor --only runtime.guard）")
 
 
 def _sync_agent_name(root: Path, agent_name: str) -> None:
@@ -145,7 +145,7 @@ def _send_handoff(root: Path, agent_name: str, tab_label: str) -> int:
     finally:
         Path(path).unlink(missing_ok=True)
     if rc != 0:
-        return _die(f"接手指令发送失败（dispatch.py prompt）。到 tab「{tab_label}」手动输入。")
+        return _die(f"接手指令发送失败（crew dispatch prompt）。到 tab「{tab_label}」手动输入。")
     return 0
 
 
@@ -154,7 +154,7 @@ def _launch_helm(root: Path, agent_name: str, tab_label: str) -> int:
         "tab", "create", "--cwd", str(root), "--label", tab_label, "--no-focus",
     ])
     if rc != 0:
-        return _die("创建 tab 失败（经 dispatch.py tab create）。")
+        return _die("创建 tab 失败（经 crew dispatch tab create）。")
     pane = _extract_pane(out)
     if not pane:
         return _die(f"解析 pane 失败：{out.strip()}")
@@ -162,7 +162,7 @@ def _launch_helm(root: Path, agent_name: str, tab_label: str) -> int:
     if rc != 0:
         _close_pane(root, pane)
         return _die(
-            "启动总舵失败（dispatch.py start）。检查 herdr server、qodercli 与命名"
+            "启动总舵失败（crew dispatch start）。检查 herdr server、qodercli 与命名"
             "冲突后重试。（2.2.32/T76：模型/权限模式由 orchestration.json agents "
             "解析，不再手传）")
     rc = _send_handoff(root, agent_name, tab_label)
@@ -174,7 +174,7 @@ def _launch_helm(root: Path, agent_name: str, tab_label: str) -> int:
     rc = _ensure_guard(root)
     if rc != 0:
         return rc
-    print(f"停止：  python3 {root}/scripts/dispatch.py --root {root} close --agent {agent_name}")
+    print(f"停止：  crew dispatch close --root {root} --agent {agent_name}")
     return 0
 
 

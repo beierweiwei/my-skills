@@ -1,4 +1,4 @@
-"""占用声明的释放原语（T122；从 crew-ticket.py 迁入的唯一实现）。
+"""占用声明的释放原语（T122；从 crew ticket 迁入的唯一实现）。
 
 供 dispatch close/pane 关闭工位时释放 owner 占用；行为、锁与文件格式不变。
 """

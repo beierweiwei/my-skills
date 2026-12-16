@@ -264,7 +264,7 @@ class ReadRoleTest(unittest.TestCase):
             old.write_text("x", encoding="utf-8")
             with self.assertRaises(FileNotFoundError) as ctx:
                 crew_read._resolve_role("builder", root, "qoder")
-            self.assertIn("init.py --yes", str(ctx.exception))
+            self.assertIn("crew init --yes", str(ctx.exception))
 
 
 class ProgressAppendTest(unittest.TestCase):

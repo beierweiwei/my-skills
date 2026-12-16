@@ -95,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     if not baseline:
         print(
             "未找到 .ruff-baseline.json；"
-            "先运行 python3 scripts/lint-ratchet.py --update-baseline"
+            "先运行 crew lint-ratchet --update-baseline"
         )
         return 2
     exceeded = {key for key, count in current.items() if count > baseline.get(key, 0)}

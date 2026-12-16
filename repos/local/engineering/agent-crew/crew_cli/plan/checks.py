@@ -1,4 +1,4 @@
-"""plan 结构 lint 与内容卫生检查唯一实现（供 plan-status.py --lint/--playbooks 调用）。
+"""plan 结构 lint 与内容卫生检查唯一实现（供 crew plan status --lint/--playbooks 调用）。
 
 只依赖 stdlib 与 plan_doc（Phase/Status 解析、共享正则、todo/clip 原语）。
 口径与拆分前逐字一致：输出 `rel:line: [rule] message`，问题顺序即扫描顺序。
