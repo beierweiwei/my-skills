@@ -39,7 +39,7 @@ SKILL = "SKILL.md"
 CASE_TERMS = ("3000", "QQ", "req2.", "SempClaw", "FDE", "thread workspace", "UI 100%")
 X2_BANNED_IN_VR4 = ("0600", "install -m 600", "平台 env")
 X2_LOCATIONS = "禁止复制进仓库、平台、共享目录、证据与对话"
-MAPPING_RE = re.compile(r"^映射：(?P<refs>.+)$", re.MULTILINE)
+MAPPING_RE = re.compile(r"^\s*(?:[-*]\s+)?映射：(?P<refs>.+)$", re.MULTILINE)
 AFX_REF_RE = re.compile(r"(?<![A-Za-z0-9])(?:A\d+(?:\.\d+)?|F\d+(?:\.\d+)?|X\d+(?:\.\d+)?)(?![A-Za-z0-9])")
 
 # T53（2.2.33）：A3.1–A3.3 全行/整段快照（逐字节锁定；改动任何一词即红）
@@ -57,9 +57,8 @@ A32_SNAPSHOT = (
     "人工确认按项目红线与授权执行，不设额外关卡。"
 )
 A33_SNAPSHOT = (
-    "- **A3.3 关键决策证据**：涉主数据/架构口径/验收口径/数据安全/范围变更的关键决策交付，"
-    "完成声明须附独立对抗审查报告路径与 PASS（或 P0 清零/阻断清零）记录；"
-    "缺失按 `review.md` D7 阻断，不得声明完成。"
+    "- **A3.3 关键决策证据**：关键决策交付的完成声明须附独立对抗审查报告路径与 "
+    "PASS（或 P0 清零）记录；范围与阻断口径见 `review.md` D7，缺失不得声明完成。"
 )
 
 

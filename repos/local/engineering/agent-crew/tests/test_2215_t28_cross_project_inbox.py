@@ -410,14 +410,21 @@ class RulesAndTemplatesSyncTest(unittest.TestCase):
             self.assertIn(needle, text)
 
     def test_helm_and_firstmate_templates(self):
+        core = (SKILL_DIR / "references" / "orchestration-core.md").read_text(
+            encoding="utf-8")
+        self.assertIn("落收件方 inbox", core)
+        self.assertIn("每轮开工与交接必查", core)
         for runtime in ("qoder", "opencode"):
             for role in ("helm", "firstmate"):
                 path = SKILL_DIR / "templates" / "agents" / runtime / f"{role}.md"
                 text = template_loader.expand_includes(
                     path.read_text(encoding="utf-8"), SKILL_DIR)
-                self.assertIn("落收件方 inbox", text, str(path))
-                self.assertIn("未处理通知", text, str(path))
-                self.assertIn("notify --ack", text, str(path))
+                self.assertIn("crew dispatch notify --ack <id>", text, str(path))
+                self.assertIn("跨项目通知", text, str(path))
+                if role == "helm":
+                    self.assertIn("未处理通知", text, str(path))
+                else:
+                    self.assertIn("落收件方 inbox", text, str(path))
 
 
 if __name__ == "__main__":

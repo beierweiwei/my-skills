@@ -108,7 +108,7 @@ class DocPointersTest(unittest.TestCase):
     def test_preflight_has_evidence_requirement(self):
         text = read("templates/playbooks/dispatch-preflight.md")
         self.assertIn("evidence-template.md", text)
-        self.assertIn("原样证据", text)
+        self.assertIn("可复跑写「命令 → 结果」", text)
 
     def test_release_has_guard_parser_check(self):
         text = read("templates/playbooks/release.md")
@@ -225,7 +225,24 @@ class ReceiptGateCheckTest(unittest.TestCase):
                          .check_receipt_gate().status, "skip")
 
     def test_configured_ok_passes(self):
-        self.write_config(self.gate())
+        # 瘦身后字段正文在 references/receipts.md（R2 字段表用字段名而非 CLI 旗标）。
+        skill = self.root / "skill"
+        (skill / "references").mkdir(parents=True)
+        (skill / "references/receipts.md").write_text(
+            "| 任务引用 | `task_refs` |\n| 完成度 | `completion` |\n| 类型 | `kind` |\n",
+            encoding="utf-8")
+        self.write_config(self.gate(), skill_root=str(skill))
+        self.write_pair()
+        self.write_manifest(["scripts/crew-guard.py", "scripts/backlog_doc.py"])
+        item = doctor.Doctor(self.root, "dev", False).check_receipt_gate()
+        self.assertEqual(item.status, "pass", item.detail)
+
+    def test_legacy_template_markers_pass(self):
+        skill = self.root / "legacy-skill"
+        (skill / "templates/agents").mkdir(parents=True)
+        (skill / "templates/agents/builder.md").write_text(
+            "--ref --completion --kind\n", encoding="utf-8")
+        self.write_config(self.gate(), skill_root=str(skill))
         self.write_pair()
         self.write_manifest(["scripts/crew-guard.py", "scripts/backlog_doc.py"])
         item = doctor.Doctor(self.root, "dev", False).check_receipt_gate()
@@ -246,7 +263,8 @@ class ReceiptGateCheckTest(unittest.TestCase):
         self.write_config(self.gate(), skill_root=str(empty_skill))
         item = doctor.Doctor(self.root, "dev", False).check_receipt_gate()
         self.assertEqual(item.status, "warn")
-        self.assertIn("--ref", item.detail)
+        self.assertIn("references/receipts.md", item.detail)
+        self.assertIn("task_refs", item.detail)
 
     def test_invalid_fields_fail(self):
         self.write_config({"mode": "on", "templateVersion": "2.2",

@@ -9,6 +9,7 @@ guide 与两 helm 模板引用 F1–F17。
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -20,7 +21,7 @@ from rule_docs import rule_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CREW_RULES = REPO_ROOT / "references" / "crew-rules.md"
-GUIDE = REPO_ROOT / "references" / "orchestration-guide.md"
+GUIDE = REPO_ROOT / "SKILL.md"
 TICKET_TPL = REPO_ROOT / "templates" / "_templates" / "ticket.md"
 HELM_QODER = REPO_ROOT / "templates" / "agents" / "qoder" / "helm.md"
 HELM_OPENCODE = REPO_ROOT / "templates" / "agents" / "opencode" / "helm.md"
@@ -85,6 +86,7 @@ class RuleNumberRegressionTest(unittest.TestCase):
         self.assertEqual([], offenders)
 
     def test_guide_points_to_split_docs(self):
+        # S3：入口指针收敛到 SKILL.md「读哪里」。
         text = read(GUIDE)
         for target in ("dispatch.md", "receipts.md", "review.md",
                        "orchestration-core.md", "parallel-worktree.md"):
@@ -118,19 +120,29 @@ class Fb008CtxThresholdRegressionTest(unittest.TestCase):
         self.assertEqual([], offenders)
 
     def test_helm_templates_declare_config_keys(self):
+        # S3：模板只留配置键指针，默认值单一真源在 templates/project.config.json。
+        config = json.loads(
+            (REPO_ROOT / "templates" / "project.config.json").read_text(encoding="utf-8"))
+        self.assertEqual(0.55, config["helm"]["ctxWarn"])
+        self.assertEqual(0.6, config["helm"]["ctxHandoff"])
+        self.assertIn("默认 0.55", config["_placeholders"]["helm.ctxWarn"])
+        self.assertIn("默认 0.6", config["_placeholders"]["helm.ctxHandoff"])
         for path in (HELM_QODER, HELM_OPENCODE):
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
                 text = read(path)
-                self.assertIn("`helm.ctxWarn`（默认 0.55）", text)
-                self.assertIn("`helm.ctxHandoff`（默认 0.6）", text)
+                self.assertIn("helm.ctxWarn", text)
+                self.assertIn("helm.ctxHandoff", text)
 
     def test_helm_templates_use_only_60_immediate_handoff(self):
-        """D1：helm 自身上下文行只写 ≥60% 立即交接；worker 级 ≥60% 立即停不在此断言。"""
+        """D1：helm 自身交接阈值口径在 orchestration-core；模板只写 worker 级 60% 关闭重建。"""
+        core = (REPO_ROOT / "references" / "orchestration-core.md").read_text(encoding="utf-8")
+        self.assertIn("`helm.ctxWarn` 与 `helm.ctxHandoff`", core)
+        self.assertIn("到线预警/强制换舵", core)
         for path in (HELM_QODER, HELM_OPENCODE):
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
                 text = read(path)
                 self.assertNotIn("≥50% 立即交接", text)
-                self.assertIn("达 `helm.ctxHandoff`（默认 0.6）强制换舵", text)
+                self.assertIn("达 `helm.ctxHandoff` 关闭重建", text)
 
     def test_guard_default_thresholds_and_help(self):
         pkg = REPO_ROOT / "crew_cli" / "guard"

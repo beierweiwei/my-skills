@@ -131,8 +131,9 @@ class SkillChecklistTest(unittest.TestCase):
             "不得报发布收口",
         ):
             self.assertIn(phrase, chunk, f"release Phase 6 缺少：{phrase}")
+        # 路由唯一入口为规则索引。
         self.assertIn("orchestration-core.md",
-                      read("references/orchestration-guide.md"))
+                      read("references/crew-rules.md"))
 
     def test_agents_template_upgrade_line_command(self):
         lines = lines_with(read("templates/AGENTS-编排节.md"), PHRASE)

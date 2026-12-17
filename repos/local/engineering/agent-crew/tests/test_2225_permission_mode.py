@@ -60,17 +60,21 @@ class ProductionDocsNoAutoFlagTest(unittest.TestCase):
 
     def test_cheatsheet_points_to_template_permission(self):
         text = read("references/herdr-cheatsheet.md")
-        self.assertIn("角色模板", text)
-        self.assertIn("agents.permissionMode", text)
+        self.assertIn("dispatch.md D8", text)
+        rules = read("references/dispatch.md")
+        self.assertIn("角色模板", rules)
+        self.assertIn("agents.permissionMode", rules)
 
     def test_opencode_firstmate_has_no_cli_permission_flag(self):
         text = read("templates/agents/opencode/firstmate.md")
-        self.assertIn("D8 YOLO 派单", text)
-        self.assertIn("角色模板", text)
-        self.assertIn("permission", text)
-        self.assertIn("不带任何权限旗标", text)
-        self.assertIn("scout/runner/planner", text)
+        self.assertIn("D8 YOLO", text)
+        self.assertIn("permission:", text)
         self.assertNotIn("--permission-mode bypass_permissions", text)
+        self.assertNotIn("--permission-mode", text)
+        rules = read("references/dispatch.md")
+        self.assertIn("**D8 YOLO 派单**", rules)
+        self.assertIn("角色模板 frontmatter `permission:` 块承担", rules)
+        self.assertIn("所有角色无例外", rules)
 
 
 class CrewClaudeHelpTest(unittest.TestCase):

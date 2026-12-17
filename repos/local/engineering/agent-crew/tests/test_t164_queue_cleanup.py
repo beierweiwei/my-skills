@@ -570,6 +570,12 @@ class TemplateRuleTest(unittest.TestCase):
     """FB-066：三栈非总舵角色模板 + 派单模板均含一句话规则。"""
 
     def test_non_helm_roles_have_rule_in_all_runtimes(self):
+        # S3 起角色模板只留一句话硬规则，完整替代写法收敛到 receipts.md 唯一正文。
+        receipts = (SKILL_ROOT / "references/receipts.md").read_text(
+            encoding="utf-8")
+        for token in ("os.remove", "shutil.rmtree", "os.rename",
+                      "shutil.move"):
+            self.assertIn(token, receipts, "references/receipts.md")
         for role in ROLES:
             for runtime in RUNTIMES:
                 rel = f"templates/agents/{runtime}/{role}.md"
@@ -577,10 +583,7 @@ class TemplateRuleTest(unittest.TestCase):
                 with self.subTest(rel=rel):
                     self.assertIn("无人值守", text, rel)
                     self.assertIn("`rm`/`mv`", text, rel)
-                    self.assertIn("os.remove", text, rel)
-                    self.assertIn("shutil.rmtree", text, rel)
-                    self.assertIn("os.rename", text, rel)
-                    self.assertIn("shutil.move", text, rel)
+                    self.assertIn("references/receipts.md", text, rel)
 
     def test_helm_template_does_not_carry_worker_rule(self):
         text = read_template("templates/agents/claude/helm.md", SKILL_ROOT)

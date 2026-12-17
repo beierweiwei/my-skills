@@ -20,8 +20,10 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# 「门禁枚举」指 receiptGate 的 evidence_type 枚举（技术/证据字段口径），
+# 与流程门无关，按同类技术校验术语排除。
 GATE_RE = re.compile(
-    r"(?<!迁移)(?<!校验)(?<!布局)门禁|需求门|验收门|基线门|方案门|三道门|人工门|过门|交付门")
+    r"(?<!迁移)(?<!校验)(?<!布局)门禁(?!枚举)|需求门|验收门|基线门|方案门|三道门|人工门|过门|交付门")
 SCAN_SUFFIXES = (".md", ".py", ".json")
 SKIP_PARTS = ("/CHANGELOG.md", "/tests/", "/__pycache__/", "/.git/",
               "/docs/历史/", "/_archive/", "/docs/evidence/")

@@ -9,10 +9,10 @@
 
 | # | 条目（来源） | 归类 | 证据（文件:行 / commit / 回执） | 建议（文件+条目） | 需 Captain | 去向 |
 |---|---|---|---|---|---|---|
-| 1 | FB-003 | ①编排流程 | progress.md:41 | `references/receipts.md` R5：补… | 是（批次） | 已批 → 工单 2.2.4 |
-| 2 | F-001 复发 | ②repo 犯错 | commit abc / 回执 x | 转 correct：执行器=… | 否 | 转_correct（待 T12） |
-| 3 | 工具坑 X | ③跨项目 | 会话经历 | inone save（kind=procedural） | 否 | 已_inone #123 |
-| 4 | FB-002 | ④单次/过期 | — | 已被 2.2.2 覆盖 | 否 | 归档（重复） |
+| 1 | FB-0xx | ①编排流程 | progress.md:41 | `references/receipts.md` R5：补… | 是（批次） | 已批 → 工单 <版本> |
+| 2 | F-0xx 复发 | ②repo 犯错 | commit <sha> / 回执 <id> | 转 correct：执行器=… | 否 | 转_correct |
+| 3 | 工具坑 X | ③跨项目 | 会话经历 | inone save（kind=procedural） | 否 | 已_inone #<id> |
+| 4 | FB-0xx | ④单次/过期 | — | 已被 <版本> 覆盖 | 否 | 归档（重复） |
 
 ## 闭环检查
 

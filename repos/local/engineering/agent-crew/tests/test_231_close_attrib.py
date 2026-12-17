@@ -200,13 +200,16 @@ class FlowActiveProtectionTest(unittest.TestCase):
 class FirstmateTemplateRuleTest(unittest.TestCase):
     """验收 3：三栈 firstmate 模板硬规则 grep 命中。"""
 
-    RULE = "自处置工位（关闭 pane/tab）前必须确认本流全部 Phase complete；否则保留并注明"
+    RULE = "自处置工位（关闭 pane/tab）前确认本流全部 Phase complete"
 
     def test_rule_in_three_stacks(self):
         for stack in ("qoder", "claude", "opencode"):
             path = REPO_ROOT / "templates" / "agents" / stack / "firstmate.md"
             text = path.read_text(encoding="utf-8")
             self.assertIn(self.RULE, text, f"{stack} 模板缺硬规则")
+        shared = (REPO_ROOT / "templates" / "agents" / "_shared"
+                  / "firstmate.body.md").read_text(encoding="utf-8")
+        self.assertIn("自处置工位前确认本流全部 Phase complete", shared)
 
 
 if __name__ == "__main__":

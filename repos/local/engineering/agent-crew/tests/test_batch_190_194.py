@@ -43,7 +43,7 @@ class Batch190194Test(unittest.TestCase):
         for rel in ("templates/agents/_shared/helm.body.md",
                     "templates/agents/_shared/firstmate.body.md"):
             text = read(rel)
-            self.assertIn("编排查询只用 `crew` 子命令入口", text, rel)
+            self.assertIn("编排查询只用 `crew` 子命令", text, rel)
             self.assertIn("禁止临时 python/内联脚本", text, rel)
             self.assertIn("≤2KB", text, rel)
 
@@ -71,7 +71,7 @@ class Batch190194Test(unittest.TestCase):
         self.assertIn("reviewer 工位保留", text)
         self.assertIn("先回收 one-shot builder/runner", text)
         adv = read("templates/playbooks/adversarial-review.md")
-        self.assertIn("reviewer 工位保留", adv)
+        self.assertIn("同工位复用", adv)
         guard = "\n".join(p.read_text(encoding="utf-8") for p in sorted((SKILL / "crew_cli" / "guard").glob("*.py")))
         self.assertIn("评审循环中的 reviewer 工位保留", guard)
 
@@ -126,7 +126,7 @@ class Batch190194Test(unittest.TestCase):
         # T194 CASE 3：工单默认端到端，仅硬门 blocked
         text = read("templates/playbooks/dispatch-preflight.md")
         self.assertIn("工单默认端到端", text)
-        self.assertIn("仅业务行为变更/需新增授权/轮次到顶才 blocked", text)
+        self.assertIn("仅行为变更/新授权/轮次到顶才 blocked", text)
 
 
 class StartMessageParityTest(unittest.TestCase):

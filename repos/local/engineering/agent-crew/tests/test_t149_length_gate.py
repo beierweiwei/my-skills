@@ -28,14 +28,17 @@ def read(path: Path) -> str:
 class LengthGateDocsTest(unittest.TestCase):
     def test_review_md_fixes_length_gate_in_slice_checks(self):
         text = read(REVIEW)
-        self.assertIn("T149", text)
-        self.assertIn(GATE_CMD, text)
+        # 切片长度检查正文 owner 迁至 receipts.md F6，review.md 留指针。
+        self.assertIn("切片长度检查", text)
+        self.assertIn("receipts.md", text)
+        self.assertIn("F6", text)
         self.assertIn("切片", text)
         self.assertIn("定向检查", text)
+        self.assertIn(GATE_CMD, read(RECEIPTS))
 
     def test_receipts_md_requires_length_gate_in_evidence(self):
         text = read(RECEIPTS)
-        self.assertIn("T149", text)
+        self.assertIn("切片长度检查", text)
         self.assertIn(GATE_CMD, text)
         self.assertIn("evidence", text)
         self.assertIn("长度", text)

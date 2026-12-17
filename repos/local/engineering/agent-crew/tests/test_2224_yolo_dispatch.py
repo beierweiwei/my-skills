@@ -45,17 +45,22 @@ class YoloDocsStaticTest(unittest.TestCase):
 
     def test_firstmate_qoder_template_has_yolo(self):
         text = read("templates/agents/qoder/firstmate.md")
-        self.assertIn("D8 YOLO 派单", text)
-        self.assertIn("不手传", text)  # 2.2.33/B：不教手传，配置 agents.permissionMode 解析
+        self.assertIn("D8 YOLO", text)
         self.assertIn("agents.permissionMode", text)
-        self.assertIn("scout/runner/planner", text)
+        rules = read("references/dispatch.md")
+        self.assertIn("**D8 YOLO 派单**", rules)
+        self.assertIn("不手传", rules)  # 2.2.33/B：不教手传，配置 agents.permissionMode 解析
+        self.assertIn("所有角色无例外", rules)
 
     def test_firstmate_opencode_template_has_yolo(self):
         text = read("templates/agents/opencode/firstmate.md")
-        self.assertIn("D8 YOLO 派单", text)
-        self.assertIn("角色模板", text)
-        self.assertIn("permission", text)
-        self.assertIn("scout/runner/planner", text)
+        self.assertIn("D8 YOLO", text)
+        self.assertIn("permission:", text)
+        rules = read("references/dispatch.md")
+        self.assertIn("**D8 YOLO 派单**", rules)
+        self.assertIn("角色模板", rules)
+        self.assertIn("permission:", rules)
+        self.assertIn("所有角色无例外", rules)
 
 
 class YoloAuditTest(unittest.TestCase):

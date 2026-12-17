@@ -56,7 +56,8 @@ class WriteAheadTemplateTest(unittest.TestCase):
                     self.assertIn(WRITE_AHEAD, text)
                     self.assertIn("Next Step", text)
                     self.assertIn("在途", text)
-                    self.assertIn("磁盘为准", text)
+        # 崩溃/换舵以磁盘为准的完整口径由 F3 唯一正文承载
+        self.assertIn("磁盘为准", rule_text("F3"))
 
 
 class SingleWriterClauseTest(unittest.TestCase):
@@ -99,8 +100,12 @@ class HelmThresholdTest(unittest.TestCase):
             with self.subTest(runtime=runtime):
                 self.assertIn("helm.ctxWarn", text)
                 self.assertIn("helm.ctxHandoff", text)
-                self.assertIn("0.55", text)
-                self.assertIn("0.6", text)
+        # 阈值默认值归配置模板唯一维护（角色模板不硬编码数字）
+        config = read("templates/project.config.json")
+        self.assertIn("helm.ctxWarn", config)
+        self.assertIn("helm.ctxHandoff", config)
+        self.assertIn("0.55", config)
+        self.assertIn("0.6", config)
 
     def test_explicit_config_still_wins(self):
         guard_mod = load_module("guard_t2234_05", "scripts/crew-guard.py")

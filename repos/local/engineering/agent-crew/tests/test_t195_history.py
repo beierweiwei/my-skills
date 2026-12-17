@@ -212,13 +212,22 @@ class RoleRuleContractTest(unittest.TestCase):
         helm = (SKILL / "templates/agents/_shared/helm.body.md").read_text(
             encoding="utf-8")
         # S1：旧舵把 history 结论写入快照；新舵缺字段才允许 1 次 history。
-        self.assertIn("handoff-state.md", helm)
-        self.assertIn("history-unknown", helm)
+        # S3 起快照字段与恢复命令表唯一正文在 orchestration-core F11，body 只留指针与条件。
+        self.assertIn("快照缺 history", helm)
+        self.assertIn("crew read history", helm)
         self.assertIn("快照", helm)
         firstmate = (SKILL / "templates/agents/_shared/firstmate.body.md").read_text(
             encoding="utf-8")
-        self.assertIn("crew read history", firstmate)
-        self.assertIn("未查不得断言", firstmate)
+        self.assertIn("缺 history", firstmate)
+        self.assertIn("session-pickup", firstmate)
+        core = (SKILL / "references/orchestration-core.md").read_text(
+            encoding="utf-8")
+        self.assertIn("handoff-state.md", core)
+        self.assertIn("history-unknown", core)
+        self.assertIn("crew read history", core)
+        pickup = (SKILL / "templates/playbooks/session-pickup.md").read_text(
+            encoding="utf-8")
+        self.assertIn("未查不得断言", pickup)
 
     def test_session_pickup_includes_history_step(self):
         text = (SKILL / "templates/playbooks/session-pickup.md").read_text(

@@ -10,6 +10,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+import template_loader
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -42,9 +44,11 @@ class TestStrategyDocsTest(unittest.TestCase):
     def test_vr5_scenario_table_and_antipadding(self):
         text = read("references/verification-redlines.md")
         self.assertIn("按改动类型的验证证据", text)
-        self.assertIn("禁止凑数", text)
-        for keyword in ("新功能", "Bug", "重构", "删功能", "配置", "UI",
-                        "探索", "文档", "数据迁移", "安全"):
+        self.assertIn("反凑数", text)
+        self.assertIn("禁止为凑长度/覆盖率写一次性断言", text)
+        for keyword in ("feature", "bugfix", "refactor", "removal", "config-ops",
+                        "ui", "exploration", "docs-rules", "data-migration",
+                        "security"):
             self.assertIn(keyword, text)
         for level in ("模拟", "单点", "全量用户路径"):
             self.assertIn(level, text)
@@ -74,9 +78,10 @@ class TestStrategyDocsTest(unittest.TestCase):
         for rel in ("templates/agents/claude/reviewer.md",
                     "templates/agents/qoder/reviewer.md",
                     "templates/agents/opencode/reviewer.md"):
-            text = read(rel)
+            text = template_loader.expand_includes(read(rel), SKILL_ROOT)
             self.assertIn("改动类型", text, rel)
-        runner = read("templates/agents/opencode/runner.md")
+        runner = template_loader.expand_includes(
+            read("templates/agents/opencode/runner.md"), SKILL_ROOT)
         self.assertIn("不接分析/决策类任务", runner)
 
 

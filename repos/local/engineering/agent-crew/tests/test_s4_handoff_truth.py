@@ -228,13 +228,17 @@ class HandoffInstructionTest(unittest.TestCase):
         self.assertIn("首报格式不变", text)
 
     def test_helm_templates_reference_machine_bytes(self):
+        # S3：模板只留字段与回执通道指针，「实际字节」口径正文在 receipts.md。
+        receipts = (REPO_ROOT / "references" / "receipts.md").read_text(encoding="utf-8")
+        self.assertIn("实际读取的 portfolio/快照字节", receipts)
+        self.assertIn("实际字节", receipts)
         for stack in ("qoder", "opencode", "claude"):
             text = template_loader.read_template(
                 f"templates/agents/{stack}/helm.md", REPO_ROOT)
             with self.subTest(stack=stack):
                 # S1：首报改引用快照/回执实际字节，不再自报 digest 字节。
                 self.assertIn("handoff_read_bytes", text)
-                self.assertIn("实际字节", text)
+                self.assertIn("--handoff-read-bytes", text)
 
 
 if __name__ == "__main__":

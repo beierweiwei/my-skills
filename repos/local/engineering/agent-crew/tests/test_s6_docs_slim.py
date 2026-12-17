@@ -3,7 +3,7 @@
 
 只在项目侧存在时运行。
 - AGENTS 受管块外 ≤5.3KB；交付纪律不再 11 条逐条复述；数据安全不在块外重复。
-- orchestration-guide ≤26KB 且无 fenced 命令块。
+- references 篇数与体量（≤200 行/篇）。
 - 使用指南 ≤6KB、版本=当前技能版本、无 `~/` 绝对路径。
 - verify-crew 篇数与 README 索引一致、每篇有适用版本、已删篇目不存在。
 - agents-rewrite 归档在 docs/历史/，原路径无残留。
@@ -54,13 +54,13 @@ class DocsSlimTest(unittest.TestCase):
         self.assertNotIn("## 数据安全（项目红线）", outside)
         self.assertNotIn("1. **输入输出契约**", outside)
 
-    def test_orchestration_guide_size_and_no_fenced_commands(self):
-        path = REPO_ROOT / "references" / "orchestration-guide.md"
-        text = path.read_text(encoding="utf-8")
-        self.assertLessEqual(len(text.encode("utf-8")), OG_LIMIT)
-        fenced = [line for line in text.splitlines()
-                  if line.strip().startswith("```")]
-        self.assertEqual([], fenced, "OG 不应再有可执行命令块")
+    def test_references_set_and_line_budget(self):
+        files = sorted((REPO_ROOT / "references").glob("*.md"))
+        self.assertEqual(13, len(files))
+        for path in files:
+            lines = len(path.read_text(encoding="utf-8").splitlines())
+            with self.subTest(file=path.name):
+                self.assertLessEqual(lines, 200, f"{path.name} {lines} 行 > 200")
 
     def test_user_guide_size_version_and_paths(self):
         text = (PROJECT_ROOT / "docs/crew/使用指南-新增技能与编排.md").read_text(

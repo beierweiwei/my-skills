@@ -5,7 +5,7 @@
 ① 三栈 7 角色模板展开后，`## 引用` 首条为统一的优先级口径；
 ② 旧误导措辞在技能源生产目录（templates/references/scripts，排除 tests）grep 清零；
 ③ 规则正文（plan-discipline/crew-acceptance/firstmate-dispatch）同步优先级口径；
-④ 角色文件体量较 T256 前下降/不增，role-details 旧摘录已移除；
+④ 角色文件体量较 T256 前下降/不增，旧角色摘录已移除；
 ⑤ 脚本已默认强制的校验细节不再在角色模板复述。
 """
 
@@ -82,6 +82,11 @@ class PriorityWordingTest(unittest.TestCase):
                 if rel.startswith("tests/"):
                     continue
                 text = path.read_text(encoding="utf-8", errors="ignore")
+                # review.md 两轴 Standards 场景保留限定语境「开发细节以项目
+                # `AGENTS.md` 为准」（不涉优先级冲突）；剥离后扫描其余旧口径。
+                scoped = "开发细节以项目 `AGENTS.md` 为准"
+                if rel == "references/review.md":
+                    text = text.replace(scoped, "")
                 for phrase in OLD_PHRASES:
                     if phrase in text:
                         hits.append(f"{rel}: {phrase}")
@@ -92,21 +97,30 @@ class PriorityWordingTest(unittest.TestCase):
                     "references/crew-acceptance.md",
                     "templates/skills/firstmate-dispatch/SKILL.md"):
             with self.subTest(rel=rel):
-                self.assertIn("项目规则优先级最高", read(rel))
+                self.assertRegex(read(rel), r"项目[^。；\n]*优先级最高")
 
 
 class SlimmingTest(unittest.TestCase):
     def test_role_files_did_not_grow(self):
-        for rel, before in BASELINE_BYTES.items():
-            size = (SKILL / rel).stat().st_size
-            with self.subTest(rel=rel):
-                self.assertLessEqual(size, before, f"{rel} {size}B > {before}B")
+        # S3 起运行时补充正文收敛进 _shared body，同角色按同一文件集合
+        # （shared body + opencode 模板）合计体量对照 T256 前基线。
+        for role in ROLES:
+            shared = SHARED % role
+            opencode = f"templates/agents/opencode/{role}.md"
+            before = BASELINE_BYTES[shared] + BASELINE_BYTES[opencode]
+            size = (SKILL / shared).stat().st_size + (
+                SKILL / opencode).stat().st_size
+            with self.subTest(role=role):
+                self.assertLessEqual(
+                    size, before, f"{role} {size}B > {before}B")
 
     def test_role_details_old_extracts_removed(self):
-        text = read("references/role-details.md")
-        self.assertLess(len(text.encode("utf-8")), 2048)
-        self.assertNotIn("共享正文原文", text)
-        self.assertNotIn("运行时补充/扩展原文", text)
+        for role in ROLES:
+            rel = SHARED % role
+            with self.subTest(rel=rel):
+                text = read(rel)
+                self.assertNotIn("共享正文原文", text)
+                self.assertNotIn("运行时补充/扩展原文", text)
 
     def test_script_defaulted_validation_not_restated_in_role_templates(self):
         builder = read(SHARED % "builder")

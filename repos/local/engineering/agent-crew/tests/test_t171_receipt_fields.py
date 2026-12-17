@@ -79,13 +79,17 @@ class ReceiptFieldBuildTest(unittest.TestCase):
             self._parse("--change-type", "新功能")
 
     def test_docs_map_english_ids_to_chinese(self):
+        # 英文 ID → 中文映射唯一正文在 receipts.md；ticket 给示例；VR5 只列英文 ID。
         for rel in ("templates/_templates/ticket.md",
-                    "references/receipts.md",
-                    "references/verification-redlines.md"):
+                    "references/receipts.md"):
             text = (SKILL_ROOT / rel).read_text(encoding="utf-8")
             for ident in ("feature", "bugfix", "data-migration", "other"):
                 self.assertIn(ident, text, rel)
             self.assertIn("新功能", text, rel)
+        vr = (SKILL_ROOT / "references/verification-redlines.md").read_text(
+            encoding="utf-8")
+        for ident in ("feature", "bugfix", "data-migration", "other"):
+            self.assertIn(ident, vr)
         receipts = (SKILL_ROOT / "references/receipts.md").read_text(
             encoding="utf-8")
         for evidence_type in receipt_gate.EVIDENCE_TYPES:

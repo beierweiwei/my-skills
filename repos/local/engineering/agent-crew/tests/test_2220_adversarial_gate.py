@@ -42,23 +42,6 @@ AGENTS_BLOCK = "templates/AGENTS-编排节.md"
 RULES = "references/crew-rules.md"
 ACCEPTANCE = "references/crew-acceptance.md"
 
-GATE_PHRASES = (
-    "关键决策",
-    "主数据",
-    "架构口径",
-    "验收口径",
-    "数据安全",
-    "范围变更",
-    "实施前",
-    "独立 Reviewer",
-    "对抗",
-    "Captain 直令不豁免",
-    "取证可并行",
-    "阻断清零",
-    "plan Decisions",
-    "需求目录",
-    "收口/评审缺证据即阻断",
-)
 CHALLENGE_PHRASES = (
     "假设",
     "边界与异常",
@@ -95,12 +78,24 @@ class RoleTemplateGateTest(unittest.TestCase):
             text = read(rel)
             # 动作清单可能因运行时差异被下放到产物末尾，故取到文件尾。
             actions = section(text, "## 动作清单", None)
-            lines = [line for line in actions.splitlines() if "Captain 直令不豁免" in line]
             with self.subTest(rel=rel):
-                self.assertTrue(lines, f"{rel} 动作清单缺少关键决策硬门检查点")
-                checkpoint = "\n".join(lines)
-                for phrase in GATE_PHRASES:
-                    self.assertIn(phrase, checkpoint, f"{rel} 硬门检查点缺少：{phrase}")
+                for phrase in (
+                    "关键决策", "独立 Reviewer", "对抗", "实施前",
+                    "P0 清零才实施", "plan Decisions", "需求目录",
+                ):
+                    self.assertIn(phrase, actions, f"{rel} 动作清单硬门检查点缺少：{phrase}")
+                self.assertIn("D7", text, f"{rel} 未引用硬门规则 D7")
+        d7 = rule_text("D7")
+        for phrase in (
+            "关键决策", "主数据", "架构口径", "验收口径", "数据安全", "范围变更",
+            "实施前", "独立 Reviewer", "对抗", "Captain 直令不豁免",
+            "取证可并行", "阻断清零", "plan Decisions", "需求目录",
+        ):
+            self.assertIn(phrase, d7, f"D7 缺少：{phrase}")
+        self.assertIn("报告路径与 PASS/阻断清零记录即阻断", d7)
+        f1 = rule_text("F1")
+        self.assertIn("D7", f1)
+        self.assertIn("不收口", f1)
 
     def test_gate_references_hard_rule_id(self):
         for rel in ROLE_FILES:
@@ -108,10 +103,18 @@ class RoleTemplateGateTest(unittest.TestCase):
                 self.assertIn("D7", read(rel), f"{rel} 未引用硬门规则 D7")
 
     def test_closure_area_rechecks_adversarial_evidence(self):
+        review = read("references/review.md")
+        for phrase in ("PASS/阻断清零", "报告路径"):
+            self.assertIn(phrase, review, f"review D7 缺证据门：{phrase}")
         for rel in ROLE_FILES:
-            lines = [line for line in read(rel).splitlines() if "D7" in line and "PASS" in line]
+            text = read(rel)
+            lines = [
+                line for line in text.splitlines()
+                if "关键决策" in line and "对抗审查" in line and "P0 清零才实施" in line
+            ]
             with self.subTest(rel=rel):
-                self.assertTrue(lines, f"{rel} 收口动作区未写 D7 证据门（PASS/阻断清零）")
+                self.assertTrue(lines, f"{rel} 收口动作区未写 D7 证据门（P0 清零才实施）")
+                self.assertIn("D7", text, f"{rel} 未引用硬门规则 D7")
 
     def test_self_check_runs_crew_reaper(self):
         for rel in ROLE_FILES:
@@ -176,11 +179,11 @@ class PlaybookGateTest(unittest.TestCase):
 
     def test_output_contract_and_record_locations(self):
         output = section(self.text, "## 输出契约", "\n## ")
-        for phrase in ("阻断", "建议", "阻断清零", "放行", "报告", "回执", "PASS", "BLOCK"):
+        for phrase in ("P0 清零", "全清零", "建议", "放行", "报告", "回执", "PASS", "BLOCK"):
             self.assertIn(phrase, output, f"输出契约缺少：{phrase}")
-        record = section(self.text, "## 记录落点", "\n## ")
-        for phrase in ("plan Decisions", "需求目录", "evidence"):
-            self.assertIn(phrase, record, f"记录落点缺少：{phrase}")
+        self.assertIn("阻断", self.text, "剧本缺少 P0 阻断分级口径")
+        for phrase in ("plan `## Decisions Made`", "需求目录", "evidence"):
+            self.assertIn(phrase, self.text, f"记录落点缺少：{phrase}")
 
     def test_readonly_stance(self):
         for phrase in ("只读", "不改实现"):
@@ -193,8 +196,11 @@ class PlaybookGateTest(unittest.TestCase):
     def test_readme_registers_playbook(self):
         readme = read(PLAYBOOK_README)
         self.assertIn("adversarial-review.md", readme)
+        self.assertIn("references/review.md", readme)
+        self.assertIn("D7", readme)
+        owner = read("references/review.md")
         for phrase in ("主数据", "架构口径", "验收口径", "数据安全", "范围变更", "Captain 直令不豁免"):
-            self.assertIn(phrase, readme, f"README 登记缺少：{phrase}")
+            self.assertIn(phrase, owner, f"review D7 缺少：{phrase}")
 
     def test_playbooks_lint_green(self):
         proc = subprocess.run(
@@ -250,7 +256,7 @@ class RulesGateTest(unittest.TestCase):
             None,
         )
         self.assertIsNotNone(line, "crew-acceptance 缺少 A3.3")
-        for phrase in ("关键决策", "对抗审查", "PASS", "阻断清零", "D7"):
+        for phrase in ("关键决策", "对抗审查", "PASS", "P0 清零", "D7"):
             self.assertIn(phrase, line, f"A3.3 缺少：{phrase}")
 
 
@@ -260,10 +266,12 @@ class AgentsBlockWiringTest(unittest.TestCase):
     def test_agents_block_has_hard_gate_pointer(self):
         text = read(AGENTS_BLOCK)
         self.assertIn("关键决策对抗审查", text)
-        self.assertIn("Captain 直令不豁免", text)
         self.assertIn("references/crew-rules.md", text)
-        self.assertIn("adversarial-review.md", text)
+        self.assertIn("references/review.md", text)
         self.assertIn("D7", text)
+        d7 = rule_text("D7")
+        self.assertIn("Captain 直令不豁免", d7)
+        self.assertIn("adversarial-review.md", d7)
 
     def test_agents_block_keeps_relative_pointer_form(self):
         text = read(AGENTS_BLOCK)

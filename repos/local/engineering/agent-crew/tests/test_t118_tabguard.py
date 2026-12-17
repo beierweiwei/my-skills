@@ -548,7 +548,7 @@ class DocsContractTest(unittest.TestCase):
 
     def test_herdr_cheatsheet_writes_guard(self):
         text = self.read("references/herdr-cheatsheet.md")
-        self.assertIn("工位来源硬门（T118/FB-087）", text)
+        self.assertIn("工位来源硬门", text)
         self.assertIn("--allow-helm-tab", text)
 
     def test_start_helm_documents_guard(self):

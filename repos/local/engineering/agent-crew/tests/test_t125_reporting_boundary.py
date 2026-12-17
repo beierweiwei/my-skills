@@ -46,10 +46,13 @@ class ReportingBoundaryRenderTest(unittest.TestCase):
             self.assertIn("A5.6 仅主动呈报用", text, rel)
 
     def test_standalone_firstmate_face_keeps_own_sentence(self):
+        # S3 起 opencode/firstmate 也 include 共享正文，单一正文仍保留该句。
         text = (SKILL_ROOT / "templates/agents/opencode/firstmate.md").read_text(
             encoding="utf-8")
-        self.assertNotIn("include:templates/agents/_shared", text)
-        self.assertIn("Captain 问是否完成", text)
+        self.assertIn("{{include:templates/agents/_shared/firstmate.body.md}}",
+                      text)
+        self.assertIn("Captain 问是否完成", self.rendered(
+            "templates/agents/opencode/firstmate.md"))
 
 
 if __name__ == "__main__":

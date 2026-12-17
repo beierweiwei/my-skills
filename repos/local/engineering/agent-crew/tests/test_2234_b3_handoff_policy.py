@@ -39,13 +39,13 @@ class HandoffPolicySingleSourceTest(unittest.TestCase):
         for rel in RUNTIME_HELM:
             text = (ROOT / rel).read_text(encoding="utf-8")
             with self.subTest(rel=rel):
-                self.assertNotIn("交接读取范围（硬）", text)
-                self.assertNotIn("读取量预算（硬）", text)
+                self.assertNotIn("首报读取范围", text)
+                self.assertNotIn("读取量预算", text)
 
     def test_shared_body_has_single_policy_block(self):
         text = template_loader.read_template(SHARED)
         self.assertEqual(1, text.count("首报读取范围（硬，S1 起）"))
-        self.assertEqual(1, text.count("读取量预算（硬，S1 起）"))
+        self.assertEqual(1, text.count("读取量预算："))
 
     def test_start_helm_matches_shared_policy(self):
         shared = template_loader.read_template(SHARED)

@@ -70,7 +70,7 @@ class BatchDispatchRulesTest(unittest.TestCase):
     def test_skill_preflight_has_batch_check(self):
         phase2 = section_after(
             read("templates/playbooks/dispatch-preflight.md"), "### Phase 2")
-        self.assertIn("同源/同文件问题是否已合批", phase2)
+        self.assertIn("同源/同文件问题合批", phase2)
         self.assertIn("批次标识", phase2)
 
     def test_project_preflight_copy_if_present(self):
@@ -78,7 +78,7 @@ class BatchDispatchRulesTest(unittest.TestCase):
         if not path.is_file():
             self.skipTest("独立分发布局：项目层副本不在技能源测试范围")
         phase2 = section_after(path.read_text(encoding="utf-8"), "### Phase 2")
-        self.assertIn("同源/同文件问题是否已合批", phase2)
+        self.assertIn("同源/同文件问题合批", phase2)
         self.assertIn("批次标识", phase2)
 
 

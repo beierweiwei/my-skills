@@ -34,9 +34,8 @@ def read(rel: str) -> str:
 class HelmInvestigationBoundaryTest(unittest.TestCase):
     def test_helm_template_limits_entry_checks_and_routes_diagnosis(self):
         text = read("templates/agents/_shared/helm.body.md")
-        for phrase in ("入口确认 ≤2 条", "跨 ≥2 系统",
-                       "转 worker", "目标/验收断言/证据/成本/停手",
-                       "总舵只聚合上抛", "D10"):
+        for phrase in ("不查 bug", "跨 ≥2 系统/多源取证转 worker（D10）",
+                       "总舵只聚合上抛", "references/dispatch.md"):
             self.assertIn(phrase, text)
 
     def test_three_stack_helm_artifacts_share_boundary_and_fit_10kb(self):
@@ -49,9 +48,8 @@ class HelmInvestigationBoundaryTest(unittest.TestCase):
                 with self.subTest(runtime=runtime):
                     self.assertTrue(outcome.ok, outcome.report.get("errors"))
                     composed = outcome.composed_body
-                    for phrase in ("入口确认 ≤2 条", "跨 ≥2 系统",
-                                   "转 worker", "目标/验收断言/证据/成本/停手",
-                                   "总舵只聚合上抛", "D10"):
+                    for phrase in ("不查 bug", "跨 ≥2 系统/多源取证转 worker（D10）",
+                                   "总舵只聚合上抛", "references/dispatch.md"):
                         self.assertIn(phrase, composed, runtime)
                     self.assertLessEqual(
                         len(composed.encode("utf-8")), 10 * 1024, runtime)
@@ -59,7 +57,7 @@ class HelmInvestigationBoundaryTest(unittest.TestCase):
     def test_d10_diagnosis_task_contract(self):
         text = read("references/dispatch.md")
         for phrase in (
-            "**T196 诊断任务（FB-128，D10 子条）**",
+            "**诊断任务**",
             "≤2 条入口确认",
             "跨 ≥2 系统",
             "多数据源或多表取证",
@@ -75,8 +73,9 @@ class HelmInvestigationBoundaryTest(unittest.TestCase):
 
     def test_dispatch_preflight_checklist(self):
         text = read("templates/playbooks/dispatch-preflight.md")
-        for phrase in ("诊断任务（T196）", "跨 ≥2 系统",
-                       "总舵只聚合上抛、不代查"):
+        for phrase in ("诊断类跨 ≥2 系统或多源取证派 scout/runner",
+                       "目标/验收断言/证据指针/成本上限/停手",
+                       "总舵只聚合上抛"):
             self.assertIn(phrase, text)
 
     def test_guard_boundary_documents_diagnosis_handoff(self):

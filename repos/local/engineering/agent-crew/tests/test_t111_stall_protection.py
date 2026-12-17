@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -37,6 +38,8 @@ AGENTS = SKILL / "templates" / "agents"
 STACKS = ("qoder", "claude", "opencode")
 ROLES = ("helm", "firstmate", "builder", "planner", "reviewer", "runner", "scout")
 FIRST_REPORT_RULE = "首报后必须执行已收工单"
+# S3 起工人共享正文措辞为「首报后直接执行已收工单」，helm/firstmate 保留「必须」。
+FIRST_REPORT_RULE_RE = re.compile(r"首报后(?:必须|直接)执行已收工单")
 # T141 强化后统一措辞（工单要素已明确则直接实施，不等待二次确认）。
 NO_CONFIRM_RULE = "不等待二次确认"
 
@@ -616,7 +619,7 @@ class RoleTemplateFirstReportRuleTest(unittest.TestCase):
                 text = template_loader.read_template(
                     f"templates/agents/{stack}/{role}.md", SKILL)
                 with self.subTest(stack=stack, role=role):
-                    self.assertIn(FIRST_REPORT_RULE, text)
+                    self.assertRegex(text, FIRST_REPORT_RULE_RE)
                     self.assertIn(NO_CONFIRM_RULE, text)
 
     def test_helm_has_no_receipt_pane_rule(self):
@@ -630,11 +633,12 @@ class RoleTemplateFirstReportRuleTest(unittest.TestCase):
 
     def test_claude_first_inject_defers_first_report_rule(self):
         # 2.2.108/P0：首注入只留身份与入口；首报/明确即执行由角色文件承担。
-        self.assertNotIn(FIRST_REPORT_RULE, d.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertNotRegex(d.CLAUDE_FIRST_INJECT_TEMPLATE,
+                            FIRST_REPORT_RULE_RE)
         self.assertNotIn(NO_CONFIRM_RULE, d.CLAUDE_FIRST_INJECT_TEMPLATE)
         role_text = (SKILL / "templates/agents/_shared/builder.body.md").read_text(
             encoding="utf-8")
-        self.assertIn(FIRST_REPORT_RULE, role_text)
+        self.assertRegex(role_text, FIRST_REPORT_RULE_RE)
 
 
 if __name__ == "__main__":

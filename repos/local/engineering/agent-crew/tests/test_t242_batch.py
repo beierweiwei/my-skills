@@ -2,7 +2,7 @@
 """T242（2.2.114 批次一）：角色模板瘦身+角色清单+轮换+唤醒文案合并+回执 commit+去 compose 快照。
 
 覆盖：
-① 角色模板核心+指针：role-details 文档存在且组合产物 ≤10KB（test_t182 已锁）；
+① 角色模板核心+指针：共享正文 templates/agents/_shared/*.body.md 存在且组合产物 ≤10KB（test_t182 已锁）；
 ② 主/副舵启动注入自己的角色 + 可调用角色清单（名+一句话），不注入其他角色正文；
    角色 description 均单行；crew-read.py roles ≤1KB；
 ③ 会话按工作单元轮换规则入 orchestration-core 并以指针进入 helm/firstmate 模板，
@@ -138,9 +138,17 @@ class RotationRuleTest(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("会话按工作单元轮换", core)
         self.assertIn("不新增固定 token 阈值", core)
-        self.assertIn("55%", core)
-        self.assertIn("60%", core)
+        self.assertIn("helm.ctxWarn", core)
+        self.assertIn("helm.ctxHandoff", core)
         self.assertIn("不是唯一轮换触发", core)
+        dispatch = (SKILL / "references/dispatch.md").read_text(
+            encoding="utf-8")
+        self.assertIn("≥60%", dispatch)
+        self.assertIn("helm.ctxWarn/helm.ctxHandoff", dispatch)
+        config = json.loads((SKILL / "templates/project.config.json").read_text(
+            encoding="utf-8"))
+        self.assertEqual(0.55, config["helm"]["ctxWarn"])
+        self.assertEqual(0.6, config["helm"]["ctxHandoff"])
         for name in ("helm", "firstmate"):
             body = (SKILL / f"templates/agents/_shared/{name}.body.md"
                     ).read_text(encoding="utf-8")

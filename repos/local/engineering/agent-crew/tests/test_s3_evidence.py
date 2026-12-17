@@ -64,9 +64,12 @@ class AcceptanceEvidenceTest(unittest.TestCase):
 
 class PlaybookEvidenceTest(unittest.TestCase):
     def test_no_per_slice_evidence_dir_requirement(self):
-        for rel in ("references/orchestration-guide.md",
-                    "templates/playbooks/release.md",
-                    "templates/playbooks/README.md"):
+        # S3：在现役 references 全集与发布剧本上验证。
+        rels = [f"references/{path.name}"
+                for path in sorted((REPO_ROOT / "references").glob("*.md"))]
+        rels += ["templates/playbooks/release.md",
+                 "templates/playbooks/README.md"]
+        for rel in rels:
             text = read(rel)
             with self.subTest(rel=rel):
                 self.assertNotIn("evidence/phase", text)
@@ -91,9 +94,12 @@ class PlaybookEvidenceTest(unittest.TestCase):
                 path = f"templates/agents/{stack}/{role}.md"
                 text = read(path)
                 with self.subTest(path=path):
-                    self.assertIn("可选", text)
                     if role == "firstmate":
+                        self.assertIn("可选", text)
                         self.assertIn("命令 → 通过/失败", text)
+                    else:
+                        # Runner 模板改为「可用 crew evidence 采集」，仍非强制。
+                        self.assertIn("可用 `crew evidence` 采集", text)
                     self.assertNotIn("stdout/stderr", text)
 
 

@@ -21,8 +21,8 @@ from typing import IO
 
 # --- 规则/技能源副本清单（doctor skill.source 与 init --check 唯一实现） ---
 COPY_BASENAMES = ("crew-rules.md", "crew-acceptance.md",
-                  "orchestration-guide.md", "plan-discipline.md",
-                  "verification-redlines.md", "receipts.md")
+                  "plan-discipline.md", "verification-redlines.md",
+                  "receipts.md")
 SOURCE_COPY_BASENAMES = COPY_BASENAMES + ("SKILL.md",)
 PROJECT_SKILLS_PREFIXES = (".qoder/skills/", ".opencode/skills/")
 THIRD_PARTY_DIRS = frozenset({".venv", "site-packages", "node_modules"})

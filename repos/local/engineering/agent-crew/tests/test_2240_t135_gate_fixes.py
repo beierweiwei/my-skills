@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import _support  # noqa: E402
+import template_loader
 
 TESTS_DIR = Path(__file__).resolve().parent
 SKILL_ROOT = TESTS_DIR.parent
@@ -794,8 +795,8 @@ class ReviewCommitWiringTest(unittest.TestCase):
 
     def test_reviewer_templates_require_review_commit(self):
         for stack in ("qoder", "opencode", "claude"):
-            text = (SKILL_ROOT / f"templates/agents/{stack}/reviewer.md").read_text(
-                encoding="utf-8")
+            text = template_loader.read_template(
+                f"templates/agents/{stack}/reviewer.md", SKILL_ROOT)
             actions = text.split("## 动作清单", 1)[1]
             with self.subTest(stack=stack):
                 self.assertIn("--review-commit", actions)

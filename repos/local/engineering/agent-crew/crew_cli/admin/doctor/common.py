@@ -53,6 +53,9 @@ EVIDENCE_FORMAT_NEXT = (
 # W2：回执闸门配置与模板/解析器同版本识别（设计 v0.7 §3.10/§9）
 RECEIPT_GATE_MODES = ("off", "warn", "enforce")
 RECEIPT_TEMPLATE_FIELDS = ("--ref", "--completion", "--kind")
+# 瘦身后字段正文在 references/receipts.md（R2 字段表用字段名而非 CLI 旗标）
+RECEIPT_DOC_FILE = "references/receipts.md"
+RECEIPT_DOC_FIELDS = ("task_refs", "completion", "kind")
 VERSION_FORMAT_RE = re.compile(r"^\d+\.\d+\.\d+$")
 DATE_FORMAT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PARSER_SCRIPT = "scripts/backlog_doc.py"

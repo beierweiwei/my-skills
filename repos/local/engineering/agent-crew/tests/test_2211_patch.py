@@ -33,9 +33,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CREW_RULES = REPO_ROOT / "references" / "crew-rules.md"
 CORE = REPO_ROOT / "references" / "orchestration-core.md"
 PLAN_DISCIPLINE = REPO_ROOT / "references" / "plan-discipline.md"
-GUIDE = REPO_ROOT / "references" / "orchestration-guide.md"
+GUIDE = REPO_ROOT / "SKILL.md"
 PLAYBOOK_README = REPO_ROOT / "templates" / "playbooks" / "README.md"
 RELEASE_PLAYBOOK = REPO_ROOT / "templates" / "playbooks" / "release.md"
+PREFLIGHT = REPO_ROOT / "crew_cli" / "ops" / "preflight" / "common.py"
 
 HELM = {
     "qoder": REPO_ROOT / "templates" / "agents" / "qoder" / "helm.md",
@@ -64,20 +65,30 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
     """FB-009：Captain 口头决策当轮落盘、回显，交接 digest 带未落盘决策栏。"""
 
     def test_helm_persists_verbal_decision_same_turn(self):
+        g6_line = rule_text("G6")
+        for phrase in (
+            "G6 口头决策落盘",
+            "Captain 口头/会话决策",
+            "当轮",
+            "progress.md",
+            "plan-discipline.md",
+            "已落盘条目",
+            "未落盘不得当作已决执行",
+            "未落盘决策",
+            "无则写「无」",
+        ):
+            self.assertIn(phrase, g6_line)
+        discipline = read(PLAN_DISCIPLINE)
+        self.assertIn("crew ops progress append --flow <流>", discipline)
+        self.assertIn(
+            "禁止 agent 用 Read/Edit/grep/sed 直接读写 progress.md", discipline)
         for runtime, path in HELM.items():
             with self.subTest(runtime=runtime):
                 text = read(path)
-                for phrase in (
-                    "口头决策当轮经统一命令落盘",
-                    "Captain 口头/会话决策",
-                    "当轮",
-                    "progress.md",
-                    "crew ops progress append --flow portfolio",
-                    "已落盘条目",
-                    "生效口径与时间",
-                    "未落盘不得当作已决执行",
-                ):
-                    self.assertIn(phrase, text)
+                self.assertIn("G1–G7", text)
+                self.assertIn("references/orchestration-core.md", text)
+                self.assertIn("references/plan-discipline.md", text)
+                self.assertIn("未落盘决策", text)
 
     def test_helm_handover_digest_lists_unpersisted_decisions(self):
         for runtime, path in HELM.items():
@@ -85,7 +96,7 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
                 text = read(path)
                 self.assertIn("--digest", text)
                 self.assertIn("未落盘决策", text)
-                self.assertIn("无则写「无」", text)
+                self.assertIn("无则「无」", text)
 
     def test_firstmate_handover_digest_lists_unpersisted_decisions(self):
         for runtime, path in FIRSTMATE.items():
@@ -93,7 +104,7 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
                 text = read(path)
                 self.assertIn("交接 digest", text)
                 self.assertIn("未落盘决策", text)
-                self.assertIn("无则写「无」", text)
+                self.assertIn("无则「无」", text)
 
     def test_crew_rules_adds_g6_and_indexes_g7(self):
         rules = read(CREW_RULES)
@@ -103,12 +114,14 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
         self.assertIn("G6 口头决策落盘", g6_line)
         for phrase in (
             "当轮",
-            "progress append --flow portfolio",
+            "progress.md",
+            "plan-discipline.md",
             "已落盘条目",
             "未落盘不得当作已决执行",
             "未落盘决策",
         ):
             self.assertIn(phrase, g6_line)
+        self.assertIn("crew ops progress append --flow <流>", read(PLAN_DISCIPLINE))
 
     def test_no_stale_g1_g5_range(self):
         # 全仓防回退：排除 VCS/缓存目录；同时匹配 en dash 与 ASCII 连字符变体。
@@ -174,9 +187,9 @@ class Fb013ErrorsTest(unittest.TestCase):
                     "Errors Encountered",
                     "当轮已记录",
                     "空表写「无」",
-                    "不得留「待记录」",
                 ):
                     self.assertIn(phrase, text)
+        self.assertIn("不得留「待记录」", read(PLAN_DISCIPLINE))
 
     def test_worker_templates_point_to_receipts_r2(self):
         # S1 瘦身后 worker 只留 receipts 指针；findings/错误带出由 R2 唯一正文承担。
@@ -194,12 +207,11 @@ class Fb014ReleaseRestartTest(unittest.TestCase):
         text = read(RELEASE_PLAYBOOK)
         for phrase in (
             "### Phase 6: 升级后重启与可交接检查",
-            "无 guard 持锁",
+            "无锁时 `crew guard --once --json`",
             "非空 JSON",
-            "不得作为证据",
             "--once",
             "长驻角色",
-            "compose 在启动时快照",
+            "升级不热更新已运行会话",
             "可交接性",
         ):
             self.assertIn(phrase, text)
@@ -248,7 +260,6 @@ class Fb014ReleaseRestartTest(unittest.TestCase):
             "lock",
             "--once",
             "非空 JSON",
-            "不得作为证据",
             "长驻角色",
             "可交接性实测",
             "evidence/release/",
@@ -272,15 +283,16 @@ class Fb011WakeTimestampTest(unittest.TestCase):
         for runtime, path in HELM.items():
             with self.subTest(runtime=runtime):
                 text = read(path)
-                for phrase in (
-                    "generated_at:",
-                    "超过 2h",
-                    "无法解析",
-                    "fail-safe",
-                    "不得按旧叫醒派活",
-                    "guard 启动也会清理过期 wake",
-                ):
-                    self.assertIn(phrase, text)
+                self.assertIn("crew preflight", text)
+                self.assertIn("按输出逐项处理", text)
+        preflight = PREFLIGHT.read_text(encoding="utf-8")
+        for phrase in (
+            "generated_at",
+            "默认 7200s",
+            "首行无法解析（按过期处理）",
+            "已过期，正文已忽略",
+        ):
+            self.assertIn(phrase, preflight)
 
 
 class Fb012NotifyRuleTest(unittest.TestCase):

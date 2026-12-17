@@ -9,7 +9,7 @@ test_2216_docs_integration.py::test_old_piecemeal_checks_removed 覆盖（Phase 
 1. crew-rules R1 补投递语义（默认直推 / 聚焦回退 / 跨项目通知 / 显式 herdr 通知）；
 2. crew-rules G4 在跑口径 = Herdr working + `<crew-dir>/runs/` 存活注册 + 后台 shell/未消费回执/在途任务（T130）；
 3. herdr-cheatsheet T37 段与 guard 段同步（guard 段只指向 G4/`crew-workers.py --active`，不复制口径）；
-4. orchestration-guide registry 段与守卫段同步；
+4. 规则入口 registry 段与守卫段同步；
 5. qoder/opencode/claude 的 helm/firstmate/runner 通信行、helm/firstmate 值守行同步
    （T133：claude helm/firstmate 两面补旧短语反向断言，只改测试不改模板）；
 6. `crew-msg.py --help` / `crew-guard.py --help` 含新语义关键词（脚本侧由代码工单改）。
@@ -51,9 +51,9 @@ ALL_ROLES = (*HELM, *FIRSTMATE, *RUNNER)
 # 模板值守行定位标记（各文件现有措辞不同，逐文件钉死位置）。
 GUARD_LINE_MARKERS = {
     Q_HELM: "值守：响应 guard 叫醒",
-    O_HELM: "值守：后台",
+    O_HELM: "值守：响应 guard 叫醒",
     Q_FIRSTMATE: "值守：guard 为自动触发器",
-    O_FIRSTMATE: "监听：派完立即返回",
+    O_FIRSTMATE: "值守：guard 为自动触发器",
     C_HELM: "值守：响应 guard 叫醒",
     C_FIRSTMATE: "值守：guard 为自动触发器",
 }
@@ -140,7 +140,7 @@ class CheatsheetSyncTest(unittest.TestCase):
             "orchestration-core.md",
             "G4",
             "crew workers --active",
-            "claudeRuns",
+            "「在跑」三源",
         ):
             self.assertIn(phrase, line, f"cheatsheet guard 段缺少：{phrase}")
         # P1-2：速查只指向 G4/命令，不得再复制旧两源口径（避免与 G4 漂移）。
@@ -149,7 +149,7 @@ class CheatsheetSyncTest(unittest.TestCase):
 
     def test_a1_unreachable_semantics_documents_three_cases(self):
         """建议-1：A-1 行须限定显式 qoder 例外，并覆盖 auto 的 notification / 后续失败分支。"""
-        line = line_with(read(CHEATSHEET), "目标不可达 ≠ 聚焦回退（A-1）", CHEATSHEET)
+        line = line_with(read(CHEATSHEET), "目标不可达 ≠ 聚焦回退", CHEATSHEET)
         for phrase in (
             "显式 `--target-runtime qoder`",
             "ok=false",
@@ -159,7 +159,7 @@ class CheatsheetSyncTest(unittest.TestCase):
             "ok=true",
             "已判定同项目",
             "inbox_fallback",
-            "delegate ok=false",
+            "二次列表失败或目标消失",
         ):
             self.assertIn(phrase, line, f"A-1 行缺少情形说明：{phrase}")
 
@@ -179,7 +179,7 @@ class CheatsheetSyncTest(unittest.TestCase):
 
 
 class GuideSyncTest(unittest.TestCase):
-    """orchestration-guide：registry 只存例外 + Herdr 目标直推；守卫段引用 G4。"""
+    """规则入口：registry 只存例外 + Herdr 目标直推；守卫段引用 G4。"""
 
     def test_registry_row_documents_herdr_direct_push(self):
         line = line_with(read(CORE), "只存 Herdr 不知道的路由", CORE)
@@ -200,11 +200,20 @@ class RoleTemplateSyncTest(unittest.TestCase):
             text = read(rel)
             with self.subTest(rel=rel):
                 line = line_with(text, "通信：", rel)
-                for phrase in (
-                    "同项目 herdr 目标回执默认直推收件方 pane",
-                    "聚焦/不可判定落 inbox+通知",
-                    "跨项目/不可达只通知",
-                ):
+                if "/opencode/" in rel:
+                    phrases = (
+                        "同项目直推",
+                        "聚焦守卫",
+                        "inbox_fallback",
+                        "跨项目/不可达只通知",
+                    )
+                else:
+                    phrases = (
+                        "同项目 herdr 目标回执默认直推 pane",
+                        "聚焦/不可判定落 inbox+通知",
+                        "跨项目/不可达只通知",
+                    )
+                for phrase in phrases:
                     self.assertIn(phrase, line, f"{rel} 通信行缺少：{phrase}")
 
     def test_guard_line_documents_claude_runs(self):
@@ -215,8 +224,9 @@ class RoleTemplateSyncTest(unittest.TestCase):
                 for phrase in (
                     "guard 在跑口径",
                     "G4",
-                    "三源",
+                    "现场跑",
                     "crew workers --active",
+                    "禁凭早前采样推断",
                     "工位存在 / 在跑 / 完成待回执",
                 ):
                     self.assertIn(phrase, line, f"{rel} 值守行缺少：{phrase}")

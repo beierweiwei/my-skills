@@ -138,13 +138,18 @@ class VerificationGateTest(unittest.TestCase):
     def test_create_verification_skill_is_external(self):
         text = read(RELEASE_PLAYBOOK)
         for keyword in (
-            "外部工程技能",
-            "需环境已安装",
-            "未安装",
-            "⏸ 上抛 Captain",
-            "不得跳过或用人肉清单替代",
+            "验证技能检查",
+            "真实驱动项目验证技能对应 feature",
+            "文本改动以 grep/lint/schema 测试为主证据",
+            "smoke feature 为辅证",
+            "create-verification-skill",
+            "未装 ⏸ 上抛 Captain",
         ):
             self.assertIn(keyword, text, f"{RELEASE_PLAYBOOK} 缺少：{keyword}")
+        skip_line = next(
+            line for line in text.splitlines() if "不可跳过" in line
+        )
+        self.assertIn("验证技能检查", skip_line)
 
     def test_each_create_verification_reference_has_external_skill_note(self):
         paths = sorted((REPO_ROOT / "references").rglob("*.md"))
@@ -157,8 +162,10 @@ class VerificationGateTest(unittest.TestCase):
         self.assertTrue(lines, "未找到 create-verification-skill 引用")
         for line in lines:
             self.assertIn("⏸ 上抛", line)
-        self.assertIn("外部工程技能", read(RELEASE_PLAYBOOK))
-        self.assertIn("外部工程技能", read(MAINTAIN_PLAYBOOK))
+        for playbook in (RELEASE_PLAYBOOK, MAINTAIN_PLAYBOOK):
+            text = read(playbook)
+            self.assertIn("create-verification-skill", text)
+            self.assertIn("⏸ 上抛 Captain", text)
 
     def test_no_source_chain_residue(self):
         paths = sorted((REPO_ROOT / "references").rglob("*.md"))
@@ -172,12 +179,12 @@ class VerificationGateTest(unittest.TestCase):
                 self.assertNotIn("人肉核对清单", text)
 
     def test_helm_firstmate_close_distinguishes_text_changes(self):
+        self.assertIn("规则/模板/提示词文本改动", read(RECEIPTS))
         for rel in HELM_FIRSTMATE:
             text = read(rel)
             for keyword in (
                 "行为/脚本改动必须实测项目验证技能对应 feature",
-                "规则/模板/提示词文本改动",
-                "grep/lint/schema 测试为主证据",
+                "文本改动以 grep/lint/schema 测试为主证据",
                 "smoke feature 为辅证",
                 "feature 名",
                 "命令 → 通过/失败",
@@ -185,6 +192,7 @@ class VerificationGateTest(unittest.TestCase):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
 
     def test_helm_firstmate_close_requires_feature_drive(self):
+        self.assertIn("只作旁证", read(RECEIPTS))
         for rel in HELM_FIRSTMATE:
             text = read(rel)
             for keyword in (
@@ -192,7 +200,6 @@ class VerificationGateTest(unittest.TestCase):
                 "项目验证技能",
                 "对应 feature",
                 "命令 → 通过/失败",
-                "旁证",
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
 
@@ -248,7 +255,7 @@ class HelmTrimRestoreTest(unittest.TestCase):
 
     def test_qoder_helm_keeps_dispatch_discipline(self):
         text = read("templates/agents/qoder/helm.md")
-        self.assertIn("所有派单一律先落临时文件（不区分长短）", text)
+        self.assertIn("派单先落临时文件", text)
         self.assertIn("不 `--wait`/轮询", text)
 
 
@@ -259,16 +266,23 @@ class AllRoleReportingTest(unittest.TestCase):
              "runner", "scout")
 
     def test_all_role_templates_report_orchestration_issues(self):
+        receipts = read(RECEIPTS)
+        for phrase in (
+            "编排问题上报路径（全员，硬）",
+            "crew msg write --kind ops",
+            "报总舵",
+            "只报不修",
+        ):
+            self.assertIn(phrase, receipts, f"{RECEIPTS} 缺少编排问题上报规则：{phrase}")
         for name in self.ROLES:
             for rel in (f"templates/agents/_shared/{name}.body.md",
                         f"templates/agents/opencode/{name}.md"):
                 text = read(rel)
                 with self.subTest(rel=rel):
                     self.assertIn("编排问题", text)
-                    self.assertIn("总舵", text)
+                    self.assertIn("receipts.md", text)
                 if name != "helm":
                     self.assertIn("crew msg write --kind ops", text)
-                    self.assertIn("只报不修", text)
 
     def test_helm_summarizes_and_reports_captain(self):
         text = read("templates/agents/_shared/helm.body.md")
@@ -312,7 +326,7 @@ class CostCapTest(unittest.TestCase):
                     "templates/agents/opencode/builder.md"):
             text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn("未找到根因不得开始修改代码", text)
+                self.assertIn("未找到根因不得改码", text)
                 self.assertIn("成本上限", text)
 
 
@@ -337,7 +351,7 @@ class CredentialRedlineTest(unittest.TestCase):
         """凭据句纯指针化——模板不复述 X2 条款，只留 receipts 指针+自检动作。"""
         for rel in FIRSTMATE_RUNNER:
             text = read(rel)
-            for keyword in ("凭据/会话文件按 `receipts.md`", "回执与证据落点",
+            for keyword in ("凭据/会话文件按", "receipts.md", "回执与证据落点",
                             "涉凭据一律上抛"):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
             # 复述句必须清除（X2 为唯一正文）
@@ -393,7 +407,7 @@ class MaintenanceLoopTest(unittest.TestCase):
             text = read(rel)
             for keyword in (
                 "验证技能维护检查",
-                "maintain-verification-skill",
+                "maintain-verification.md",
                 "clean/changed/blocked",
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
@@ -457,7 +471,7 @@ class HandoverBudgetTest(unittest.TestCase):
             for item in ("portfolio", "快照", "pending_receipts", "≤2 命令"):
                 self.assertIn(item, scope, f"{rel} 读取范围缺项：{item}")
             budget = next(
-                line for line in text.splitlines() if "读取量预算（硬，S1 起）" in line
+                line for line in text.splitlines() if "读取量预算" in line
             )
             for item in ("9.5KB", "8.5KB", "≤1KB", "degraded", "≤3"):
                 self.assertIn(item, budget, f"{rel} 读取量预算缺项：{item}")
@@ -473,9 +487,12 @@ class HandoverBudgetTest(unittest.TestCase):
         line = next(
             line for line in text.splitlines() if line.startswith("4. **交接一屏优先**")
         )
+        for keyword in ("orchestration-core.md", "F11"):
+            self.assertIn(keyword, line, f"§5.1 第 4 条缺少指针：{keyword}")
+        f11 = rule_text("F11")
         for keyword in ("白名单", "crew plan status --brief", "32KB",
                         "Decisions", "Deviation", "Backlog", "不整读"):
-            self.assertIn(keyword, line, f"§5.1 第 4 条缺少：{keyword}")
+            self.assertIn(keyword, f11, f"F11 缺少：{keyword}")
 
 
 class ModelSelectionTest(unittest.TestCase):
@@ -493,25 +510,25 @@ class ModelSelectionTest(unittest.TestCase):
             text = read(rel)
             for keyword in (
                 "`.crew/orchestration.json` 顶层 `agents`",
-                "剧本级角色 > 全局角色 > default",
-                "`model` 为空＝通道默认",
-                "不传 `--model`",
-                "剧本文本不得硬编码模型/后端",
-                "实际 backend/model 记录到回执/工位",
-                "templates/playbooks/README.md",
+                "剧本级 > 全局 > default",
+                "空＝通道默认",
+                "剧本文本不硬编码模型/后端",
+                "实际 backend/model 记回执/工位",
+                "references/dispatch.md",
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
         rules = read(DISPATCH)
         self.assertIn("`crew dispatch start --model <model>`", rules)
+        self.assertIn("禁止绕过统一入口直调 claude", rules)
         readme = read("templates/playbooks/README.md")
         self.assertIn("references/dispatch.md", readme)
         cheatsheet = read("references/herdr-cheatsheet.md")
         for keyword in (
             "backend=claude",
             "`crew claude run ...`",
-            "不手拼 claude flag",
             "headless",
             "--runtime claude",
+            "dispatch.md §0",
         ):
             self.assertIn(keyword, cheatsheet, f"cheatsheet 缺少：{keyword}")
 
@@ -551,7 +568,7 @@ class ModelSelectionTest(unittest.TestCase):
             self.assertIn(keyword, text, f"dispatch 缺少：{keyword}")
         self.assertNotIn("`agents.playbooks.<playbook>.<role>`", text)
         readme = read("templates/playbooks/README.md")
-        for pointer in ("references/dispatch.md", "角色→模型选择"):
+        for pointer in ("references/dispatch.md", "角色→模型", "§0"):
             self.assertIn(pointer, readme, f"README 缺少模型选择指针：{pointer}")
 
     def test_playbooks_have_no_hardcoded_model_or_backend(self):

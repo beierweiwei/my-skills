@@ -32,10 +32,10 @@ FIRSTMATE_TEMPLATES = (
     "templates/agents/opencode/firstmate.md",
 )
 
-PORTFOLIO_OWNER_CLAUSE = "portfolio 台账由总舵写，本舵不写 portfolio"
+PORTFOLIO_OWNER_CLAUSE = "portfolio 台账由总舵写，本舵不写"
 FLOW_HANDOVER = "按 `crew plan status --handover` 交接"
 FLOW_MILEAGE = 'progress append --flow <流> --entry "<单行>"'
-MILEAGE_SECTION = "「自动驾驶里程」节"
+MILEAGE_SECTION = "「自动驾驶里程」"
 
 FORBIDDEN_WRITES = (
     "更新 `.planning/portfolio/progress.md`",

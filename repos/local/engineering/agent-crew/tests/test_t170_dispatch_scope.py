@@ -9,6 +9,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+import template_loader
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 REF = SKILL_ROOT / "references"
 TPL = SKILL_ROOT / "templates"
@@ -65,7 +67,8 @@ class DispatchScopeDocsTest(unittest.TestCase):
         runner = read("templates/agents/_shared/runner.body.md")
         self.assertIn("不接分析/决策类任务", runner)
         self.assertIn("缺固定输入", runner)
-        opencode_runner = read("templates/agents/opencode/runner.md")
+        opencode_runner = template_loader.expand_includes(
+            read("templates/agents/opencode/runner.md"), SKILL_ROOT)
         self.assertIn("不接分析/决策类任务", opencode_runner)
         for rel in ("templates/agents/_shared/helm.body.md",
                     "templates/agents/_shared/firstmate.body.md"):

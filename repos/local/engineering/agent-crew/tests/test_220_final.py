@@ -127,7 +127,8 @@ class EconomyTest(unittest.TestCase):
 
     def test_economy_table_in_dispatch_sop(self):
         text = read(DISPATCH)
-        for token in ("interrogate", "arena", "swarm", "升档判断权在大副", "2.1 选板"):
+        for token in ("interrogate", "arena", "swarm", "大副判断并记流 plan Decisions",
+                      "2.1 选板"):
             self.assertIn(token, text, f"firstmate-dispatch 缺少经济档要素 {token}")
 
 
@@ -168,7 +169,8 @@ class BugRegressionTest(unittest.TestCase):
             "crew dispatch tab create",
             "crew start-agent",
             "crew dispatch prompt",
-            "仅人工恢复",
+            "人工按键放行",
+            "不自动按键",
         ):
             self.assertIn(required, text, f"缺少 {required}")
 
