@@ -25,7 +25,6 @@
 
 - **技能基类**：`<项目技能目录>/templates/agents/<runtime>/<role>.md`（默认 `.qoder/skills/agent-crew/`；技能源一份，含各 runtime 权限/frontmatter；不在项目复制）。
 - **项目角色文件**：`<项目根>/.crew/agents/<role>.md` 每个角色唯一一份，**runtime 无关**；只放发现字段（`name`/`description`）+ 一个 `crew-role` 描述符 + 项目自有增量正文。
-- **不再生成/保留 runtime 目录角色文件**：`.qoder/agents/crew*`、`.qoder/agents/<role>.md`、`.claude/agents/crew-*`、`.claude/agents/<role>.md`、`.opencode/agent/crew-*`、`.opencode/agent/<role>.md` 一律禁止；runtime 必要非角色配置可保留。
 
 ### 描述符语义
 
