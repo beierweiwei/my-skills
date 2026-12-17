@@ -439,7 +439,7 @@ class TemplateClauseTest(unittest.TestCase):
     OWNER = "references/receipts.md"
     TARGET_POINTERS = {
         "templates/playbooks/release.md":
-            "报告落盘口径见 `maintain-verification.md`「运行记录」",
+            "报告落盘口径见 `references/receipts.md`「回执与证据落点」",
         "templates/playbooks/maintain-verification.md":
             "落盘通道见 `references/receipts.md`「回执与证据落点」",
         "templates/agents/qoder/firstmate.md":
@@ -492,7 +492,7 @@ class TemplateClauseTest(unittest.TestCase):
     def test_release_has_single_owner_pointer(self):
         text = self.read("templates/playbooks/release.md")
         self.assertEqual(0, text.count("禁止正文进 Bash 命令文本"))
-        self.assertIn("报告落盘口径见 `maintain-verification.md`「运行记录」", text)
+        self.assertIn("报告落盘口径见 `references/receipts.md`「回执与证据落点」", text)
         owner = self.read(self.OWNER)
         self.assertEqual(1, owner.count("禁止正文进 Bash 命令文本"))
 

@@ -27,6 +27,8 @@ from .common import (
     ORCHESTRATION_REL,
     PARSER_SCRIPT,
     RECEIPT_GATE_MODES,
+    RECEIPT_DOC_FIELDS,
+    RECEIPT_DOC_FILE,
     RECEIPT_TEMPLATE_FIELDS,
     RESIDUAL_TOKEN_RE,
     ROLE_FILE_PREFIXES,
@@ -516,8 +518,14 @@ class DocsChecks:
                 if all(field in text for field in RECEIPT_TEMPLATE_FIELDS):
                     markers = True
                     break
+        if not markers and skill_root is not None:
+            doc = skill_root / RECEIPT_DOC_FILE
+            text = read_text(doc) if doc.is_file() else ""
+            markers = all(field in text for field in RECEIPT_DOC_FIELDS)
         if mode in ("warn", "enforce") and not markers:
-            warnings.append("模板未包含新回执字段（--ref/--completion/--kind）")
+            warnings.append(
+                "回执字段文档缺失（templates/agents 无 --ref/--completion/--kind"
+                f" 且 {RECEIPT_DOC_FILE} 未含 {'/'.join(RECEIPT_DOC_FIELDS)}）")
         guard_text = read_text(self.root / GUARD_SCRIPT) or ""
         if "import backlog_doc" in guard_text:
             registered = {str(entry.get("path"))
