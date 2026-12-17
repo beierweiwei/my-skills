@@ -109,7 +109,6 @@ bash scripts/update-all.sh                                           # 更新 + 
 | 上游仓库 | 技能 |
 |---|---|
 | [mattpocock/skills](https://github.com/mattpocock/skills) | ask-matt, code-review, codebase-design, diagnosing-bugs, domain-modeling, grill-with-docs, implement, improve-codebase-architecture, prototype, research, setup-matt-pocock-skills, tdd, to-spec, to-tickets, triage, wayfinder, wizard, grill-me, grilling, handoff, teach, to-questionnaire, wait-what, writing-for-agents |
-| [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | ponytail, ponytail-audit/debt/gain/help/review |
 | [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) | caveman |
 | [nextlevelbuilder/ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) | ui-ux-pro-max |
 | [OthmanAdi/planning-with-files](https://github.com/OthmanAdi/planning-with-files) | planning-with-files |
@@ -123,7 +122,7 @@ bash scripts/update-all.sh                                           # 更新 + 
 ## 已淘汰（勿再恢复）
 
 - MCP：**gitnexus**（过时）、**github**（已禁用）
-- 技能：computer-use / orca-cli / orchestration（上游已删除）→ 见 `skills/deprecated/README.md`
+- 技能：computer-use / orca-cli / orchestration（上游已删除）、ponytail 套件（6 个，2026-12-16 淘汰）→ 见 `skills/deprecated/README.md`
 - SempFlow 项目专属技能留在 SempFlow 仓库 `.qoder/skills/`，不入本库
 
 > 注意：mcp.json 中密钥一律走环境变量；若日后把本库推到远端，确认不含任何明文密钥。

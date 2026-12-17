@@ -128,7 +128,6 @@ update_and_link() {
   done <<< "$entries"
 }
 
-update_and_link ponytail https://github.com/DietrichGebert/ponytail.git main $'engineering/ponytail\tskills/ponytail\nengineering/ponytail-audit\tskills/ponytail-audit\nengineering/ponytail-debt\tskills/ponytail-debt\nengineering/ponytail-gain\tskills/ponytail-gain\nengineering/ponytail-help\tskills/ponytail-help\nengineering/ponytail-review\tskills/ponytail-review'
 update_and_link caveman https://github.com/JuliusBrussee/caveman.git main $'productivity/caveman\tskills/caveman'
 update_and_link ui-ux-pro-max-skill https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git main $'engineering/ui-ux-pro-max\t.claude/skills/ui-ux-pro-max'
 update_and_link planning-with-files https://github.com/OthmanAdi/planning-with-files.git master $'productivity/planning-with-files\tskills/planning-with-files'

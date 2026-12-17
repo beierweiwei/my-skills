@@ -53,18 +53,6 @@ $Repos = [ordered]@{
       "productivity/writing-for-agents"          = "skills/productivity/writing-for-agents"
     }
   }
-  "ponytail" = @{
-    url    = "https://github.com/DietrichGebert/ponytail.git"
-    ref    = "main"
-    skills = [ordered]@{
-      "engineering/ponytail"        = "skills/ponytail"
-      "engineering/ponytail-audit"  = "skills/ponytail-audit"
-      "engineering/ponytail-debt"   = "skills/ponytail-debt"
-      "engineering/ponytail-gain"   = "skills/ponytail-gain"
-      "engineering/ponytail-help"   = "skills/ponytail-help"
-      "engineering/ponytail-review" = "skills/ponytail-review"
-    }
-  }
   "caveman" = @{
     url    = "https://github.com/JuliusBrussee/caveman.git"
     ref    = "main"
