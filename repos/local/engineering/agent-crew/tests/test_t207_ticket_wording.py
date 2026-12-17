@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 import _support  # noqa: E402
+import template_loader  # noqa: E402
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 PREFLIGHT = SKILL_ROOT / "scripts" / "crew-preflight.py"
@@ -162,7 +163,7 @@ class TemplateConstraintTest(unittest.TestCase):
 
     def test_three_stack_helm_templates_carry_hard_constraint(self):
         shared = self.read("templates/agents/_shared/helm.body.md")
-        for needle in ("真源指针", "禁写", "FB-025"):
+        for needle in ("真源指针", "禁写实现做法"):
             self.assertIn(needle, shared)
         for runtime in ("qoder", "claude", "opencode"):
             text = self.read(f"templates/agents/{runtime}/helm.md")
@@ -195,8 +196,8 @@ class TemplateConstraintTest(unittest.TestCase):
         ]
         for relative in workers:
             with self.subTest(template=relative):
-                text = self.read(relative)
-                self.assertIn("红线优先（硬，T207）", text)
+                text = template_loader.read_template(relative, SKILL_ROOT)
+                self.assertIn("红线优先，不得照单执行", text)
                 self.assertIn("不得照单执行", text)
 
 

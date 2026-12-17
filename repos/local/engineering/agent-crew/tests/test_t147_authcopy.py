@@ -26,7 +26,7 @@ PLAYBOOK = PLAYBOOKS / "auth-copy-cleanup.md"
 
 AUTH_WORDS = ("Captain", "授权", "同意")
 FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n", re.S)
-CLAUSE_SPLIT = re.compile(r"[；。;\n]")
+CLAUSE_SPLIT = re.compile(r"[，,；。;\n]")
 
 
 def frontmatter_description(path: Path) -> str | None:
@@ -45,7 +45,7 @@ def agent_docs() -> list[Path]:
 
 
 def offending_clauses(path: Path) -> list[str]:
-    """同一分句（；。; 换行）内同时出现「合并」与授权语义即违规。
+    """同一分句（，,；。; 换行）内同时出现「合并」与授权语义即违规。
 
     正确口径「推送须 Captain 授权；清理由总舵/大副按流程执行；合并按评审 PASS 执行」分处不同分句，
     不会误报；旧口径「Captain 明确同意后合并」同分句，必须命中。
@@ -75,7 +75,7 @@ class AuthCopyDescriptionTest(unittest.TestCase):
 
     def test_firstmate_body_states_merge_policy(self):
         text = (AGENTS / "_shared/firstmate.body.md").read_text(encoding="utf-8")
-        self.assertIn("合并按评审 PASS 执行", text)
+        self.assertIn("合并按评审 PASS", text)
 
 
 class AuthCopyChecklistTest(unittest.TestCase):

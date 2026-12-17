@@ -106,7 +106,7 @@ class InitV21Test(unittest.TestCase):
                             for item in manifest["roleStubs"]))
         self.assertTrue(manifest["configHash"])
         for rel in ("docs/crew-rules.md", "docs/crew-acceptance.md",
-                    "docs/orchestration-guide.md", "docs/plan-discipline.md"):
+                    "docs/orchestration-core.md", "docs/plan-discipline.md"):
             self.assertFalse((self.root / rel).exists(), rel)
         self.assertFalse((self.root / "scripts").exists())
         self.assertTrue((self.root / ".qoder/skills/agent-crew/SKILL.md").is_file())

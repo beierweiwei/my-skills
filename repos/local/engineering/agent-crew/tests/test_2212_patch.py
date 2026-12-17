@@ -59,25 +59,32 @@ class PlainLanguageTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 text = read(rel)
                 for keyword in (
-                    "- 结论：",
-                    "- 进展：",
-                    "- 需要你：",
-                    "你问再给",
-                    "正例",
-                    "反例",
-                    "发送前自检",
+                    "日常三句",
+                    "结论（",
+                    "进展（",
+                    "需要你（",
+                    "技术明细另段（A5.4）",
                 ):
                     self.assertIn(keyword, text, f"{rel} 缺少关键词：{keyword}")
+                if "helm" in rel:
+                    self.assertIn("发送前自检", text, f"{rel} 缺少发送前自检")
                 self.assertIn("A5.6", text, f"{rel} 未保留 A5.6 验收/阶段呈报口径")
+        acceptance = read("references/crew-acceptance.md")
+        for keyword in ("正例", "反例", "自检", "首句业务术语"):
+            self.assertIn(keyword, acceptance, f"crew-acceptance 缺少：{keyword}")
 
     def test_firstmate_receipt_is_two_layer(self):
         for rel in FIRSTMATE:
             with self.subTest(rel=rel):
                 text = read(rel)
-                self.assertIn("首句人话结论", text)
-                # T242：回执提交定位改为 commit + 可选 worktree/branch，不再传 changed_files
-                self.assertIn("commit", text)
-                self.assertIn("worktree/branch", text)
+                self.assertIn("references/receipts.md", text)
+                self.assertIn("R2", text)
+                self.assertIn("worktree", text)
+        receipts = read("references/receipts.md")
+        # T242：回执提交定位为 commit + 可选 worktree/branch，不再传 changed_files
+        self.assertIn("`commit`", receipts)
+        self.assertIn("`worktree`", receipts)
+        self.assertIn("`branch`", receipts)
 
 
 class FirstMateBoundaryTest(unittest.TestCase):
@@ -88,7 +95,7 @@ class FirstMateBoundaryTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 text = read(rel)
                 self.assertIn("portfolio 台账由总舵写", text)
-                self.assertIn("本舵不写 portfolio", text)
+                self.assertIn("本舵不写", text)
 
     def test_completion_requires_existing_evidence(self):
         for rel in FIRSTMATE:
@@ -96,14 +103,15 @@ class FirstMateBoundaryTest(unittest.TestCase):
                 text = read(rel)
                 self.assertIn("可选", text)
                 self.assertIn("命令 → 通过/失败", text)
-                self.assertIn("假完成", text)
+                self.assertIn("references/receipts.md", text)
+        self.assertIn("不假完成", read("references/receipts.md"))
 
     def test_feedback_relay_to_helm(self):
         for rel in FIRSTMATE:
             with self.subTest(rel=rel):
                 text = read(rel)
                 self.assertIn("预分诊", text)
-                self.assertIn("代录", text)
+                self.assertIn("交总舵", text)
 
 
 class ReworkResetTest(unittest.TestCase):
@@ -128,7 +136,7 @@ class ReworkResetTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 text = read(rel)
                 self.assertIn("rework-reset", text)
-                self.assertIn("回执 ≥3 或同一功能 ≥3 轮返工", text)
+                self.assertIn("回执 ≥3 或同功能 ≥3 轮返工", text)
 
     def test_playbook_skip_list_includes_slice_reorder(self):
         text = read(PLAYBOOK)
@@ -163,7 +171,7 @@ class RulesDocConsistencyTest(unittest.TestCase):
 
     def test_project_ext_pointer_notes_config(self):
         text = read("templates/AGENTS-编排节.md")
-        self.assertIn("默认路径", text)
+        self.assertIn("docs/crew/project-ext/", text)
         self.assertIn("以配置 `paths.projectExt` 为准", text)
 
 

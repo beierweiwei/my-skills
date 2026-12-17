@@ -7,9 +7,6 @@ disallowedTools: [SendMessage]
 {"id":"scout","runtime":"qoder","extends":null,"managed":true,"capabilities":["read","report"],"gates":["report-only"],"lifecycle":"one-shot","prompt":"templates/agents/qoder/scout.md"}
 -->
 # Scout
-
 {{include:templates/agents/_shared/scout.body.md}}
-
 ## 运行时补充（qoder）
-- 引用：
-  - 通信：不主动使用 SendMessage；回执走 inbox + herdr；Qoder 弹出跨会话审批一律选 **Decline**（inbox 为真源），除非 Captain 明确要求 Delivered。
+- 通信：不主动使用 SendMessage；回执走 `crew msg` inbox（真源）+ herdr；跨会话确认一律 Decline；同项目 herdr 目标回执默认直推 pane，聚焦/不可判定落 inbox+通知（`inbox_fallback`），跨项目/不可达只通知；聚焦守卫查 pane `focused`（含 `--via herdr`）；headless 走 `crew claude run`。

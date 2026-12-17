@@ -57,15 +57,18 @@ class TemplatePointerTest(unittest.TestCase):
         text = read("templates/AGENTS-编排节.md")
         self.assertIn("`references/verification-redlines.md`", text)
         self.assertIn("VR1–VR6", text)
-        self.assertIn("`templates/playbooks/real-action-verification.md`", text)
+        self.assertIn("`templates/playbooks/README.md`", text)
+        playbook_index = read("templates/playbooks/README.md")
+        self.assertIn("`real-action-verification.md`", playbook_index)
 
     def test_x2_pointer_without_location_list(self):
         """模板不复述 X2 凭据落点清单（X2 唯一正文），只保留指针。"""
         for rel in X2_TEMPLATES:
             text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn("凭据/会话文件按 `receipts.md`", text,
+                self.assertIn("凭据/会话文件按", text,
                               f"{rel} 缺少凭据落点指针")
+                self.assertIn("receipts.md", text, f"{rel} 缺少凭据落点指针")
                 self.assertIn("回执与证据落点", text, f"{rel} 缺少落点节指针")
             for zone in ("沙箱", "共享目录", "线程工作区"):
                 with self.subTest(rel=rel, zone=zone):
@@ -76,7 +79,7 @@ class DirectDispatchDefaultTest(unittest.TestCase):
     """2.2.34：helm 默认直派 worker，FirstMate 仅在多流/并行值守时创建。"""
 
     RUNTIMES = ("qoder", "claude", "opencode")
-    FIRSTMATE_TRIGGER = "FirstMate 仅 ≥2 活跃流或 Captain 要求并行值守时创建"
+    FIRSTMATE_TRIGGER = "First Mate 仅 ≥2 活跃流或 Captain 要求并行值守时创建"
 
     def test_helm_defaults_to_direct_worker_dispatch(self):
         for runtime in self.RUNTIMES:

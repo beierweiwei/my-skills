@@ -8,8 +8,9 @@
   缺围栏 rc=2、空正文/NUL 拒收、写盘字节与围栏正文一致；
 - 路径边界：项目根外、.git/、.. 逃逸、symlink 逃逸、--from-file 源根外（5 类负向）；
 - 大小边界：源 >2MB、空文件、NUL 拒收；
-- 模板防回退：旧「单引号 heredoc 写 /tmp 再 cp」文案 0 处、新条款 9 文件 10 处、
-  opencode reviewer bash 放行 crew-write.py。
+- 模板防回退：旧「单引号 heredoc 写 /tmp 再 cp」文案 0 处、新落盘条款唯一正文在
+  references/receipts.md「回执与证据落点」、各模板保留落盘通道指针、
+  opencode reviewer bash 放行 crew-write。
 """
 
 from __future__ import annotations
@@ -433,18 +434,27 @@ class FromFileTest(unittest.TestCase):
 
 
 class TemplateClauseTest(unittest.TestCase):
-    """模板防回退：旧明文 0 处、新条款 9 文件 10 处。"""
+    """模板防回退：旧明文 0 处、新条款归 receipts.md 唯一正文、模板保留通道指针。"""
 
-    TARGETS = (
-        "templates/playbooks/release.md",
-        "templates/playbooks/maintain-verification.md",
-        "templates/agents/qoder/firstmate.md",
-        "templates/agents/qoder/reviewer.md",
-        "templates/agents/qoder/runner.md",
-        "templates/agents/opencode/firstmate.md",
-        "templates/agents/opencode/reviewer.md",
-        "templates/agents/opencode/runner.md",
-    )
+    OWNER = "references/receipts.md"
+    TARGET_POINTERS = {
+        "templates/playbooks/release.md":
+            "报告落盘口径见 `maintain-verification.md`「运行记录」",
+        "templates/playbooks/maintain-verification.md":
+            "落盘通道见 `references/receipts.md`「回执与证据落点」",
+        "templates/agents/qoder/firstmate.md":
+            "落盘通道见 `references/receipts.md`「回执与证据落点」",
+        "templates/agents/qoder/reviewer.md":
+            "按 `references/receipts.md`「回执与证据落点」通道落盘",
+        "templates/agents/qoder/runner.md":
+            "落盘通道见 `references/receipts.md`「回执与证据落点」",
+        "templates/agents/opencode/firstmate.md":
+            "落盘通道见 `references/receipts.md`「回执与证据落点」",
+        "templates/agents/opencode/reviewer.md":
+            "按 `references/receipts.md`「回执与证据落点」通道落盘",
+        "templates/agents/opencode/runner.md":
+            "落盘通道见 `references/receipts.md`「回执与证据落点」",
+    }
     OLD_PHRASES = (
         "单引号 heredoc 写 `/tmp` 再 `cp`",
         "禁止无引号 heredoc/命令替换",
@@ -452,7 +462,7 @@ class TemplateClauseTest(unittest.TestCase):
     NEW_SIGNATURES = (
         "禁止正文进 Bash 命令文本",
         "crew write --from-transcript",
-        "审批等待不可自救",
+        "审批等待不自救",
     )
 
     def read(self, rel: str) -> str:
@@ -466,19 +476,25 @@ class TemplateClauseTest(unittest.TestCase):
                     self.assertNotIn(phrase, text)
 
     def test_new_clause_in_all_targets(self):
-        for rel in self.TARGETS:
+        owner = self.read(self.OWNER)
+        for signature in self.NEW_SIGNATURES:
+            with self.subTest(rel=self.OWNER, signature=signature):
+                self.assertIn(signature, owner, f"{self.OWNER} 缺少新落盘条款")
+        for rel, pointer in self.TARGET_POINTERS.items():
             text = self.read(rel)
-            for signature in self.NEW_SIGNATURES:
-                with self.subTest(rel=rel, signature=signature):
-                    self.assertIn(signature, text, f"{rel} 缺少新落盘条款")
+            with self.subTest(rel=rel, pointer=pointer):
+                self.assertIn(pointer, text, f"{rel} 缺少落盘通道指针")
 
     def test_ticket_points_to_receipts_for_writing_clause(self):
         text = self.read("templates/_templates/ticket.md")
         self.assertIn("references/receipts.md", text)
 
-    def test_release_has_two_places(self):
+    def test_release_has_single_owner_pointer(self):
         text = self.read("templates/playbooks/release.md")
-        self.assertEqual(2, text.count("禁止正文进 Bash 命令文本"))
+        self.assertEqual(0, text.count("禁止正文进 Bash 命令文本"))
+        self.assertIn("报告落盘口径见 `maintain-verification.md`「运行记录」", text)
+        owner = self.read(self.OWNER)
+        self.assertEqual(1, owner.count("禁止正文进 Bash 命令文本"))
 
     def test_opencode_reviewer_allows_crew_write(self):
         text = self.read("templates/agents/opencode/reviewer.md")

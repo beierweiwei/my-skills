@@ -10,12 +10,17 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+import template_loader
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = SKILL_ROOT.parents[4]
 
 
 def read(rel: str) -> str:
-    return (SKILL_ROOT / rel).read_text(encoding="utf-8")
+    text = (SKILL_ROOT / rel).read_text(encoding="utf-8")
+    if rel.startswith("templates/agents/"):
+        return template_loader.expand_includes(text, SKILL_ROOT)
+    return text
 
 
 def section_after(text: str, heading: str) -> str:
@@ -116,14 +121,19 @@ class DispatchSelfCheckTest(unittest.TestCase):
 class DispatchRedLineTest(unittest.TestCase):
     def test_r5_dispatch_and_plan_discipline(self):
         self.assertIn("重复/无意义/低收益派单=P0", read("references/receipts.md"))
-        self.assertIn("T180", read("references/dispatch.md"))
-        self.assertIn("派单前红线（T180）",
-                      read("references/plan-discipline.md"))
+        # S3：T 编号退场，规则按语义表述保留在 dispatch/plan-discipline。
+        dispatch = read("references/dispatch.md")
+        self.assertIn("派单前自检是否重复/偏离目标/低收益", dispatch)
+        self.assertIn("重复/无意义/低收益派单=P0", dispatch)
+        plan = read("references/plan-discipline.md")
+        self.assertIn("**派单前红线**", plan)
+        self.assertIn("重复/无意义/低收益派单=P0 级 bug", plan)
 
     def test_helm_firstmate_and_dispatch_skill(self):
         for rel in ("templates/agents/_shared/helm.body.md",
                     "templates/agents/_shared/firstmate.body.md"):
-            self.assertIn("T180", read(rel), f"{rel} 缺 T180 自检")
+            self.assertIn("重复/偏离目标/低收益", read(rel),
+                          f"{rel} 缺派单自检")
         self.assertIn("重复/偏离目标/低收益",
                       read("templates/skills/firstmate-dispatch/SKILL.md"))
 

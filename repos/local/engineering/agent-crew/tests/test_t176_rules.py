@@ -45,14 +45,15 @@ class BatchAuthorizationTest(unittest.TestCase):
 class BriefSlimTest(unittest.TestCase):
     def test_d1_has_brief_budget(self):
         d1 = section_after(read("references/dispatch.md"), "- **D1")
-        for keyword in ("brief 精简", "执行类 ≤15 行/1KB", "调查类 ≤25 行",
-                        "r2/r3", "不重抄五段", "只给指针"):
+        for keyword in ("brief 精简", "执行类 brief ≤15 行/1KB", "调查类 ≤25 行",
+                        "r2/r3", "本轮增量", "不重抄五段", "只给指针"):
             self.assertIn(keyword, d1, f"D1 缺关键词：{keyword}")
 
     def test_d10_has_brief_budget(self):
         d10 = section_after(read("references/dispatch.md"), "- **D10")
-        for keyword in ("brief 预算", "执行类 ≤15 行/1KB", "调查类 ≤25 行",
-                        "返工/复审回单只写增量"):
+        for keyword in ("读取预算", "orchestration-core.md「worker 启动期读取预算」（F11）",
+                        "preflight 对执行/复核工单缺项 warn",
+                        "成本上限", "停手条件"):
             self.assertIn(keyword, d10, f"D10 缺关键词：{keyword}")
 
 
@@ -67,22 +68,30 @@ class WorkstationReuseTest(unittest.TestCase):
 class MergePointDivisionTest(unittest.TestCase):
     def test_review_has_builder_helm_division(self):
         review = read("references/review.md")
-        for keyword in ("执行分工（T176）", "builder 只跑定向测试",
-                        "premerge_check.py", "helm 在合并点跑唯一一组",
-                        "禁止 slice 内与合并点各跑一次"):
+        core = read("references/orchestration-core.md")
+        parallel = read("references/parallel-worktree.md")
+        for keyword in ("复评/复审只做定向检查，不跑全量",
+                        "`orchestration-core.md`「阶段唯一重点」"):
             self.assertIn(keyword, review, f"review 缺关键词：{keyword}")
+        for keyword in ("**合并点**：目标分支全量测试与静态检查只在这一步跑一次",
+                        "后续阶段不得重复执行"):
+            self.assertIn(keyword, core, f"orchestration-core 缺关键词：{keyword}")
+        self.assertIn("tools/premerge_check.py --base <目标分支>", parallel)
 
     def test_alignment_with_t174_premerge(self):
-        # 与 T174 静态门口径一致：premerge 不计入全量。
-        review = read("references/review.md")
-        self.assertIn("不计入全量", review)
+        # 与 T174 静态门口径一致：premerge_check 为合并前静态门，全量只在合并点跑一次。
+        parallel = read("references/parallel-worktree.md")
+        self.assertIn("tools/premerge_check.py --base <目标分支>", parallel)
+        core = read("references/orchestration-core.md")
+        self.assertIn("全量测试与静态检查只在这一步跑一次", core)
+        self.assertIn("后续阶段不得重复执行", core)
 
 
 class BatchReportTest(unittest.TestCase):
     def test_a5_batch_summary_once(self):
         a5 = section_after(read("references/crew-acceptance.md"), "## A5")
-        for keyword in ("同批汇总一次（T176）", "批次收口时发一条",
-                        "不逐条长总结"):
+        for keyword in ("同批汇总一次", "批次收口时发一条「批次完成」汇总",
+                        "每项一行", "单项回执按 R2 摘要即可"):
             self.assertIn(keyword, a5, f"A5 缺关键词：{keyword}")
 
     def test_alignment_with_t175_batch(self):

@@ -45,16 +45,12 @@ class AgentsBlockSlimTest(unittest.TestCase):
 
     def test_section_titles_kept(self):
         text = read_template()
+        # S3 瘦身后九节合并为四节（主题并入对应节正文）。
         for heading in (
             "### 规则与文档指针",
-            "### 唯一入口",
-            "### 安装升级体检",
-            "### 进度与协同",
-            "### 剧本库（playbook 路由）",
-            "### 收口与验证原则",
+            "### 唯一入口与安装",
+            "### 进度、剧本与收口",
             "### 红线与授权",
-            "### 数据安全",
-            "### 版本与反馈",
         ):
             self.assertIn(heading, text)
 
@@ -64,7 +60,7 @@ class AgentsBlockSlimTest(unittest.TestCase):
             "`references/crew-rules.md`",
             "`references/crew-acceptance.md`",
             "`references/verification-redlines.md`",
-            "`templates/playbooks/real-action-verification.md`",
+            "`templates/playbooks/README.md`",
             "`crew dispatch`",
             "`crew init`",
             "`crew upgrade`",
@@ -79,8 +75,8 @@ class AgentsBlockSlimTest(unittest.TestCase):
             "F1–F3、F7–F9",
             "F11–F12",
             "关键决策对抗审查",
-            "Captain 直令不豁免",
-            "触项目红线",
+            "`references/review.md` D7",
+            "触红线即停",
             "须 Captain 授权",
             "原始数据 `{{data_dir}}`",
             "retro-<YYYYMMDD>.md",

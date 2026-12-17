@@ -202,7 +202,7 @@ class TemplateAndRoleTest(AddendumTestBase):
         for name in ("helm", "firstmate", "builder", "runner", "reviewer",
                      "scout", "planner"):
             text = (shared / f"{name}.body.md").read_text(encoding="utf-8")
-            self.assertIn("orchestration-core.md:81", text, name)
+            self.assertIn("orchestration-core.md", text, name)
         dispatch = _load("dispatch_t187a", "dispatch.py")
         self.assertIn("工单在本次注入消息中",
                       dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
@@ -237,11 +237,13 @@ class TemplateAndRoleTest(AddendumTestBase):
         code, out, err = _run_cr(["role", "builder", "--runtime", "qoder",
                                   "--root", str(self.root), "--section", "运行时补充"])
         self.assertEqual(0, code, err)
-        self.assertIn("Qoder", out)
+        self.assertIn("运行时补充（qoder）", out)
+        self.assertIn("跨会话确认一律 Decline", out)
         code, out, err = _run_cr(["role", "builder", "--runtime", "claude",
                                   "--root", str(self.root), "--section", "运行时补充"])
         self.assertEqual(0, code, err)
-        self.assertIn("claude CLI", out)
+        self.assertIn("运行时补充（claude）", out)
+        self.assertIn("CLI 权限确认对话框", out)
         for runtime in ("qoder", "claude"):
             code, out, err = _run_cr(["role", "builder", "--runtime", runtime,
                                       "--root", str(self.root),

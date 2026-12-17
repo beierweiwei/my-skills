@@ -1083,7 +1083,7 @@ class CtxGateTextTest(unittest.TestCase):
     STACKS = ("qoder", "claude")
     WORKERS = ("builder", "runner", "scout", "planner", "reviewer")
     CHECKLIST_KEYS = ("目标", "当前 Phase", "Next Step", "Decisions", "Deviation",
-                      "三时间戳", "待回执", "不可复跑现场入口", "占用", "验收断言")
+                      "三时间戳", "待回执", "证据路径", "占用", "验收断言")
 
     def read(self, rel: str) -> str:
         return template_loader.read_template(rel, SKILL_DIR)
@@ -1123,24 +1123,39 @@ class CtxGateTextTest(unittest.TestCase):
                               f"{rel} 保真清单指针缺正文位置")
 
     def test_self_clauses_of_helm_firstmate_unchanged(self):
-        """helm 与副舵自身交接阈值均为 `helm.ctxWarn/ctxHandoff`（默认 0.55/0.6）。"""
+        """helm 与副舵自身交接阈值均为 `helm.ctxWarn/ctxHandoff`（默认 0.55/0.6）。
+
+        S3：helm 自身兜底口径收敛到 orchestration-core；副舵自身条款在共享 body。
+        """
+        core = self.read("references/orchestration-core.md")
+        self.assertIn("`helm.ctxWarn` 与 `helm.ctxHandoff`", core)
+        self.assertIn("到线预警/强制换舵", core)
         for rel, needle in (
-            ("templates/agents/qoder/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.55）收到交接预警"),
-            ("templates/agents/claude/helm.md", "ctx 达 `helm.ctxWarn`（默认 0.55）收到交接预警"),
-            ("templates/agents/qoder/firstmate.md", "副舵自身 ctx 达 `helm.ctxWarn`（默认 0.55）"),
-            ("templates/agents/claude/firstmate.md", "副舵自身 ctx 达 `helm.ctxWarn`（默认 0.55）"),
+            ("templates/agents/qoder/helm.md", "helm.ctxWarn"),
+            ("templates/agents/claude/helm.md", "helm.ctxWarn"),
+            ("templates/agents/qoder/firstmate.md", "ctx 达 `helm.ctxWarn` 停新活"),
+            ("templates/agents/claude/firstmate.md", "ctx 达 `helm.ctxWarn` 停新活"),
         ):
             with self.subTest(rel=rel):
-                self.assertIn(needle, self.read(rel))
+                text = self.read(rel)
+                self.assertIn(needle, text)
+                self.assertIn("helm.ctxHandoff", text)
 
     def test_dispatch_preflight_playbook_has_ctx_check(self):
-        """技能层派单前置剧本：派前查目标 ctx + 保真清单全文。"""
+        """技能层派单前置剧本：派前查目标 ctx 指针 + 保真清单落点。"""
         text = self.read("templates/playbooks/dispatch-preflight.md")
         self.assertIn("ctx", text)
-        self.assertIn("helm.ctxWarn", text)
-        self.assertIn("helm.ctxHandoff", text)
+        self.assertIn("compact 保真清单写全 plan/progress/findings", text)
+        self.assertIn("references/dispatch.md", text)
+        self.assertIn("prompt ctx 安全门", text)
+        dispatch = self.read("references/dispatch.md")
+        self.assertIn("helm.ctxWarn", dispatch)
+        self.assertIn("helm.ctxHandoff", dispatch)
+        checklist = (SKILL_DIR / "crew_cli" / "dispatch" / "base.py").read_text(
+            encoding="utf-8")
+        self.assertIn("COMPACT_CHECKLIST", checklist)
         for key in self.CHECKLIST_KEYS:
-            self.assertIn(key, text, f"剧本保真清单缺要素：{key}")
+            self.assertIn(key, checklist, f"保真清单缺要素：{key}")
 
     def test_firstmate_automation_coverage_documented(self):
         """T169：firstmate 自身条款写明 guard 扫描 + dispatch 门 + 交接通道。"""

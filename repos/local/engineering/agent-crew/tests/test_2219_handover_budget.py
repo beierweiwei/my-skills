@@ -513,7 +513,7 @@ class TemplateRulesSyncTest(unittest.TestCase):
                 self.assertIn("整读 >20KB", scope)
                 self.assertIn("禁翻 progress/看板", scope)
                 budget = next(
-                    line for line in text.splitlines() if "读取量预算（硬，S1 起）" in line)
+                    line for line in text.splitlines() if "读取量预算：" in line)
                 self.assertIn("9.5KB", budget)
                 self.assertIn("8.5KB", budget)
                 self.assertIn("输出 ≤1KB", budget)
@@ -522,21 +522,28 @@ class TemplateRulesSyncTest(unittest.TestCase):
     def test_plan_discipline_and_crew_rules_synced(self):
         discipline = next(line for line in read(DISCIPLINE).splitlines()
                           if line.startswith("4. **"))
-        # AMEND-1：输出硬上限 8KB；预算 ≤32KB 语义不变（§5.1.4/F11 同口径）。
-        for keyword in ("实际要求读的段", "整看板", "输出硬 ≤8KB",
-                        "必读预算 ≤32KB", "已截断，详情见 plan"):
+        # S2：§5.1.4 只留指针，交接预算正文唯一 owner 是 orchestration-core F11。
+        for keyword in ("交接一屏优先", "orchestration-core.md", "F11",
+                        "看板未刷新或源 sha 不一致时禁止交接"):
             self.assertIn(keyword, discipline, f"§5.1.4 缺少：{keyword}")
         f11 = rule_text("F11")
-        for keyword in ("上下文预算", "≤32KB", "plan-discipline.md"):
+        for keyword in ("上下文预算", "≤32KB", "交接预算唯一正文",
+                        "只计实际要求读的段", "禁整读",
+                        "看板体量 ≤120 行且 ≤24KB",
+                        "输出硬 ≤8KB", "已截断，详情见 plan"):
             self.assertIn(keyword, f11, f"F11 缺少：{keyword}")
 
     def test_status_grep_not_billed_in_discipline_and_helm(self):
-        # S-5：白名单 Status grep 只是核对手段，不计入交接必读预算；与 F11/模板预算行一致。
+        # S-5/S2：白名单只计实际要求读的段（等价于 Status grep/整看板不计入预算）。
         discipline = next(line for line in read(DISCIPLINE).splitlines()
                           if line.startswith("4. **"))
-        self.assertIn("Next Step 未完成首条", discipline)
-        self.assertIn("Status 按需用技能命令核对", discipline)
-        self.assertIn("不计入", discipline)
+        self.assertIn("orchestration-core.md", discipline)
+        self.assertIn("F11", discipline)
+        self.assertIn("看板未刷新或源 sha 不一致时禁止交接", discipline)
+        f11 = rule_text("F11")
+        self.assertIn("Next Step 未完成首条", f11)
+        self.assertIn("交接只读白名单", f11)
+        self.assertIn("只计实际要求读的段", f11)
         for rel in HELM:
             scope = next(
                 line for line in read(rel).splitlines() if "首报读取范围（硬，S1 起）" in line)

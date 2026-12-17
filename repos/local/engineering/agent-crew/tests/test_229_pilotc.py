@@ -66,7 +66,7 @@ class InterrogateSopTest(unittest.TestCase):
             "记 P2",
             "只报不修",
             "同根因合并",
-            "「无发现」是合法结果",
+            "「无发现」合法",
             ".planning/<流>/evidence/interrogate.md",
             "结论进该流 plan Decisions",
             "按 `interrogate` 技能执行",

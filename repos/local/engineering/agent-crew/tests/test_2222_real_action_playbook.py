@@ -33,7 +33,7 @@ ALLOWED_ITEM_RE = re.compile(
 
 CHECKPOINTS = (
     "前置检查",
-    "真动作只走产品路径",
+    "只走产品路径",
     "取证时点",
     "顶层验证",
     "停止与熔断",
@@ -114,7 +114,7 @@ class RealActionPlaybookStructureTest(unittest.TestCase):
             "外部可观察",
             "旁证",
             "全量用户路径",
-            "模拟 / 单点 / 全量用户路径",
+            "模拟/单点/全量用户路径",
             "Deviation",
             "Captain 书面批准",
             "留证复盘",

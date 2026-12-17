@@ -85,7 +85,7 @@ class InitPlaybooksTest(unittest.TestCase):
         self.assertIn("@docs/crew/AGENTS-orchestration.md", agents.splitlines())
         orchestration = (self.root / "docs/crew/AGENTS-orchestration.md").read_text(
             encoding="utf-8")
-        for token in ("剧本库（playbook 路由）", "templates/playbooks/",
+        for token in ("剧本 `templates/playbooks/`", "templates/playbooks/",
                       ".planning/playbooks/", "F4/F6", "F11–F12"):
             self.assertIn(token, orchestration)
 

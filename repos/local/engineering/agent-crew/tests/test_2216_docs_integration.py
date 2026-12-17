@@ -81,8 +81,9 @@ class PreflightIntegrationTest(unittest.TestCase):
             text = read(rel)
             startup = [
                 line for line in text.splitlines()
-                if line.startswith(("7. ", "9. ", "10. "))
+                if re.match(r"^\d+\. ", line) and "每轮开工" in line
             ]
+            self.assertTrue(startup, f"{rel} 缺少每轮开工动作")
             self.assertTrue(
                 any(PREFLIGHT_CMD in line for line in startup),
                 f"{rel} 每轮开工动作未接 {PREFLIGHT_CMD}",
@@ -160,7 +161,10 @@ class ReceiptCursorIntegrationTest(unittest.TestCase):
             text = read(rel)
             with self.subTest(rel=rel):
                 self.assertIn("crew msg ls --mark-read --all", text)
-                self.assertIn("初始化游标", text)
+                self.assertTrue(
+                    "初始化游标" in text or "积压" in text,
+                    f"{rel} 未说明积压一次性初始化游标",
+                )
                 self.assertIn("一次性", text)
 
 
@@ -172,7 +176,10 @@ class EvidenceToolIntegrationTest(unittest.TestCase):
             text = read(rel)
             with self.subTest(rel=rel):
                 self.assertIn("crew evidence", text)
-                self.assertIn("可选", text)
+                self.assertTrue(
+                    "可选" in text or "可用" in text,
+                    f"{rel} 未标明证据采集工具为可选",
+                )
                 self.assertNotIn(EVIDENCE_FIELDS, text)
 
     def test_firstmate_templates_mention_optional_evidence_tool(self):
@@ -197,15 +204,18 @@ class PlanStatusBriefLintIntegrationTest(unittest.TestCase):
 
     def test_plan_discipline_documents_brief_and_lint(self):
         text = read(DISCIPLINE)
-        for phrase in ("--brief", "--lint", "--strict", "rc=0", "不阻断"):
+        for phrase in ("--brief", "--lint", "--strict", "非零退出", "不阻断", "才升失败"):
             self.assertIn(phrase, text, f"plan-discipline 缺少：{phrase}")
 
     def test_helm_firstmate_use_brief_and_lint(self):
+        # 卫生 lint 正文归 plan-discipline；模板侧 helm 汇报动作带 --lint 提示。
+        self.assertIn("--lint", read(DISCIPLINE), "plan-discipline 未记录看板卫生 lint")
         for rel in (*HELM, *FIRSTMATE):
-            text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn("--brief", text, f"{rel} 汇报/看板未用一屏摘要")
-                self.assertIn("--lint", text, f"{rel} 未提示看板卫生 lint")
+                self.assertIn("--brief", read(rel), f"{rel} 汇报/看板未用一屏摘要")
+        for rel in HELM:
+            with self.subTest(rel=rel):
+                self.assertIn("--lint", read(rel), f"{rel} 未提示看板卫生 lint")
 
 
 class ReleaseCheckIntegrationTest(unittest.TestCase):
@@ -220,9 +230,9 @@ class ReleaseCheckIntegrationTest(unittest.TestCase):
                     "crew release-check --dry-run", chunk,
                     f"release Phase {number} 缺少聚合核验",
                 )
-        self.assertIn("「发布前检查」段", release_phase(text, 5))
+        self.assertIn("发布前汇总门", release_phase(text, 5))
         self.assertIn("全 pass", release_phase(text, 6))
-        self.assertIn("「发布后检查」段", release_phase(text, 6))
+        self.assertIn("发布后汇总门", release_phase(text, 6))
         self.assertIn("全 pass", release_phase(text, 8))
 
     def test_stepwise_commands_kept(self):
@@ -259,8 +269,14 @@ class MaintainEvidenceIntegrationTest(unittest.TestCase):
     def test_evidence_tool_optional(self):
         text = read(MAINTAIN)
         self.assertIn(EVIDENCE_CMD, text)
-        self.assertIn("需要落盘时", text)
-        self.assertIn("可复跑结论在回执写命令 → 通过/失败即可", text)
+        self.assertTrue(
+            "留档用" in text or "可选" in text,
+            "maintain-verification 未标明证据落盘为可选",
+        )
+        # 可复跑结论写回执的规则迁到唯一正文 receipts.md F6。
+        receipts = read("references/receipts.md")
+        self.assertIn("回执写一行结果（命令 → 通过/失败）", receipts)
+        self.assertIn("可复跑场景不强制落文件", receipts)
 
     def test_six_phases_and_outcomes_unchanged(self):
         text = read(MAINTAIN)

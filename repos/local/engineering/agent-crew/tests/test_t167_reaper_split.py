@@ -177,7 +177,12 @@ class DocsSyncTest(unittest.TestCase):
     def test_cheatsheet_section6_mentions_receipt_ts_rule(self):
         text = (SKILL_ROOT / "references" / "herdr-cheatsheet.md").read_text(
             encoding="utf-8")
-        self.assertIn(self.PHRASE, text)
+        section6 = text.split("## 6. 日常操作", 1)[1]
+        self.assertIn("crew reaper --cleanup-queues", section6)
+        self.assertIn("orchestration-core.md W5", section6)
+        self.assertIn("回执 ts 不早于消息 ts",
+                      (SKILL_ROOT / "references" / "orchestration-core.md"
+                       ).read_text(encoding="utf-8"))
 
     def test_orchestration_core_w5_mentions_receipt_ts_rule(self):
         text = (SKILL_ROOT / "references" / "orchestration-core.md").read_text(

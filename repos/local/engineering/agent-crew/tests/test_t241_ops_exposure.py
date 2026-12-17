@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 import _support  # noqa: E402
+import template_loader  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 SKILL = SCRIPTS
@@ -24,7 +25,10 @@ if str(SCRIPTS) not in sys.path:
 
 
 def _read(rel: str) -> str:
-    return (SKILL / rel).read_text(encoding="utf-8")
+    text = (SKILL / rel).read_text(encoding="utf-8")
+    if rel.startswith("templates/agents/"):
+        return template_loader.expand_includes(text, SKILL)
+    return text
 
 
 def _load(name: str, filename: str):
@@ -109,7 +113,7 @@ class PreflightExposureTest(unittest.TestCase):
 class SingleSourceTest(unittest.TestCase):
     def test_orchestration_core_single_entry(self):
         text = _read("references/orchestration-core.md")
-        self.assertIn("公共操作单一入口（crew ops，T241）", text)
+        self.assertIn("公共操作单一入口（crew ops）", text)
         self.assertIn("crew ops", text)
         self.assertIn("`crew read task` 仅作启动摘要失败 fallback", text)
 

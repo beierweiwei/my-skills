@@ -79,7 +79,7 @@ class DanglingIdTest(unittest.TestCase):
     def test_dangling_ids_red_and_aggregated(self):
         rules, acceptance, redlines = self.definitions()
         self.write(
-            "references/orchestration-guide.md",
+            "references/orchestration-core.md",
             "# 机制\n\n见 D9、A1.5、VR7。\n",
         )
         issues: list[tuple[str, int, str, str]] = []

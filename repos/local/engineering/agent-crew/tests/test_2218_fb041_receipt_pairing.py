@@ -101,12 +101,12 @@ class ReviewerHardGateTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 line = line_with(chunk, GATE_NEEDLE, rel)
                 for phrase in (
-                    "crew msg write",
+                    "按 R2 字段",
                     "报告路径",
                     "PASS/BLOCK",
                     "P0/P1/P2",
                     "工位处置",
-                    "缺回执视为评审/终验未完成",
+                    "缺回执视为评审未完成",
                 ):
                     self.assertIn(phrase, line, f"{rel} 回执硬门槛缺少：{phrase}")
 
@@ -129,12 +129,13 @@ class FirstmateClosurePairingTest(unittest.TestCase):
                 line = hits[0]
                 for phrase in (
                     "「报告 + 回执」成对",
+                    "成对（含报告路径/结论/工位处置）",
                     "缺回执",
                     "退回原工位补发",
-                    "不得以报告文件替代回执",
                     "报告路径",
                     "结论",
                     "工位处置",
+                    "references/receipts.md",
                 ):
                     self.assertIn(phrase, line, f"{rel} 收口成对核对缺少：{phrase}")
 

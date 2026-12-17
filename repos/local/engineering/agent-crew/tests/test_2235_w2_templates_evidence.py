@@ -108,7 +108,7 @@ class DocPointersTest(unittest.TestCase):
     def test_preflight_has_evidence_requirement(self):
         text = read("templates/playbooks/dispatch-preflight.md")
         self.assertIn("evidence-template.md", text)
-        self.assertIn("原样证据", text)
+        self.assertIn("可复跑写「命令 → 结果」", text)
 
     def test_release_has_guard_parser_check(self):
         text = read("templates/playbooks/release.md")
@@ -225,7 +225,12 @@ class ReceiptGateCheckTest(unittest.TestCase):
                          .check_receipt_gate().status, "skip")
 
     def test_configured_ok_passes(self):
-        self.write_config(self.gate())
+        # 角色模板已瘦身为指针（字段正文在 receipts R2）；用最小夹具供给字段标记后测 pass 路径。
+        skill = self.root / "skill"
+        (skill / "templates/agents").mkdir(parents=True)
+        (skill / "templates/agents/builder.md").write_text(
+            "--ref --completion --kind\n", encoding="utf-8")
+        self.write_config(self.gate(), skill_root=str(skill))
         self.write_pair()
         self.write_manifest(["scripts/crew-guard.py", "scripts/backlog_doc.py"])
         item = doctor.Doctor(self.root, "dev", False).check_receipt_gate()

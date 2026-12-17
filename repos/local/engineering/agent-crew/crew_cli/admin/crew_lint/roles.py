@@ -20,6 +20,7 @@ from .core import (
     REPORTING_SPLIT_FILES,
     REPORTING_SPLIT_REQUIRED,
     REVIEW_FILE,
+    REVIEW_NEGATIVE_EXEMPT,
     REVIEW_NEGATIVES,
     REVIEW_SELF_CHECK,
     ROLE_DOC_ALLOWED,
@@ -541,22 +542,27 @@ def check_review_scope(root: Path,  # noqa: C901, PLR0912
                     REVIEW_FILE, scope_line, "review-scope",
                     f"派单前自检缺少：{label}（{keyword}）",
                 ))
-        for task_id, _label in REVIEW_NEGATIVES:
-            hit_line = _first_line_with(scope, scope_line, task_id)
-            if hit_line is not None:
-                issues.append((
-                    REVIEW_FILE, hit_line, "review-scope",
-                    f"负例被列入对抗审查范围：{task_id}",
-                ))
+        for label in REVIEW_NEGATIVES:
+            start = scope.find(label)
+            while start >= 0:
+                clause = _clause_at(scope, start, start + len(label))
+                if not any(token in clause for token in REVIEW_NEGATIVE_EXEMPT):
+                    issues.append((
+                        REVIEW_FILE, scope_line,
+                        "review-scope",
+                        f"负例被列入对抗审查范围：{label}",
+                    ))
+                    break
+                start = scope.find(label, start + 1)
     if excluded_info is None:
         issues.append((REVIEW_FILE, 1, "review-scope", "缺少「不进审查」节"))
     else:
         excluded, excluded_line = excluded_info
-        for task_id, label in REVIEW_NEGATIVES:
-            if task_id not in excluded or label not in excluded:
+        for label in REVIEW_NEGATIVES:
+            if label not in excluded:
                 issues.append((
                     REVIEW_FILE, excluded_line, "review-scope",
-                    f"负例未登记不进审查：{task_id} {label}",
+                    f"负例未登记不进审查：{label}",
                 ))
     playbook = root / ADVERSARIAL_PLAYBOOK
     if not playbook.is_file():
@@ -571,15 +577,14 @@ def check_review_scope(root: Path,  # noqa: C901, PLR0912
         return
     pb_scope, pb_line = pb_info
     for offset, line in enumerate(pb_scope.splitlines(), 1):
-        for task_id, label in REVIEW_NEGATIVES:
-            start = line.find(task_id)
+        for label in REVIEW_NEGATIVES:
+            start = line.find(label)
             while start >= 0:
-                clause = _clause_at(line, start, start + len(task_id))
-                if not any(token in clause for token in
-                           ("负例", "不进", "不审", "不得", "禁止", "无需")):
+                clause = _clause_at(line, start, start + len(label))
+                if not any(token in clause for token in REVIEW_NEGATIVE_EXEMPT):
                     issues.append((
                         ADVERSARIAL_PLAYBOOK, pb_line + offset, "review-scope",
-                        f"负例被列入对抗审查范围：{task_id} {label}",
+                        f"负例被列入对抗审查范围：{label}",
                     ))
                     break
-                start = line.find(task_id, start + 1)
+                start = line.find(label, start + 1)

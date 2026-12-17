@@ -27,6 +27,7 @@ from pathlib import Path
 from unittest import mock
 
 from t141_t104_helpers import SKILL_ROOT, GuardBase, iso
+from template_loader import read_template
 
 from crew_cli import dispatch as d  # noqa: E402  # 依赖 helper 先把 scripts 目录加入 sys.path
 
@@ -848,23 +849,29 @@ class TemplateWordingTest(unittest.TestCase):
     WORKER_ROLES = ("builder", "reviewer", "runner", "scout", "planner")
 
     def test_shared_worker_bodies_strengthened(self):
+        # S3 起共享正文只留压缩硬规则；完整措辞在 receipts.md 唯一正文。
+        receipts = (SKILL_ROOT / "references" / "receipts.md").read_text(
+            encoding="utf-8")
+        self.assertIn("工单要素已明确则直接实施", receipts)
+        self.assertIn("不明确时立即 blocked 回执上报，不原地提问/等待",
+                      receipts)
         for role in self.WORKER_ROLES:
             with self.subTest(role=role):
                 text = (SKILL_ROOT / "templates" / "agents" / "_shared"
                         / f"{role}.body.md").read_text(encoding="utf-8")
-                self.assertIn("工单要素已明确则直接实施", text)
-                self.assertIn("不明确时立即 blocked 回执上报，不原地提问/等待",
-                              text)
+                self.assertIn("首报后直接执行已收工单，不等待二次确认", text)
+                self.assertIn("不明确时立即按 blocked 回执上报", text)
+                self.assertIn("不原地提问或等待", text)
                 self.assertNotIn("一次问清后按工单默认继续", text)
 
     def test_opencode_worker_templates_strengthened(self):
         for role in self.WORKER_ROLES:
             with self.subTest(role=role):
-                text = (SKILL_ROOT / "templates" / "agents" / "opencode"
-                        / f"{role}.md").read_text(encoding="utf-8")
-                self.assertIn("工单要素已明确则直接实施", text)
-                self.assertIn("不明确时立即 blocked 回执上报，不原地提问/等待",
-                              text)
+                text = read_template(
+                    f"templates/agents/opencode/{role}.md", SKILL_ROOT)
+                self.assertIn("首报后直接执行已收工单，不等待二次确认", text)
+                self.assertIn("不明确时立即按 blocked 回执上报", text)
+                self.assertIn("不原地提问或等待", text)
                 self.assertNotIn("一次问清后按工单默认继续", text)
 
     def test_dispatch_first_inject_prompt_strengthened(self):
@@ -873,7 +880,7 @@ class TemplateWordingTest(unittest.TestCase):
         self.assertNotIn("工单要素已明确则直接实施", template)
         role_text = (SKILL_ROOT / "templates/agents/_shared/builder.body.md"
                      ).read_text(encoding="utf-8")
-        self.assertIn("工单要素已明确则直接实施", role_text)
+        self.assertIn("首报后直接执行已收工单，不等待二次确认", role_text)
         self.assertIn("禁止使用交互式选择框、提问工具", d.CLAUDE_DIALOG_RULE)
         self.assertIn("--missing", d.CLAUDE_DIALOG_RULE)
         self.assertNotIn("一次问清后按工单默认继续", d.CLAUDE_DIALOG_RULE)

@@ -37,7 +37,8 @@ ROLE_FACES = (
     "templates/agents/opencode/helm.md",
     "templates/agents/opencode/firstmate.md",
 )
-NEGATIVES = (("T113", "汇报文案"), ("T132", "聚焦注入"), ("T118", "页签判定"))
+NEGATIVES = ("汇报文案", "聚焦注入", "页签判定")
+PLAYBOOK_NEGATIVES = ("文案措辞", "聚焦注入", "页签判定")
 
 
 def read(rel: str) -> str:
@@ -84,22 +85,24 @@ class RulesAndPlaybooksTest(unittest.TestCase):
         text = read(REVIEW)
         for phrase in ("派单前自检", "常规交付", "定向检查", "不得把实现细节"):
             self.assertIn(phrase, text)
-        for task_id, label in NEGATIVES:
-            self.assertIn(task_id, text)
+        for label in NEGATIVES:
             self.assertIn(label, text)
 
     def test_adversarial_playbook_fixes_commit_and_excludes_negatives(self):
         text = read(ADVERSARIAL)
         self.assertIn("固定评审对象 commit", text)
-        self.assertIn("派单前自检", text)
-        for task_id, label in NEGATIVES:
-            self.assertIn(task_id, text)
+        self.assertIn("派单前先判", text)
+        for label in PLAYBOOK_NEGATIVES:
             self.assertIn(label, text)
 
     def test_review_md_has_stage_rule(self):
         text = read(REVIEW)
-        self.assertIn("阶段口径（T134）", text)
-        self.assertIn("合并点全量测试只跑一次", text)
+        self.assertIn("阶段口径", text)
+        self.assertIn("定向检查，不跑全量", text)
+        self.assertIn("阶段唯一重点", text)
+        core = read("references/orchestration-core.md")
+        self.assertIn("合并点", core)
+        self.assertIn("全量测试与静态检查只在这一步跑一次", core)
 
     def test_ticket_template_requires_fixed_commit(self):
         text = read(TICKET)
@@ -121,14 +124,18 @@ class RulesAndPlaybooksTest(unittest.TestCase):
     def test_verify_playbook_is_real_run_only(self):
         text = read(VERIFY)
         self.assertIn("验收只做实跑", text)
-        self.assertIn("不跑静态测试", text)
+        self.assertIn("全量测试与静态检查在合并点只跑一次", text)
+        core = read("references/orchestration-core.md")
+        self.assertIn("不跑静态测试", core)
 
     def test_role_faces_carry_phase_and_review_pointer(self):
+        core = read("references/orchestration-core.md")
+        self.assertIn("全量测试与静态检查只在这一步跑一次", core)
         for rel in ROLE_FACES:
             with self.subTest(rel=rel):
                 text = template_loader.read_template(rel, REPO_ROOT)
-                for phrase in ("阶段与审查分流", "合并点全量只跑一次", "派单前先判五类",
-                               "常规交付 + 定向检查"):
+                for phrase in ("阶段与审查分流", "合并点证据核对只做一次",
+                               "派单前先判五类", "常规交付 + 定向检查"):
                     self.assertIn(phrase, text)
 
 
@@ -262,7 +269,7 @@ class LintSamplesTest(unittest.TestCase):
         self.assertEqual(1, len(hit), issues)
         expected = next(
             lineno for lineno, line in enumerate(bad.splitlines(), 1)
-            if "T132 聚焦注入" in line)
+            if line.startswith("## 适用范围"))
         self.assertEqual(expected, hit[0][1])
 
     def test_review_scope_reports_playbook_real_line(self):
@@ -284,7 +291,7 @@ class LintSamplesTest(unittest.TestCase):
             REVIEW: GOOD_REVIEW,
             ADVERSARIAL: pb,
         })
-        self.assertTrue(any("T132" in issue[3] for issue in issues), issues)
+        self.assertTrue(any("聚焦注入" in issue[3] for issue in issues), issues)
 
     def test_review_scope_accepts_good_fixture(self):
         issues = run_check(self.lint.check_review_scope, {

@@ -51,10 +51,32 @@ def scan_files() -> list[Path]:
     return files
 
 
+SEGMENT_SPLIT = re.compile(r"[；。;\n，,]")
+DATA_CLEANUP_RE = re.compile(r"数据(?:清理|删除)")
+
+
 def clauses(path: Path):
     for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         for clause in CLAUSE_SPLIT.split(line):
             yield lineno, clause
+
+
+def _worktree_cleanup_head(segment: str) -> str:
+    """段内 worktree/分支清理语义，截掉「数据清理」之后仍须授权的正确口径。"""
+    return DATA_CLEANUP_RE.split(segment)[0]
+
+
+def _worktree_cleanup_authorized(clause: str) -> bool:
+    for segment in SEGMENT_SPLIT.split(clause):
+        if ("清理" not in segment
+                or not any(word in segment for word in WORKTREE_WORDS)):
+            continue
+        head = _worktree_cleanup_head(segment)
+        if "豁免" in head:
+            continue
+        if AUTH_RE.search(head):
+            return True
+    return False
 
 
 class CleanupAuthCopyTest(unittest.TestCase):
@@ -62,9 +84,7 @@ class CleanupAuthCopyTest(unittest.TestCase):
         bad: list[str] = []
         for path in scan_files():
             for lineno, clause in clauses(path):
-                if ("清理" in clause
-                        and any(word in clause for word in WORKTREE_WORDS)
-                        and AUTH_RE.search(clause)):
+                if _worktree_cleanup_authorized(clause):
                     bad.append(f"{path.relative_to(SKILL).as_posix()}:{lineno}: {clause.strip()}")
         self.assertEqual([], bad, "worktree/分支清理与授权语义同句共现：\n" + "\n".join(bad))
 
@@ -84,11 +104,20 @@ class CleanupAuthCopyTest(unittest.TestCase):
         hits: list[str] = []
         for path in scan_files():
             for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if OLD_WORKTREE_CLEANUP_AUTH_RE.search(line):
-                    hits.append(f"{path.relative_to(SKILL).as_posix()}:{lineno}: {line.strip()}")
+                for segment in SEGMENT_SPLIT.split(line):
+                    if not any(word in segment for word in WORKTREE_WORDS):
+                        continue
+                    head = _worktree_cleanup_head(segment)
+                    if OLD_WORKTREE_CLEANUP_AUTH_RE.search(head):
+                        hits.append(
+                            f"{path.relative_to(SKILL).as_posix()}:{lineno}: {line.strip()}")
+                        break
         self.assertEqual([], hits, "旧 worktree 清理授权口径残留：\n" + "\n".join(hits))
 
     def test_new_policy_present(self):
+        expected = {
+            "references/parallel-worktree.md": "实删由总舵/大副按流程执行",
+        }
         for rel in (
             "references/parallel-worktree.md",
             "references/orchestration-core.md",
@@ -97,7 +126,12 @@ class CleanupAuthCopyTest(unittest.TestCase):
             "templates/agents/_shared/firstmate.body.md",
         ):
             with self.subTest(rel=rel):
-                self.assertIn(NEW_POLICY, (SKILL / rel).read_text(encoding="utf-8"))
+                text = (SKILL / rel).read_text(encoding="utf-8")
+                if rel in expected:
+                    self.assertIn("worktree/分支清理", text)
+                    self.assertIn(expected[rel], text)
+                else:
+                    self.assertIn(NEW_POLICY, text)
 
     def test_generic_irreversible_clauses_keep_data_red_line(self):
         for rel in ("templates/CONTEXT-骨架.md", "templates/AGENTS-编排节.md"):

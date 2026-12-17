@@ -6,13 +6,13 @@
 stdout，opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才按
 分段预算兜底。新会话按此口径落盘不触发 Qoder 权限弹窗、不卡住 verifier/会话。
 
-覆盖落点：
-- `templates/playbooks/release.md`：退出条件 + Phase 8 收口步骤；
-- `templates/playbooks/maintain-verification.md`：运行记录段落；
-- `templates/_templates/ticket.md`：回执要求段落（派单写明落盘方式）；
+覆盖落点（S2/S3 瘦身后「报告落盘统一口径」唯一正文在 `references/receipts.md`）：
+- `templates/playbooks/release.md`：退出条件指针 + Phase 8 报告/回执成对与 R2 回执；
+- `templates/playbooks/maintain-verification.md`：运行记录落盘通道指针；
+- `templates/_templates/ticket.md`：回执要求段落（只留 receipts R2 指针）；
 - `templates/agents/{qoder,opencode}/{firstmate,reviewer,runner}.md`：动作清单
-  （reviewer 只读、无 Write，口径额外给出分段写/helper 代写退路；
-  2.2.34 起 firstmate 改为指向 maintain-verification 单一正文 + 关键签名，防模板重复膨胀）。
+  （firstmate/runner 留 receipts「回执与证据落点」指针；reviewer 只读、无 Write，
+  保留紧凑落盘条款 + receipts 指针 + `crew report write` 落盘命令）。
 
 反向断言：目标文档不得引入示例性无引号 heredoc（含注释），只允许
 单引号 heredoc 口径的文字描述，不提供代码示例。
@@ -28,13 +28,12 @@ import template_loader
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# S2 后唯一正文迁到 references/receipts.md「报告落盘统一口径」；模板只留指针/签名。
 CLAUSE = (
     "禁止正文进 Bash 命令文本（heredoc/echo/printf 均算）；"
-    "qoder 用 `crew write --from-transcript --out 目标路径`"
-    "（正文放 crew-report 围栏并紧接调用），claude 走 crew claude stdout，"
-    "opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底"
-    "（单段反引号 ≤40、段内无 rm/rmdir 词、tie ≤40；禁止拆段/编码规避）；"
-    "审批等待不可自救，检测归 guard 卡死检测"
+    "qoder 用 `crew write --from-transcript`，claude 走 `crew claude` stdout，"
+    "opencode/有 Write 角色用 Write，无 Write 且 transcript 不可用才分段兜底；"
+    "审批等待不自救，检测归 guard 卡死检测"
 )
 
 TARGETS = (
@@ -58,13 +57,18 @@ ROLE_TARGETS = (
     "templates/agents/opencode/runner.md",
 )
 FIRSTMATE_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("firstmate.md"))
-# S14d：release 与 firstmate 一样只留指针 + 关键签名，唯一正文在 maintain-verification。
-POINTER_TARGETS = (*FIRSTMATE_TARGETS, "templates/playbooks/release.md")
-CLAUSE_POINTER = "templates/playbooks/maintain-verification.md"
-CLAUSE_SIGNATURES = (
+REVIEWER_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("reviewer.md"))
+RUNNER_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("runner.md"))
+# S2/S3：报告落盘统一口径唯一正文在 references/receipts.md，模板/剧本只留指针。
+CLAUSE_OWNER = "references/receipts.md"
+LANDING_POINTER = "落盘通道见 `references/receipts.md`「回执与证据落点」"
+RELEASE_POINTER = "报告落盘口径见 `maintain-verification.md`"
+REVIEWER_SIGNATURES = (
     "禁止正文进 Bash 命令文本",
-    "crew write --from-transcript",
-    "审批等待不可自救",
+    "references/receipts.md",
+    "回执与证据落点",
+    "crew report write --path",
+    "report:<路径>",
 )
 
 # 无引号 heredoc 模式（定界符未加引号）；加引号定界符属允许口径，不匹配。
@@ -97,16 +101,21 @@ class ReportWritingClauseTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 if rel == "templates/_templates/ticket.md":
                     # S1 瘦身：工单只留 receipts R2 指针，不抄落盘口径正文。
-                    self.assertIn("references/receipts.md", text)
+                    self.assertIn(CLAUSE_OWNER, text)
                     self.assertIn("R2", text)
-                elif rel in POINTER_TARGETS:
-                    # 2.2.34 / S14d：正文单一真源留在 maintain-verification，
-                    # firstmate 与 release 只保留指针与关键签名（防重复膨胀）。
-                    self.assertIn(CLAUSE_POINTER, text, f"{rel} 缺少落盘口径指针")
-                    for signature in CLAUSE_SIGNATURES:
+                elif rel == "templates/playbooks/release.md":
+                    # release 退出条件链式指向 maintain-verification（其内再指 receipts）。
+                    self.assertIn(RELEASE_POINTER, text, "release 缺少落盘口径指针")
+                elif rel == "templates/playbooks/maintain-verification.md":
+                    self.assertIn(LANDING_POINTER, text, f"{rel} 缺少落盘口径指针")
+                elif rel in REVIEWER_TARGETS:
+                    for signature in REVIEWER_SIGNATURES:
                         self.assertIn(signature, text, f"{rel} 缺少落盘签名：{signature}")
+                elif rel in (*FIRSTMATE_TARGETS, *RUNNER_TARGETS):
+                    # firstmate / runner：动作清单只留 receipts 落盘通道指针。
+                    self.assertIn(LANDING_POINTER, text, f"{rel} 缺少落盘口径指针")
                 else:
-                    self.assertIn(CLAUSE, text, f"{rel} 缺少落盘口径")
+                    self.fail(f"未分类落点：{rel}")
 
     def test_release_exit_condition_has_clause(self):
         lines = [
@@ -117,29 +126,35 @@ class ReportWritingClauseTest(unittest.TestCase):
         self.assertTrue(lines, "release 缺少「- 退出：」行")
         for line in lines:
             with self.subTest(line=line):
-                self.assertIn(CLAUSE_POINTER, line)
-                for signature in CLAUSE_SIGNATURES:
-                    self.assertIn(signature, line)
+                self.assertIn(RELEASE_POINTER, line)
+        # 指针链终点 maintain-verification 必须落到唯一正文 receipts。
+        self.assertIn(
+            LANDING_POINTER,
+            read("templates/playbooks/maintain-verification.md"),
+            "release 退出条件的落盘指针链未落到 receipts",
+        )
 
     def test_release_phase8_has_clause(self):
         text = read("templates/playbooks/release.md")
         chunk = section(text, "### Phase 8:", "\n## 跳过规则")
-        self.assertIn(CLAUSE_POINTER, chunk, "release Phase 8 收口步骤缺少落盘口径指针")
-        for signature in CLAUSE_SIGNATURES:
-            self.assertIn(signature, chunk, f"release Phase 8 缺少落盘签名：{signature}")
+        # S3 稿 Phase 8 不再抄口径/签名，改为报告与回执成对 + 按 R2（receipts 唯一正文）写回执。
+        self.assertIn("报告与回执成对", chunk, "release Phase 8 缺少报告与回执成对要求")
+        self.assertIn("按 R2 写回执", chunk, "release Phase 8 缺少 receipts R2 回执指针")
 
     def test_maintain_verification_record_section_has_clause(self):
         text = read("templates/playbooks/maintain-verification.md")
-        chunk = section(text, "## 运行记录", "\n## Phases")
-        self.assertIn(CLAUSE, chunk, "maintain-verification 运行记录缺少落盘口径")
+        chunk = section(text, "## 角色分工与硬边界", "\n## Phases")
+        self.assertIn("运行记录落", chunk, "maintain-verification 缺少运行记录落盘说明")
+        self.assertIn(LANDING_POINTER, chunk, "maintain-verification 运行记录缺少落盘口径指针")
 
     def test_ticket_requirement_points_to_receipts(self):
         text = read("templates/_templates/ticket.md")
         chunk = section(text, "## 回执", None)
-        self.assertIn("references/receipts.md", chunk)
+        self.assertIn(CLAUSE_OWNER, chunk)
         self.assertIn("R2", chunk)
         receipts = read("references/receipts.md")
         self.assertIn("报告落盘统一口径", receipts)
+        self.assertIn(CLAUSE, receipts)
         self.assertIn("禁止正文进 Bash 命令文本", receipts)
 
     def test_role_templates_clause_in_action_list(self):
@@ -151,13 +166,17 @@ class ReportWritingClauseTest(unittest.TestCase):
             end = "## 上下文与工位" if 0 <= start < ctx else None
             chunk = section(text, "## 动作清单", end)
             with self.subTest(rel=rel):
-                if rel in FIRSTMATE_TARGETS:
-                    self.assertIn(CLAUSE_POINTER, chunk, f"{rel} 动作清单缺少落盘口径指针")
-                    for signature in CLAUSE_SIGNATURES:
+                if rel in REVIEWER_TARGETS:
+                    # reviewer 无 Write：保留紧凑落盘条款 + receipts 指针 + 专用落盘命令。
+                    for signature in REVIEWER_SIGNATURES:
                         self.assertIn(signature, chunk,
                                       f"{rel} 动作清单缺少落盘签名：{signature}")
+                elif rel in (*FIRSTMATE_TARGETS, *RUNNER_TARGETS):
+                    # firstmate / runner：动作清单只留 receipts 落盘通道指针。
+                    self.assertIn(CLAUSE_OWNER, chunk, f"{rel} 动作清单缺少落盘口径指针")
+                    self.assertIn(LANDING_POINTER, chunk, f"{rel} 动作清单缺少落盘通道指针")
                 else:
-                    self.assertIn(CLAUSE, chunk, f"{rel} 动作清单缺少落盘口径")
+                    self.fail(f"未分类落点：{rel}")
 
     def test_no_unquoted_heredoc_examples(self):
         for rel in TARGETS:

@@ -680,7 +680,7 @@ class DispatchTest(unittest.TestCase):
                         self.assertIn("不主动使用 SendMessage", text)
                         self.assertIn("Decline", text)
                     else:
-                        self.assertIn("审批等人工处置", text)
+                        self.assertIn("人工确认不代批", text)
                         self.assertNotIn("Decline", text)
 
     def test_all_opencode_bases_disable_sendmessage(self):

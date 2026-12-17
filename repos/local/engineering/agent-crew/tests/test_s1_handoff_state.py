@@ -24,6 +24,7 @@ import unittest
 from pathlib import Path
 
 import _support  # noqa: E402
+import template_loader
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
@@ -537,8 +538,8 @@ class GuardWiringTest(unittest.TestCase):
         for rel in ("templates/agents/claude/helm.md",
                     "templates/agents/qoder/helm.md",
                     "templates/agents/opencode/helm.md"):
-            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("仅当快照缺 history 且不超预算时同批 1 次", text)
+            text = template_loader.read_template(rel, REPO_ROOT)
+            self.assertIn("仅当快照缺 history 时同批 1 次", text)
 
 
 if __name__ == "__main__":

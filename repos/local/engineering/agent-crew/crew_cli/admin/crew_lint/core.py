@@ -90,23 +90,23 @@ ROLE_DOC_ALLOWED = {
     "helm": {"orchestration-core.md", "dispatch.md", "parallel-worktree.md",
              "review.md", "plan-discipline.md", "herdr-cheatsheet.md",
              "crew-acceptance.md", "receipts.md", "reporting.md",
-             "crew-rules.md", "role-details.md", "role-extension.md"},
+             "crew-rules.md", "role-extension.md"},
     "firstmate": {"orchestration-core.md", "dispatch.md", "parallel-worktree.md",
                   "review.md", "plan-discipline.md", "herdr-cheatsheet.md",
                   "crew-acceptance.md", "receipts.md", "reporting.md",
-                  "crew-rules.md", "role-details.md", "role-extension.md"},
+                  "crew-rules.md", "role-extension.md"},
     "planner": {"receipts.md", "crew-acceptance.md", "crew-rules.md",
-                "orchestration-core.md", "role-details.md", "role-extension.md"},
+                "orchestration-core.md", "role-extension.md"},
     "builder": {"receipts.md", "verification-redlines.md",
                 "crew-acceptance.md", "crew-rules.md",
-                "orchestration-core.md", "plan-discipline.md", "role-details.md", "role-extension.md"},  # noqa: E501
+                "orchestration-core.md", "plan-discipline.md", "role-extension.md"},  # noqa: E501
     "reviewer": {"receipts.md", "review.md", "verification-redlines.md",
-                 "crew-acceptance.md", "crew-rules.md", "orchestration-core.md", "role-details.md", "role-extension.md"},  # noqa: E501
+                 "crew-acceptance.md", "crew-rules.md", "orchestration-core.md", "role-extension.md"},  # noqa: E501
     "runner": {"receipts.md", "verification-redlines.md",
                "crew-acceptance.md", "herdr-cheatsheet.md", "crew-rules.md",
-               "orchestration-core.md", "role-details.md", "role-extension.md"},
+               "orchestration-core.md", "role-extension.md"},
     "scout": {"receipts.md", "crew-acceptance.md", "crew-rules.md",
-              "orchestration-core.md", "role-details.md", "role-extension.md"},
+              "orchestration-core.md", "role-extension.md"},
 }
 ROLE_TOKEN_DOCS = {"{{crew_rules}}": "crew-rules.md",
                    "{{crew_acceptance}}": "crew-acceptance.md"}
@@ -214,11 +214,8 @@ REVIEW_SELF_CHECK = (
     ("定向检查", "定向检查"),
     ("不得把实现细节", "实现细节禁入"),
 )
-REVIEW_NEGATIVES = (
-    ("T113", "汇报文案"),
-    ("T132", "聚焦注入"),
-    ("T118", "页签判定"),
-)
+REVIEW_NEGATIVES = ("汇报文案", "聚焦注入", "页签判定")
+REVIEW_NEGATIVE_EXEMPT = ("负例", "不进", "不审", "不列", "不得", "禁止", "无需")
 
 
 class Failure(Exception):

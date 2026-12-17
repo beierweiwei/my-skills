@@ -185,8 +185,8 @@ class InitV2Test(unittest.TestCase):
         self.assertIn("项目技能目录", block)
         for rel in ("references/crew-rules.md", "references/crew-acceptance.md",
                     "references/verification-redlines.md",
-                    "references/orchestration-guide.md", "references/plan-discipline.md",
-                    "references/herdr-cheatsheet.md", "templates/playbooks/",
+                    "references/orchestration-core.md", "plan-discipline.md",
+                    "herdr-cheatsheet.md", "templates/playbooks/",
                     "templates/playbooks/README.md", "SKILL.md", "CHANGELOG.md"):
             self.assertIn(rel, block)
         for check in ("agents.block", "docs.pointers"):
@@ -495,7 +495,8 @@ class FeedbackSkeletonTest(unittest.TestCase):
         self.assertEqual(0, code, out)
         text = self.feedback_path().read_text(encoding="utf-8")
         self.assertIn("## 流程反馈（复盘信箱）", text)
-        self.assertIn("2026-11-10 冻结", text)
+        self.assertIn("## Bug 工单（历史，只读）", text)
+        self.assertIn("## 历史叙事（只读）", text)
         cfg = json.loads(
             (self.root / ".crew" / "orchestration.json").read_text(encoding="utf-8"))
         self.assertEqual({"enabled": True, "periodDays": 7}, cfg["retro"])

@@ -113,12 +113,12 @@ class TemplateRulesTest(unittest.TestCase):
                     if "首报读取范围（硬，S1 起）" in line)
                 self.assertIn("快照", scope)
                 self.assertIn("pending_receipts", scope)
-                self.assertIn("不得突破 2 份", scope)
+                self.assertIn(">2 流留 `deferred-read`", scope)
                 self.assertIn("整读 >20KB", scope)
                 self.assertIn("禁翻 progress/看板", scope)
                 budget = next(
                     line for line in text.splitlines()
-                    if "读取量预算（硬，S1 起）" in line)
+                    if "读取量预算" in line)
                 self.assertIn("9.5KB", budget)
                 self.assertIn("8.5KB", budget)
                 self.assertIn("degraded", budget)
@@ -128,10 +128,15 @@ class TemplateRulesTest(unittest.TestCase):
         line = next(
             line for line in text.splitlines() if line.startswith("4. **"))
         self.assertNotIn("交接看板优先", line)
-        self.assertIn("crew plan status --brief", line)
-        self.assertIn("禁翻 progress/看板", line)
-        for keyword in ("白名单", "32KB", "Decisions", "Deviation", "Backlog", "不整读"):
-            self.assertIn(keyword, line, f"§5.1 第 4 条缺少：{keyword}")
+        self.assertIn("交接一屏优先", line)
+        self.assertIn("orchestration-core.md", line)
+        self.assertIn("F11", line)
+        self.assertIn("禁止交接", line)
+        # 交接白名单与预算细则已迁至 orchestration-core.md F11（唯一正文）。
+        core = rule_text("F11")
+        for keyword in ("crew plan status --brief", "禁翻 progress/看板", "白名单",
+                        "32KB", "Decisions", "Deviation", "Backlog", "不整读"):
+            self.assertIn(keyword, core, f"F11 缺少：{keyword}")
 
     def test_core_f11_synced(self):
         line = rule_text("F11")

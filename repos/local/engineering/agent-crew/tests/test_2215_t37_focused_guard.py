@@ -489,7 +489,12 @@ class TemplateSyncTest(unittest.TestCase):
                 text = template_loader.read_template(rel, SKILL_DIR)
                 self.assertIn("聚焦守卫", text)
                 self.assertIn("inbox_fallback", text)
-                self.assertIn("含 `--via herdr`", text)
+        # `--via herdr` 不得绕过聚焦守卫的唯一正文已迁至 receipts R1 与速查 §4。
+        receipts = (SKILL_DIR / "references" / "receipts.md").read_text(encoding="utf-8")
+        self.assertIn("`--via herdr` 同样不得绕过硬门", receipts)
+        cheatsheet = (SKILL_DIR / "references" / "herdr-cheatsheet.md").read_text(
+            encoding="utf-8")
+        self.assertIn("`--via herdr` 同此口径", cheatsheet)
 
     def test_cheatsheet_documents_focus_guard(self):
         text = (SKILL_DIR / "references" / "herdr-cheatsheet.md").read_text(
@@ -500,7 +505,7 @@ class TemplateSyncTest(unittest.TestCase):
         self.assertIn("rc=2", text)
         self.assertIn("`--via herdr` 同此口径", text)
         self.assertIn("目标不可达 ≠ 聚焦回退", text)
-        self.assertIn("已知限制（A-4）", text)
+        self.assertIn("已知限制：focused 判定与注入是两次独立 CLI 调用", text)
 
 
 if __name__ == "__main__":
