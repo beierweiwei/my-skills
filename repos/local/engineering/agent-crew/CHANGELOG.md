@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.118 — 2026-12-18
+
+补丁发布：修复 `crew doctor --only config.schema` 不识别 2.2.117 新增合法顶层配置 `parallel.enabled`/`parallel.max`（`CORE_TOP_KEYS` 缺 `"parallel"`），将其纳入 schema 合法键并补测试。
+
 ## 2.2.117 — 2026-12-18
 
 本版汇总文档减法与规则单一真源整理（T314/T315/T307–T312）、并发配置与调试文档补齐、T317 评审阻断项修复（T318）、角色模板去 runtime 目录（T319）以及 F12/guard-ops 运维知识最小保留（T320）。

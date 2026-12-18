@@ -103,7 +103,7 @@ CORE_TOP_KEYS = {
     "receiptGate", "roles",
     "agents", "hooks", "schemaVersion",
     "taskProtocol", "taskLeaseMinutes", "preflight", "history",
-    "dispatchDedupe", "repoGuard", "taskClassGuard", "debug",
+    "dispatchDedupe", "repoGuard", "taskClassGuard", "debug", "parallel",
 }
 RUNTIME_DIRECT_PATTERNS = (
     re.compile(r"herdr\s+agent\s+(?:start|prompt|close)\b"),
