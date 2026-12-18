@@ -45,12 +45,12 @@ OPS_MARKERS = (
     "crew ops receipt pending",
 )
 ROLE_FILES = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/claude/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/firstmate.md",
-    "templates/agents/claude/firstmate.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 
 
@@ -81,7 +81,7 @@ class TicketExposureTest(unittest.TestCase):
         self.assertIn("crew ops task running|open|ready", text)
 
     def test_dispatch_guides_task_pointer(self):
-        for rel in ("references/dispatch.md",
+        for rel in ("references/orchestration-core.md",
                     "templates/playbooks/dispatch-preflight.md"):
             text = _read(rel)
             self.assertIn("crew ops task show <id> --file", text, rel)
@@ -111,11 +111,10 @@ class PreflightExposureTest(unittest.TestCase):
 
 
 class SingleSourceTest(unittest.TestCase):
-    def test_orchestration_core_single_entry(self):
+    def test_orchestration_core_section_removed(self):
         text = _read("references/orchestration-core.md")
-        self.assertIn("公共操作单一入口（crew ops）", text)
-        self.assertIn("crew ops", text)
-        self.assertIn("`crew read task` 仅作启动摘要失败 fallback", text)
+        self.assertNotIn("**F11 ", text)
+        self.assertNotIn("公共操作单一入口（crew ops）", text)
 
     def test_read_task_kept_as_fallback_only(self):
         # T267：dispatch 实现在 crew_cli/dispatch/ 包，拼接包内模块检查

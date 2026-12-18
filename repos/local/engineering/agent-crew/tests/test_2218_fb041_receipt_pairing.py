@@ -32,15 +32,15 @@ import template_loader
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 REVIEWERS = (
-    "templates/agents/qoder/reviewer.md",
-    "templates/agents/opencode/reviewer.md",
+    "templates/agents/_shared/reviewer.body.md",
+    "templates/agents/_shared/reviewer.body.md",
 )
 FIRSTMATE = (
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 TICKET = "templates/_templates/ticket.md"
-OPENCODE_REVIEWER = "templates/agents/opencode/reviewer.md"
+OPENCODE_REVIEWER = "templates/agents/_shared/reviewer.body.md"
 
 GATE_NEEDLE = "报告落盘后立即发回执"
 CLOSE_NEEDLE = "收口：核 F1 四件"
@@ -155,10 +155,8 @@ class OpencodeReviewerReceiptPermissionTest(unittest.TestCase):
     """补口 S-8：回执硬门槛可执行——crew-msg.py write 免确认，安全底限不变。"""
 
     def frontmatter(self) -> str:
-        match = FRONTMATTER.match(read(OPENCODE_REVIEWER))
-        if not match:
-            raise AssertionError(f"{OPENCODE_REVIEWER} 缺少 frontmatter")
-        return match.group(1)
+        from crew_cli.dispatch import role_base
+        return role_base.frontmatter_text("opencode", "reviewer")
 
     def test_receipt_write_allowed_without_prompt(self):
         bash_lines = [

@@ -18,14 +18,14 @@ import template_loader
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROLES = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 FIRSTMATE = (
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 PLAYBOOK = "templates/playbooks/rework-reset.md"
 PLAYBOOK_PHASES = (
@@ -69,9 +69,9 @@ class PlainLanguageTest(unittest.TestCase):
                 if "helm" in rel:
                     self.assertIn("发送前自检", text, f"{rel} 缺少发送前自检")
                 self.assertIn("A5.6", text, f"{rel} 未保留 A5.6 验收/阶段呈报口径")
-        acceptance = read("references/crew-acceptance.md")
+        reporting = read("references/reporting.md")
         for keyword in ("正例", "反例", "自检", "首句业务术语"):
-            self.assertIn(keyword, acceptance, f"crew-acceptance 缺少：{keyword}")
+            self.assertIn(keyword, reporting, f"reporting 缺少：{keyword}")
 
     def test_firstmate_receipt_is_two_layer(self):
         for rel in FIRSTMATE:
@@ -163,11 +163,11 @@ class RulesDocConsistencyTest(unittest.TestCase):
     """G. 规则文档：notify 新模式与 projectExt 配置指针。"""
 
     def test_notify_new_mode_documented(self):
-        text = read("references/orchestration-core.md")
-        self.assertIn("crew dispatch notify", text)
-        self.assertIn("只收文件路径", text)
-        self.assertIn("收件方", text)
-        self.assertIn("inbox", text)
+        core = read("references/orchestration-core.md")
+        self.assertNotIn("跨项目通知（外部 agent）", core)
+        helm = read("templates/agents/_shared/helm.body.md")
+        self.assertIn("crew dispatch notify --ack <id>", helm)
+        self.assertIn("跨项目通知", helm)
 
     def test_project_ext_pointer_notes_config(self):
         text = read("templates/AGENTS-编排节.md")

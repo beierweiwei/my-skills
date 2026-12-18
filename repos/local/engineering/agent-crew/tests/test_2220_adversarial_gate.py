@@ -31,10 +31,10 @@ from rule_docs import rule_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROLE_FILES = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 PLAYBOOK = "templates/playbooks/adversarial-review.md"
 PLAYBOOK_README = "templates/playbooks/README.md"
@@ -131,17 +131,17 @@ class G7IndexSyncTest(unittest.TestCase):
 
     def test_rules_index_lists_g1_g7_and_g7_entry(self):
         rules = read(RULES)
-        self.assertIn("| G1–G7 | `orchestration-core.md` |", rules,
-                      "crew-rules 索引未同步 G1–G7")
+        self.assertIn("| G6–G7 | `orchestration-core.md` |", rules,
+                      "crew-rules 索引未同步 G6–G7")
         line = rule_text("G7")
         self.assertIn("guard 自动交接口径", line)
 
-    def test_role_templates_reference_g1_g7_only(self):
+    def test_role_templates_drop_g1_g5_range(self):
         for rel in ROLE_FILES:
             text = read(rel)
             with self.subTest(rel=rel):
-                self.assertIn("G1–G7", text, f"{rel} 引用未同步 G1–G7")
-                self.assertNotIn("G1–G6", text, f"{rel} 残留旧范围 G1–G6")
+                self.assertIn("响应 guard 叫醒", text)
+                self.assertNotIn("G1–G7", text, f"{rel} 残留旧范围 G1–G7")
 
 
 class PlaybookGateTest(unittest.TestCase):
@@ -222,7 +222,7 @@ class RulesGateTest(unittest.TestCase):
 
     def test_d7_defined_and_indexed(self):
         rules = read(RULES)
-        self.assertIn("| D1–D2、D8–D10 | `dispatch.md` |", rules)
+        self.assertIn("| D1–D2、D8–D10 | `orchestration-core.md` |", rules)
         self.assertIn("任务分类与固定输入", rules)
         self.assertIn("| D7 | `review.md` |", rules)
         line = rule_text("D7")

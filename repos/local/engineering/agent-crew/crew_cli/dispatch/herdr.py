@@ -631,7 +631,7 @@ def resolve_agent_entry(agents: list[dict], name: str) -> dict | None:
 
 
 def resolve_peer_inbox(entry: dict | None) -> tuple[Path | None, str]:
-    """由 herdr agent 条目解析收件方 `<git-common-dir>/crew/inbox`。
+    """由 herdr agent 条目解析收件方主仓根 `.crew/runtime/inbox`。
 
     返回 (inbox_dir, reason)；失败时 inbox_dir=None，reason 供输出/日志显式降级告知。
     """

@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.2.117 — 2026-12-18
+
+本版汇总文档减法与规则单一真源整理（T314/T315/T307–T312）、并发配置与调试文档补齐、T317 评审阻断项修复（T318）、角色模板去 runtime 目录（T319）以及 F12/guard-ops 运维知识最小保留（T320）。
+
+### 文档减法与规则单一真源（T307–T315）
+
+- **references 精简**：删除 `dispatch.md`、`guard-ops.md`、`plan-discipline.md` 三篇，`references/` 收敛为 10 篇唯一正文文档；派单/进度/收尾规则分别归入 `orchestration-core.md`、`receipts.md`、`review.md`、`herdr-cheatsheet.md`，规则索引 `crew-rules.md` 同步路由。
+- **6 组计划/回执写入命令（T314）**：新增 `crew ops plan phase-status|decision|error|chain-status|todo`、`crew ops backlog defer|accept`、`crew ops feedback update`（`crew_cli/ops/plan_write.py`，原子写与枚举校验），`SKILL.md` 命令表与模板暴露面对齐；删除 `plan-discipline.md` 后其规则与引用全部迁移（T315）。
+- **配置与文档**：新增 `parallel.enabled`/`parallel.max` 并发配置（`crew ops config` 查询）与 `debug.enabled`/`debug.logPath` 调用日志说明；项目指针与模板同步清理。
+- **证据**：项目仓 `.planning/evidence/t314/`、`t315/`、`t317/`、`t318/`。
+
+### T317 评审阻断项修复（T318）
+
+- 恢复规则编号正文：`D3–D6`（worker 交付纪律）、`W4`/`F4`（工位处置与回收窗）与读取预算口径落回 `references/receipts.md`，消除悬空节指针。
+- 角色共享正文恢复 `{{skill_root}}/` 前缀；同步 help golden（`crew-guard.py`/`crew-msg.py`/`crew-workers.py`）；修复 ruff 新增 3 项与 SKILL/模板机械文档缺陷。
+
+### 角色模板去 runtime 目录（T319）
+
+- 删除 `templates/agents/{claude,opencode,qoder}/` 三套 runtime 角色模板（21 文件）及 `crew_cli/resources` 镜像；角色正文唯一来源改为 `templates/agents/_shared/<role>.body.md`。
+- 新增脚本侧单一真源 `crew_cli/dispatch/role_base.py`：按 runtime 在内存生成 frontmatter（description/disallowedTools/opencode mode 与 permission）、crew-role 描述符与运行时通信补充（qoder/claude/opencode）；保留全部既有工具禁用与权限安全约束。`compose`/`crew-lint`/`doctor`/`crew read roles` 与测试夹具同步改造。
+- 证据：项目仓 `.planning/evidence/t319/`。
+
+### F12 与 guard-ops 最小保留（T320）
+
+- `orchestration-core.md` 新增「自主推进（never-block-on-the-human）」最小规则（F12 语义、批次预授权与发布 train），`receipts.md` 去重改指针。
+- `herdr-cheatsheet.md` §6 补 guard-ops 三行最小运维知识（日志轮转、状态 TTL、watchdog `KillMode=process`）；未恢复已删长文。
+- 证据：项目仓 `.planning/evidence/t320/`。
+
 ## 2.2.116 — 2026-12-16
 
 本版汇总 CLI 重构 P3–P5（T285–T299）与 guard/dispatch 稳定性修复。

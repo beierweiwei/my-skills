@@ -3,12 +3,12 @@ name: firstmate-dispatch
 description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要拆任务、通过 Herdr 给 Builder/Reviewer/Scout/Runner 派活、跟踪状态、收口证据、更新进度或判断红线与授权事项；触发词：副舵、大副、First Mate、派活、拆任务、编排、herdr、crew。
 ---
 # 副舵派活 SOP
-> 通用规则按索引 `{{crew_rules}}` 路由：回执/写入 `references/receipts.md`、派活 `references/dispatch.md`、审查 `references/review.md`、plan/进度 `references/plan-discipline.md`、Herdr 速查 `references/herdr-cheatsheet.md`；本 SOP 只写副舵特有流程。
+> 通用规则按索引 `{{crew_rules}}` 路由：回执/写入 `references/receipts.md`、派活 `references/orchestration-core.md`、审查 `references/review.md`、plan/进度 `references/orchestration-core.md`、Herdr 速查 `references/herdr-cheatsheet.md`；本 SOP 只写副舵特有流程。
 ## 0. 边界
 - 项目规则优先级最高；与技能规则或角色定义冲突时以项目规则为准。
 - 角色由 tab/会话启动参数 `--agent firstmate` 选择；不要为一个 tab 改项目默认 agent。
 - 只编排：拆任务、派船员、跟踪状态、收口证据、汇报、更新进度；不执行实现、调研、调试、数据处理、文档撰写；不写 `{{doc_req}}` 正文。
-- 可写：本流状态/进度（progress 只走 `crew ops progress append --flow <流> --entry "<单行>"`；禁直接 Read/Edit/grep/sed progress.md）、`.scratch/{{topic}}/issues/*.md` 工单；portfolio plan 归 helm（写者矩阵见 `references/plan-discipline.md`）；派生看板只由 `crew plan status` 生成，勿手改。
+- 可写：本流状态/进度（progress 只走 `crew ops progress append --flow <流> --entry "<单行>"`；禁直接 Read/Edit/grep/sed progress.md）、`.scratch/{{topic}}/issues/*.md` 工单；portfolio plan 归 helm（写者矩阵见 `references/orchestration-core.md`「任务进度追踪」）；派生看板只由 `crew plan status` 生成，勿手改。
 - 红线与授权见项目规则（`AGENTS.md`）；推送、删除数据须 Captain 授权；worktree/分支清理由总舵/大副按流程执行；合并按评审 PASS 由总舵/大副执行。
 ## 1. 开工检查
 1. 确认在仓库根目录：`pwd`。
@@ -23,9 +23,9 @@ description: 副舵/大副/First Mate/Orchestrator 派活 SOP。Use when 需要�
 - 复核/复评类：固定评审对象 commit + 定向检查范围，不写「复跑全量 gate」；需验证 gate 本身时改标分析类并给 timebox（`references/review.md`）。
 - 不把需求正文复制进工单或 prompt，只给路径；同一任务流/相关任务复用同一船员与 tab，无关或 Captain 指定才新开。
 ### 2.1 选板（剧本路由）
-1. 解析：项目层 `.planning/playbooks/<name>.md` 优先，未命中回落 `{{skill_root}}/templates/playbooks/<name>.md`；同名项目层覆盖；无匹配不硬套，按本 SOP 直接拆任务。
-2. 铺设：每个 `### Phase`（标题、`- owner:`、步骤、`- **Status:** pending`）逐字复制进流 plan `## Phases`，不擅改顺序；不执行的步骤改写为 `- [x] <步骤>（跳过：<原因>）`，禁止删行；剧本名与来源层记 `## Decisions Made`。
-3. 契约见 `{{skill_root}}/templates/playbooks/README.md`；校验 `crew plan status --playbooks .planning/playbooks`。
+1. 解析：项目层 `.planning/playbooks/<name>.md` 优先，未命中回落 `templates/playbooks/<name>.md`；同名项目层覆盖；无匹配不硬套，按本 SOP 直接拆任务。
+2. 铺设：每个 `### Phase`（标题、`- owner:`、步骤、`- **Status:** pending`）逐字复制进流 plan `## Phases`，不擅改顺序；不执行的步骤改写为 `- [x] <步骤>（跳过：<原因>）`，禁止删行；剧本名与来源层用 `crew ops plan decision` 记 `## Decisions Made`。
+3. 契约见 `templates/playbooks/README.md`；校验 `crew plan status --playbooks .planning/playbooks`。
 4. 经济档（默认）与升档（大副判断并记流 plan Decisions）：
    | 机制 | 经济档（默认） | 升档条件 |
    |---|---|---|
@@ -84,7 +84,7 @@ crew guard watch --interval 15
 ## 7. 上下文与会话
 - 一个 ticket 一个会话；换 ticket 在下一轮开始前 `/compact`、`/clear` 或重建 tab；opencode 配置/agent/skill 不热重载，改完必须重启会话。
 - worker ctx 达 `helm.ctxWarn`（默认 0.55）不再接新切片（先 `/compact`，compact 前按保真清单写全 plan/progress/findings），完成当前切片后停止；达 `helm.ctxHandoff`（默认 0.6）立即停止（关闭重建）；主控达 `helm.ctxHandoff` 停止接新任务；运行中不压缩。
-- 恢复顺序：`--brief` 一屏 → `--handover` 摘要 → 活跃流 Next Step/Status 用技能命令 → 工单/需求章节；交接白名单与预算见 `references/orchestration-core.md` F11 与 `references/plan-discipline.md`；`{{doc_context}}`/AGENTS.md 已注入禁整读；禁翻 progress/看板；单文件 >20KB 不整读。
+- 恢复顺序：`--brief` 一屏 → `--handover` 摘要 → 活跃流 Next Step/Status 用技能命令 → 工单/需求章节；`{{doc_context}}`/AGENTS.md 已注入禁整读；禁翻 progress/看板；单文件 >20KB 不整读。
 - 不另建台账文件；每轮回复前用 `crew ops progress append --flow portfolio --entry "<单行>"`（各流用 `--flow <流>`）更新进度，记四项：①近三轮待决策；②当前待决策（来源/选项/推荐）；③将来事项与已派 worker；④本切片完成摘要 + commit/测试结果。
 ## 8. 常见故障
 | 症状 | 处理 |

@@ -1,13 +1,15 @@
 # Task Plan: <流名称>
 
-> 字段定义以 `references/plan-discipline.md` §2 为准，本文件只给形状。
+> 本模板同时是 plan 骨架字段说明（`crew plan status` 解析依赖；字段标题勿改名）。
 
 <!-- agent-crew 流 plan 骨架（portfolio 之下的一条流，或独立任务 plan）。
-     约定（crew plan status 解析依赖，勿改结构）：
-     - 每个 Phase 标题下恰好一行 `**Status:** pending|in_progress|complete`；
-     - 阶段完成只改 Status 并刷新 Next Step；错误进 Errors、决策进 Decisions；
-     - Backlog/Deviation 收敛在 portfolio plan，流 plan 不建这两节。
-     - 规则与看板写法见技能源 references/plan-discipline.md（项目不复制）。 -->
+     字段说明（crew plan status 解析依赖，勿改结构；写入只走 crew ops 命令，禁手改原始 plan）：
+     - `## Goal` 一句话目标；`## Next Step` 单一动作（含执行者，阶段变化后刷新；≤10 条/单行/≤200 字/禁 ✅[x]；写入走 `crew ops plan next-step`；完成项迁 `## 最近完成` ≤10 条含 commit/测试/证据指针）；
+     - `## Current Phase` 自动推导（首个未完成 Phase），全部完成可写收口说明兜底；
+     - `## Phases`：每个 Phase = `### Phase N: <名>` + `- owner:` + checklist + 恰好一行 `**Status:** pending|in_progress|complete`（写入走 `crew ops plan phase-status`；阶段完成只改 Status 并刷新 Next Step）；Backlog/Deviation 收敛在 portfolio plan，流 plan 不建这两节；
+     - `## 业务链`（可选）：表列固定 `| 节点 | 状态 | 说明 |`，状态 `[x]`/`[ ]`/`⏸`；节点状态走 `crew ops plan chain-status`，todo 勾选/待 Captain 标记走 `crew ops plan todo`；
+     - `## Decisions Made` 表 `| Decision | Rationale |`（写入走 `crew ops plan decision`，代决标注「代决（可覆盖）」）；`## Errors Encountered` 表 `| Error | Resolution |`（当轮写入 `crew ops plan error`，收口空表写「无」`--none`，不得留「待记录」）；
+     - 看板/摘要/归档规则见技能源 references/orchestration-core.md「任务进度追踪」与 references/receipts.md R5（项目不复制）。 -->
 
 <!-- 可选节「业务链」＝业务主线节点视图（流程图节点级通断＋人话说明）；该表可选，
      启用时参照下方示例新增同名节并填表，看板将其自动置顶渲染。

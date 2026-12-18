@@ -161,7 +161,7 @@ class DoctorRoleTest(unittest.TestCase):
         row = {
             "ts": self._now_ts(), "action": "start", "role": "builder",
             "runtime": "qoder", "agent": "proj-builder", "delivery": "inline-role",
-            "baseRef": "2.1.0:templates/agents/qoder/builder.md",
+            "baseRef": "2.1.0:templates/agents/_shared/builder.body.md",
             "composedSha256": compose["composedSha256"],
             "roleFile": ".crew/agents/builder.md",
             "composedPath": ".crew/agents/builder.md",
@@ -190,7 +190,7 @@ class DoctorRoleTest(unittest.TestCase):
         row = {
             "ts": self._now_ts(), "action": "start", "role": "builder",
             "runtime": "claude", "agent": "proj-builder", "delivery": "single-role",
-            "baseRef": "2.1.0:templates/agents/claude/builder.md",
+            "baseRef": "2.1.0:templates/agents/_shared/builder.body.md",
             "composedSha256": compose["composedSha256"],
             "roleFile": ".crew/agents/builder.md",
             "composedPath": ".crew/agents/builder.md",

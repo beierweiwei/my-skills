@@ -402,21 +402,16 @@ class HandoverNotificationTest(unittest.TestCase):
 
 
 class RulesAndTemplatesSyncTest(unittest.TestCase):
-    def test_crew_core_cross_project_section(self):
+    def test_crew_core_cross_project_section_removed(self):
         text = (SKILL_DIR / "references" / "orchestration-core.md").read_text(
             encoding="utf-8")
-        for needle in ("收件方 inbox", "未落收件方 inbox", "--ack",
-                       "跨项目通知", "跨项目回执落点"):
-            self.assertIn(needle, text)
+        self.assertNotIn("跨项目通知（外部 agent）", text)
+        self.assertNotIn("跨项目回执落点", text)
 
     def test_helm_and_firstmate_templates(self):
-        core = (SKILL_DIR / "references" / "orchestration-core.md").read_text(
-            encoding="utf-8")
-        self.assertIn("落收件方 inbox", core)
-        self.assertIn("每轮开工与交接必查", core)
         for runtime in ("qoder", "opencode"):
             for role in ("helm", "firstmate"):
-                path = SKILL_DIR / "templates" / "agents" / runtime / f"{role}.md"
+                path = SKILL_DIR / "templates" / "agents" / "_shared" / f"{role}.body.md"
                 text = template_loader.expand_includes(
                     path.read_text(encoding="utf-8"), SKILL_DIR)
                 self.assertIn("crew dispatch notify --ack <id>", text, str(path))

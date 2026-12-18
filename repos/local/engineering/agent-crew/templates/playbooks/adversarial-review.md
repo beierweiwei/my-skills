@@ -24,11 +24,11 @@
 - owner: firstmate
 - [ ] P0 处置并复验，未清零不实施；P1 修复复验后才报完成；P2 登记去向，不静默丢弃
 - [ ] 报告与回执成对：报告路径 + 结论（PASS/BLOCK、P0/P1/P2 计数、已用轮次）
-- [ ] 落点：报告落流 evidence 目录，决策与结论记流 plan `## Decisions Made`；需求级副本或指针放需求目录
+- [ ] 落点：报告落流 evidence 目录，决策与结论用 `crew ops plan decision` 记流 plan `## Decisions Made`；需求级副本或指针放需求目录
 - **Status:** pending
 ## 输出契约
 - 报告：结论、固定 commit、逐条发现（级别/位置/证据/建议）、P0 清零复核、已用轮次；结论只能 PASS 或 BLOCK。
 - 回执按 R2：报告路径、结论、P0/P1/P2 计数、工位处置；缺回执视为审查未完成。
 - 放行：P0 全清零；P1 修复前不得报完成；P2 登记去向可实施。
 ## 跳过规则
-- 命中五类并选用本剧本后，Phase 1–3、P0 清零、报告与回执不可跳过；不适用时在流 plan `## Decisions Made` 记「adversarial-review 不适用：<理由>」。
+- 命中五类并选用本剧本后，Phase 1–3、P0 清零、报告与回执不可跳过；不适用时用 `crew ops plan decision` 在流 plan `## Decisions Made` 记「adversarial-review 不适用：<理由>」。

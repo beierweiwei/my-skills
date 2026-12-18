@@ -19,7 +19,6 @@ from pathlib import Path
 from unittest import mock
 
 import _support  # noqa: E402
-import template_loader
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 
@@ -476,17 +475,9 @@ class NotifyAuditTest(unittest.TestCase):
 
 class TemplateSyncTest(unittest.TestCase):
     def test_role_templates_document_focus_guard(self):
-        rels = [
-            "templates/agents/qoder/helm.md",
-            "templates/agents/qoder/firstmate.md",
-            "templates/agents/qoder/runner.md",
-            "templates/agents/opencode/helm.md",
-            "templates/agents/opencode/firstmate.md",
-            "templates/agents/opencode/runner.md",
-        ]
-        for rel in rels:
-            with self.subTest(rel=rel):
-                text = template_loader.read_template(rel, SKILL_DIR)
+        from crew_cli.dispatch import role_base
+        for runtime, text in role_base.RUNTIME_COMM.items():
+            with self.subTest(runtime=runtime):
                 self.assertIn("聚焦守卫", text)
                 self.assertIn("inbox_fallback", text)
         # `--via herdr` 不得绕过聚焦守卫的唯一正文已迁至 receipts R1 与速查 §4。

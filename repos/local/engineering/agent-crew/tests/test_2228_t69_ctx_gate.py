@@ -1093,7 +1093,7 @@ class CtxGateTextTest(unittest.TestCase):
         for stack in self.STACKS:
             for role in self.WORKERS:
                 with self.subTest(stack=stack, role=role):
-                    text = self.read(f"templates/agents/{stack}/{role}.md")
+                    text = self.read(f"templates/agents/_shared/{role}.body.md")
                     self.assertIn("helm.ctxWarn", text,
                                   f"{stack}/{role} 缺 ctxWarn 口径")
                     self.assertIn("helm.ctxHandoff", text)
@@ -1108,11 +1108,11 @@ class CtxGateTextTest(unittest.TestCase):
         全文要素由 test_dispatch_preflight_playbook_has_ctx_check 校验。
         """
         targets = [
-            "templates/agents/qoder/firstmate.md",
-            "templates/agents/claude/firstmate.md",
-            "templates/agents/opencode/firstmate.md",
-            "templates/agents/qoder/helm.md",
-            "templates/agents/claude/helm.md",
+            "templates/agents/_shared/firstmate.body.md",
+            "templates/agents/_shared/firstmate.body.md",
+            "templates/agents/_shared/firstmate.body.md",
+            "templates/agents/_shared/helm.body.md",
+            "templates/agents/_shared/helm.body.md",
         ]
         for rel in targets:
             with self.subTest(rel=rel):
@@ -1131,10 +1131,10 @@ class CtxGateTextTest(unittest.TestCase):
         self.assertIn("`helm.ctxWarn` 与 `helm.ctxHandoff`", core)
         self.assertIn("到线预警/强制换舵", core)
         for rel, needle in (
-            ("templates/agents/qoder/helm.md", "helm.ctxWarn"),
-            ("templates/agents/claude/helm.md", "helm.ctxWarn"),
-            ("templates/agents/qoder/firstmate.md", "ctx 达 `helm.ctxWarn` 停新活"),
-            ("templates/agents/claude/firstmate.md", "ctx 达 `helm.ctxWarn` 停新活"),
+            ("templates/agents/_shared/helm.body.md", "helm.ctxWarn"),
+            ("templates/agents/_shared/helm.body.md", "helm.ctxWarn"),
+            ("templates/agents/_shared/firstmate.body.md", "ctx 达 `helm.ctxWarn` 停新活"),
+            ("templates/agents/_shared/firstmate.body.md", "ctx 达 `helm.ctxWarn` 停新活"),
         ):
             with self.subTest(rel=rel):
                 text = self.read(rel)
@@ -1146,9 +1146,9 @@ class CtxGateTextTest(unittest.TestCase):
         text = self.read("templates/playbooks/dispatch-preflight.md")
         self.assertIn("ctx", text)
         self.assertIn("compact 保真清单写全 plan/progress/findings", text)
-        self.assertIn("references/dispatch.md", text)
+        self.assertIn("references/orchestration-core.md", text)
         self.assertIn("prompt ctx 安全门", text)
-        dispatch = self.read("references/dispatch.md")
+        dispatch = self.read("references/orchestration-core.md")
         self.assertIn("helm.ctxWarn", dispatch)
         self.assertIn("helm.ctxHandoff", dispatch)
         checklist = (SKILL_DIR / "crew_cli" / "dispatch" / "base.py").read_text(
@@ -1160,13 +1160,13 @@ class CtxGateTextTest(unittest.TestCase):
     def test_firstmate_automation_coverage_documented(self):
         """T169：firstmate 自身条款写明 guard 扫描 + dispatch 门 + 交接通道。"""
         for rel in ("templates/agents/_shared/firstmate.body.md",
-                    "templates/agents/opencode/firstmate.md"):
+                    "templates/agents/_shared/firstmate.body.md"):
             with self.subTest(rel=rel):
                 text = self.read(rel)
                 self.assertIn("guard", text)
                 self.assertIn("dispatch", text)
                 self.assertIn("--via herdr", text)
-        doc = self.read("references/dispatch.md")
+        doc = self.read("references/orchestration-core.md")
         self.assertIn("firstmate", doc)
         self.assertIn("helm.ctxWarn", doc)
         playbook = self.read("templates/playbooks/dispatch-preflight.md")
@@ -1188,7 +1188,7 @@ class CtxGateTextTest(unittest.TestCase):
             "templates/playbooks/autonomous-run.md",
         ]
         for stack in self.STACKS:
-            prod_files += [f"templates/agents/{stack}/{role}.md"
+            prod_files += [f"templates/agents/_shared/{role}.body.md"
                            for role in self.WORKERS]
         for rel in prod_files:
             with self.subTest(rel=rel):

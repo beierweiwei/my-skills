@@ -396,7 +396,7 @@ class ReuseAndInspectionTest(TaskClassBase):
         args._task_kind = "cleanup"
         outcome = mock.Mock()
         outcome.skill_root = SKILL_DIR
-        outcome.base_path = SKILL_DIR / "templates/agents/claude/builder.md"
+        outcome.base_path = SKILL_DIR / "templates/agents/_shared/builder.body.md"
         outcome.report = {"runtimeResolvedFrom": "config", "baseSource": "x",
                           "baseSha256": "b", "overlayPath": "o",
                           "overlaySha256": "s", "composedSha256": "c"}

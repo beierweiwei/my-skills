@@ -28,15 +28,15 @@ class TestStrategyDocsTest(unittest.TestCase):
         self.assertIn("验证证据", text)
 
     def test_opencode_builder_parity(self):
-        text = read("templates/agents/opencode/builder.md")
+        text = read("templates/agents/_shared/builder.body.md")
         self.assertNotIn("TDD，一次一个切片", text)
         self.assertIn("按改动类型", text)
         self.assertIn("验证证据", text)
 
     def test_builder_descriptions_drop_unconditional_tdd(self):
-        for rel in ("templates/agents/claude/builder.md",
-                    "templates/agents/qoder/builder.md",
-                    "templates/agents/opencode/builder.md"):
+        for rel in ("templates/agents/_shared/builder.body.md",
+                    "templates/agents/_shared/builder.body.md",
+                    "templates/agents/_shared/builder.body.md"):
             head = "\n".join(read(rel).splitlines()[:6])
             self.assertNotIn("遵循 TDD", head, rel)
             self.assertIn("验证", head, rel)
@@ -66,7 +66,7 @@ class TestStrategyDocsTest(unittest.TestCase):
         self.assertIn("证据", ticket)
         preflight = read("templates/playbooks/dispatch-preflight.md")
         self.assertIn("改动类型", preflight)
-        dispatch = read("references/dispatch.md")
+        dispatch = read("references/orchestration-core.md")
         self.assertIn("改动类型", dispatch)
         core = read("references/orchestration-core.md")
         self.assertIn("按改动类型", core)
@@ -75,13 +75,13 @@ class TestStrategyDocsTest(unittest.TestCase):
         self.assertIn("凑数", review)
 
     def test_reviewer_and_runner_parity(self):
-        for rel in ("templates/agents/claude/reviewer.md",
-                    "templates/agents/qoder/reviewer.md",
-                    "templates/agents/opencode/reviewer.md"):
+        for rel in ("templates/agents/_shared/reviewer.body.md",
+                    "templates/agents/_shared/reviewer.body.md",
+                    "templates/agents/_shared/reviewer.body.md"):
             text = template_loader.expand_includes(read(rel), SKILL_ROOT)
             self.assertIn("改动类型", text, rel)
         runner = template_loader.expand_includes(
-            read("templates/agents/opencode/runner.md"), SKILL_ROOT)
+            read("templates/agents/_shared/runner.body.md"), SKILL_ROOT)
         self.assertIn("不接分析/决策类任务", runner)
 
 

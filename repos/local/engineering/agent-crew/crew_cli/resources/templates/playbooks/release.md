@@ -2,7 +2,7 @@
 > 技能层通用剧本；项目同名剧本放 `.planning/playbooks/release.md` 覆盖。解析契约见 `README.md`。
 ## 适用与退出条件
 - 适用：技能版本发布/升级——版本一致、合并点证据核对（不重复跑）、同步与 push、用户目录刷新、项目升级/体检、升级后重启与可交接检查、安装后验证检查与发布后维护循环；发布阶段不跑测试套件。
-- 退出：五处版本一致且检查全绿；同步与 push 完成（默认 push 技能源发布分支与 my-skills master；local-only 仓只本地 commit）；用户目录与项目安装为新版本；guard 重启验证、guard 存在核验（`crew doctor --only runtime.guard` pass 且 detail 带 pid）、长驻角色处置与可交接性实测留证；维护 outcome 已落盘并写入回执；报告落盘口径见 `references/receipts.md`「回执与证据落点」。
+- 退出：五处版本一致且检查全绿；同步与 push 完成（默认 push 技能源发布分支与 my-skills master；local-only 仓只本地 commit）；用户目录与项目安装为新版本；guard 重启验证、guard 存在核验（`crew doctor --only runtime.guard` pass 且 detail 带 pid）、长驻角色处置与可交接性实测留证；维护 outcome 已落盘并写入回执；报告落盘口径见 `maintain-verification.md`。
 ## Phases
 ### Phase 1: 版本五处一致
 - owner: builder
@@ -56,7 +56,7 @@
 - **Status:** pending
 ### Phase 8: 收口回执
 - owner: firstmate
-- [ ] 报告与回执成对；收口判定按 `crew-acceptance.md` A3.5，不设 Captain 签认；不可逆/对外动作仍按原授权；worktree/分支清理按流程执行
+- [ ] 报告与回执成对（报告落盘口径见 `references/receipts.md`「回执与证据落点」）；收口判定按 `crew-acceptance.md` A3.5，不设 Captain 签认；不可逆/对外动作仍按原授权；worktree/分支清理按流程执行
 - [ ] 回填 backlog：每个 T-ID 在 `.planning/portfolio/task_plan.md` 核销（✅ + 版本/证据），可用 `crew plan status --lint --changelog <技能源>/CHANGELOG.md` 提醒
 - [ ] 按 R2 写回执：版本/commit/push/用户目录/init/doctor/guard 新 pid/guard 存在核验/长驻角色处置/工位处置；含 Phase 6 验证技能结果与 Phase 7 outcome，缺失不得报收口
 - [ ] 回执含 `crew release-check --dry-run` 全 pass 与 pre/post 快照路径；更新 plan Status 与 Next Step，刷新看板并 `--check-fresh`

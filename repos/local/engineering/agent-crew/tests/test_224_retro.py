@@ -14,12 +14,12 @@ from rule_docs import rule_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CREW_RULES = REPO_ROOT / "references" / "crew-rules.md"
-PLAN_DISCIPLINE = REPO_ROOT / "references" / "plan-discipline.md"
+RECEIPTS = REPO_ROOT / "references" / "receipts.md"
 GUIDE = REPO_ROOT / "references" / "crew-rules.md"
-HELM_QODER = REPO_ROOT / "templates" / "agents" / "qoder" / "helm.md"
-HELM_OPENCODE = REPO_ROOT / "templates" / "agents" / "opencode" / "helm.md"
-FIRSTMATE_QODER = REPO_ROOT / "templates" / "agents" / "qoder" / "firstmate.md"
-FIRSTMATE_OPENCODE = REPO_ROOT / "templates" / "agents" / "opencode" / "firstmate.md"
+HELM_QODER = REPO_ROOT / "templates" / "agents" / "_shared" / "helm.body.md"
+HELM_OPENCODE = REPO_ROOT / "templates" / "agents" / "_shared" / "helm.body.md"
+FIRSTMATE_QODER = REPO_ROOT / "templates" / "agents" / "_shared" / "firstmate.body.md"
+FIRSTMATE_OPENCODE = REPO_ROOT / "templates" / "agents" / "_shared" / "firstmate.body.md"
 AGENTS_SECTION = REPO_ROOT / "templates" / "AGENTS-编排节.md"
 DISPATCH_SOP = REPO_ROOT / "templates" / "skills" / "firstmate-dispatch" / "SKILL.md"
 RETRO_TPL = REPO_ROOT / "templates" / "_templates" / "retro.md"
@@ -27,9 +27,9 @@ FEEDBACK_TPL = REPO_ROOT / "templates" / "project" / "portfolio-feedback.md"
 INIT = REPO_ROOT / "crew_cli" / "admin" / "init" / "common.py"
 SKILL_MD = REPO_ROOT / "SKILL.md"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
-OPENCODE_REVIEWER = REPO_ROOT / "templates" / "agents" / "opencode" / "reviewer.md"
+OPENCODE_REVIEWER = REPO_ROOT / "templates" / "agents" / "_shared" / "reviewer.body.md"
 WORKERS = tuple(
-    REPO_ROOT / "templates" / "agents" / runtime / f"{role}.md"
+    REPO_ROOT / "templates" / "agents" / "_shared" / f"{role}.body.md"
     for runtime in ("qoder", "opencode")
     for role in ("builder", "planner", "reviewer", "runner", "scout")
 )
@@ -84,9 +84,9 @@ class TemplateLayerTest(unittest.TestCase):
             self.assertIn(phrase, opencode)
         # 详细分诊/复盘细则迁移到唯一正文 owner 文档
         self.assertIn("预判去向", rule_text("R5"))
-        plan = read(PLAN_DISCIPLINE)
+        feedback = read(FEEDBACK_TPL)
         for phrase in ("预判去向", "转_correct", "已_inone #", "归档（原因）"):
-            self.assertIn(phrase, plan)
+            self.assertIn(phrase, feedback)
         retro = read(RETRO_TPL)
         for phrase in ("收口 gap", "转_correct", "信箱只进不出判定"):
             self.assertIn(phrase, retro)
@@ -112,9 +112,10 @@ class TemplateLayerTest(unittest.TestCase):
                 self.assertNotIn("inone", text)
 
     def test_opencode_reviewer_receipt_sentence_unchanged(self):
+        from crew_cli.dispatch import role_base
         reviewer = read(OPENCODE_REVIEWER)
         self.assertIn("报告落盘后立即发回执（报告+回执成对；按 R2 字段）", reviewer)
-        self.assertIn("回执走 inbox（真源）", reviewer)
+        self.assertIn("回执走 inbox（真源）", role_base.RUNTIME_COMM["opencode"])
 
     def test_agents_section_feedback_and_retro(self):
         text = read(AGENTS_SECTION)
@@ -133,19 +134,17 @@ class TemplateLayerTest(unittest.TestCase):
         text = read(DISPATCH_SOP)
         self.assertIn("`--brief` 一屏", text)
         self.assertIn("`--handover` 摘要", text)
-        self.assertIn("references/orchestration-core.md` F11", text)
-        self.assertIn("references/plan-discipline.md", text)
+        self.assertIn("references/orchestration-core.md", text)
         self.assertIn("--playbooks", text)
         self.assertNotIn("恢复顺序：派生看板", text)
         self.assertNotIn("交接＝看板", text)
 
-    def test_plan_discipline_feedback_schema(self):
-        text = read(PLAN_DISCIPLINE)
+    def test_feedback_schema_in_template(self):
+        text = read(FEEDBACK_TPL)
         self.assertIn(FEEDBACK_HEADER, text)
-        for phrase in ("待复盘", "已批实施中", "已闭环", "已转出", "已归档",
-                       "预判去向", "`去向` 五值", "已批 →", "转_correct",
-                       "已_inone #", "归档（原因）", "Bug 表冻结",
-                       "retro-YYYYMMDD.md", "_archive"):
+        for phrase in ("待复盘", "预判去向", "去向五值", "转_correct",
+                       "已_inone #", "归档（原因）", "Bug 工单（历史，只读）",
+                       "不再新增"):
             self.assertIn(phrase, text)
 
     def test_report_and_feedback_skeletons(self):
@@ -164,8 +163,8 @@ class TemplateLayerTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version_225_in_three_places(self):
-        self.assertIn("version: 2.2.116", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.116"', read(INIT))
+        self.assertIn("version: 2.2.117", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.117"', read(INIT))
         self.assertIn("## 2.2.34", read(CHANGELOG))
 
 

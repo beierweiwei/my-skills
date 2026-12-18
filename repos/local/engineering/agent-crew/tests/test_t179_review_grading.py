@@ -41,7 +41,7 @@ class ReviewGradingTest(unittest.TestCase):
 
     def test_reviewer_templates_conditional_spec(self):
         for rel in ("templates/agents/_shared/reviewer.body.md",
-                    "templates/agents/opencode/reviewer.md"):
+                    "templates/agents/_shared/reviewer.body.md"):
             text = read(rel)
             self.assertIn("非流程小改无文档时只核工单与 diff", text,
                           f"{rel} 缺条件化 Spec 轴")
@@ -56,7 +56,7 @@ class ReviewGradingTest(unittest.TestCase):
 
 class DispatchSelfCheckTest(unittest.TestCase):
     def test_d1_current_state_and_d10_self_check(self):
-        text = read("references/dispatch.md")
+        text = read("references/orchestration-core.md")
         d1 = section_after(text, "- **D1")
         for keyword in ("当前状态", "开关或配置是否生效", "回读"):
             self.assertIn(keyword, d1, f"D1 缺关键词：{keyword}")
@@ -66,7 +66,7 @@ class DispatchSelfCheckTest(unittest.TestCase):
 
     def test_self_check_not_applicable_exit(self):
         """P2-6：不依赖开关/配置的工单写「不适用+理由」，不得被误 blocked。"""
-        d10 = section_after(read("references/dispatch.md"), "- **D10")
+        d10 = section_after(read("references/orchestration-core.md"), "- **D10")
         for keyword in ("不适用", "理由"):
             self.assertIn(keyword, d10, f"D10 缺出口关键词：{keyword}")
         ticket = read("templates/_templates/ticket.md")
@@ -92,11 +92,11 @@ class DispatchSelfCheckTest(unittest.TestCase):
 
     def test_runner_and_builder_self_check(self):
         for rel in ("templates/agents/_shared/runner.body.md",
-                    "templates/agents/claude/runner.md",
-                    "templates/agents/qoder/runner.md",
-                    "templates/agents/opencode/runner.md",
+                    "templates/agents/_shared/runner.body.md",
+                    "templates/agents/_shared/runner.body.md",
+                    "templates/agents/_shared/runner.body.md",
                     "templates/agents/_shared/builder.body.md",
-                    "templates/agents/opencode/builder.md"):
+                    "templates/agents/_shared/builder.body.md"):
             text = read(rel)
             self.assertIn("生效自查", text, f"{rel} 缺生效自查")
             self.assertIn("blocked", text, f"{rel} 缺未生效阻塞")
@@ -119,15 +119,12 @@ class DispatchSelfCheckTest(unittest.TestCase):
 
 
 class DispatchRedLineTest(unittest.TestCase):
-    def test_r5_dispatch_and_plan_discipline(self):
+    def test_r5_dispatch_and_redline(self):
         self.assertIn("重复/无意义/低收益派单=P0", read("references/receipts.md"))
-        # S3：T 编号退场，规则按语义表述保留在 dispatch/plan-discipline。
-        dispatch = read("references/dispatch.md")
+        # S3：T 编号退场，规则按语义表述保留在 dispatch。
+        dispatch = read("references/orchestration-core.md")
         self.assertIn("派单前自检是否重复/偏离目标/低收益", dispatch)
-        self.assertIn("重复/无意义/低收益派单=P0", dispatch)
-        plan = read("references/plan-discipline.md")
-        self.assertIn("**派单前红线**", plan)
-        self.assertIn("重复/无意义/低收益派单=P0 级 bug", plan)
+        self.assertIn("重复/无意义/低收益派单=P0 级 bug", dispatch)
 
     def test_helm_firstmate_and_dispatch_skill(self):
         for rel in ("templates/agents/_shared/helm.body.md",

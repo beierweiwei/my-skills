@@ -253,7 +253,7 @@ class ReportIntegrityTest(unittest.TestCase):
 
     def test_scout_runner_templates_require_first_line_counts(self):
         templates = [
-            f"templates/agents/{stack}/{role}.md"
+            f"templates/agents/_shared/{role}.body.md"
             for stack in ("qoder", "claude", "opencode")
             for role in ("scout", "runner")
         ]

@@ -34,12 +34,12 @@ sys.modules["plan_status_2234"] = ps  # dataclass 注解解析需要模块已注
 _spec.loader.exec_module(ps)
 
 TEMPLATES = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/claude/helm.md",
-    "templates/agents/claude/firstmate.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 MARKER = "已截断，详情 grep plan"
 

@@ -19,8 +19,8 @@ SKILL_MD = REPO_ROOT / "SKILL.md"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 INIT = REPO_ROOT / "crew_cli" / "admin" / "init" / "check.py"
 DOCTOR = REPO_ROOT / "crew_cli" / "admin" / "doctor" / "cli.py"
-HELM_QODER = REPO_ROOT / "templates" / "agents" / "qoder" / "helm.md"
-HELM_OPENCODE = REPO_ROOT / "templates" / "agents" / "opencode" / "helm.md"
+HELM_QODER = REPO_ROOT / "templates" / "agents" / "_shared" / "helm.body.md"
+HELM_OPENCODE = REPO_ROOT / "templates" / "agents" / "_shared" / "helm.body.md"
 AUTONOMOUS = REPO_ROOT / "templates" / "playbooks" / "autonomous-run.md"
 CHEATSHEET = REPO_ROOT / "references" / "herdr-cheatsheet.md"
 TEST_CREW_LINT = Path(__file__).resolve().parent / "test_crew_lint.py"
@@ -137,11 +137,11 @@ class Nf003CheatsheetDispatchTest(unittest.TestCase):
 
 class Version225Test(unittest.TestCase):
     def test_version_synced(self):
-        self.assertIn("version: 2.2.116", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.116"', read(REPO_ROOT / "crew_cli" / "admin" / "init" / "common.py"))
+        self.assertIn("version: 2.2.117", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.117"', read(REPO_ROOT / "crew_cli" / "admin" / "init" / "common.py"))
         self.assertIn("## 2.2.32", read(CHANGELOG))
-        self.assertIn('"2.2.116"', read(TEST_CREW_LINT))
-        self.assertIn("2.2.116", read(TEST_220))
+        self.assertIn('"2.2.117"', read(TEST_CREW_LINT))
+        self.assertIn("2.2.117", read(TEST_220))
 
 
 if __name__ == "__main__":

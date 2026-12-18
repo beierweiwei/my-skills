@@ -66,7 +66,7 @@ class Batch190194Test(unittest.TestCase):
 
     def test_reviewer_slot_reuse_in_loop(self):
         # T193：评审循环 ≤3 轮保留 reviewer 工位；容量先回收 one-shot
-        text = read("references/review.md")
+        text = read("references/orchestration-core.md")
         self.assertIn("评审循环工位复用", text)
         self.assertIn("reviewer 工位保留", text)
         self.assertIn("先回收 one-shot builder/runner", text)

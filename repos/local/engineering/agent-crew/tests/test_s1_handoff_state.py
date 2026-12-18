@@ -535,9 +535,9 @@ class GuardWiringTest(unittest.TestCase):
                       source)
 
     def test_runtime_helm_history_condition(self):
-        for rel in ("templates/agents/claude/helm.md",
-                    "templates/agents/qoder/helm.md",
-                    "templates/agents/opencode/helm.md"):
+        for rel in ("templates/agents/_shared/helm.body.md",
+                    "templates/agents/_shared/helm.body.md",
+                    "templates/agents/_shared/helm.body.md"):
             text = template_loader.read_template(rel, REPO_ROOT)
             self.assertIn("仅当快照缺 history 时同批 1 次", text)
 

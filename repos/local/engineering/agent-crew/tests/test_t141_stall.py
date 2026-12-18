@@ -868,7 +868,7 @@ class TemplateWordingTest(unittest.TestCase):
         for role in self.WORKER_ROLES:
             with self.subTest(role=role):
                 text = read_template(
-                    f"templates/agents/opencode/{role}.md", SKILL_ROOT)
+                    f"templates/agents/_shared/{role}.body.md", SKILL_ROOT)
                 self.assertIn("首报后直接执行已收工单，不等待二次确认", text)
                 self.assertIn("不明确时立即按 blocked 回执上报", text)
                 self.assertIn("不原地提问或等待", text)

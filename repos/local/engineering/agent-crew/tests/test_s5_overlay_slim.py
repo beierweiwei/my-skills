@@ -73,7 +73,7 @@ class OverlaySlimTest(unittest.TestCase):
         for stack in STACKS:
             for role in ROLES:
                 base = normalized(
-                    (REPO_ROOT / "templates" / "agents" / stack / f"{role}.md")
+                    (REPO_ROOT / "templates" / "agents" / "_shared" / f"{role}.body.md")
                     .read_text(encoding="utf-8").splitlines())
                 overlay = normalized(
                     body_lines(overlay_path(PROJECT_ROOT, stack, role)))

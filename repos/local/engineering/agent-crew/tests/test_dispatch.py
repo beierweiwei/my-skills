@@ -42,8 +42,7 @@ _spec = _support.spec_from_file_location("dispatch_under_test", DISPATCH)
 dispatch_mod = importlib.util.module_from_spec(_spec)
 sys.modules["dispatch_under_test"] = dispatch_mod
 _spec.loader.exec_module(dispatch_mod)
-QODER_TEMPLATES = SKILL_DIR / "templates" / "agents" / "qoder"
-OPENCODE_TEMPLATES = SKILL_DIR / "templates" / "agents" / "opencode"
+SHARED_TEMPLATES = SKILL_DIR / "templates" / "agents" / "_shared"
 
 CORE_CAPS = {
     "helm": ["read", "dispatch"],
@@ -148,24 +147,14 @@ class DispatchTest(unittest.TestCase):
     # ---------- fixture ----------
 
     def _make_skill(self) -> None:
-        for src, dst in (
-            (QODER_TEMPLATES, self.skill / "templates/agents/qoder"),
-            (OPENCODE_TEMPLATES, self.skill / "templates/agents/opencode"),
-            (SKILL_DIR / "templates" / "agents" / "_shared",
-             self.skill / "templates/agents/_shared"),
-        ):
-            shutil.copytree(src, dst)
-        for rel in (
-            "templates/agents/qoder/builder.md",
-            "templates/agents/qoder/firstmate.md",
-            "templates/agents/opencode/firstmate.md",
-        ):
-            path = self.skill / rel
+        shutil.copytree(SHARED_TEMPLATES, self.skill / "templates/agents/_shared")
+        for rel in ("builder", "firstmate"):
+            path = self.skill / f"templates/agents/_shared/{rel}.body.md"
             path.write_text(path.read_text(encoding="utf-8") + "\nBASE_ONLY_MARKER\n",
                             encoding="utf-8")
         refs = self.skill / "references"
         refs.mkdir()
-        for name in ("crew-rules.md", "crew-acceptance.md", "plan-discipline.md"):
+        for name in ("crew-rules.md", "crew-acceptance.md"):
             (refs / name).write_text(f"# {name}\n", encoding="utf-8")
         (self.skill / "SKILL.md").write_text(
             "---\nname: agent-crew\nversion: 2.1.0\n---\n# skill\n", encoding="utf-8"
@@ -351,14 +340,14 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("CONTEXT.md", composed)
         self.assertIn("需求.md", composed)
 
-    def test_plan_discipline_token_renders_real_path(self):
-        base = self.skill / "templates/agents/qoder/builder.md"
+    def test_portfolio_dir_token_renders_config_value(self):
+        base = self.skill / "templates/agents/_shared/builder.body.md"
         base.write_text(base.read_text(encoding="utf-8")
-                        + "\n规划纪律：`{{plan_discipline}}`\n", encoding="utf-8")
+                        + "\n计划目录：`{{portfolio_dir}}`\n", encoding="utf-8")
         start = self.start("builder", "qoder")
         self.assertEqual(0, start.returncode, start.stderr)
         composed = self._system_prompt()
-        self.assertIn(str(self.skill / "references/plan-discipline.md"), composed)
+        self.assertIn(".planning/portfolio", composed)
         self.assertNotIn("{{", composed)
 
     # ---------- ④ 受保护标题 ----------
@@ -400,7 +389,7 @@ class DispatchTest(unittest.TestCase):
         before = sha256_file(self.role_path("qoder", "builder"))
         skill2 = self.base / "skill2"
         shutil.copytree(self.skill, skill2)
-        upgraded = skill2 / "templates/agents/qoder/builder.md"
+        upgraded = skill2 / "templates/agents/_shared/builder.body.md"
         upgraded.write_text(upgraded.read_text(encoding="utf-8")
                             + "\n## 升级说明\nV2_ONLY_MARKER\n", encoding="utf-8")
         self.config["skillRoot"] = str(skill2)
@@ -520,7 +509,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(str(role_path), row["composedPath"])
         self.assertEqual(str(role_path), row["agentFile"])
         self.assertEqual("base", row["policySource"])
-        self.assertIn("templates/agents/qoder/builder.md", row["baseRef"])
+        self.assertIn("templates/agents/_shared/builder.body.md", row["baseRef"])
         self.assertIn("2.1.0", row["baseRef"])
         self.assertEqual(compose_report["composedSha256"], row["composedSha256"])
         self.assertEqual(sha256_file(self.role_path("qoder", "builder")),
@@ -664,30 +653,30 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(["Write", "Edit", "SendMessage"], tools)
 
     def test_all_qoder_bases_disallow_sendmessage(self):
-        for path in sorted(QODER_TEMPLATES.glob("*.md")):
-            with self.subTest(path=path.name):
-                fm, _ = dispatch_mod.split_frontmatter(path.read_text(encoding="utf-8"))
+        role_base = dispatch_mod.role_base
+        for role in role_base.ROLE_META:
+            with self.subTest(role=role):
+                fm, _ = dispatch_mod.split_frontmatter(
+                    "---\n" + role_base.frontmatter_text("qoder", role) + "\n---\n")
                 self.assertIsNotNone(fm)
                 self.assertIn("SendMessage", dispatch_mod.parse_list(fm, "disallowedTools"))
 
     def test_all_bases_document_sendmessage_policy(self):
-        for base in (QODER_TEMPLATES, OPENCODE_TEMPLATES):
-            for path in sorted(base.glob("*.md")):
-                with self.subTest(path=f"{base.name}/{path.name}"):
-                    text = path.read_text(encoding="utf-8")
-                    self.assertIn("inbox", text)
-                    if base == QODER_TEMPLATES:
-                        self.assertIn("不主动使用 SendMessage", text)
-                        self.assertIn("Decline", text)
-                    else:
-                        self.assertIn("人工确认不代批", text)
-                        self.assertNotIn("Decline", text)
+        role_base = dispatch_mod.role_base
+        qoder = role_base.RUNTIME_COMM["qoder"]
+        opencode = role_base.RUNTIME_COMM["opencode"]
+        self.assertIn("inbox", qoder)
+        self.assertIn("不主动使用 SendMessage", qoder)
+        self.assertIn("Decline", qoder)
+        self.assertIn("inbox", opencode)
+        self.assertIn("人工确认不代批", opencode)
+        self.assertNotIn("Decline", opencode)
 
     def test_all_opencode_bases_disable_sendmessage(self):
-        for path in sorted(OPENCODE_TEMPLATES.glob("*.md")):
-            with self.subTest(path=path.name):
-                text = path.read_text(encoding="utf-8")
-                frontmatter = text.split("---\n", 2)[1]
+        role_base = dispatch_mod.role_base
+        for role in role_base.ROLE_META:
+            with self.subTest(role=role):
+                frontmatter = role_base.frontmatter_text("opencode", role)
                 self.assertIn("SendMessage: false", frontmatter)
 
     # ---------- ⑧ opencode 命令构造 + 交付 ----------
@@ -939,7 +928,7 @@ class DispatchTest(unittest.TestCase):
         self.assertTrue(any("项目技能目录" in err or "crew init" in err for err in report["errors"]), report)
 
     def test_unknown_token_fail_closed(self):
-        base = self.skill / "templates/agents/qoder/builder.md"
+        base = self.skill / "templates/agents/_shared/builder.body.md"
         base.write_text(base.read_text(encoding="utf-8") + "\n{{unknown_token}}\n",
                         encoding="utf-8")
         rc, report = self.compose("builder", "qoder")

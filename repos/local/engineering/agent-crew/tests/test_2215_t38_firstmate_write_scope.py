@@ -28,8 +28,8 @@ import template_loader
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 FIRSTMATE_TEMPLATES = (
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 
 PORTFOLIO_OWNER_CLAUSE = "portfolio 台账由总舵写，本舵不写"

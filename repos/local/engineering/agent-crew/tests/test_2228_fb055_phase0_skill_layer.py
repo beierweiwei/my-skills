@@ -25,7 +25,7 @@ import template_loader
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 PLAYBOOK = "templates/playbooks/dispatch-preflight.md"
-RULES = "references/dispatch.md"
+RULES = "references/orchestration-core.md"
 README = "templates/playbooks/README.md"
 
 
@@ -43,11 +43,11 @@ class Fb055Phase0SkillLayerTest(unittest.TestCase):
 
     def test_crew_rules_d9_exists_and_indexed(self):
         rules = read(RULES)
-        self.assertIn("**D9 ", rules, "dispatch.md D 节须有 D9 条目")
+        self.assertIn("**D9 ", rules, "orchestration-core.md D 节须有 D9 条目")
         d9 = rules.split("**D9 ", 1)[1].split("\n- ", 1)[0]
         self.assertIn("行为参数", d9)
         self.assertIn("原设计", d9)
-        self.assertIn("| D1–D2、D8–D10 | `dispatch.md` |", read("references/crew-rules.md"),
+        self.assertIn("| D1–D2、D8–D10 | `orchestration-core.md` |", read("references/crew-rules.md"),
                       "规则索引表须同步 D1–D2/D8–D10")
 
     def test_playbook_readme_registers_dispatch_preflight(self):

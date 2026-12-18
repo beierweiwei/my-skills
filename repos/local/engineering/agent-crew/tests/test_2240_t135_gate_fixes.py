@@ -796,7 +796,7 @@ class ReviewCommitWiringTest(unittest.TestCase):
     def test_reviewer_templates_require_review_commit(self):
         for stack in ("qoder", "opencode", "claude"):
             text = template_loader.read_template(
-                f"templates/agents/{stack}/reviewer.md", SKILL_ROOT)
+                f"templates/agents/_shared/reviewer.body.md", SKILL_ROOT)
             actions = text.split("## 动作清单", 1)[1]
             with self.subTest(stack=stack):
                 self.assertIn("--review-commit", actions)

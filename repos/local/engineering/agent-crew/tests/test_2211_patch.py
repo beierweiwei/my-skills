@@ -6,7 +6,7 @@
   crew-rules 新增 G6；索引/guide/两 helm/两 firstmate 的 G 范围更新为 G1–G7
   （A3/A4 随 C2 的 G7 同步）。
 - FB-010：两 firstmate 回合末先查 inbox，未处置回执/待续派不得结束回合。
-- FB-013：plan-discipline 与两 firstmate 的 Errors 当轮记录、空表写「无」禁「待记录」；
+- FB-013：orchestration-core 与两 firstmate 的 Errors 当轮记录、空表写「无」禁「待记录」；
   10 个 worker 模板回执 findings 带出 Error/Resolution。
 - FB-014：guide §5.11 发布后重启与可交接检查；release 剧本结构合法且覆盖步骤；
   README 剧本表列出 release。
@@ -32,22 +32,21 @@ from rule_docs import rule_text  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CREW_RULES = REPO_ROOT / "references" / "crew-rules.md"
 CORE = REPO_ROOT / "references" / "orchestration-core.md"
-PLAN_DISCIPLINE = REPO_ROOT / "references" / "plan-discipline.md"
 GUIDE = REPO_ROOT / "SKILL.md"
 PLAYBOOK_README = REPO_ROOT / "templates" / "playbooks" / "README.md"
 RELEASE_PLAYBOOK = REPO_ROOT / "templates" / "playbooks" / "release.md"
 PREFLIGHT = REPO_ROOT / "crew_cli" / "ops" / "preflight" / "common.py"
 
 HELM = {
-    "qoder": REPO_ROOT / "templates" / "agents" / "qoder" / "helm.md",
-    "opencode": REPO_ROOT / "templates" / "agents" / "opencode" / "helm.md",
+    "qoder": REPO_ROOT / "templates" / "agents" / "_shared" / "helm.body.md",
+    "opencode": REPO_ROOT / "templates" / "agents" / "_shared" / "helm.body.md",
 }
 FIRSTMATE = {
-    "qoder": REPO_ROOT / "templates" / "agents" / "qoder" / "firstmate.md",
-    "opencode": REPO_ROOT / "templates" / "agents" / "opencode" / "firstmate.md",
+    "qoder": REPO_ROOT / "templates" / "agents" / "_shared" / "firstmate.body.md",
+    "opencode": REPO_ROOT / "templates" / "agents" / "_shared" / "firstmate.body.md",
 }
 WORKERS = tuple(
-    REPO_ROOT / "templates" / "agents" / runtime / f"{role}.md"
+    REPO_ROOT / "templates" / "agents" / "_shared" / f"{role}.body.md"
     for runtime in ("qoder", "opencode")
     for role in ("builder", "planner", "reviewer", "runner", "scout")
 )
@@ -70,24 +69,22 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
             "G6 口头决策落盘",
             "Captain 口头/会话决策",
             "当轮",
-            "progress.md",
-            "plan-discipline.md",
+            "任务进度追踪",
             "已落盘条目",
             "未落盘不得当作已决执行",
             "未落盘决策",
             "无则写「无」",
         ):
             self.assertIn(phrase, g6_line)
-        discipline = read(PLAN_DISCIPLINE)
-        self.assertIn("crew ops progress append --flow <流>", discipline)
+        core = read(CORE)
+        self.assertIn("crew ops progress append --flow <流>", core)
         self.assertIn(
-            "禁止 agent 用 Read/Edit/grep/sed 直接读写 progress.md", discipline)
+            "禁止 agent 用 Read/Edit/grep/sed 直接读写 progress.md", core)
         for runtime, path in HELM.items():
             with self.subTest(runtime=runtime):
                 text = read(path)
-                self.assertIn("G1–G7", text)
+                self.assertIn("guard 叫醒", text)
                 self.assertIn("references/orchestration-core.md", text)
-                self.assertIn("references/plan-discipline.md", text)
                 self.assertIn("未落盘决策", text)
 
     def test_helm_handover_digest_lists_unpersisted_decisions(self):
@@ -108,20 +105,19 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
 
     def test_crew_rules_adds_g6_and_indexes_g7(self):
         rules = read(CREW_RULES)
-        self.assertIn("| G1–G7 | `orchestration-core.md` |", rules)
-        self.assertIn("G1–G7", read(CORE))
+        self.assertIn("| G6–G7 | `orchestration-core.md` |", rules)
+        self.assertIn("G6–G7", read(CORE))
         g6_line = rule_text("G6")
         self.assertIn("G6 口头决策落盘", g6_line)
         for phrase in (
             "当轮",
-            "progress.md",
-            "plan-discipline.md",
+            "任务进度追踪",
             "已落盘条目",
             "未落盘不得当作已决执行",
             "未落盘决策",
         ):
             self.assertIn(phrase, g6_line)
-        self.assertIn("crew ops progress append --flow <流>", read(PLAN_DISCIPLINE))
+        self.assertIn("crew ops progress append --flow <流>", read(CORE))
 
     def test_no_stale_g1_g5_range(self):
         # 全仓防回退：排除 VCS/缓存目录；同时匹配 en dash 与 ASCII 连字符变体。
@@ -139,12 +135,12 @@ class Fb009HelmDecisionPersistenceTest(unittest.TestCase):
                 offenders.append(str(path.relative_to(REPO_ROOT)))
         self.assertEqual([], offenders)
 
-    def test_core_helm_firstmate_reference_g1_g7(self):
-        self.assertIn("G1–G7", read(CORE))
+    def test_core_helm_firstmate_guard_wake_reference(self):
+        self.assertIn("G6–G7", read(CORE))
         self.assertIn("orchestration-core.md", read(GUIDE))
         for path in (*HELM.values(), *FIRSTMATE.values()):
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
-                self.assertIn("G1–G7", read(path))
+                self.assertIn("响应 guard 叫醒", read(path))
 
 
 class Fb010FirstmateTurnEndTest(unittest.TestCase):
@@ -168,8 +164,8 @@ class Fb010FirstmateTurnEndTest(unittest.TestCase):
 class Fb013ErrorsTest(unittest.TestCase):
     """FB-013：Errors 当轮落表，空表写「无」禁「待记录」，worker 回执带出错误。"""
 
-    def test_plan_discipline_records_errors_same_turn(self):
-        text = read(PLAN_DISCIPLINE)
+    def test_plan_rules_record_errors_same_turn(self):
+        text = read(CORE)
         for phrase in (
             "当轮",
             "Errors Encountered",
@@ -189,7 +185,7 @@ class Fb013ErrorsTest(unittest.TestCase):
                     "空表写「无」",
                 ):
                     self.assertIn(phrase, text)
-        self.assertIn("不得留「待记录」", read(PLAN_DISCIPLINE))
+        self.assertIn("不得留「待记录」", read(CORE))
 
     def test_worker_templates_point_to_receipts_r2(self):
         # S1 瘦身后 worker 只留 receipts 指针；findings/错误带出由 R2 唯一正文承担。
@@ -296,23 +292,18 @@ class Fb011WakeTimestampTest(unittest.TestCase):
 
 
 class Fb012NotifyRuleTest(unittest.TestCase):
-    """AMEND1/FB-012：跨项目通知只走 dispatch.py notify，禁止直写 herdr agent prompt。"""
+    """AMEND1/FB-012：跨项目通知只走 dispatch.py notify（规则已移出 core，脚本覆盖）。"""
 
-    def test_dispatcher_list_includes_notify(self):
+    def test_core_notify_bullets_removed(self):
         rules = read(CORE)
         self.assertIn("crew dispatch", rules)
-        self.assertIn("notify", rules)
+        self.assertNotIn("跨项目通知（外部 agent）", rules)
+        self.assertNotIn("跨项目回执落点", rules)
 
-    def test_cross_project_notify_boundary(self):
-        rules = read(CORE)
-        for phrase in (
-            "跨项目通知（外部 agent）",
-            "crew dispatch notify",
-            "只收文件路径",
-            "不 start/close",
-            "禁止直写 `herdr agent prompt`",
-        ):
-            self.assertIn(phrase, rules)
+    def test_cross_project_notify_boundary_in_roles(self):
+        for path in (*HELM.values(), *FIRSTMATE.values()):
+            text = read(path)
+            self.assertIn("crew dispatch notify --ack <id>", text)
 
 
 if __name__ == "__main__":

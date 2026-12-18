@@ -41,7 +41,7 @@ class ClaimTemplateTest(unittest.TestCase):
 
     def test_firstmate_templates_have_claim_and_release(self):
         for stack in ("qoder", "claude", "opencode"):
-            text = read(f"templates/agents/{stack}/firstmate.md")
+            text = read(f"templates/agents/_shared/firstmate.body.md")
             with self.subTest(stack=stack):
                 self.assertIn("crew ticket claim --owner", text)
                 self.assertIn("crew ticket release --owner", text)

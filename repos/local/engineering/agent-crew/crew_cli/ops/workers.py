@@ -37,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="在跑工位单一口径（Herdr 状态 + `crew claude run` 存活注册"
                     " + 后台 shell + 未消费回执/在途任务）")
     parser.add_argument("--root", help="仓根（含 .git）；默认从 cwd 向上查找")
-    parser.add_argument("--crew-dir", help="crew 运行时目录（默认 <git-common-dir>/crew）")
+    parser.add_argument("--crew-dir", help="crew 运行时目录（默认主仓 .crew/runtime）")
     parser.add_argument("--all", action="store_true", help="全量（默认只看 active）")
     parser.add_argument("--active", action="store_true",
                         help="兼容旧参数：只列 active（现为默认）")

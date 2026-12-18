@@ -165,19 +165,21 @@ class TemplateConstraintTest(unittest.TestCase):
         shared = self.read("templates/agents/_shared/helm.body.md")
         for needle in ("真源指针", "禁写实现做法"):
             self.assertIn(needle, shared)
+        from crew_cli.dispatch import role_base
         for runtime in ("qoder", "claude", "opencode"):
-            text = self.read(f"templates/agents/{runtime}/helm.md")
+            text = role_base.base_role_text(
+                runtime, "helm", {}, shared)
             with self.subTest(runtime=runtime):
                 self.assertIn("templates/agents/_shared/helm.body.md", text)
 
     def test_dispatch_and_receipts_carry_constraint_and_counterexample(self):
-        dispatch = self.read("references/dispatch.md")
+        dispatch = self.read("references/orchestration-core.md")
         self.assertIn("真源指针", dispatch)
         self.assertIn("禁写实现方式与结论式做法", dispatch)
         self.assertIn("ic_auth", dispatch)
         receipts = self.read("references/receipts.md")
-        self.assertIn("红线优先", receipts)
-        self.assertIn("不得照单执行", receipts)
+        self.assertNotIn("红线优先", receipts)
+        self.assertNotIn("不得照单执行", receipts)
 
     def test_ticket_template_carries_constraint(self):
         ticket = self.read("templates/_templates/ticket.md")
@@ -190,9 +192,9 @@ class TemplateConstraintTest(unittest.TestCase):
             "templates/agents/_shared/builder.body.md",
             "templates/agents/_shared/runner.body.md",
             "templates/agents/_shared/scout.body.md",
-            "templates/agents/opencode/builder.md",
-            "templates/agents/opencode/runner.md",
-            "templates/agents/opencode/scout.md",
+            "templates/agents/_shared/builder.body.md",
+            "templates/agents/_shared/runner.body.md",
+            "templates/agents/_shared/scout.body.md",
         ]
         for relative in workers:
             with self.subTest(template=relative):

@@ -91,7 +91,7 @@ class PlaybookEvidenceTest(unittest.TestCase):
     def test_crew_evidence_optional(self):
         for stack in ("qoder", "opencode", "claude"):
             for role in ("firstmate", "runner"):
-                path = f"templates/agents/{stack}/{role}.md"
+                path = f"templates/agents/_shared/{role}.body.md"
                 text = read(path)
                 with self.subTest(path=path):
                     if role == "firstmate":

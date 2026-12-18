@@ -164,8 +164,7 @@ def check_index(root: Path, mapping: dict[str, str], entries: list[tuple[str, st
     for problem in problems:
         issues.append((RULES_FILE, 1, "index", problem))
     required_entries = {
-        "入口与角色继承": "orchestration-core.md",
-        "角色→模型选择": "dispatch.md",
+        "角色→模型选择": "orchestration-core.md",
     }
     for keyword, expected in required_entries.items():
         targets = [target for label, target in entries if keyword in label]
@@ -399,7 +398,7 @@ def check_composed_duplicates(skill_root: Path, project: Path | None,  # noqa: C
     role_ext = project / "docs/crew/project-ext/role-ext.md"
     ext_norm = {normalize_line(line) for line in read_text(role_ext).splitlines()
                 if normalize_line(line)} if role_ext.is_file() else set()
-    for rel_dir, runtime in ROLE_DIRS.items():
+    for rel_dir in ROLE_DIRS:
         directory = project / rel_dir
         if not directory.is_dir():
             continue
@@ -407,7 +406,7 @@ def check_composed_duplicates(skill_root: Path, project: Path | None,  # noqa: C
             if path.name.startswith("crew-"):
                 continue  # 组合产物单独检查
             role = path.stem
-            base = skill_root / "templates/agents" / runtime / f"{role}.md"
+            base = skill_root / "templates/agents/_shared" / f"{role}.body.md"
             if not base.is_file():
                 continue
             base_norm = {normalize_line(line) for line in read_text(base).splitlines()
@@ -425,12 +424,8 @@ def check_composed_duplicates(skill_root: Path, project: Path | None,  # noqa: C
                       ".claude/agents/crew-*.md")
     for pattern in composed_globs:
         for path in sorted(project.glob(pattern)):
-            rel_path = path.relative_to(project).as_posix()
-            runtime = ("qoder" if rel_path.startswith(".qoder/")
-                       else "opencode" if rel_path.startswith(".opencode/")
-                       else "claude")
             role = path.stem.removeprefix("crew-") if path.stem.startswith("crew-") else path.stem
-            base = skill_root / "templates/agents" / runtime / f"{role}.md"
+            base = skill_root / "templates/agents/_shared" / f"{role}.body.md"
             if not base.is_file():
                 continue
             base_norm = {normalize_line(line) for line in read_text(base).splitlines()

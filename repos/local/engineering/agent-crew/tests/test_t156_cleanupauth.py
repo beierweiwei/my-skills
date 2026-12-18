@@ -90,7 +90,6 @@ class CleanupAuthCopyTest(unittest.TestCase):
 
     def test_data_cleanup_stays_captain_authorized(self):
         for rel, phrase in {
-            "references/orchestration-core.md": "删除/清理数据（含客户数据）",
             "SKILL.md": "客户数据与对接人（含删除/清理数据）",
         }.items():
             with self.subTest(rel=rel):
@@ -120,7 +119,6 @@ class CleanupAuthCopyTest(unittest.TestCase):
         }
         for rel in (
             "references/parallel-worktree.md",
-            "references/orchestration-core.md",
             "references/herdr-cheatsheet.md",
             "templates/agents/_shared/helm.body.md",
             "templates/agents/_shared/firstmate.body.md",

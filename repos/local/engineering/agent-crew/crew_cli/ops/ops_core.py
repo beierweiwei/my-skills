@@ -16,6 +16,10 @@
   crew ops plan show --flow F [--query KW] [--section H2] [--full]
   crew ops plan next-step --flow F (--append ENTRY |
       --remove MATCH | --set ENTRY [--set ENTRY ...])
+  crew ops plan phase-status|decision|error --flow F ...  写 Phase/决策/错误
+  crew ops plan chain-status|todo --flow F ...             业务链节点/todo/待 Captain
+  crew ops backlog defer|accept --flow F ...              Backlog [待验] 登记/勾销
+  crew ops feedback update --flow F --id FB-N ...         feedback 状态/去向流转
   crew ops progress tail --flow F [--lines N]
   crew ops handoff read [--flow F] [--all] [--file]
   crew ops handoff write --flow F [--file PATH]  # stdin 亦可
@@ -41,6 +45,7 @@ from ..core import protocol as crew_protocol
 from ..core import util as crew_util
 from ..guard import workers as crew_workers
 from . import ops_ext as crew_ops_ext  # T243：扩展子命令（wait/plan/progress/receipt verify）
+from . import plan_write as crew_plan_write  # T314：plan/backlog/feedback 统一写命令
 
 crew_ops_ext.bind_ops(sys.modules.get(__package__) or sys.modules[__name__])
 
@@ -161,7 +166,8 @@ def _l0_map() -> str:
         "handoff read|write         整份交接 .planning/<flow>/handoff.md\n"
         "wait    --for unread-receipt|agent-idle|agent-done|task-change\n"
         "plan show / progress tail  --flow F 计划/进度摘录（≤2KB）\n"
-        "plan next-step --append/--remove/--set  写 Next Step 条目\n"
+        "plan next-step / phase-status / decision / error / chain-status / todo  写 plan\n"
+        "backlog defer|accept / feedback update  待验登记/验收与反馈流转\n"
         "分层：L0 地图 ≤1KB｜L1/L2 ≤2KB｜L3 只回 path\n"
         "参数：--all 全状态｜--cross-repo 跨仓｜--full 解帽｜--json\n"
         "下一跳：crew ops task running｜crew ops receipt pending｜"
@@ -623,6 +629,8 @@ def _add_ext_parsers(groups) -> None:
                           help="移除/勾销匹配的一条（整条或唯一子串）")
     next_grp.add_argument("--set", metavar="ENTRY", action="append",
                           help="整体替换 Next Step（可重复传多次）")
+    _add_plan_write_parsers(plan_sub)
+    _add_ledger_parsers(groups)
     progress = groups.add_parser("progress", help="进度摘录")
     progress_sub = progress.add_subparsers(dest="action", required=True)
     progress_tail = progress_sub.add_parser("tail")
@@ -635,6 +643,74 @@ def _add_ext_parsers(groups) -> None:
                                  help="单行进度文本（自动补 '- ' 前缀，禁止换行）")
     progress_append.add_argument("--section", default=crew_ops_ext.PROGRESS_APPEND_DEFAULT_SECTION,
                                  help="目标章节（默认：自动驾驶里程）")
+    config = groups.add_parser("config", help="编排设置一键查询（如 parallel.enabled/max）")
+    ext_config = config.add_subparsers(dest="action")
+    config_show = ext_config.add_parser("show", help="查看当前编排设置")
+    config_show.add_argument("--json", action="store_true", help="JSON 输出")
+    config.add_argument("--json", action="store_true", help="JSON 输出")
+
+
+def _add_plan_write_parsers(plan_sub) -> None:
+    plan_phase = plan_sub.add_parser(
+        "phase-status", help="更新 Phase 唯一 `**Status:**`（原子写）")
+    plan_phase.add_argument("--flow", required=True)
+    plan_phase.add_argument("--phase", required=True,
+                            help="Phase 序号（如 1）或完整名称")
+    plan_phase.add_argument("--status", required=True,
+                            help="pending|in_progress|complete")
+    plan_decision = plan_sub.add_parser(
+        "decision", help="追加 `## Decisions Made` 行（Decision/Rationale）")
+    plan_decision.add_argument("--flow", required=True)
+    plan_decision.add_argument("--decision", required=True, help="决策单行文本")
+    plan_decision.add_argument("--rationale", required=True, help="理由单行文本")
+    plan_decision.add_argument("--delegated", action="store_true",
+                               help="代决项：Decision 自动标注「代决（可覆盖）」")
+    plan_error = plan_sub.add_parser(
+        "error", help="记录 `## Errors Encountered` 行或空表写「无」")
+    plan_error.add_argument("--flow", required=True)
+    plan_error.add_argument("--error", help="Error 单行文本")
+    plan_error.add_argument("--resolution", help="Resolution 单行文本")
+    plan_error.add_argument("--none", action="store_true",
+                            help="空表写「无」（收口用，不得留「待记录」）")
+    plan_chain = plan_sub.add_parser(
+        "chain-status", help="更新 `## 业务链` 节点状态（[x]/[ ]/⏸）")
+    plan_chain.add_argument("--flow", required=True)
+    plan_chain.add_argument("--node", required=True, help="业务链表格节点名")
+    plan_chain.add_argument("--status", required=True,
+                            help="[x]|[ ]|⏸（或 done/todo/captain）")
+    plan_todo = plan_sub.add_parser(
+        "todo", help="业务链 todo 项勾选/待 Captain 标记（`- [x]`/`- [ ]`/⏸）")
+    plan_todo.add_argument("--flow", required=True)
+    plan_todo.add_argument("--node", help="限定 `### <节点名> todo` 小节")
+    plan_todo.add_argument("--item", required=True, help="todo 匹配文本（唯一）")
+    plan_todo.add_argument("--state", required=True,
+                           help="todo|done|captain（captain 标待 Captain）")
+
+
+def _add_ledger_parsers(groups) -> None:
+    backlog = groups.add_parser("backlog", help="portfolio Backlog 待验登记/勾销")
+    backlog_sub = backlog.add_subparsers(dest="action", required=True)
+    backlog_defer = backlog_sub.add_parser(
+        "defer", help="登记 `[待验]` T 行（注明来源，原子写）")
+    backlog_defer.add_argument("--flow", required=True)
+    backlog_defer.add_argument("--target", required=True, help="待验目标（自动加 [待验]）")
+    backlog_defer.add_argument("--source", required=True, help="来源（如 T300/回执）")
+    backlog_defer.add_argument("--id", help="显式 T ID（缺省自动取下一个）")
+    backlog_defer.add_argument("--priority", default="P2", help="P0–P3（默认 P2）")
+    backlog_defer.add_argument("--depends", default="-", help="依赖列（默认 -）")
+    backlog_accept = backlog_sub.add_parser(
+        "accept", help="在对应 [待验] 行末写 `已验收（YYYY-MM-DD）`")
+    backlog_accept.add_argument("--flow", required=True)
+    backlog_accept.add_argument("--id", required=True, help="Backlog T ID")
+    backlog_accept.add_argument("--date", help="验收日期 YYYY-MM-DD（默认今天）")
+    feedback = groups.add_parser("feedback", help="feedback.md 状态/去向流转")
+    feedback_sub = feedback.add_subparsers(dest="action", required=True)
+    feedback_update = feedback_sub.add_parser(
+        "update", help="更新复盘信箱行的状态与/或去向（原子写）")
+    feedback_update.add_argument("--flow", required=True)
+    feedback_update.add_argument("--id", required=True, help="FB-xxx")
+    feedback_update.add_argument("--status", help="待复盘|已批实施中|已闭环|已转出|已归档")
+    feedback_update.add_argument("--target", help="去向五值之一（见 references/receipts.md R5）")
 
 
 def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912
@@ -670,8 +746,14 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912
                 rc = crew_ops_ext.cmd_wait(args, root)
             elif args.group == "plan":
                 rc = crew_ops_ext.cmd_plan(args, root)
+            elif args.group == "backlog":
+                rc = crew_plan_write.cmd_backlog(args, root)
+            elif args.group == "feedback":
+                rc = crew_plan_write.cmd_feedback(args, root)
             elif args.group == "progress" and getattr(args, "action", None) == "append":
                 rc = crew_ops_ext.cmd_progress_append(args, root)
+            elif args.group == "config":
+                rc = crew_ops_ext.cmd_config(args, root)
             else:
                 rc = crew_ops_ext.cmd_progress_tail(args, root)
     except (OpsError, crew_paths.CrewPathsError) as exc:

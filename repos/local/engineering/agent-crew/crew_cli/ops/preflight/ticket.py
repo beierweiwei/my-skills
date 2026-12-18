@@ -95,7 +95,57 @@ def _clean_verdict(value: str) -> str:
     return value.strip().strip("`*<>[]｜| ").strip()
 
 
-def validate_parallel_section(text: str) -> tuple[list[str], dict]:
+def _collect_parallel_fields(section: str, errors: list[str]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for field in PARALLEL_FIELDS:
+        raw = _field_value(section, field)
+        values[field] = raw
+        if not raw:
+            errors.append(f"字段「{field}」缺失或为空")
+    return values
+
+
+def _check_parallel_verdict(values: dict[str, str], errors: list[str],
+                            parallel_enabled: bool) -> None:
+    verdict = _clean_verdict(values.get("判定", ""))
+    values["判定"] = verdict
+    if verdict and verdict not in PARALLEL_VERDICTS:
+        errors.append(
+            "判定须为 parallel/serial/interface-first，实际 "
+            f"「{values.get('判定') or '空'}」")
+    if not parallel_enabled and verdict == "parallel":
+        errors.append("项目配置 parallel.enabled=false，判定不得为 parallel（改 serial）")
+
+
+def _check_parallel_cap(values: dict[str, str], errors: list[str],
+                        parallel_max: int) -> None:
+    cap_raw = values.get("并行上限", "")
+    cap_match = (
+        re.fullmatch(rf"(\d+)\s*/\s*{parallel_max}", cap_raw.strip())
+        if cap_raw else None)
+    if cap_raw and not cap_match:
+        errors.append(f"并行上限须写成 `N/{parallel_max}`，实际「{cap_raw}」")
+    elif cap_match:
+        value = int(cap_match.group(1))
+        values["并行上限"] = f"{value}/{parallel_max}"
+        if not 1 <= value <= parallel_max:
+            errors.append(
+                f"并行上限 {value}/{parallel_max} 超过配置上限 {parallel_max}")
+
+
+def _check_parallel_conflict(values: dict[str, str], errors: list[str]) -> None:
+    conflict_raw = values.get("冲突点", "")
+    conflict = _clean_verdict(conflict_raw)
+    values["冲突点"] = conflict
+    # parallel 且无共享文件时写「无」合法；T103：TBD/TODO/待填/xxx 仍是未填占位符。
+    if conflict_raw and (conflict in ("具体文件/安装根",)
+                         or PLACEHOLDER_RE.fullmatch(conflict)
+                         or any(ch in conflict_raw for ch in "<>｜|")):
+        errors.append(f"冲突点格式非法（未填写完整）：{conflict_raw}")
+
+
+def validate_parallel_section(text: str, *, parallel_enabled: bool = True,
+                             parallel_max: int = 4) -> tuple[list[str], dict]:
     """校验工单并行依赖分析；返回 (错误清单, 解析结果)。
 
     单切片工单可省略该节（不适用，检查跳过）；多切片/含「并行」的工单缺失即拒绝。
@@ -106,46 +156,24 @@ def validate_parallel_section(text: str) -> tuple[list[str], dict]:
             return ["多切片/并行工单缺少固定节 `## 并行依赖分析`"], {}
         return [], {"applicable": False}
     errors: list[str] = []
-    values: dict[str, str] = {}
-    for field in PARALLEL_FIELDS:
-        raw = _field_value(section, field)
-        values[field] = raw
-        if not raw:
-            errors.append(f"字段「{field}」缺失或为空")
-    verdict = _clean_verdict(values.get("判定", ""))
-    values["判定"] = verdict
-    if verdict and verdict not in PARALLEL_VERDICTS:
-        errors.append(
-            "判定须为 parallel/serial/interface-first，实际 "
-            f"「{values.get('判定') or '空'}」")
-    cap_raw = values.get("并行上限", "")
-    cap_match = re.fullmatch(r"(\d+)\s*/\s*4", cap_raw.strip()) if cap_raw else None
-    if cap_raw and not cap_match:
-        errors.append(f"并行上限须写成 `N/4`，实际「{cap_raw}」")
-    elif cap_match:
-        value = int(cap_match.group(1))
-        values["并行上限"] = f"{value}/4"
-        if not 1 <= value <= 4:
-            errors.append(f"并行上限 {value}/4 超过上限 4")
-    conflict_raw = values.get("冲突点", "")
-    conflict = _clean_verdict(conflict_raw)
-    values["冲突点"] = conflict
-    # parallel 且无共享文件时写「无」合法；T103：TBD/TODO/待填/xxx 仍是未填占位符。
-    if conflict_raw and (conflict in ("具体文件/安装根",)
-                         or PLACEHOLDER_RE.fullmatch(conflict)
-                         or any(ch in conflict_raw for ch in "<>｜|")):
-        errors.append(f"冲突点格式非法（未填写完整）：{conflict_raw}")
+    values = _collect_parallel_fields(section, errors)
+    _check_parallel_verdict(values, errors, parallel_enabled)
+    _check_parallel_cap(values, errors, parallel_max)
+    _check_parallel_conflict(values, errors)
     return errors, values
 
 
-def check_parallel_analysis(ticket: Path) -> dict:
+def check_parallel_analysis(ticket: Path, root: Path | None = None) -> dict:
     """⑪ 工单并行依赖分析固定节校验（派单前置检查；仅 --ticket）。"""
     source = str(ticket)
     try:
         text = ticket.read_text(encoding="utf-8")
     except OSError as exc:
         return _unavailable("parallel", f"工单不可读：{exc}", source)
-    errors, values = validate_parallel_section(text)
+    enabled, max_parallel = crew_config.parallel_settings(
+        crew_config.load_config(root) if root is not None else {})
+    errors, values = validate_parallel_section(
+        text, parallel_enabled=enabled, parallel_max=max_parallel)
     if values.get("applicable") is False:
         return _check("parallel", available=True, ok=True,
                       value="不适用（单切片工单未带并行依赖分析，检查跳过）",

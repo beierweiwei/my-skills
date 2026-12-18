@@ -45,16 +45,14 @@ AFX_REF_RE = re.compile(r"(?<![A-Za-z0-9])(?:A\d+(?:\.\d+)?|F\d+(?:\.\d+)?|X\d+(
 # T53（2.2.33）：A3.1–A3.3 全行/整段快照（逐字节锁定；改动任何一词即红）
 A31_SNAPSHOT = (
     "- **A3.1 四要素**：声明「已完成 / 可验收」必须同时具备：\n"
-    "  1. **目标入口可访问**：交给 Captain 的入口现场可打开或可执行；只有本机旁路能通不算；\n"
-    "  2. **版本一致**：入口实际运行的版本与声明交付的版本一致（`SKILL.md` 版本、配置 "
-    "`skillVersion` 与 manifest 一致，由 `crew doctor` 的 `install.version`/`skill.source` "
-    "复核；预览 = 交付）；预览/快照在提交后刷新并核对指纹，不用旧快照冒充；\n"
+    "  1. **目标入口可访问**：交给 Captain 的入口现场可打开或可执行；\n"
+    "  2. **版本一致**：入口实际运行版本与声明交付一致（`crew doctor` 的 "
+    "`install.version`/`skill.source` 复核；预览 = 交付）；\n"
     "  3. **抽验与映射齐全**：A1 抽验表、A2 自验结果、A4 验收口径映射齐备，每条能给出当次操作或可复跑命令；\n"
     "  4. **未竟项列出**：未做、未验、待 Captain 的逐条列；没有写「无」。\n"
 )
 A32_SNAPSHOT = (
     "- **A3.2 呈报包**：四要素 + 抽验表 + doctor 结果；缺一不得声明完成。"
-    "人工确认按项目红线与授权执行，不设额外关卡。"
 )
 A33_SNAPSHOT = (
     "- **A3.3 关键决策证据**：关键决策交付的完成声明须附独立对抗审查报告路径与 "
@@ -114,13 +112,14 @@ class VerificationRedlinesDocTest(unittest.TestCase):
         for term in CASE_TERMS:
             self.assertNotIn(term, self.text, f"VR 正文混入 CASE 特有词：{term}")
 
-    def test_credential_rule_lives_only_in_x2(self):
+    def test_credential_rule_removed_from_core(self):
         vr4 = section(self.text, "## VR4 ", "\n## ")
-        self.assertIn("X2", vr4, "VR4 未指向 X2")
+        self.assertIn("凭据", vr4)
+        self.assertNotIn("X2", vr4)
         for banned in X2_BANNED_IN_VR4:
-            self.assertNotIn(banned, vr4, f"VR4 复制了 X2 原句：{banned}")
-        x2 = rule_text("X2")
-        self.assertIn(X2_LOCATIONS, x2, "X2 缺少句级禁止位置清单")
+            self.assertNotIn(banned, vr4, f"VR4 复制了凭据原句：{banned}")
+        core = read("references/orchestration-core.md")
+        self.assertNotIn("**X2 ", core)
 
 
 class AcceptanceWiringTest(unittest.TestCase):
@@ -167,17 +166,17 @@ class AcceptanceWiringTest(unittest.TestCase):
                     offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}")
         self.assertEqual([], offenders, f"生产 references 含内部审查编号 S-*：{offenders}")
 
-    def test_a4_a5_pointer_only(self):
+    def test_a4_a5_split_and_pointer_only(self):
         acceptance = read(ACCEPTANCE)
-        a4 = section(acceptance, "## A4 ", "## A5 ")
-        a5 = acceptance.split("## A5 ", 1)[1]
-        for chunk, label in ((a4, "A4"), (a5, "A5")):
-            hits = [ln for ln in chunk.splitlines() if "verification-redlines.md" in ln]
-            self.assertEqual(1, len(hits), f"{label} 应只有一行 VR 指针")
-            self.assertTrue(hits[0].lstrip().startswith("- **A"), "指针行应为编号条目")
-        self.assertIn("| 验收项（需求/流程图节点/验收用例） | 项目验收口径（项目自定） |",
-                      a4, "A4 项目验收口径映射表被改动")
-        self.assertIn("A5.6 模板", acceptance, "A5 模板条目丢失")
+        reporting = read("references/reporting.md")
+        a4 = section(acceptance, "## A4 ", None)
+        a5 = reporting.split("## A5 ", 1)[1]
+        self.assertIn("A4.1", a4)
+        self.assertIn("A4.2", a4)
+        hits = [ln for ln in a5.splitlines() if "verification-redlines.md" in ln]
+        self.assertEqual(1, len(hits), "A5 应只有一行 VR 指针")
+        self.assertTrue(hits[0].lstrip().startswith("- **A"), "指针行应为编号条目")
+        self.assertIn("A5.6 模板", reporting, "A5 模板条目丢失")
         self.assertIn("细节：", a5, "A5 模板内容被改动")
         self.assertIn("一个入口或路径", a5, "A5 证据入口被改动")
 
@@ -188,13 +187,14 @@ class RulesWiringTest(unittest.TestCase):
     def test_f6_pointer_without_rewriting(self):
         receipts = read("references/receipts.md")
         f6 = rule_text("F6")
-        for phrase in ("真实运行证据", "grep/lint/schema 测试为主证据", "smoke feature"):
+        for phrase in ("真实运行证据", "grep/lint/schema 测试为主证据"):
             self.assertIn(phrase, f6, f"F6 原正文被改动，缺少：{phrase}")
+        self.assertNotIn("smoke feature", f6, "F6 不再要求 smoke feature 辅证")
         pointers = [
             ln for ln in receipts.splitlines()
             if "verification-redlines.md" in ln and "VR1" in ln and "VR5" in ln
         ]
-        self.assertEqual(1, len(pointers), "F6 缺少唯一的 VR1/VR5 指针行")
+        self.assertEqual(0, len(pointers), "证据层级/顶层验证口径不属于编排范围，不应留在 F6")
 
     def test_g6_and_r5_untouched(self):
         g6 = rule_text("G6")

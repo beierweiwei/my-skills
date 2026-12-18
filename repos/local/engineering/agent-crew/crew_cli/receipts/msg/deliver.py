@@ -47,7 +47,7 @@ from .store import (
 def _resolve_peer_inbox(to: str | None,
                         timeout: float = 10.0) -> tuple[Path | None, str,
                                                         list[str], str]:
-    """目标 agent → 收件方 `<git-common-dir>/crew/inbox`（T28）。
+    """目标 agent → 收件方主仓根 `.crew/runtime/inbox`（T28）。
 
     返回 (inbox_dir, reason, agent_names, code)；解析失败时 inbox_dir=None，
     reason 显式告知未落盘；code 为结构化原因码（4b②：unrouted 判定优先用

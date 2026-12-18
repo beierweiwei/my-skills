@@ -73,7 +73,6 @@ class AgentsBlockSlimTest(unittest.TestCase):
             "`.planning/playbooks/`",
             "F4/F6",
             "F1–F3、F7–F9",
-            "F11–F12",
             "关键决策对抗审查",
             "`references/review.md` D7",
             "触红线即停",

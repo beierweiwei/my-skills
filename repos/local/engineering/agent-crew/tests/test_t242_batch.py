@@ -96,10 +96,10 @@ class RoleCatalogTest(unittest.TestCase):
                 encoding="utf-8")
 
     def test_role_descriptions_are_single_line(self):
+        from crew_cli.dispatch import role_base
         for runtime in ("qoder", "claude", "opencode"):
             for role in ROLES:
-                text = (SKILL / f"templates/agents/{runtime}/{role}.md"
-                        ).read_text(encoding="utf-8")
+                text = "---\n" + role_base.frontmatter_text(runtime, role) + "\n---\n"
                 fm = _frontmatter(text.splitlines())
                 desc = fm.get("description", "")
                 with self.subTest(runtime=runtime, role=role):
@@ -141,7 +141,7 @@ class RotationRuleTest(unittest.TestCase):
         self.assertIn("helm.ctxWarn", core)
         self.assertIn("helm.ctxHandoff", core)
         self.assertIn("不是唯一轮换触发", core)
-        dispatch = (SKILL / "references/dispatch.md").read_text(
+        dispatch = (SKILL / "references/orchestration-core.md").read_text(
             encoding="utf-8")
         self.assertIn("≥60%", dispatch)
         self.assertIn("helm.ctxWarn/helm.ctxHandoff", dispatch)

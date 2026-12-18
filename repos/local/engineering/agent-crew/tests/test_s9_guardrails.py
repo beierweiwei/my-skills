@@ -43,8 +43,8 @@ class ComposedDuplicateTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name)
         self.skill = self.base / "skill"
-        (self.skill / "templates/agents/qoder").mkdir(parents=True)
-        (self.skill / "templates/agents/qoder/helm.md").write_text(
+        (self.skill / "templates/agents/_shared").mkdir(parents=True)
+        (self.skill / "templates/agents/_shared/helm.body.md").write_text(
             f"# Helm\n\n{LINE}\n", encoding="utf-8")
         self.project = self.base / "proj"
         (self.project / ".planning").mkdir(parents=True)

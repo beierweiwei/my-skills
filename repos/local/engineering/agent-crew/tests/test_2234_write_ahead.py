@@ -50,7 +50,7 @@ class WriteAheadTemplateTest(unittest.TestCase):
     def test_builder_and_firstmate_templates_have_write_ahead(self):
         for runtime in RUNTIMES:
             for role in ("builder", "firstmate"):
-                rel = f"templates/agents/{runtime}/{role}.md"
+                rel = f"templates/agents/_shared/{role}.body.md"
                 text = read(rel)
                 with self.subTest(rel=rel):
                     self.assertIn(WRITE_AHEAD, text)
@@ -64,7 +64,7 @@ class SingleWriterClauseTest(unittest.TestCase):
     def test_role_templates_share_one_sentence(self):
         for runtime in RUNTIMES:
             for role in ROLES:
-                rel = f"templates/agents/{runtime}/{role}.md"
+                rel = f"templates/agents/_shared/{role}.body.md"
                 with self.subTest(rel=rel):
                     self.assertIn(SINGLE_WRITER, read(rel))
 
@@ -96,7 +96,7 @@ class HelmThresholdTest(unittest.TestCase):
 
     def test_helm_templates_declare_config_keys(self):
         for runtime in RUNTIMES:
-            text = read(f"templates/agents/{runtime}/helm.md")
+            text = read(f"templates/agents/_shared/helm.body.md")
             with self.subTest(runtime=runtime):
                 self.assertIn("helm.ctxWarn", text)
                 self.assertIn("helm.ctxHandoff", text)

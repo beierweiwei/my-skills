@@ -80,7 +80,7 @@ class LengthGateTest(unittest.TestCase):
         self.assertTrue(any("函数" in item for item in failures), failures)
 
     def test_template_budget_fails(self) -> None:
-        rel = "templates/agents/qoder/builder.md"
+        rel = "templates/agents/_shared/builder.body.md"
         self.write(rel, "line\n" * 51)
         failures = pc.gate_length(self.tmp, self.tmp, [rel],
                                   baseline=self.EMPTY)

@@ -24,12 +24,12 @@ from crew_cli.core import template_include as template_include  # noqa: E402
 FACES = (
     "templates/agents/_shared/helm.body.md",
     "templates/agents/_shared/firstmate.body.md",
-    "templates/agents/claude/helm.md",
-    "templates/agents/claude/firstmate.md",
-    "templates/agents/qoder/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 
 
@@ -46,13 +46,12 @@ class ReportingBoundaryRenderTest(unittest.TestCase):
             self.assertIn("A5.6 仅主动呈报用", text, rel)
 
     def test_standalone_firstmate_face_keeps_own_sentence(self):
-        # S3 起 opencode/firstmate 也 include 共享正文，单一正文仍保留该句。
-        text = (SKILL_ROOT / "templates/agents/opencode/firstmate.md").read_text(
+        # T319 后共享正文即唯一角色面，不再依赖模板 include 指针。
+        text = (SKILL_ROOT / "templates/agents/_shared/firstmate.body.md").read_text(
             encoding="utf-8")
-        self.assertIn("{{include:templates/agents/_shared/firstmate.body.md}}",
-                      text)
+        self.assertNotIn("{{include:", text)
         self.assertIn("Captain 问是否完成", self.rendered(
-            "templates/agents/opencode/firstmate.md"))
+            "templates/agents/_shared/firstmate.body.md"))
 
 
 if __name__ == "__main__":

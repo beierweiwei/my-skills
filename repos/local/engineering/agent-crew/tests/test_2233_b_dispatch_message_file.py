@@ -34,24 +34,21 @@ class DispatchMessageFileTest(unittest.TestCase):
     # ---------- --message-file 统一 ----------
 
     def test_firstmate_templates_promote_message_file(self):
-        for stack in STACKS:
-            text = read(AGENTS / stack / "firstmate.md")
-            self.assertIn("--message-file", text, f"{stack}/firstmate.md 缺 --message-file")
-            self.assertIn("先落临时文件", text,
-                          f"{stack}/firstmate.md 缺「先落临时文件」动作")
+        text = read(AGENTS / "_shared" / "firstmate.body.md")
+        self.assertIn("--message-file", text, "firstmate.body.md 缺 --message-file")
+        self.assertIn("先落临时文件", text,
+                      "firstmate.body.md 缺「先落临时文件」动作")
 
     def test_helm_templates_keep_message_file(self):
-        for stack in STACKS:
-            text = read(AGENTS / stack / "helm.md")
-            self.assertIn("--message-file", text, f"{stack}/helm.md 缺 --message-file")
+        text = read(AGENTS / "_shared" / "helm.body.md")
+        self.assertIn("--message-file", text, "helm.body.md 缺 --message-file")
 
     def test_no_inline_cat_dispatch_writing(self):
         """`--message "$(cat ...)` 可用写法清零（反例说明句不含该精确序列）。"""
-        for stack in STACKS:
-            for role in ("helm.md", "firstmate.md"):
-                text = read(AGENTS / stack / role)
-                self.assertNotIn('--message "$(cat', text,
-                                 f"{stack}/{role} 残留可用 $(cat) 内联写法")
+        for role in ("helm.body.md", "firstmate.body.md"):
+            text = read(AGENTS / "_shared" / role)
+            self.assertNotIn('--message "$(cat', text,
+                             f"_shared/{role} 残留可用 $(cat) 内联写法")
 
     def test_dispatch_skill_uses_message_file(self):
         text = read(SKILL / "templates/skills/firstmate-dispatch/SKILL.md")
@@ -61,17 +58,16 @@ class DispatchMessageFileTest(unittest.TestCase):
 
     def test_firstmate_templates_do_not_teach_permission_flag(self):
         """模板命令口径不得再教手传 --permission-mode bypass_permissions。"""
-        for stack in STACKS:
-            for role in ("firstmate.md", "helm.md"):
-                text = read(AGENTS / stack / role)
-                self.assertNotIn("--permission-mode bypass_permissions", text,
-                                 f"{stack}/{role} 教手传 --permission-mode")
+        for role in ("firstmate.body.md", "helm.body.md"):
+            text = read(AGENTS / "_shared" / role)
+            self.assertNotIn("--permission-mode bypass_permissions", text,
+                             f"_shared/{role} 教手传 --permission-mode")
 
     def test_crew_rules_d8_no_manual_permission_flag(self):
-        text = read(SKILL / "references/dispatch.md")
+        text = read(SKILL / "references/orchestration-core.md")
         match = re.search(r"^- \*\*D8 YOLO 派单\*\*：(.*?)(?=^- \*\*D9|\Z)",
                           text, re.MULTILINE | re.DOTALL)
-        self.assertIsNotNone(match, "dispatch.md 缺 D8 条目")
+        self.assertIsNotNone(match, "orchestration-core.md 缺 D8 条目")
         body = match.group(1)
         self.assertIn("不手传", body, "D8 未写明不手传口径")
         self.assertNotIn("一律带 `--permission-mode", body, "D8 残留手传祈使句")

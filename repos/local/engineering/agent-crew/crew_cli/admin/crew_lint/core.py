@@ -19,20 +19,6 @@ ROLE_PREFIX = "templates/agents/"
 
 BUDGETS: tuple[tuple[str, int], ...] = (
     ("templates/AGENTS-编排节.md", 150),
-    ("templates/agents/qoder/helm.md", 80),
-    ("templates/agents/qoder/firstmate.md", 80),
-    ("templates/agents/qoder/builder.md", 50),
-    ("templates/agents/qoder/planner.md", 50),
-    ("templates/agents/qoder/reviewer.md", 50),
-    ("templates/agents/qoder/runner.md", 50),
-    ("templates/agents/qoder/scout.md", 50),
-    ("templates/agents/opencode/helm.md", 80),
-    ("templates/agents/opencode/firstmate.md", 80),
-    ("templates/agents/opencode/builder.md", 50),
-    ("templates/agents/opencode/planner.md", 50),
-    ("templates/agents/opencode/reviewer.md", 50),
-    ("templates/agents/opencode/runner.md", 50),
-    ("templates/agents/opencode/scout.md", 50),
     ("templates/agents/_shared/helm.body.md", 80),
     ("templates/agents/_shared/firstmate.body.md", 80),
     ("templates/agents/_shared/builder.body.md", 50),
@@ -57,7 +43,6 @@ CREW_MSG_FILE = "scripts/crew-msg.py"
 # S1 索引计划：编号 → 允许的唯一正文文档（设计 §4 路由表 + §3.1 文件树）。
 PLANNED_DOCS = {
     "orchestration-core.md",
-    "dispatch.md",
     "parallel-worktree.md",
     "review.md",
     "receipts.md",
@@ -71,12 +56,11 @@ PLANNED_IDS = (
     | {f"W{i}" for i in range(1, 6)}
     | {f"WT{i}" for i in range(1, 6)}
     | {f"O{i}" for i in range(1, 4)}
-    | {f"F{i}" for i in range(1, 18)}
+    | {f"F{i}" for i in range(1, 18) if i not in (11, 12)}
     | {f"P{i}" for i in range(1, 4)}
-    | {f"G{i}" for i in range(1, 8)}
+    | {"G6", "G7"}
     | {"S1", "S2", "S3", "S4"}
     | {f"S4.{i}" for i in range(1, 9)}
-    | {"X1", "X2"}
     | {f"A{i}" for i in range(1, 6)}
     | {f"VR{i}" for i in range(1, 7)}
 )
@@ -87,26 +71,26 @@ DEF_HEADING_RE = re.compile(
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+\.md)\)")
 # 角色 → 允许引用的 references 文档（设计 §3.3 矩阵 + 兼容索引页）。
 ROLE_DOC_ALLOWED = {
-    "helm": {"orchestration-core.md", "dispatch.md", "parallel-worktree.md",
-             "review.md", "plan-discipline.md", "herdr-cheatsheet.md",
+    "helm": {"orchestration-core.md", "parallel-worktree.md",
+             "review.md", "herdr-cheatsheet.md",
              "crew-acceptance.md", "receipts.md", "reporting.md",
-             "crew-rules.md", "role-extension.md"},
-    "firstmate": {"orchestration-core.md", "dispatch.md", "parallel-worktree.md",
-                  "review.md", "plan-discipline.md", "herdr-cheatsheet.md",
+             "crew-rules.md"},
+    "firstmate": {"orchestration-core.md", "parallel-worktree.md",
+                  "review.md", "herdr-cheatsheet.md",
                   "crew-acceptance.md", "receipts.md", "reporting.md",
-                  "crew-rules.md", "role-extension.md"},
+                  "crew-rules.md"},
     "planner": {"receipts.md", "crew-acceptance.md", "crew-rules.md",
-                "orchestration-core.md", "role-extension.md"},
+                "orchestration-core.md"},
     "builder": {"receipts.md", "verification-redlines.md",
                 "crew-acceptance.md", "crew-rules.md",
-                "orchestration-core.md", "plan-discipline.md", "role-extension.md"},  # noqa: E501
+                "orchestration-core.md"},
     "reviewer": {"receipts.md", "review.md", "verification-redlines.md",
-                 "crew-acceptance.md", "crew-rules.md", "orchestration-core.md", "role-extension.md"},  # noqa: E501
+                 "crew-acceptance.md", "crew-rules.md", "orchestration-core.md"},
     "runner": {"receipts.md", "verification-redlines.md",
                "crew-acceptance.md", "herdr-cheatsheet.md", "crew-rules.md",
-               "orchestration-core.md", "role-extension.md"},
+               "orchestration-core.md"},
     "scout": {"receipts.md", "crew-acceptance.md", "crew-rules.md",
-              "orchestration-core.md", "role-extension.md"},
+              "orchestration-core.md"},
 }
 ROLE_TOKEN_DOCS = {"{{crew_rules}}": "crew-rules.md",
                    "{{crew_acceptance}}": "crew-acceptance.md"}
@@ -159,12 +143,6 @@ SHARED_RUNTIME_EXCEPTIONS = {
 REPORTING_SPLIT_FILES = (
     "templates/agents/_shared/helm.body.md",
     "templates/agents/_shared/firstmate.body.md",
-    "templates/agents/claude/helm.md",
-    "templates/agents/claude/firstmate.md",
-    "templates/agents/qoder/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/opencode/firstmate.md",
 )
 REPORTING_SPLIT_REQUIRED = (
     ("三句", "日常三句"),
@@ -247,6 +225,11 @@ def parse_defined_ids(root: Path) -> tuple[set[str], set[str], set[str]]:
     acceptance_text = read_text(acceptance_path)
     acceptance = set(A_HEADING_RE.findall(acceptance_text))
     acceptance.update(A_BOLD_RE.findall(acceptance_text))
+    reporting_path = root / "references/reporting.md"
+    if reporting_path.is_file():
+        reporting_text = read_text(reporting_path)
+        acceptance.update(A_HEADING_RE.findall(reporting_text))
+        acceptance.update(A_BOLD_RE.findall(reporting_text))
     redlines: set[str] = set()
     redlines_path = root / REDLINES_FILE
     if redlines_path.is_file():

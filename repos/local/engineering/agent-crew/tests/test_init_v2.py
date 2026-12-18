@@ -185,7 +185,7 @@ class InitV2Test(unittest.TestCase):
         self.assertIn("项目技能目录", block)
         for rel in ("references/crew-rules.md", "references/crew-acceptance.md",
                     "references/verification-redlines.md",
-                    "references/orchestration-core.md", "plan-discipline.md",
+                    "references/orchestration-core.md",
                     "herdr-cheatsheet.md", "templates/playbooks/",
                     "templates/playbooks/README.md", "SKILL.md", "CHANGELOG.md"):
             self.assertIn(rel, block)

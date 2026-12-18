@@ -8,13 +8,13 @@
 工位：starting -> working -> blocked/done -> closed；
       blocked <-> working；idle ≠ done；done 需回执；只有 closed 才删注册表记录。
 真源：plan 仍是任务状态真源；本脚本只校验交付前置条件、追加事件、重放派生状态，不写 .planning。
-事件：<git-common-dir>/crew/events.jsonl，一行一事件；应用状态可完全由日志重放重建。
+事件：<主仓根>/.crew/runtime/events.jsonl，一行一事件；应用状态可完全由日志重放重建。
 幂等：幂等键 = <kind>:<id>:<目标状态>:<revision>；同键重复 transition 返回 0 且不追加事件。
 并发：flock 排他锁 + 单次写入 + fsync；崩溃留下的末尾半行/损坏行由 recover 清理。
 校验：工单/回执/占用/评审/抽验/归档工件由脚本检查；正常路径低输出。
 退出码：0 成功（含幂等重复）；2 非法迁移或前置条件不满足；3 事件日志损坏（先 recover）。
 
-工件约定（均在 <git-common-dir>/crew/，由 crew_paths.crew_dir 解析）：
+工件约定（均在主仓根 .crew/runtime/，由 crew_paths.crew_dir 解析）：
   tickets/<id>.json   工单：goal|目标、acceptance|验收断言、boundary|边界规则（非空）
   inbox/*.json        回执：task、status(done|blocked|captain)、commit
                       （+可选 worktree/branch；旧 changed_files[] 可读）、

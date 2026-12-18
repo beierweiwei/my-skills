@@ -40,6 +40,16 @@ def write_lines(path: Path, *, target_bytes: int, line: bytes) -> int:
     return written
 
 
+class GuardOpsDocsTest(unittest.TestCase):
+    def test_cheatsheet_keeps_guard_ops_minimum(self):
+        text = (_support.SKILL_ROOT / "references" / "herdr-cheatsheet.md"
+                ).read_text(encoding="utf-8")
+        for keyword in ("guard.logMaxMB", "guard.logKeepMB",
+                        "guard.stateTtlHours", "guard.ctxAlertArchiveMaxLines",
+                        "KillMode=process"):
+            self.assertIn(keyword, text, f"cheatsheet 缺 guard 运维口径：{keyword}")
+
+
 class RotateLogTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

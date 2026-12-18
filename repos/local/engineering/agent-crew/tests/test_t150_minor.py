@@ -114,16 +114,6 @@ class GitStatusPathsTest(unittest.TestCase):
         self.assertEqual(["new.py"], coverage["uncovered"])
 
 
-class G2WordingTest(unittest.TestCase):
-    def test_g2_matches_cooldown_implementation(self):
-        text = (SKILL_ROOT / "references" / "orchestration-core.md").read_text(
-            encoding="utf-8")
-        g2 = next(line for line in text.splitlines()
-                  if line.startswith("- **G2"))
-        self.assertIn("叫醒成功后刷新全局冷却以抑制空闲兜底", g2)
-        self.assertNotIn("共用全局冷却", g2)
-
-
 class FirstReportFingerprintTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

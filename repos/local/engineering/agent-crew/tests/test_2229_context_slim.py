@@ -234,7 +234,7 @@ class S6HandoffReadBytesTest(CrewDirTestBase):
 
     def test_s6_template_and_guard_prompt_grep(self):
         for runtime in ("qoder", "opencode", "claude"):
-            helm = template_loader.read_template(f"templates/agents/{runtime}/helm.md", _SKILL_ROOT_REL)
+            helm = template_loader.read_template(f"templates/agents/_shared/helm.body.md", _SKILL_ROOT_REL)
             self.assertIn("首报须带 `handoff_read_bytes=<n>`", helm,
                           f"{runtime} helm 首报格式")
             self.assertIn("--handoff-read-bytes", helm, f"{runtime} helm 写入命令")
@@ -440,7 +440,7 @@ class S4HandoverHardCapTest(unittest.TestCase):
         self.assertNotIn("输出均硬 ≤32KB", src, "docstring 口径同步")
         self.assertNotIn("≤32KB 交接摘要", src, "模块头注释口径同步")
         for runtime in ("qoder", "opencode", "claude"):
-            text = template_loader.read_template(f"templates/agents/{runtime}/helm.md", _SKILL_ROOT_REL)
+            text = template_loader.read_template(f"templates/agents/_shared/helm.body.md", _SKILL_ROOT_REL)
             self.assertIn("输出 ≤1KB", text,
                           f"{runtime} helm 模板输出上限表述同步")
             self.assertIn("degraded ≤8KB", text, "degraded 读取预算保持")
@@ -492,30 +492,30 @@ class S5NextStepUnfinishedTest(unittest.TestCase):
 
     def test_s5_templates_grep_six_files(self):
         for runtime in ("qoder", "opencode", "claude"):
-            helm = template_loader.read_template(f"templates/agents/{runtime}/helm.md", _SKILL_ROOT_REL)
+            helm = template_loader.read_template(f"templates/agents/_shared/helm.body.md", _SKILL_ROOT_REL)
             self.assertIn("首报读取范围（硬，S1 起）", helm, f"{runtime} helm 读取范围")
             self.assertIn("快照", helm, f"{runtime} helm 快照口径")
             self.assertIn("pending_receipts", helm, f"{runtime} helm 回执口径")
-            firstmate = template_loader.read_template(f"templates/agents/{runtime}/firstmate.md", _SKILL_ROOT_REL)
+            firstmate = template_loader.read_template(f"templates/agents/_shared/firstmate.body.md", _SKILL_ROOT_REL)
             self.assertIn("Next Step 未完成首条", firstmate, f"{runtime} firstmate 换舵段")
 
 
 # ---------------------------------------------------------------------------
-# 版本 2.2.116 四处一致（release-check version.source 口径）
+# 版本 2.2.117 四处一致（release-check version.source 口径）
 # ---------------------------------------------------------------------------
 
 
 class Version2229Test(unittest.TestCase):
     def test_version_four_places_consistent(self):
         skill = (_SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("version: 2.2.116", skill, "SKILL.md frontmatter version")
-        self.assertIn("（v2.2.116）", skill, "SKILL.md 标题版本")
+        self.assertIn("version: 2.2.117", skill, "SKILL.md frontmatter version")
+        self.assertIn("（v2.2.117）", skill, "SKILL.md 标题版本")
         changelog = (_SKILL_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         top = re.search(r"^## (2\.2\.\d+)", changelog, flags=re.MULTILINE)
         self.assertIsNotNone(top, "CHANGELOG 缺少发布段")
-        self.assertEqual("2.2.116", top.group(1), "CHANGELOG 顶部发布段应为 2.2.116")
+        self.assertEqual("2.2.117", top.group(1), "CHANGELOG 顶部发布段应为 2.2.117")
         init_src = (_SKILL_ROOT / "crew_cli" / "admin" / "init" / "common.py").read_text(encoding="utf-8")
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.116"', init_src)
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.117"', init_src)
 
 
 if __name__ == "__main__":

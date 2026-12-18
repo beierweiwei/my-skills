@@ -182,25 +182,5 @@ class PendingApprovalsStatusAgnosticTest(unittest.TestCase):
                 self.assertEqual(1, len(items), "status 不得过滤审批返回")
 
 
-class G2RulesTextTest(unittest.TestCase):
-    """S5：crew-rules.md G2 正文同步（快速叫醒条款 + idleWakeRounds 漂移修正）。"""
-
-    def read_g2(self) -> str:
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from rule_docs import rule_text
-        return rule_text("G2")
-
-    def test_g2_has_diff_edge_wake_clause(self):
-        g2 = self.read_g2()
-        self.assertIn("从 working 消失", g2, "G2 须写明完成差集边沿语义")
-        self.assertIn("不要求有待办", g2, "G2 须写明无待办也触发（去「且有待办」前提）")
-
-    def test_g2_idle_wake_rounds_points_to_config(self):
-        g2 = self.read_g2()
-        self.assertIn("idleWakeRounds", g2, "G2 须保留空闲兜底开关")
-        self.assertIn("crew guard --help", g2, "G2 参数默认值须指向可查来源")
-
-
 if __name__ == "__main__":
     unittest.main()

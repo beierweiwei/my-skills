@@ -26,22 +26,22 @@ from rule_docs import rule_text  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RULES = "references/crew-rules.md"
 CORE = "references/orchestration-core.md"
-DISPATCH = "references/dispatch.md"
+DISPATCH = "references/orchestration-core.md"
 RECEIPTS = "references/receipts.md"
 RELEASE_PLAYBOOK = "templates/playbooks/release.md"
 MAINTAIN_PLAYBOOK = "templates/playbooks/maintain-verification.md"
 HELM = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/opencode/helm.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
 )
 FIRSTMATE = (
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 HELM_FIRSTMATE = (*HELM, *FIRSTMATE)
 RUNNER = (
-    "templates/agents/qoder/runner.md",
-    "templates/agents/opencode/runner.md",
+    "templates/agents/_shared/runner.body.md",
+    "templates/agents/_shared/runner.body.md",
 )
 FIRSTMATE_RUNNER = (*FIRSTMATE, *RUNNER)
 CHANGED = (RULES, *HELM_FIRSTMATE, *RUNNER)
@@ -128,9 +128,9 @@ class VerificationGateTest(unittest.TestCase):
             "命令 → 通过/失败",
             "不可复跑场景",
             "grep/lint/schema 测试为主证据",
-            "smoke feature 为辅证",
         ):
             self.assertIn(keyword, text, f"F6 缺少：{keyword}")
+        self.assertNotIn("smoke feature", text)
 
     def test_f6_snapshot(self):
         self.assertIn(F6_SNAPSHOT, rule_text("F6"))
@@ -254,7 +254,7 @@ class HelmTrimRestoreTest(unittest.TestCase):
     """P2-1：qoder/helm 越界删减恢复（临时文件/不 --wait）。"""
 
     def test_qoder_helm_keeps_dispatch_discipline(self):
-        text = read("templates/agents/qoder/helm.md")
+        text = read("templates/agents/_shared/helm.body.md")
         self.assertIn("派单先落临时文件", text)
         self.assertIn("不 `--wait`/轮询", text)
 
@@ -275,8 +275,7 @@ class AllRoleReportingTest(unittest.TestCase):
         ):
             self.assertIn(phrase, receipts, f"{RECEIPTS} 缺少编排问题上报规则：{phrase}")
         for name in self.ROLES:
-            for rel in (f"templates/agents/_shared/{name}.body.md",
-                        f"templates/agents/opencode/{name}.md"):
+            for rel in (f"templates/agents/_shared/{name}.body.md",):
                 text = read(rel)
                 with self.subTest(rel=rel):
                     self.assertIn("编排问题", text)
@@ -296,9 +295,9 @@ class HelmReportingTest(unittest.TestCase):
 
     def test_helm_templates_report_summary(self):
         for rel in ("templates/agents/_shared/helm.body.md",
-                    "templates/agents/qoder/helm.md",
-                    "templates/agents/claude/helm.md",
-                    "templates/agents/opencode/helm.md"):
+                    "templates/agents/_shared/helm.body.md",
+                    "templates/agents/_shared/helm.body.md",
+                    "templates/agents/_shared/helm.body.md"):
             text = read(rel)
             with self.subTest(rel=rel):
                 self.assertIn("汇总 worker 上报的编排问题", text)
@@ -323,7 +322,7 @@ class CostCapTest(unittest.TestCase):
 
     def test_builder_templates_cost_cap_and_root_cause(self):
         for rel in ("templates/agents/_shared/builder.body.md",
-                    "templates/agents/opencode/builder.md"):
+                    "templates/agents/_shared/builder.body.md"):
             text = read(rel)
             with self.subTest(rel=rel):
                 self.assertIn("未找到根因不得改码", text)
@@ -333,27 +332,25 @@ class CostCapTest(unittest.TestCase):
 class CredentialRedlineTest(unittest.TestCase):
     """D. FB-023：凭据存放边界、复制禁区、上抛与检查器取舍。"""
 
-    def test_x2_credential_clause(self):
-        text = rule_text("X2")
-        self.assertIn(X2_SNAPSHOT, text)
-        for keyword in (
-            "凭据/会话文件",
-            ".scratch/",
-            "0600",
-            "平台 env",
-            "禁止复制进仓库、平台、共享目录、证据与对话",
-            "涉凭据操作上抛 Captain",
-        ):
-            self.assertIn(keyword, text, f"X2 缺少：{keyword}")
-        self.assertIn("红线优先于 F12", read(CORE))
+    def test_x1_x2_section_removed_from_core(self):
+        core = read(CORE)
+        self.assertNotIn("**X1 ", core)
+        self.assertNotIn("**X2 ", core)
+        self.assertNotIn("红线与授权（X1–X2）", core)
+        receipts = read("references/receipts.md")
+        self.assertNotIn("红线优先", receipts)
+        self.assertNotIn("涉凭据上抛 Captain", receipts)
+        for banned in ("凭据/会话文件只放", ".scratch/`（0600）", "平台 env"):
+            self.assertNotIn(banned, receipts, f"receipts 残留凭据落点限制：{banned}")
 
     def test_firstmate_runner_credential_selfcheck(self):
         """凭据句纯指针化——模板不复述 X2 条款，只留 receipts 指针+自检动作。"""
         for rel in FIRSTMATE_RUNNER:
             text = read(rel)
-            for keyword in ("凭据/会话文件按", "receipts.md", "回执与证据落点",
-                            "涉凭据一律上抛"):
+            for keyword in ("涉凭据一律上抛",):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
+            for banned in ("凭据/会话文件按", "只放 `.scratch/`", "平台 env"):
+                self.assertNotIn(banned, text, f"{rel} 残留凭据落点限制：{banned}")
             # 复述句必须清除（X2 为唯一正文）
             for zone in ("沙箱", "共享目录", "线程工作区"):
                 self.assertNotIn(zone, text, f"{rel} 残留 X2 落点复述：{zone}")
@@ -476,23 +473,14 @@ class HandoverBudgetTest(unittest.TestCase):
             for item in ("9.5KB", "8.5KB", "≤1KB", "degraded", "≤3"):
                 self.assertIn(item, budget, f"{rel} 读取量预算缺项：{item}")
 
-    def test_rules_f11_has_read_budget(self):
-        line = rule_text("F11")
-        for keyword in ("上下文预算", "crew plan status --brief", "32KB",
-                        "Decisions", "Deviation", "Backlog", "不整读"):
-            self.assertIn(keyword, line, f"F11 缺少：{keyword}")
-
-    def test_plan_discipline_handover_rule_has_read_budget(self):
-        text = read("references/plan-discipline.md")
+    def test_handover_rule_in_orchestration_core(self):
+        text = read("references/orchestration-core.md")
         line = next(
-            line for line in text.splitlines() if line.startswith("4. **交接一屏优先**")
+            line for line in text.splitlines() if "交接一屏优先" in line
         )
-        for keyword in ("orchestration-core.md", "F11"):
-            self.assertIn(keyword, line, f"§5.1 第 4 条缺少指针：{keyword}")
-        f11 = rule_text("F11")
-        for keyword in ("白名单", "crew plan status --brief", "32KB",
-                        "Decisions", "Deviation", "Backlog", "不整读"):
-            self.assertIn(keyword, f11, f"F11 缺少：{keyword}")
+        for keyword in ("crew plan status --handover", "看板未刷新或源 sha 不一致时禁止交接"):
+            self.assertIn(keyword, line, f"交接约束缺少：{keyword}")
+        self.assertNotIn("F11", line)
 
 
 class ModelSelectionTest(unittest.TestCase):
@@ -514,26 +502,26 @@ class ModelSelectionTest(unittest.TestCase):
                 "空＝通道默认",
                 "剧本文本不硬编码模型/后端",
                 "实际 backend/model 记回执/工位",
-                "references/dispatch.md",
+                "references/orchestration-core.md",
             ):
                 self.assertIn(keyword, text, f"{rel} 缺少：{keyword}")
         rules = read(DISPATCH)
         self.assertIn("`crew dispatch start --model <model>`", rules)
         self.assertIn("禁止绕过统一入口直调 claude", rules)
         readme = read("templates/playbooks/README.md")
-        self.assertIn("references/dispatch.md", readme)
+        self.assertIn("references/orchestration-core.md", readme)
         cheatsheet = read("references/herdr-cheatsheet.md")
         for keyword in (
             "backend=claude",
             "`crew claude run ...`",
             "headless",
             "--runtime claude",
-            "dispatch.md §0",
+            "orchestration-core.md §0",
         ):
             self.assertIn(keyword, cheatsheet, f"cheatsheet 缺少：{keyword}")
 
     def test_dispatch_model_selection(self):
-        """S14d/S2：模型选择规则唯一正文在 dispatch.md §0，剧本 README 只留指针。"""
+        """S14d/S2：模型选择规则唯一正文在 orchestration-core.md §0，剧本 README 只留指针。"""
         text = read(DISPATCH)
         for keyword in (
             "角色→模型选择",
@@ -568,7 +556,7 @@ class ModelSelectionTest(unittest.TestCase):
             self.assertIn(keyword, text, f"dispatch 缺少：{keyword}")
         self.assertNotIn("`agents.playbooks.<playbook>.<role>`", text)
         readme = read("templates/playbooks/README.md")
-        for pointer in ("references/dispatch.md", "角色→模型", "§0"):
+        for pointer in ("references/orchestration-core.md", "角色→模型", "§0"):
             self.assertIn(pointer, readme, f"README 缺少模型选择指针：{pointer}")
 
     def test_playbooks_have_no_hardcoded_model_or_backend(self):
@@ -584,16 +572,12 @@ class ModelSelectionTest(unittest.TestCase):
 
 
 class NotifyActiveStateTest(unittest.TestCase):
-    """S3：notify 目标活跃态判定口径。"""
+    """S3：notify 目标活跃态口径已由脚本实现，规则移出 core。"""
 
-    def test_notify_active_state_contract(self):
+    def test_notify_active_state_removed_from_core(self):
         text = read(CORE)
-        for keyword in (
-            "notify 目标活跃态判定",
-            "`idle/working`",
-            "其余状态拒绝",
-        ):
-            self.assertIn(keyword, text, f"{CORE} 缺少：{keyword}")
+        self.assertNotIn("跨项目通知（外部 agent）", text)
+        self.assertNotIn("notify 目标活跃态判定", text)
 
 
 class LintTest(unittest.TestCase):

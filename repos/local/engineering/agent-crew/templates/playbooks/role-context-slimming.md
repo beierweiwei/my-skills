@@ -1,5 +1,5 @@
 # 剧本：role-context-slimming（角色覆盖层与启动上下文瘦身）
-> 技能层通用剧本；项目同名剧本放 `.planning/playbooks/` 覆盖。规则正文见 `references/orchestration-core.md` §0「角色体积预算」与 F11。
+> 技能层通用剧本；项目同名剧本放 `.planning/playbooks/` 覆盖。规则正文见 `SKILL.md`「体积与块尺寸口径」。
 ## 适用与退出条件
 - 适用：项目启动 ctx 过大（组合产物超预算、CONTEXT/独立编排文件/BOOT 超预算），把规则正文移回技能源/项目 docs，只留动作、判据与指针；不适用技能源模板本体瘦身与单条修正。
 - 退出：覆盖层只留项目增量；doctor `role.overlay_budget`/`context.baseline` 不再 warn；交接读量回预算内。
@@ -28,7 +28,7 @@
 - **Status:** pending
 ### Phase 6: 交付
 - owner: firstmate
-- [ ] 交付体积表、迁移清单、未决项；结论记流 plan `## Decisions Made`
+- [ ] 交付体积表、迁移清单、未决项；结论用 `crew ops plan decision` 记流 plan `## Decisions Made`
 - **Status:** pending
 ## 跳过规则
 - 可跳过：Phase 4 无项目文件改动时跳过；不可跳过：基线量化、分诊清单、验证复算与证据。

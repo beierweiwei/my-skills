@@ -54,7 +54,7 @@ class ModelFlagStaticTest(unittest.TestCase):
         line = next(l for l in text.splitlines() if "**backend=claude" in l)
         self.assertIn("模型透传", line)
         self.assertNotIn("ANTHROPIC_MODEL", line)
-        dispatch = (SKILL / "references/dispatch.md").read_text(encoding="utf-8")
+        dispatch = (SKILL / "references/orchestration-core.md").read_text(encoding="utf-8")
         self.assertIn("--model", dispatch)
         self.assertNotIn("ANTHROPIC_MODEL", dispatch)
 

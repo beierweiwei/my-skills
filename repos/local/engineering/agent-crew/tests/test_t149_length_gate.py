@@ -34,12 +34,12 @@ class LengthGateDocsTest(unittest.TestCase):
         self.assertIn("F6", text)
         self.assertIn("切片", text)
         self.assertIn("定向检查", text)
-        self.assertIn(GATE_CMD, read(RECEIPTS))
+        self.assertNotIn(GATE_CMD, read(RECEIPTS))
 
     def test_receipts_md_requires_length_gate_in_evidence(self):
         text = read(RECEIPTS)
         self.assertIn("切片长度检查", text)
-        self.assertIn(GATE_CMD, text)
+        self.assertNotIn(GATE_CMD, text)
         self.assertIn("evidence", text)
         self.assertIn("长度", text)
 

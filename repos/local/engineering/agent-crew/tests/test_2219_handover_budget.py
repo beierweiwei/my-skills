@@ -10,7 +10,7 @@
 ③ 硬上限：stdout ≤32,768B（60KB+ 看板、100KB plan、50 条待 Captain、>50KB Next Step、
    超长 progress 夹具）；超限确定性截断并标注「已截断，详情见 plan」；只读不写文件。
 ④ 模板/规则同步：helm qoder/opencode「交接读取范围（硬）」明确 digest + brief + 活跃流
-   Next Step grep、不读整看板；plan-discipline §5.1 第 4 条与 crew-rules F11 同步预算新口径。
+   Next Step grep、不读整看板；orchestration-core 交接约束与 crew-rules F11 同步预算新口径。
 fixture 全部为中性占位内容，不含任何业务词。
 """
 
@@ -29,7 +29,6 @@ import _support  # noqa: E402
 import template_loader
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rule_docs import rule_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SPEC_PATH = REPO_ROOT / "scripts" / "plan-status.py"
@@ -41,10 +40,10 @@ _spec.loader.exec_module(ps)
 OUTPUT_CAP = 8192      # S4：`--handover` stdout 硬上限（原 BUDGET 断言改 8192）
 THRESHOLD = 32768      # 必读预算阈值（语义不变）
 HELM = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/opencode/helm.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
 )
-DISCIPLINE = "references/plan-discipline.md"
+CORE = "references/orchestration-core.md"
 RULES = "references/crew-rules.md"
 BUDGET_RE = re.compile(
     r"本次必读字节：(\d+)（阈值 32768；摘要 (\d+) / brief (\d+) / "
@@ -519,31 +518,20 @@ class TemplateRulesSyncTest(unittest.TestCase):
                 self.assertIn("输出 ≤1KB", budget)
                 self.assertIn("degraded", budget)
 
-    def test_plan_discipline_and_crew_rules_synced(self):
-        discipline = next(line for line in read(DISCIPLINE).splitlines()
-                          if line.startswith("4. **"))
-        # S2：§5.1.4 只留指针，交接预算正文唯一 owner 是 orchestration-core F11。
-        for keyword in ("交接一屏优先", "orchestration-core.md", "F11",
+    def test_handover_rule_and_crew_rules_synced(self):
+        discipline = next(line for line in read(CORE).splitlines()
+                          if "交接一屏优先" in line)
+        for keyword in ("交接一屏优先", "crew plan status --handover",
                         "看板未刷新或源 sha 不一致时禁止交接"):
-            self.assertIn(keyword, discipline, f"§5.1.4 缺少：{keyword}")
-        f11 = rule_text("F11")
-        for keyword in ("上下文预算", "≤32KB", "交接预算唯一正文",
-                        "只计实际要求读的段", "禁整读",
-                        "看板体量 ≤120 行且 ≤24KB",
-                        "输出硬 ≤8KB", "已截断，详情见 plan"):
-            self.assertIn(keyword, f11, f"F11 缺少：{keyword}")
+            self.assertIn(keyword, discipline, f"交接约束缺少：{keyword}")
+        self.assertNotIn("F11", discipline)
 
-    def test_status_grep_not_billed_in_discipline_and_helm(self):
-        # S-5/S2：白名单只计实际要求读的段（等价于 Status grep/整看板不计入预算）。
-        discipline = next(line for line in read(DISCIPLINE).splitlines()
-                          if line.startswith("4. **"))
-        self.assertIn("orchestration-core.md", discipline)
-        self.assertIn("F11", discipline)
+    def test_status_grep_not_billed_in_core_and_helm(self):
+        discipline = next(line for line in read(CORE).splitlines()
+                          if "交接一屏优先" in line)
+        self.assertIn("crew plan status --handover", discipline)
+        self.assertNotIn("F11", discipline)
         self.assertIn("看板未刷新或源 sha 不一致时禁止交接", discipline)
-        f11 = rule_text("F11")
-        self.assertIn("Next Step 未完成首条", f11)
-        self.assertIn("交接只读白名单", f11)
-        self.assertIn("只计实际要求读的段", f11)
         for rel in HELM:
             scope = next(
                 line for line in read(rel).splitlines() if "首报读取范围（硬，S1 起）" in line)

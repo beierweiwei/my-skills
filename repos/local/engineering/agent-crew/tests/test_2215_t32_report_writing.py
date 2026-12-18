@@ -40,28 +40,23 @@ TARGETS = (
     "templates/playbooks/release.md",
     "templates/playbooks/maintain-verification.md",
     "templates/_templates/ticket.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/qoder/reviewer.md",
-    "templates/agents/qoder/runner.md",
-    "templates/agents/opencode/firstmate.md",
-    "templates/agents/opencode/reviewer.md",
-    "templates/agents/opencode/runner.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/reviewer.body.md",
+    "templates/agents/_shared/runner.body.md",
 )
 
 ROLE_TARGETS = (
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/qoder/reviewer.md",
-    "templates/agents/qoder/runner.md",
-    "templates/agents/opencode/firstmate.md",
-    "templates/agents/opencode/reviewer.md",
-    "templates/agents/opencode/runner.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/reviewer.body.md",
+    "templates/agents/_shared/runner.body.md",
 )
-FIRSTMATE_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("firstmate.md"))
-REVIEWER_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("reviewer.md"))
-RUNNER_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("runner.md"))
+FIRSTMATE_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("firstmate.body.md"))
+REVIEWER_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("reviewer.body.md"))
+RUNNER_TARGETS = tuple(rel for rel in ROLE_TARGETS if rel.endswith("runner.body.md"))
 # S2/S3：报告落盘统一口径唯一正文在 references/receipts.md，模板/剧本只留指针。
 CLAUSE_OWNER = "references/receipts.md"
 LANDING_POINTER = "落盘通道见 `references/receipts.md`「回执与证据落点」"
+ROLE_LANDING_POINTER = "落盘通道见 `{{skill_root}}/references/receipts.md`「回执与证据落点」"
 RELEASE_POINTER = "报告落盘口径见 `maintain-verification.md`"
 REVIEWER_SIGNATURES = (
     "禁止正文进 Bash 命令文本",
@@ -113,7 +108,7 @@ class ReportWritingClauseTest(unittest.TestCase):
                         self.assertIn(signature, text, f"{rel} 缺少落盘签名：{signature}")
                 elif rel in (*FIRSTMATE_TARGETS, *RUNNER_TARGETS):
                     # firstmate / runner：动作清单只留 receipts 落盘通道指针。
-                    self.assertIn(LANDING_POINTER, text, f"{rel} 缺少落盘口径指针")
+                    self.assertIn(ROLE_LANDING_POINTER, text, f"{rel} 缺少落盘口径指针")
                 else:
                     self.fail(f"未分类落点：{rel}")
 
@@ -153,9 +148,9 @@ class ReportWritingClauseTest(unittest.TestCase):
         self.assertIn(CLAUSE_OWNER, chunk)
         self.assertIn("R2", chunk)
         receipts = read("references/receipts.md")
-        self.assertIn("报告落盘统一口径", receipts)
-        self.assertIn(CLAUSE, receipts)
-        self.assertIn("禁止正文进 Bash 命令文本", receipts)
+        self.assertNotIn("报告落盘统一口径", receipts)
+        self.assertNotIn(CLAUSE, receipts)
+        self.assertNotIn("禁止正文进 Bash 命令文本", receipts)
 
     def test_role_templates_clause_in_action_list(self):
         for rel in ROLE_TARGETS:
@@ -174,7 +169,7 @@ class ReportWritingClauseTest(unittest.TestCase):
                 elif rel in (*FIRSTMATE_TARGETS, *RUNNER_TARGETS):
                     # firstmate / runner：动作清单只留 receipts 落盘通道指针。
                     self.assertIn(CLAUSE_OWNER, chunk, f"{rel} 动作清单缺少落盘口径指针")
-                    self.assertIn(LANDING_POINTER, chunk, f"{rel} 动作清单缺少落盘通道指针")
+                    self.assertIn(ROLE_LANDING_POINTER, chunk, f"{rel} 动作清单缺少落盘通道指针")
                 else:
                     self.fail(f"未分类落点：{rel}")
 

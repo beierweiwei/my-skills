@@ -4,7 +4,7 @@
 覆盖：
 ① 三栈 7 角色模板展开后，`## 引用` 首条为统一的优先级口径；
 ② 旧误导措辞在技能源生产目录（templates/references/scripts，排除 tests）grep 清零；
-③ 规则正文（plan-discipline/crew-acceptance/firstmate-dispatch）同步优先级口径；
+③ 规则正文（crew-acceptance/firstmate-dispatch）同步优先级口径；
 ④ 角色文件体量较 T256 前下降/不增，旧角色摘录已移除；
 ⑤ 脚本已默认强制的校验细节不再在角色模板复述。
 """
@@ -44,13 +44,10 @@ BASELINE_BYTES = {
     "templates/agents/_shared/reviewer.body.md": 3771,
     "templates/agents/_shared/runner.body.md": 4163,
     "templates/agents/_shared/scout.body.md": 4207,
-    "templates/agents/opencode/builder.md": 6115,
-    "templates/agents/opencode/firstmate.md": 10866,
-    "templates/agents/opencode/helm.md": 5986,
-    "templates/agents/opencode/planner.md": 4075,
-    "templates/agents/opencode/reviewer.md": 6240,
-    "templates/agents/opencode/runner.md": 6376,
-    "templates/agents/opencode/scout.md": 4785,
+}
+OPENCODE_BASELINE_BYTES = {
+    "helm": 5986, "firstmate": 10866, "builder": 6115,
+    "planner": 4075, "reviewer": 6240, "runner": 6376, "scout": 4785,
 }
 
 
@@ -60,17 +57,16 @@ def read(rel: str) -> str:
 
 class PriorityWordingTest(unittest.TestCase):
     def test_all_role_templates_put_priority_line_first_under_citation(self):
-        for stack in STACKS:
-            for role in ROLES:
-                rel = f"templates/agents/{stack}/{role}.md"
-                text = template_loader.read_template(rel, SKILL)
-                with self.subTest(rel=rel):
-                    self.assertIn(PRIORITY_LINE, text)
-                    section = text.split("## 引用", 1)[1].split("\n## ", 1)[0]
-                    bullets = [line.strip() for line in section.splitlines()
-                               if line.strip().startswith("- ")]
-                    self.assertTrue(bullets, rel)
-                    self.assertIn(PRIORITY_LINE, bullets[0], rel)
+        for role in ROLES:
+            rel = SHARED % role
+            text = template_loader.read_template(rel, SKILL)
+            with self.subTest(rel=rel):
+                self.assertIn(PRIORITY_LINE, text)
+                section = text.split("## 引用", 1)[1].split("\n## ", 1)[0]
+                bullets = [line.strip() for line in section.splitlines()
+                           if line.strip().startswith("- ")]
+                self.assertTrue(bullets, rel)
+                self.assertIn(PRIORITY_LINE, bullets[0], rel)
 
     def test_old_misleading_phrases_are_gone_from_production_dirs(self):
         hits = []
@@ -93,8 +89,7 @@ class PriorityWordingTest(unittest.TestCase):
         self.assertEqual([], hits)
 
     def test_rule_docs_use_priority_wording(self):
-        for rel in ("references/plan-discipline.md",
-                    "references/crew-acceptance.md",
+        for rel in ("references/crew-acceptance.md",
                     "templates/skills/firstmate-dispatch/SKILL.md"):
             with self.subTest(rel=rel):
                 self.assertRegex(read(rel), r"项目[^。；\n]*优先级最高")
@@ -102,14 +97,12 @@ class PriorityWordingTest(unittest.TestCase):
 
 class SlimmingTest(unittest.TestCase):
     def test_role_files_did_not_grow(self):
-        # S3 起运行时补充正文收敛进 _shared body，同角色按同一文件集合
-        # （shared body + opencode 模板）合计体量对照 T256 前基线。
+        # T319 后角色正文唯一来源为 shared body；体量对照 T256 前
+        # shared body + opencode 模板合计基线（运行时元数据已移出文档）。
         for role in ROLES:
             shared = SHARED % role
-            opencode = f"templates/agents/opencode/{role}.md"
-            before = BASELINE_BYTES[shared] + BASELINE_BYTES[opencode]
-            size = (SKILL / shared).stat().st_size + (
-                SKILL / opencode).stat().st_size
+            before = BASELINE_BYTES[shared] + OPENCODE_BASELINE_BYTES[role]
+            size = (SKILL / shared).stat().st_size
             with self.subTest(role=role):
                 self.assertLessEqual(
                     size, before, f"{role} {size}B > {before}B")

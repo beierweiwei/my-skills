@@ -1,7 +1,7 @@
 # 项目角色扩展片段（说明）
 
 > 本目录是项目自有扩展区，由 init 首次生成说明文件，之后由项目维护；技能升级不覆盖。
-> 角色基类在技能源 `{{skill_root}}/templates/agents/`；项目角色文件用 `extends: skill:<role>` 继承。
+> 角色基类在技能源 `templates/agents/`；项目角色文件用 `extends: skill:<role>` 继承。
 
 ## 1. 用在哪里
 

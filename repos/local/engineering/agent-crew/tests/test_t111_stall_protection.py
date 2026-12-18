@@ -617,7 +617,7 @@ class RoleTemplateFirstReportRuleTest(unittest.TestCase):
         for stack in STACKS:
             for role in ROLES:
                 text = template_loader.read_template(
-                    f"templates/agents/{stack}/{role}.md", SKILL)
+                    f"templates/agents/_shared/{role}.body.md", SKILL)
                 with self.subTest(stack=stack, role=role):
                     self.assertRegex(text, FIRST_REPORT_RULE_RE)
                     self.assertIn(NO_CONFIRM_RULE, text)
@@ -625,7 +625,7 @@ class RoleTemplateFirstReportRuleTest(unittest.TestCase):
     def test_helm_has_no_receipt_pane_rule(self):
         for stack in STACKS:
             text = template_loader.read_template(
-                f"templates/agents/{stack}/helm.md", SKILL)
+                f"templates/agents/_shared/helm.body.md", SKILL)
             with self.subTest(stack=stack):
                 self.assertIn("pane read", text)
                 self.assertIn("无回执", text)

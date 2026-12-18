@@ -79,21 +79,28 @@ class ReceiptFieldBuildTest(unittest.TestCase):
             self._parse("--change-type", "新功能")
 
     def test_docs_map_english_ids_to_chinese(self):
-        # 英文 ID → 中文映射唯一正文在 receipts.md；ticket 给示例；VR5 只列英文 ID。
-        for rel in ("templates/_templates/ticket.md",
-                    "references/receipts.md"):
-            text = (SKILL_ROOT / rel).read_text(encoding="utf-8")
-            for ident in ("feature", "bugfix", "data-migration", "other"):
-                self.assertIn(ident, text, rel)
-            self.assertIn("新功能", text, rel)
+        # 英文 ID → 中文映射在 crew msg write --help；ticket 给示例；VR5 只列英文 ID。
+        ticket = (SKILL_ROOT / "templates/_templates/ticket.md").read_text(
+            encoding="utf-8")
+        for ident in ("feature", "bugfix", "data-migration", "other"):
+            self.assertIn(ident, ticket)
+        self.assertIn("新功能", ticket)
+        parser = cm.build_parser()
+        sub = next(action for action in parser._actions
+                   if getattr(action, "choices", None) and "write" in action.choices)
+        help_text = sub.choices["write"].format_help()
+        for ident in ("feature", "bugfix", "data-migration", "other"):
+            self.assertIn(ident, help_text, "crew msg write --help")
+        self.assertIn("新功能", help_text, "crew msg write --help")
+        for evidence_type in receipt_gate.EVIDENCE_TYPES:
+            self.assertIn(evidence_type, help_text, "crew msg write --help")
         vr = (SKILL_ROOT / "references/verification-redlines.md").read_text(
             encoding="utf-8")
         for ident in ("feature", "bugfix", "data-migration", "other"):
             self.assertIn(ident, vr)
         receipts = (SKILL_ROOT / "references/receipts.md").read_text(
             encoding="utf-8")
-        for evidence_type in receipt_gate.EVIDENCE_TYPES:
-            self.assertIn(evidence_type, receipts)
+        self.assertIn("crew msg write --help", receipts)
 
 
 class WorkFieldsGateTest(unittest.TestCase):

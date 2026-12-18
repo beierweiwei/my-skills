@@ -41,17 +41,17 @@ PROJECT_TYPE_MARKERS = (
 )
 TYPE_SUGGESTIONS = {
     "python": "Python：本树 `python3 -m venv .venv` 或软链主仓 `.venv`；"
-              "`.env*` 软链（0600）；playwright 浏览器装全局",
+              "`.env*` 按需从主仓复制；playwright 浏览器装全局",
     "node": "Node：`node_modules` 软链主仓或本树 `npm ci`；"
-            "`.env*`/`.npmrc` 软链（0600），包缓存走全局",
-    "go": "Go：module cache 走全局 `GOMODCACHE`；`vendor/` 按需软链或复制",
+            "`.env*`/`.npmrc` 按需从主仓复制，包缓存走全局",
+    "go": "Go：module cache 走全局 `GOMODCACHE`；`vendor/` 按需复制或软链",
     "java": "Java：`~/.m2`/`~/.gradle` 用全局缓存，不复制",
 }
-CONFIG_SUGGESTION = ("本地配置：`.env*`、`config.local.*` 软链主仓；"
-                     "`.planning/` 不复制（主仓唯一真源）；凭据只放 `.scratch/`（0600）或平台 env")
+CONFIG_SUGGESTION = ("本地配置：`.env*`、`config.local.*` 按需从主仓复制；"
+                     "`.planning/` 不复制（主仓唯一真源）")
 UNKNOWN_TYPE_SUGGESTION = ("未识别项目类型（顶层未见 package.json/pyproject.toml/"
                            "requirements.txt/go.mod/pom.xml 等）：仅给通用建议——"
-                           "`.env*`/`config.local.*` 软链主仓，依赖按项目文档手工补齐")
+                           "`.env*`/`config.local.*` 按需从主仓复制，依赖按项目文档手工补齐")
 
 
 # ---------- WT2：当前 cwd 归属校验 ----------
@@ -353,7 +353,7 @@ def env_diff(args: argparse.Namespace) -> int:
             print(f"  {row['branch']:24} {status}  {row['worktree']}")
         for suggestion in suggestions:
             print(f"建议: {suggestion}")
-        print("提示：本检查只报告，不复制、不判定失败（WT3 就绪证据以回执为准）")
+        print("提示：本检查只比对差异；缺失环境按需从主仓复制/安装（WT3 就绪证据以回执为准）")
     return 0
 
 

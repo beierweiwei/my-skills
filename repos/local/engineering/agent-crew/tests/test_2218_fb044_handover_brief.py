@@ -2,7 +2,7 @@
 """2.2.18 FB-044：交接一屏摘要（--brief）替代整看板（防回退）。
 
 ① 模板/规则 grep：helm 两版「交接读取范围（硬）」白名单以 `--brief` 一屏替代整看板，
-   看板仅按关键词 grep；`plan-discipline.md` §5.1 第 4 条与 `crew-rules.md` F11 同步口径。
+   看板仅按关键词 grep；`orchestration-core.md` 交接约束与 `crew-rules.md` F11 同步口径。
 ② --handover 预算分项：brief 字节计入且与 `--brief` 输出同口径复用；整看板不计入；
    超限提示保留；夹具激活流场景 ≤32KB。
 """
@@ -22,7 +22,6 @@ import _support  # noqa: E402
 import template_loader
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rule_docs import rule_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SPEC_PATH = REPO_ROOT / "scripts" / "plan-status.py"
@@ -32,10 +31,10 @@ sys.modules["plan_status_fb044"] = ps  # dataclass 注解解析需要模块已�
 _spec.loader.exec_module(ps)
 
 HELM = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/opencode/helm.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
 )
-DISCIPLINE = "references/plan-discipline.md"
+CORE = "references/orchestration-core.md"
 RULES = "references/crew-rules.md"
 BUDGET = 32768
 BRIEF_FIRST_ITEM = "只读白名单＝BOOT 一屏"
@@ -123,27 +122,20 @@ class TemplateRulesTest(unittest.TestCase):
                 self.assertIn("8.5KB", budget)
                 self.assertIn("degraded", budget)
 
-    def test_plan_discipline_rule4_synced(self):
-        text = read(DISCIPLINE)
+    def test_handover_rule4_synced(self):
+        text = read(CORE)
         line = next(
-            line for line in text.splitlines() if line.startswith("4. **"))
+            line for line in text.splitlines() if "交接一屏优先" in line)
         self.assertNotIn("交接看板优先", line)
         self.assertIn("交接一屏优先", line)
-        self.assertIn("orchestration-core.md", line)
-        self.assertIn("F11", line)
+        self.assertIn("crew plan status --handover", line)
+        self.assertNotIn("F11", line)
         self.assertIn("禁止交接", line)
-        # 交接白名单与预算细则已迁至 orchestration-core.md F11（唯一正文）。
-        core = rule_text("F11")
-        for keyword in ("crew plan status --brief", "禁翻 progress/看板", "白名单",
-                        "32KB", "Decisions", "Deviation", "Backlog", "不整读"):
-            self.assertIn(keyword, core, f"F11 缺少：{keyword}")
 
-    def test_core_f11_synced(self):
-        line = rule_text("F11")
-        self.assertIn("crew plan status --brief", line)
-        self.assertIn("禁翻 progress/看板", line)
-        for keyword in ("上下文预算", "32KB", "Decisions", "Deviation", "Backlog", "不整读"):
-            self.assertIn(keyword, line, f"F11 缺少：{keyword}")
+    def test_core_f11_removed(self):
+        core = read("references/orchestration-core.md")
+        self.assertNotIn("**F11 ", core)
+        self.assertNotIn("F1–F12", core)
 
 
 class HandoverBudgetTest(unittest.TestCase):

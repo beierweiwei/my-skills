@@ -52,7 +52,7 @@ class ProductionDocsNoAutoFlagTest(unittest.TestCase):
         self.assertEqual([], offenders, offenders)
 
     def test_d8_points_to_template_permission(self):
-        rules = read("references/dispatch.md")
+        rules = read("references/orchestration-core.md")
         self.assertIn("**D8 YOLO 派单**", rules)
         self.assertIn("角色模板", rules)
         self.assertIn("permission", rules)
@@ -60,18 +60,19 @@ class ProductionDocsNoAutoFlagTest(unittest.TestCase):
 
     def test_cheatsheet_points_to_template_permission(self):
         text = read("references/herdr-cheatsheet.md")
-        self.assertIn("dispatch.md D8", text)
-        rules = read("references/dispatch.md")
+        self.assertIn("orchestration-core.md D8", text)
+        rules = read("references/orchestration-core.md")
         self.assertIn("角色模板", rules)
         self.assertIn("agents.permissionMode", rules)
 
     def test_opencode_firstmate_has_no_cli_permission_flag(self):
-        text = read("templates/agents/opencode/firstmate.md")
+        from crew_cli.dispatch import role_base
+        text = read("templates/agents/_shared/firstmate.body.md")
         self.assertIn("D8 YOLO", text)
-        self.assertIn("permission:", text)
+        self.assertIn("permission:", role_base.frontmatter_text("opencode", "firstmate"))
         self.assertNotIn("--permission-mode bypass_permissions", text)
         self.assertNotIn("--permission-mode", text)
-        rules = read("references/dispatch.md")
+        rules = read("references/orchestration-core.md")
         self.assertIn("**D8 YOLO 派单**", rules)
         self.assertIn("角色模板 frontmatter `permission:` 块承担", rules)
         self.assertIn("所有角色无例外", rules)

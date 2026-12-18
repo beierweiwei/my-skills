@@ -23,7 +23,6 @@ import unittest
 from pathlib import Path
 
 import _support  # noqa: E402
-import template_loader
 
 SKILL = Path(__file__).resolve().parent.parent
 DISPATCH = SKILL / "scripts" / "dispatch.py"
@@ -66,7 +65,7 @@ class SharedBodyTest(unittest.TestCase):
                         self.skill / "templates/agents")
         refs = self.skill / "references"
         refs.mkdir()
-        for name in ("crew-rules.md", "crew-acceptance.md", "plan-discipline.md"):
+        for name in ("crew-rules.md", "crew-acceptance.md"):
             (refs / name).write_text(f"# {name}\n", encoding="utf-8")
         (self.skill / "SKILL.md").write_text(
             "---\nname: agent-crew\nversion: 9.9.9\n---\n# skill\n",
@@ -105,18 +104,14 @@ class SharedBodyTest(unittest.TestCase):
 
     # ---- ① ② 模板与共享正文 ----
 
-    def test_templates_reference_shared_body_once(self):
-        for runtime in ("qoder", "claude"):
-            for role in ROLES:
-                rel = f"templates/agents/{runtime}/{role}.md"
-                text = (self.skill / rel).read_text(encoding="utf-8")
-                expected = INCLUDE_LINE % role
-                with self.subTest(rel=rel):
-                    self.assertEqual(1, text.count("{{include:"), rel)
-                    self.assertIn(expected, text)
-                    shared = self.skill / f"templates/agents/_shared/{role}.body.md"
-                    self.assertTrue(shared.is_file(), shared)
-                    self.assertTrue(shared.read_text(encoding="utf-8").strip())
+    def test_shared_bodies_are_unique_base_source(self):
+        for role in ROLES:
+            shared = self.skill / f"templates/agents/_shared/{role}.body.md"
+            with self.subTest(role=role):
+                self.assertTrue(shared.is_file(), shared)
+                self.assertTrue(shared.read_text(encoding="utf-8").strip())
+        for runtime in ("qoder", "claude", "opencode"):
+            self.assertFalse((self.skill / f"templates/agents/{runtime}").exists())
 
     # ---- ③ compose 展开 ----
 
@@ -140,11 +135,17 @@ class SharedBodyTest(unittest.TestCase):
 
     # ---- ③b 产物结构 ----
 
+    def _base_text(self, runtime: str, role: str) -> str:
+        from crew_cli.dispatch import role_base
+        spec = dispatch_mod.CORE_ROLES[role]
+        shared = (self.skill / f"templates/agents/_shared/{role}.body.md"
+                  ).read_text(encoding="utf-8")
+        return role_base.base_role_text(runtime, role, spec, shared)
+
     def test_expanded_templates_have_no_duplicate_h2_headings(self):
-        for runtime in ("qoder", "claude"):
+        for runtime in ("qoder", "claude", "opencode"):
             for role in ROLES:
-                text = template_loader.read_template(
-                    f"templates/agents/{runtime}/{role}.md", self.skill)
+                text = self._base_text(runtime, role)
                 heads = [
                     line.strip() for line in text.splitlines()
                     if line.startswith("## ")
@@ -154,24 +155,21 @@ class SharedBodyTest(unittest.TestCase):
 
     def test_runtime_sections_have_no_work_item_ids(self):
         pattern = re.compile(r"\b(?:T\d+|FB-\d+|2\.2\.\d+)\b")
-        for runtime in ("qoder", "claude"):
+        for runtime in ("qoder", "claude", "opencode"):
             for role in ROLES:
-                text = (self.skill / f"templates/agents/{runtime}/{role}.md"
-                        ).read_text(encoding="utf-8")
+                text = self._base_text(runtime, role)
                 with self.subTest(runtime=runtime, role=role):
                     self.assertIsNone(pattern.search(text), text[:80])
 
     # ---- ④ ⑤ include 失败 ----
 
-    def _rewrite_include(self, value: str) -> None:
-        path = self.skill / "templates/agents/qoder/builder.md"
-        text = path.read_text(encoding="utf-8")
-        start = text.index("{{include:")
-        end = text.index("}}", start) + 2
-        path.write_text(text[:start] + value + text[end:], encoding="utf-8")
+    def _append_include(self, value: str) -> None:
+        path = self.skill / "templates/agents/_shared/builder.body.md"
+        path.write_text(path.read_text(encoding="utf-8") + "\n" + value + "\n",
+                        encoding="utf-8")
 
     def test_missing_include_fails(self):
-        self._rewrite_include(
+        self._append_include(
             "{{include:templates/agents/_shared/not-there.body.md}}")
         outcome = self.compose()
         self.assertFalse(outcome.ok)
@@ -179,7 +177,7 @@ class SharedBodyTest(unittest.TestCase):
                         outcome.errors)
 
     def test_include_outside_skill_root_fails(self):
-        self._rewrite_include("{{include:../outside.body.md}}")
+        self._append_include("{{include:../outside.body.md}}")
         outcome = self.compose()
         self.assertFalse(outcome.ok)
         self.assertTrue(any("越出技能根" in err for err in outcome.errors),

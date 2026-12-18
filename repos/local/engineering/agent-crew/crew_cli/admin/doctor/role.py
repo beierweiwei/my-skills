@@ -133,18 +133,10 @@ class RoleChecks:
                 parsed, entry["id"], entry["runtime"], entry["custom"]))
             if entry["runtime"] == "opencode" and not entry["custom"]:
                 parsed_full, error = self._parse_role(entry)
-                if not error and self.skill_root():
-                    descriptor = parsed_full.get("descriptor") or {}
-                    extends = descriptor.get("extends")
-                    base_role = extends[6:] if isinstance(extends, str) and extends.startswith("skill:") else None  # noqa: E501
-                    base_path = (self.skill_root() / "templates/agents/opencode"
-                                 / f"{base_role}.md")
-                    base_text = read_text(base_path) if base_role else None
-                    base_fm, _ = dispatch_lib.split_frontmatter(base_text or "")
-                    base_mode = dispatch_lib.scalar(
-                        (base_fm or {}).get("fields", {}).get("mode", ""))
+                if not error:
                     mode = dispatch_lib.scalar(frontmatter["fields"].get("mode", ""))
-                    if base_mode and mode and mode != base_mode:
+                    base_mode = dispatch_lib.OPENCODE_MODE
+                    if mode and mode != base_mode:
                         problems.append(
                             f"{rel}: mode={mode!r} 必须等于基类 {base_mode!r}")
         if problems:
@@ -604,6 +596,6 @@ class RoleChecks:
                 "；".join(problems[:10]),
                 next=("迁移：crew upgrade --apply --confirm "
                       "（或 crew init --yes）；旧 .git/crew → .crew/runtime，"
-                      "旧 runtime 角色文件清理；说明见 references/role-extension.md"),
+                      "旧 runtime 角色文件清理；说明见 SKILL.md「.crew/ 布局、迁移与校验」"),
             )
         return Result("role.legacy_layout", "pass", "无旧布局残留（.crew 统一布局）")

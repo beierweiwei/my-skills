@@ -58,7 +58,7 @@ class Fb041WorkerReceiptPairingTest(unittest.TestCase):
         for stack in STACKS:
             for role in ("runner", "scout"):
                 with self.subTest(stack=stack, role=role):
-                    text = read(f"templates/agents/{stack}/{role}.md")
+                    text = read(f"templates/agents/_shared/{role}.body.md")
                     # S3 共享正文：runner/scout 完成门槛均在动作清单条目 4。
                     item = action_item(text, "4")
                     self.assertIn(PAIR_NEEDLE, item,
@@ -73,7 +73,7 @@ class Fb041WorkerReceiptPairingTest(unittest.TestCase):
     def test_reviewer_keeps_existing_pairing_gate(self):
         for stack in STACKS:
             with self.subTest(stack=stack):
-                text = read(f"templates/agents/{stack}/reviewer.md")
+                text = read(f"templates/agents/_shared/reviewer.body.md")
                 item = action_item(text, "5")
                 self.assertIn(PAIR_NEEDLE, item)
                 self.assertIn("报告+回执成对", item)
@@ -85,7 +85,7 @@ class Fb041WorkerReceiptPairingTest(unittest.TestCase):
         for stack in STACKS:
             for role in ("runner", "scout"):
                 with self.subTest(stack=stack, role=role):
-                    text = read(f"templates/agents/{stack}/{role}.md")
+                    text = read(f"templates/agents/_shared/{role}.body.md")
                     begin = text.find("## 动作清单")
                     body = text[begin:] if begin >= 0 else ""
                     self.assertIn(PAIR_NEEDLE, body)

@@ -58,7 +58,7 @@ def _common_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument(
         "--crew-dir",
-        help="crew 运行时目录（默认 <git-common-dir>/crew）",
+        help="crew 运行时目录（默认主仓 .crew/runtime）",
     )
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     return parser
@@ -100,7 +100,7 @@ herdr 直推，结果 runtime=same-project/delivery_runtime=herdr-prompt）：
 - 审计：投递通道写回本地回执副本 delivery（herdr / inbox_fallback /
   sendmessage-delegate / notification / unrouted 等）。
 
-已读游标：`<git-common-dir>/crew/inbox-read-cursor.json`
+已读游标：`<主仓根>/.crew/runtime/inbox-read-cursor.json`
 （`{"version": 1, "read": {"<receipt_id>": "<标记时间>"}}`，flock + tmp/rename 原子写）。
 `ls --unread` 只列未读；`ls --mark-read <receipt_id>...` / `ls --mark-read --all` 标记已读；
 游标只记读取进度，不改回执状态、不删回执文件（inbox 文件仍是真源 R1）。
@@ -125,7 +125,11 @@ def _add_work_fields_args(write) -> None:
              "不臆造结论")
     write.add_argument(
         "--change-type", default="", choices=CHANGE_TYPES or None,
-        help="T171：改动类型（kind=work 必填；warn→enforce 见 receiptGate.workFields）")
+        help="T171：改动类型（feature 新功能/bugfix 修 Bug/refactor 重构/"
+             "removal 删功能/config-ops 配置运维/ui UI/exploration 探索/"
+             "docs-rules 文档规则/data-migration 数据迁移/security 安全修复/"
+             "other 其他；只收英文 ID；kind=work 必填；warn→enforce 见 "
+             "receiptGate.workFields）")
     write.add_argument(
         "--evidence-type", default="", choices=EVIDENCE_TYPES or None,
         help="T171：证据类型（kind=work 必填）")

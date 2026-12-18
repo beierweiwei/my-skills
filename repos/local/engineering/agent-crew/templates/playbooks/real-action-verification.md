@@ -1,12 +1,12 @@
 # 剧本：real-action-verification（真动作验证）
 > 技能层通用剧本；项目同名剧本放 `.planning/playbooks/real-action-verification.md` 覆盖。解析契约见 `README.md`。
-> 规则正文见 `references/verification-redlines.md`（VR1–VR6）、`references/receipts.md`（F6/R2）、`references/orchestration-core.md`（X1–X2）；本剧本只写检查点与证据。
+> 规则正文见 `references/verification-redlines.md`（VR1–VR6）、`references/receipts.md`（F6/R2）；本剧本只写检查点与证据。
 ## 适用与退出条件
 - 适用：会产生外部可见结果或真实副作用的流程（发送消息/邮件/通知、写外部系统、对他人可见变更）；证明「用户在产品里这样操作，外部真的收到/看到」。不适用纯本地无副作用流程。
 - 阶段边界：验收只做实跑；全量测试与静态检查在合并点只跑一次。
 - 退出：前置检查通过、执行与双时点取证完成、顶层用户路径实测通过且回执写明证据层级；或按熔断留证复盘；报告与回执成对。
 ## 前置检查（不满足不开工）
-- 目标环境与产品入口可用（从用户入口登录/打开并只读浏览）；凭据处置按 X2、验证场景自检按 VR4，涉凭据先上抛 Captain。
+- 目标环境与产品入口可用（从用户入口登录/打开并只读浏览）；验证场景自检按 VR4，涉凭据先上抛 Captain。
 - 外部观察面就绪（对方列表/对话/收件记录等第一证据可见）；停止/回滚手段、截图（必要时录屏）工具与证据落点就绪。
 - 顶层用户路径、外部观察面与停止手段记入流 plan，作为取证与熔断基准。
 ## Phases

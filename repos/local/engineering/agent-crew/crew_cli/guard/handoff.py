@@ -433,7 +433,7 @@ class HandoffMixin:
         message = (
             f"交接接手：原总舵 {self.helm} 的 ctx 已达 "
             f"{ctx['ctx_k']:g}k/1M（{ctx['pct']:.0%}）。\n"
-            "口径：ctxWarn/ctxHandoff（默认 55%/60%）是极端兜底，换舵按工作单元/主题/班次轮换；\n"
+            "口径：ctxWarn/ctxHandoff（默认 55%/60%）是极端兜底，换舵按工作单元/主题轮换；\n"
             "该做什么：按下列入口接手，无需翻源码确认阈值；\n"
             "首报前 ≤2 命令：`crew handoff read --json --strict`"
             "（读快照 .planning/<flow>/handoff-state.md；>1 活跃流同批读 portfolio + ≤2 快照，"

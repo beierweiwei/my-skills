@@ -31,7 +31,7 @@ SKILL_DOC_FILES = (
     "templates/playbooks/autonomous-run.md",
     "templates/skills/firstmate-dispatch/SKILL.md",
 ) + tuple(
-    f"templates/agents/{stack}/{role}.md"
+    f"templates/agents/_shared/{role}.body.md"
     for stack in ("qoder", "opencode", "claude")
     for role in ("helm", "firstmate", "builder", "planner", "reviewer",
                  "runner", "scout")
@@ -169,7 +169,7 @@ class DecisionListConsistencyTest(unittest.TestCase):
 
     def test_role_bases_point_to_managed_block_without_copy(self):
         for stack in ("qoder", "opencode", "claude"):
-            text = read(f"templates/agents/{stack}/helm.md")
+            text = read(f"templates/agents/_shared/helm.body.md")
             with self.subTest(stack=stack):
                 self.assertIn("受管块「必须 Captain 决策」", text)
                 self.assertNotIn("花钱采购", text)

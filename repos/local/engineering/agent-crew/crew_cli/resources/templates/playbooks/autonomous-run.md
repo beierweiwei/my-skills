@@ -2,12 +2,12 @@
 > 技能层通用剧本；项目同名剧本放 `.planning/playbooks/autonomous-run.md` 覆盖。解析契约见 `README.md`。
 ## 适用与退出条件
 - 适用：目标能写成可检查谓词（测试通过、回执齐全、看板达成），授权内可连续迭代、证据可观测；Captain 不在场或明确要求自动驾驶。
-- 退出：谓词达成；遇真死路；触红线或出现只能 Captain 拍板的决策；ctx 达阈值按 `references/dispatch.md`「prompt ctx 安全门」与 `references/orchestration-core.md` F11 交接处置。
+- 退出：谓词达成；遇真死路；触红线或出现只能 Captain 拍板的决策；ctx 达阈值按 `references/orchestration-core.md`「prompt ctx 安全门」交接处置。
 ## Phases
 ### Phase 1: 定义退出谓词
 - owner: firstmate
 - [ ] 把完成状态写成可检查谓词（命令/测试/回执字段/流 plan Status），写进该流 plan Goal 或 Decisions
-- [ ] 核对红线与授权边界（`references/orchestration-core.md` X1–X2），列出只能 Captain 决定的事项
+- [ ] 核对项目红线与授权边界（项目规则 `AGENTS.md`），列出只能 Captain 决定的事项
 - **Status:** pending
 ### Phase 2: 选定唤醒与检查点
 - owner: firstmate
@@ -27,7 +27,7 @@
 ### Phase 5: 达成、升级或交接
 - owner: firstmate
 - [ ] 谓词达成即收口停止；平台期不降低谓词，换做法继续
-- [ ] 真死路或超授权按三段式上抛 Captain，其余独立工作继续（F12）；到 ctx 阈值按规则换舵（F11）
+- [ ] 真死路或超授权按三段式上抛 Captain，其余独立工作继续；到 ctx 阈值按规则换舵
 - **Status:** pending
 ## 跳过规则
 - 可跳过：与当前任务形态无关的阶段（原因写清形态差异）；不可跳过：证据核验、plan 更新、红线检查。

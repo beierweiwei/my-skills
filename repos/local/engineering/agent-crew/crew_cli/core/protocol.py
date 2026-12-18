@@ -3,7 +3,7 @@
 
 统一任务域模型（2.2.98；取代 ADR-001 的 done_claimed/accepted 双阶段）：
 - 一个 Task 实体，五状态 `ready / running / done / blocked / cancelled`；
-- 真源 `<git-common-dir>/crew/events.jsonl`，只追加；状态由事件重放派生；
+- 真源 `<主仓根>/.crew/runtime/events.jsonl`，只追加；状态由事件重放派生；
 - 验收是独立任务（type=verification，done 带 verdict PASS|FAIL），不是原任务状态；
 - 依赖为 DAG；满足 = 依赖 done 且 verdict≠FAIL；失败 = 依赖 cancelled 或 verdict=FAIL；
 - blocked 以 reason 区分：dependency:<id>（不叫醒）/ need:<missing>（叫醒）；

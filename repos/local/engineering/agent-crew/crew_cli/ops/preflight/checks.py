@@ -886,7 +886,7 @@ def check_layout(root: Path) -> dict:
             value="；".join(problems[:5]),
             source=str(root),
             detail=("迁移：crew init --yes；"
-                    "说明见 references/role-extension.md"),
+                    "说明见 SKILL.md「.crew/ 布局、迁移与校验」"),
         )
     return _check("layout", available=True, ok=True,
                   value=".crew 统一布局（无旧残留）", source=str(root))

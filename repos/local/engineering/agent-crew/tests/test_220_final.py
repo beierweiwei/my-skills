@@ -20,12 +20,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_MD = REPO_ROOT / "SKILL.md"
 CREW_RULES = REPO_ROOT / "references" / "crew-rules.md"
 REVIEWERS = (
-    REPO_ROOT / "templates" / "agents" / "qoder" / "reviewer.md",
-    REPO_ROOT / "templates" / "agents" / "opencode" / "reviewer.md",
+    REPO_ROOT / "templates" / "agents" / "_shared" / "reviewer.body.md",
+    REPO_ROOT / "templates" / "agents" / "_shared" / "reviewer.body.md",
 )
 FIRSTMATE = (
-    REPO_ROOT / "templates" / "agents" / "qoder" / "firstmate.md",
-    REPO_ROOT / "templates" / "agents" / "opencode" / "firstmate.md",
+    REPO_ROOT / "templates" / "agents" / "_shared" / "firstmate.body.md",
+    REPO_ROOT / "templates" / "agents" / "_shared" / "firstmate.body.md",
 )
 DISPATCH = REPO_ROOT / "templates" / "skills" / "firstmate-dispatch" / "SKILL.md"
 ARENA = REPO_ROOT / "templates" / "playbooks" / "arena.md"
@@ -184,10 +184,10 @@ class BugRegressionTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version_matches_in_three_places(self):
-        self.assertIn("version: 2.2.116", read(SKILL_MD))
-        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.116"', read(INIT))
+        self.assertIn("version: 2.2.117", read(SKILL_MD))
+        self.assertIn('SKILL_VERSION_FALLBACK = "2.2.117"', read(INIT))
         self.assertIn("## 2.2.32", read(CHANGELOG))
-        self.assertIn('"2.2.116"', read(TEST_CREW_LINT))
+        self.assertIn('"2.2.117"', read(TEST_CREW_LINT))
         self.assertIn("## 2.2.17", read(CHANGELOG))
 
 

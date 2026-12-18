@@ -222,9 +222,7 @@ class RoleRuleContractTest(unittest.TestCase):
         self.assertIn("session-pickup", firstmate)
         core = (SKILL / "references/orchestration-core.md").read_text(
             encoding="utf-8")
-        self.assertIn("handoff-state.md", core)
-        self.assertIn("history-unknown", core)
-        self.assertIn("crew read history", core)
+        self.assertNotIn("**F11 ", core)
         pickup = (SKILL / "templates/playbooks/session-pickup.md").read_text(
             encoding="utf-8")
         self.assertIn("未查不得断言", pickup)

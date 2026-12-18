@@ -24,12 +24,12 @@ from crew_cli.core import template_include as template_include  # noqa: E402
 FACES = (
     "templates/agents/_shared/helm.body.md",
     "templates/agents/_shared/firstmate.body.md",
-    "templates/agents/claude/helm.md",
-    "templates/agents/claude/firstmate.md",
-    "templates/agents/qoder/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 
 

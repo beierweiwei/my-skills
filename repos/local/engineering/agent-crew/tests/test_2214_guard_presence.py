@@ -32,21 +32,21 @@ COMMAND = "runtime.guard"
 SKILL_CHECKLIST_FILES = (
     "templates/playbooks/release.md",
     "templates/AGENTS-编排节.md",
-    "templates/agents/qoder/helm.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/firstmate.body.md",
     "templates/playbooks/session-pickup.md",
 )
 HELM_FILES = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/claude/helm.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
 )
 FIRSTMATE_FILES = (
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/firstmate.md",
-    "templates/agents/claude/firstmate.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 PROJECT_GUIDE = "docs/crew/使用指南-新增技能与编排.md"
 VERIFY_FEATURE = ".qoder/skills/verify-crew/features/doctor-runtime.md"
@@ -196,7 +196,7 @@ class ChangelogVersionSectionTest(unittest.TestCase):
         text = read("CHANGELOG.md")
         top = re.search(r"^## (2\.2\.\d+)(?:\s|$)", text, flags=re.MULTILINE)
         self.assertIsNotNone(top, "CHANGELOG 缺少发布段")
-        self.assertEqual("2.2.116", top.group(1), "CHANGELOG 顶部发布段应为 2.2.116")
+        self.assertEqual("2.2.117", top.group(1), "CHANGELOG 顶部发布段应为 2.2.117")
         self.assertIsNotNone(
             re.search(r"^## 2\.2\.24(?:\s|$)", text, flags=re.MULTILINE),
             "CHANGELOG 缺少 2.2.24 段",

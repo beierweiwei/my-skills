@@ -184,12 +184,12 @@ class PromptTextTest(unittest.TestCase):
         "templates/AGENTS-编排节.md",
         "references/herdr-cheatsheet.md",
         "references/orchestration-core.md",
-        "templates/agents/qoder/helm.md",
-        "templates/agents/opencode/helm.md",
-        "templates/agents/claude/helm.md",
-        "templates/agents/qoder/firstmate.md",
-        "templates/agents/opencode/firstmate.md",
-        "templates/agents/claude/firstmate.md",
+        "templates/agents/_shared/helm.body.md",
+        "templates/agents/_shared/helm.body.md",
+        "templates/agents/_shared/helm.body.md",
+        "templates/agents/_shared/firstmate.body.md",
+        "templates/agents/_shared/firstmate.body.md",
+        "templates/agents/_shared/firstmate.body.md",
     )
 
     def test_skill_prompts_use_zero_arg_command(self):

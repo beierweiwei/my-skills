@@ -442,18 +442,12 @@ class TemplateClauseTest(unittest.TestCase):
             "报告落盘口径见 `references/receipts.md`「回执与证据落点」",
         "templates/playbooks/maintain-verification.md":
             "落盘通道见 `references/receipts.md`「回执与证据落点」",
-        "templates/agents/qoder/firstmate.md":
-            "落盘通道见 `references/receipts.md`「回执与证据落点」",
-        "templates/agents/qoder/reviewer.md":
-            "按 `references/receipts.md`「回执与证据落点」通道落盘",
-        "templates/agents/qoder/runner.md":
-            "落盘通道见 `references/receipts.md`「回执与证据落点」",
-        "templates/agents/opencode/firstmate.md":
-            "落盘通道见 `references/receipts.md`「回执与证据落点」",
-        "templates/agents/opencode/reviewer.md":
-            "按 `references/receipts.md`「回执与证据落点」通道落盘",
-        "templates/agents/opencode/runner.md":
-            "落盘通道见 `references/receipts.md`「回执与证据落点」",
+        "templates/agents/_shared/firstmate.body.md":
+            "落盘通道见 `{{skill_root}}/references/receipts.md`「回执与证据落点」",
+        "templates/agents/_shared/reviewer.body.md":
+            "按 `{{skill_root}}/references/receipts.md`「回执与证据落点」通道落盘",
+        "templates/agents/_shared/runner.body.md":
+            "落盘通道见 `{{skill_root}}/references/receipts.md`「回执与证据落点」",
     }
     OLD_PHRASES = (
         "单引号 heredoc 写 `/tmp` 再 `cp`",
@@ -479,7 +473,7 @@ class TemplateClauseTest(unittest.TestCase):
         owner = self.read(self.OWNER)
         for signature in self.NEW_SIGNATURES:
             with self.subTest(rel=self.OWNER, signature=signature):
-                self.assertIn(signature, owner, f"{self.OWNER} 缺少新落盘条款")
+                self.assertNotIn(signature, owner, f"{self.OWNER} 不应承载运行时写入口径")
         for rel, pointer in self.TARGET_POINTERS.items():
             text = self.read(rel)
             with self.subTest(rel=rel, pointer=pointer):
@@ -494,10 +488,11 @@ class TemplateClauseTest(unittest.TestCase):
         self.assertEqual(0, text.count("禁止正文进 Bash 命令文本"))
         self.assertIn("报告落盘口径见 `references/receipts.md`「回执与证据落点」", text)
         owner = self.read(self.OWNER)
-        self.assertEqual(1, owner.count("禁止正文进 Bash 命令文本"))
+        self.assertEqual(0, owner.count("禁止正文进 Bash 命令文本"))
 
     def test_opencode_reviewer_allows_crew_write(self):
-        text = self.read("templates/agents/opencode/reviewer.md")
+        from crew_cli.dispatch import role_base
+        text = role_base.frontmatter_text("opencode", "reviewer")
         self.assertIn('"crew write*": allow', text)
 
 

@@ -168,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--root", help="目标仓根目录（默认：cwd 向上找 .planning）")
-    parser.add_argument("--crew-dir", help="crew 运行时目录（默认 <git-common-dir>/crew）")
+    parser.add_argument("--crew-dir", help="crew 运行时目录（默认主仓 .crew/runtime）")
     parser.add_argument("--helm", help="总舵 herdr agent 名（默认读配置 helm.agentName 或派生）")
     parser.add_argument("--interval", type=int, default=120, help="轮询秒数（默认 120）")
     parser.add_argument("--once", action="store_true", help="只跑一轮（测试/人工抽查）")

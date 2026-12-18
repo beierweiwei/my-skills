@@ -83,13 +83,12 @@ class DispatchClaudeHarness(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name)
         self.skill = self.base / "skill"
-        for runtime in ("qoder", "opencode", "claude", "_shared"):
-            src = SKILL_DIR / "templates/agents" / runtime
-            if src.is_dir():
-                shutil.copytree(src, self.skill / "templates/agents" / runtime)
+        shutil.copytree(
+            SKILL_DIR / "templates/agents/_shared",
+            self.skill / "templates/agents/_shared")
         refs = self.skill / "references"
         refs.mkdir(exist_ok=True)
-        for name in ("crew-rules.md", "crew-acceptance.md", "plan-discipline.md"):
+        for name in ("crew-rules.md", "crew-acceptance.md"):
             (refs / name).write_text(f"# {name}\n", encoding="utf-8")
         (self.skill / "SKILL.md").write_text(
             "---\nname: agent-crew\nversion: 2.2.27\n---\n# skill\n", encoding="utf-8"

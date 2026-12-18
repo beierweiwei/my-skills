@@ -90,15 +90,19 @@ def disallowed_tools(rel: str) -> list[str]:
 
 
 class TemplateToolLayerTest(unittest.TestCase):
+    def _claude_disallowed(self, role: str) -> list[str]:
+        from crew_cli.dispatch import role_base
+        fm = role_base.frontmatter_text("claude", role).splitlines()
+        line = next(line for line in fm if line.startswith("disallowedTools:"))
+        return [item.strip() for item in line.split("[", 1)[1].rstrip("]").split(",")]
+
     def test_claude_non_helm_frontmatter_disables_ask_user_question(self):
         for role in NON_HELM_ROLES:
-            rel = f"templates/agents/claude/{role}.md"
             with self.subTest(role=role):
-                self.assertIn("AskUserQuestion", disallowed_tools(rel), rel)
+                self.assertIn("AskUserQuestion", self._claude_disallowed(role), role)
 
     def test_claude_helm_keeps_ask_user_question(self):
-        rel = "templates/agents/claude/helm.md"
-        self.assertNotIn("AskUserQuestion", disallowed_tools(rel), rel)
+        self.assertNotIn("AskUserQuestion", self._claude_disallowed("helm"), "helm")
 
 
 class PromptLayerTest(unittest.TestCase):
@@ -126,7 +130,7 @@ class PromptLayerTest(unittest.TestCase):
 
     def test_opencode_non_helm_templates_have_hard_rule(self):
         for role in NON_HELM_ROLES:
-            rel = f"templates/agents/opencode/{role}.md"
+            rel = f"templates/agents/_shared/{role}.body.md"
             text = read(rel)
             self.assert_hard_rule(text, rel, role)
             if role in WORKER_ROLES:
@@ -138,11 +142,15 @@ class PromptLayerTest(unittest.TestCase):
         self.assertIn(NO_ASK_RULE, text)
         self.assertNotIn(OLD_ASK_RULE, text)
 
-    def test_receipts_document_blocked_as_only_channel(self):
-        text = read("references/receipts.md")
-        self.assertIn("blocked 回执是唯一上报通道", text)
-        self.assertIn("禁用交互式选择框", text)
-        self.assertIn("请确认后继续", text)
+    def test_receipts_points_to_autonomy_rule(self):
+        receipts = read("references/receipts.md")
+        self.assertIn(
+            "](orchestration-core.md)「自主推进（never-block-on-the-human）」",
+            receipts)
+        core = read("references/orchestration-core.md")
+        self.assertIn("blocked 回执是唯一上报通道", core)
+        self.assertIn("禁用交互式选择框", core)
+        self.assertIn("请确认后继续", core)
 
     def test_first_inject_prompt_defers_hard_rule_to_role_files(self):
         # 2.2.108/P0：首注入只留身份与入口，禁交互规则由角色文件承担。

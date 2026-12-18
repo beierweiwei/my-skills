@@ -297,12 +297,13 @@ def _skill_root_of(root: Path) -> Path | None:
 def _role_catalog_entries(root: Path) -> list[tuple[str, str]]:
     """扫描技能基类模板与项目 `.crew/agents/*.md`，产出 (role, 一行 description)。"""
     found: dict[str, str] = {}
-    skill_root = _skill_root_of(root)
+    try:
+        from ...dispatch import role_base as _role_base
+        for role, desc in _role_base.catalog_entries():
+            found.setdefault(role, desc)
+    except Exception:  # noqa: BLE001, S110 - 元数据不可用时只列项目角色
+        pass
     base_candidates: list[Path] = []
-    if skill_root is not None and skill_root.is_dir():
-        base_candidates.extend(sorted((skill_root / "templates/agents/claude").glob("*.md")))
-    else:
-        base_candidates.extend(sorted((SCRIPT_DIR.parent / "templates/agents/claude").glob("*.md")))
     project_candidates = sorted((root / ".crew/agents").glob("*.md"))
     for path in [*base_candidates, *project_candidates]:
         try:

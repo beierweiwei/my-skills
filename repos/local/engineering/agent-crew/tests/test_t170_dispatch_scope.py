@@ -22,7 +22,7 @@ def read(rel: str) -> str:
 
 class DispatchScopeDocsTest(unittest.TestCase):
     def test_d10_present_and_old_d2_wording_gone(self):
-        text = read("references/dispatch.md")
+        text = read("references/orchestration-core.md")
         self.assertIn("**D10", text)
         for keyword in ("任务类型", "固定输入", "停手条件", "决策", "分析",
                         "执行", "复核", "脱敏", "引用路径"):
@@ -68,7 +68,7 @@ class DispatchScopeDocsTest(unittest.TestCase):
         self.assertIn("不接分析/决策类任务", runner)
         self.assertIn("缺固定输入", runner)
         opencode_runner = template_loader.expand_includes(
-            read("templates/agents/opencode/runner.md"), SKILL_ROOT)
+            read("templates/agents/_shared/runner.body.md"), SKILL_ROOT)
         self.assertIn("不接分析/决策类任务", opencode_runner)
         for rel in ("templates/agents/_shared/helm.body.md",
                     "templates/agents/_shared/firstmate.body.md"):

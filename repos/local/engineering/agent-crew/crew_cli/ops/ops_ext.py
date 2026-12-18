@@ -837,9 +837,13 @@ def cmd_plan_show(args, root: Path) -> int:
 
 
 def cmd_plan(args, root: Path) -> int:
-    if getattr(args, "action", None) == "next-step":
+    action = getattr(args, "action", None)
+    if action == "next-step":
         return _cmd_plan_next_step(args, root)
-    return _cmd_plan_show(args, root)
+    if action in ("show", None):
+        return _cmd_plan_show(args, root)
+    from . import plan_write
+    return plan_write.cmd_plan_write(args, root)
 
 
 def cmd_plan_next_step(args, root: Path) -> int:
@@ -852,3 +856,16 @@ def cmd_progress_tail(args, root: Path) -> int:
 
 def cmd_progress_append(args, root: Path) -> int:
     return _cmd_progress_append(args, root)
+
+
+def cmd_config(args, root: Path) -> int:
+    """编排设置一键查询：输出 parallel.enabled / parallel.max（含来源）。"""
+    cfg = crew_config.load_config(root)
+    enabled, max_parallel = crew_config.parallel_settings(cfg)
+    payload = {"parallel": {"enabled": enabled, "max": max_parallel}}
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
+    print(f"parallel.enabled = {str(enabled).lower()}")
+    print(f"parallel.max = {max_parallel}")
+    return 0

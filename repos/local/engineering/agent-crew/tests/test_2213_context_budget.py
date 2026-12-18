@@ -206,13 +206,15 @@ class RoleOverlayBudgetTest(DoctorBudgetTestBase):
         self.assertIn("1025", item["detail"])
 
     def test_composed_over_20kb_warns(self):
-        base = self.fx.skill / "templates/agents/qoder/builder.md"
-        # 组合产物可能对 tail 做归一化，校正两次落到 20481 边界
-        for _ in range(2):
-            outcome = dispatch_mod.build_compose(self.fx.root, "builder", "qoder")
-            self.assertTrue(outcome.ok, outcome.errors)
-            current = len(outcome.composed_body.encode("utf-8"))
-            delta = 20 * 1024 + 1 - current
+        base = self.fx.skill / "templates/agents/_shared/builder.body.md"
+        # 组合产物取三 runtime 最大值；校正到 20481 边界
+        for _ in range(4):
+            sizes = []
+            for runtime in ("qoder", "opencode", "claude"):
+                outcome = dispatch_mod.build_compose(self.fx.root, "builder", runtime)
+                self.assertTrue(outcome.ok, outcome.errors)
+                sizes.append(len(outcome.composed_body.encode("utf-8")))
+            delta = 20 * 1024 + 1 - max(sizes)
             if delta == 0:
                 break
             data = base.read_bytes()

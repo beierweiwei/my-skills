@@ -115,72 +115,46 @@ class DanglingIdTest(unittest.TestCase):
 
 
 class RoleParityTest(unittest.TestCase):
+    """T319：角色正文唯一来源 _shared；runtime 角色目录已废弃，残留即报错。"""
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "skill"
         self.root.mkdir()
-        self.write(SHARED, "## 共同正文\n- 双方必须一致的一条规则。\n")
 
     def write(self, rel: str, text: str) -> None:
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def role(self, runtime: str, extra: str = "", body: str | None = None) -> str:
-        text = body if body is not None else ROLE_TEMPLATE.format(
-            shared=SHARED, runtime=runtime, extra=extra)
-        return text
-
-    def make_triad(self) -> None:
-        self.write("templates/agents/qoder/builder.md", self.role("qoder", "Decline"))
-        self.write("templates/agents/claude/builder.md",
-                   self.role("claude", "人工审批"))
-        self.write("templates/agents/opencode/builder.md",
-                   "# Builder\n\n## 共同正文\n- 独立正文。\n")
-
     def issues(self) -> list[tuple[str, int, str, str]]:
         out: list[tuple[str, int, str, str]] = []
         lint.check_role_parity(self.root, out)
         return out
 
-    def test_parity_green_after_runtime_supplement(self):
-        self.make_triad()
+    def test_shared_only_layout_green(self):
+        self.write("templates/agents/_shared/builder.body.md", "# Builder\n")
         self.assertEqual([], self.issues())
 
-    def test_parity_red_on_body_drift(self):
-        self.make_triad()
-        self.write(
-            "templates/agents/qoder/builder.md",
-            "# Builder\n\n{{include:" + SHARED + "}}\n\n差异行。\n\n"
-            "## 运行时补充（qoder）\n- 通信：Decline\n",
-        )
-        issues = self.issues()
-        self.assertEqual(1, len(issues), issues)
-        self.assertIn("qoder/claude 不一致", issues[0][3])
-        self.assertIn("builder", issues[0][3])
-        self.assertIn("差异行", issues[0][3])
+    def test_retired_runtime_dir_rejected(self):
+        for runtime in ("qoder", "claude", "opencode"):
+            with self.subTest(runtime=runtime):
+                self.write(f"templates/agents/{runtime}/builder.md", "# Builder\n")
+                issues = self.issues()
+                self.assertEqual(1, len(issues), issues)
+                self.assertIn("runtime 角色目录已废弃", issues[0][3])
+                import shutil
+                shutil.rmtree(self.root / f"templates/agents/{runtime}")
 
-    def test_opencode_runtime_words_red(self):
-        self.make_triad()
-        self.write(
-            "templates/agents/opencode/builder.md",
-            "# Builder\n\nQoder 审批请 Decline。\n",
-        )
-        issues = self.issues()
+    def test_shared_runtime_words_rejected_by_shared_check(self):
+        self.write("templates/agents/_shared/builder.body.md",
+                   "# Builder\n\nQoder 审批请 Decline。\n")
+        issues: list[tuple[str, int, str, str]] = []
+        lint.check_shared_runtime_words(self.root, issues)
         self.assertEqual(1, len(issues), issues)
-        self.assertIn("opencode 运行时字样", issues[0][3])
-        self.assertIn("Qoder", issues[0][3])
-        self.assertIn("Decline", issues[0][3])
-
-    def test_missing_include_red(self):
-        self.make_triad()
-        self.write(
-            "templates/agents/qoder/builder.md",
-            self.role("qoder", "", body="# Builder\n\n{{include:nope.md}}\n"),
-        )
-        issues = self.issues()
-        self.assertTrue(any("include 文件不存在" in item[3] for item in issues), issues)
+        self.assertIn("共享正文运行时专属词", issues[0][3])
+        self.assertIn("builder.body.md:qoder", issues[0][3])
 
 
 class ProjectDuplicateCoverageTest(unittest.TestCase):
@@ -193,8 +167,8 @@ class ProjectDuplicateCoverageTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         base = Path(self._tmp.name)
         self.skill = base / "skill"
-        (self.skill / "templates/agents/qoder").mkdir(parents=True)
-        (self.skill / "templates/agents/qoder/helm.md").write_text(
+        (self.skill / "templates/agents/_shared").mkdir(parents=True)
+        (self.skill / "templates/agents/_shared/helm.body.md").write_text(
             "# Helm\n\n## 规则\n", encoding="utf-8")
         self.project = base / "proj"
         (self.project / ".planning").mkdir(parents=True)

@@ -3,7 +3,7 @@
 
 解析链（威胁模型＝非对抗性内部工位，不防同机恶意进程）：
 1. `HERDR_PANE_ID`：herdr 注入的 pane 级标记，不是 CLI 可声明的 `--from/--by`。
-2. `<git-common-dir>/crew/dispatch-agents.json`：按 pane 精确匹配登记条目；
+2. `<主仓根>/.crew/runtime/dispatch-agents.json`：按 pane 精确匹配登记条目；
    0 条＝未登记、多条＝歧义，均不可解析。
 3. `herdr_cli.agents()` 交叉校验：该 agent 存在且 pane 一致。
 4. env `CREW_AGENT_NAME` / `CREW_ROLE` 只作 claim：存在时必须与解析结果一致。

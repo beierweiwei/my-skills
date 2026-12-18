@@ -58,7 +58,7 @@ class ReviewScopeDocsTest(unittest.TestCase):
             self.assertIn(keyword, section)
 
     def test_dispatch_d10_has_review_scope_pointer(self):
-        text = read("references/dispatch.md")
+        text = read("references/orchestration-core.md")
         d10 = section_after(text, "**D10")
         self.assertIn("复核/复评类", d10)
         self.assertIn("复跑全量 gate", d10)
@@ -88,7 +88,7 @@ class ReviewScopeDocsTest(unittest.TestCase):
         self.assertIn("rc≠0 不派", text)
 
     def test_dispatch_d10_wiring(self):
-        d10 = section_after(read("references/dispatch.md"), "**D10")
+        d10 = section_after(read("references/orchestration-core.md"), "**D10")
         self.assertIn("所有执行类工单", d10)
         self.assertIn("crew preflight --ticket", d10)
 
@@ -100,7 +100,7 @@ class ReviewScopeDocsTest(unittest.TestCase):
 
     def test_no_unconditional_full_suite_in_review(self):
         """反断言：不得出现无条件「复评/复核阶段跑全量」表述。"""
-        for rel in ("references/review.md", "references/dispatch.md",
+        for rel in ("references/review.md", "references/orchestration-core.md",
                     "templates/_templates/ticket.md",
                     "templates/skills/firstmate-dispatch/SKILL.md",
                     "templates/playbooks/dispatch-preflight.md"):

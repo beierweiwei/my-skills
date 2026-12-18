@@ -203,12 +203,9 @@ class FirstmateTemplateRuleTest(unittest.TestCase):
     RULE = "自处置工位（关闭 pane/tab）前确认本流全部 Phase complete"
 
     def test_rule_in_three_stacks(self):
-        for stack in ("qoder", "claude", "opencode"):
-            path = REPO_ROOT / "templates" / "agents" / stack / "firstmate.md"
-            text = path.read_text(encoding="utf-8")
-            self.assertIn(self.RULE, text, f"{stack} 模板缺硬规则")
         shared = (REPO_ROOT / "templates" / "agents" / "_shared"
                   / "firstmate.body.md").read_text(encoding="utf-8")
+        self.assertIn(self.RULE, shared, "firstmate 共享正文缺硬规则")
         self.assertIn("自处置工位前确认本流全部 Phase complete", shared)
 
 

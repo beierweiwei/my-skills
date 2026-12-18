@@ -1,56 +1,29 @@
-# 角色扩展与 `.crew/` 单一真源（唯一正文）
-> 本文件是「角色文件组织、项目扩展机制、`.crew/` 统一布局、迁移与校验门禁」的唯一正文；角色模板/动作与项目覆盖层只保留指针，不复述本文件规则。
+# 项目角色继承与组合（实现原理）
+
+> 读者：技能维护者与角色系统实现者。总舵/大副派活只看 [templates/agents/README.md](../templates/agents/README.md)；worker 规则见 `references/crew-rules.md`；安装/升级/布局/体积等运维口径见 `SKILL.md`。
 
 ## 1. 组织：技能基类 + 单份项目角色文件
-```
-<项目根>/.crew/
-├── orchestration.json          # 唯一配置
-├── agents/                     # 项目角色唯一真源（入库）：helm/firstmate/builder/planner/reviewer/runner/scout.md 与 <custom-role>.md（文件名=id）
-└── runtime/                    # 全部运行时状态（默认忽略，不入库）
-    ├── agent-log.jsonl / dispatch-agents.json / dispatch-ledger.jsonl / guard.* / inbox/ / ctx/ / runs/ / prompt-queue/ / backups/ ...
-    └── opencode/agents/        # 仅运行时注册 shim（指针，不含角色正文）
-```
+- **技能基类**：正文唯一真源 `<技能根>/templates/agents/_shared/<base_role>.body.md`；frontmatter（权限/mode/工具限制）、crew-role 描述符与运行时通信补充由脚本单一真源 `crew_cli/dispatch/role_base.py` 按 runtime 在内存生成（不按 runtime 复制文档）；不在项目复制。
+- **项目角色文件**：`.crew/agents/<role_id>.md`，每个角色唯一一份、runtime 无关；结构：
+  - frontmatter 只允许 `name`（必须等于 `id`）与 `description`（非空）；禁止 `tools`/`disallowedTools`/`permission` 等权限字段——权限只取基类。
+  - 正文含且仅含一个 `<!-- crew-role {...} -->` JSON 描述符，schema 固定 7 字段：`id`、`extends`、`managed`、`capabilities`、`gates`、`lifecycle`、`prompt`；缺字段或未知字段拒绝。
+  - `id` 匹配 `^[a-z][a-z0-9-]*$` 且等于文件名；`managed` 必须 `false`；`prompt` 必须等于 `.crew/agents/<id>.md`；禁止 `runtime` 字段；核心角色名保留，不得同名覆盖。
+  - `extends` 必须 `skill:<base_role>` 且基类存在；`lifecycle` 必须等于基类；核心角色 `capabilities` 必须等于基类，自定义角色只能为基类子集且禁止 `dispatch`/`merge`/`push`。
+  - `gates` 不得列核心 gate；只能列项目配置 `hooks.gatePolicy.appendGates` 中已声明的 gate；组合 gates = 基类 gates + 追加项目 gates。
+- **runtime 解析**：显式 `--runtime` > 配置 `agents.roles.<role>.backend` > `agents.default.backend` > 注册表现役记录（按最新 `startedAt`；多 runtime 并列或注册表损坏 fail-closed）> 无记录回落默认 `qoder`。不按 runtime 拆分角色文件。
+- **写盘边界**：项目角色文件只放发现字段、描述符与项目增量正文；不硬编码 `.planning/...` 路径，状态/进度/计划经 `crew ops`/`crew plan`/`crew write`/`crew msg` 命令读写（写者矩阵见 [orchestration-core.md](orchestration-core.md)「任务进度追踪」与 [receipts.md](receipts.md)）。
 
-- **技能基类**：`<项目技能目录>/templates/agents/<runtime>/<role>.md`（默认 `.qoder/skills/agent-crew/`；技能源一份，含各 runtime 权限/frontmatter；不在项目复制）。
-- **项目角色文件**：`<项目根>/.crew/agents/<role>.md` 每个角色唯一一份，**runtime 无关**；只放发现字段（`name`/`description`）+ 一个 `crew-role` 描述符 + 项目自有增量正文。
+## 2. 组合与跨 runtime 装配
+`build_compose(root, role, runtime)` 分阶段执行，全部在内存中完成，不落盘 runtime 角色文件：
+1. **定位与校验**：`locate_role` 解析 runtime 与 `.crew/agents/<id>.md`；校验 frontmatter、描述符 schema、继承约束与 gates；产出 `ComposeOutcome`。
+2. **加载基类**：按 runtime 取基类模板，拆分 frontmatter（权限以基类为准）；展开基类 `{{include:...}}` 并渲染注入 token（`{{crew_rules}}`/`{{crew_acceptance}}`/`{{skill_root}}` 等）；项目 overlay 正文 = 项目角色文件去掉描述符后的正文，同样渲染 token。
+3. **append-only 拼接**：`base.rstrip + "\n\n<!-- agent-crew:project-overlay -->\n\n" + overlay.strip("\n") + "\n"`；项目只能追加，不能改写基类正文。
+4. **标题与 token 校验**：基类 `## 引用` 及含规则指针的 H2–H6 属受保护标题，项目同名列 H2 直接拒绝；其他基类重复 H2 只 warn；渲染后基类必须含 `crew_rules`/`crew_acceptance` 实际路径；组合正文不得残留未解析 `{{...}}` 或 `{{skill_root}}`；未解析 token/指针缺失/受保护标题冲突均拒绝（rc=1）。
+5. **产物与校验面**：生成组合正文与 `composedSha256`；`crew dispatch compose --role <role> --runtime <栈> --json` 可 dry-run；运行时完整装配用 `crew read role <role> [--runtime <栈>]`；`crew doctor` 的 `role.compose`/`role.composed`/`role.delivery` 核对组合 hash、体积与交付记录；`crew skill-lint` 校验角色模板/指针/三栈 parity。
+- **运行装配差异**：claude 走 `herdr --kind claude` + 首注入角色文件路径、权限经启动参数下发；qoder 用 `--append-system-prompt` 内联装配正文并注入首消息；opencode 需按名发现时在 `.crew/runtime/opencode/agents/crew-<role>.md` 生成只含指针的注册 shim（不含正文）。worktree/cwd 不复制角色源（`.crew/agents/` 随 checkout）。
+- **组合产物不落盘**（T242 起）：启动不再写 `<crew>/compose/<run-id>/` 快照；`.crew/runtime/compose` 仅用于清理历史残留。
 
-### 描述符语义
-```json
-{"id":"helm","extends":"skill:helm","managed":false,
- "capabilities":["read","dispatch"],"gates":[],
- "lifecycle":"persistent","prompt":".crew/agents/helm.md"}
-```
-
-- `extends: skill:<role>`：基类角色（能力/权限/gates/lifecycle 从基类继承；项目只追加 `hooks.gatePolicy.appendGates` 声明的项目门）；`managed: false` 归项目，升级/init 永不覆盖（`managed: true` 只属于技能源基类/受管资产）。
-- `prompt` 必须等于文件相对路径 `.crew/agents/<id>.md`；**描述符不含 `runtime` 字段**（旧文件含 runtime 会被校验拒绝并给迁移指引）。
-- **扩展只写项目增量**：禁止复述基类原句/规则正文；重复句由 `crew skill-lint` 检错；受保护标题（`## 引用` 及含规则指针的基类标题）不可覆盖。
-- 核心角色名保留；自定义角色不得与核心角色同名；同逻辑角色只允许 `.crew/agents/<id>.md` 一份，发现旧 runtime 目录残留或重复定义即校验失败，按第 4 节迁移删除（不是改名保留多份）。
-
-## 2. 跨 runtime：不复制，脚本抹平
-- **单一文件、按 runtime 选基类**：dispatch 在内存中拼接 `templates/agents/<runtime>/<role>.md` 基类 + `.crew/agents/<role>.md` 扩展（append-only，受保护标题/token 校验），不落盘 runtime 角色文件。
-- **派单直接读角色文件**：dispatch/首注入/启动摘要给出 `.crew/agents/<role>.md` 路径并指示先读、按它履职；完整装配用 `crew read role <role> [--runtime <栈>]`（技能基类自动装配）。
-- **claude**：`herdr --kind claude` + 首注入（启动摘要 + 角色文件路径）；权限/工具由基类 frontmatter 经启动参数下发。
-- **qoder**：不再依赖 `.qoder/agents/crew*` 注册文件；启动以 `--append-system-prompt` 内联「角色文件指针 + 基类/扩展装配正文」，并注入首消息；`--disallowed-tools`/`-m`/`--permission-mode` 照常下发；参数编码/pane 就绪约束见 [herdr-cheatsheet.md](herdr-cheatsheet.md) §3。
-- **opencode**：若 runtime 硬性要求按名发现 agent，dispatch 在 `.crew/runtime/opencode/agents/crew-<role>.md` 生成**只含指针的注册 shim**（不含角色正文，运行时目录默认忽略）；角色正文唯一来源仍是 `.crew/agents/<role>.md`。
-- **worktree/cwd 差异**：角色源随仓库 checkout 存在于 `.crew/agents/`；不向工位 runtime 目录复制角色正文。
-
-## 3. 状态/进度/计划文件：命令读写，角色不硬编码路径
-- 角色文件只写**权限、职责边界与命令指针**，不硬编码 `.planning/...portfolio/**`、`.planning/<flow>/**` 等具体状态/进度/计划文件路径。
-- 状态/进度/计划文件由技能命令/脚本统一读写（`crew ops`、`crew plan status`、`crew write`、`crew report`、`crew msg` 等）；写者矩阵与落盘口径见 [plan-discipline.md](plan-discipline.md)、[receipts.md](receipts.md)。
-- progress / plan `Next Step` 的读写命令规格唯一正文见 [plan-discipline.md](plan-discipline.md) §1；`crew ops handoff write --flow <流>` 写交接快照，`crew write`/`crew report` 仅作脚本化落盘工具。**禁止 agent 用 Read/Edit/grep/sed 直接读写 progress.md（portfolio 与流均禁止）**；不得把「手改原始状态文件」写成角色职责。
-
-## 4. `.crew/` 布局与迁移（旧项目升级路径）
-- 配置：`.crew/orchestration.json`（旧 `.planning/orchestration.json` 只读兼容；init/upgrade 迁移后删旧文件；doctor/preflight/lint 报残留并给迁移指引）。
-- 运行状态：`crew_cli.core.paths.crew_dir(root)` = 主仓根 `.crew/runtime/`（旧 `<git-common-dir>/crew/` → 迁移）；非 git 回退 `<root>/.crew/runtime/`。
-- 忽略规则：`.gitignore` 默认包含 `.crew/runtime/`；只追踪 `.crew/orchestration.json` 与 `.crew/agents/` 等配置/角色源，运行日志/锁/队列/inbox/runs/snapshot/状态 json 不入库。
-- 升级不覆盖：`crew upgrade --apply --confirm` 按 CLI 包内资源重物化项目技能目录并更新编排正文与版本戳；迁移旧配置、旧 runtime 角色文件、旧运行状态目录；`managed:false` 角色文件保留项目编辑；旧 stub 项目正文提取后写入 `.crew/agents/`。
-- 单条修复：`crew init --yes`（补齐/迁移角色与配置、清理旧 runtime 角色文件、写入 `.gitignore`）；`crew upgrade --apply --confirm`（项目技能目录重物化+同一迁移逻辑）；随后 `crew doctor --json`。
-
-## 5. 校验门禁
-- `init --check` / `upgrade --apply`：roles 落 `.crew/agents`；旧 runtime 角色文件残留判失败并提示迁移命令；配置只写新路径。
-- `dispatch start/compose`：只读 `.crew/agents/<role>.md`；描述符缺/旧字段、受保护标题冲突、残留 token、frontmatter 权限字段均 rc=1 拒绝启动；启动前校验角色文件存在且组合通过。
-- `doctor`：`role.legacy_layout`（旧 `.git/crew`、旧 `.planning/orchestration.json`、runtime 角色文件残留均 fail + 迁移指引）、`role.inherit`、`role.compose`（三栈基类×单份扩展均通过）、`role.discovery.*`（不再要求 runtime 注册文件）。
-- `crew skill-lint` / `crew preflight` / 项目脚本：检查新布局/旧残留/忽略规则，文档指针指向本文件与 `.crew/orchestration.json`。
-
-## 6. 指针
-- 规则索引：[crew-rules.md](crew-rules.md)；回执/写入：[receipts.md](receipts.md)；plan 写者矩阵：[plan-discipline.md](plan-discipline.md)；安装升级：`SKILL.md`。
+## 3. 自定义角色
+- 同样使用 `.crew/agents/<id>.md` 单份文件（旧 `.qoder/agents/custom/*`、`.opencode/agent/custom-*` 仅作迁移提示，不是当前写入路径）。
+- `extends` 指向已有核心基类；`capabilities` 为基类子集且不含 `dispatch`/`merge`/`push`；`managed: false`；`prompt` 等于文件路径；`lifecycle` 等于基类；不得与核心角色同名。
+- 自定义角色与核心角色走同一 `build_compose` 校验/装配链路；组合产物与基类权限不因自定义而放宽。

@@ -33,7 +33,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "write", "ls", "read", "push", "ack", "todo", "digest",
         "compliance", "archive", "cleanup",
     ),
-    "ops": ("agent", "task", "receipt", "handoff", "wait", "plan", "progress"),
+    "ops": ("agent", "task", "receipt", "handoff", "wait", "plan", "progress", "config"),
     "handoff": ("write", "read", "check", "degraded", "observe"),
 }
 

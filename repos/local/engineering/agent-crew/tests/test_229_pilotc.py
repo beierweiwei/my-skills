@@ -19,8 +19,8 @@ import template_loader
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DISPATCH = REPO_ROOT / "templates" / "skills" / "firstmate-dispatch" / "SKILL.md"
 FIRSTMATE = (
-    REPO_ROOT / "templates" / "agents" / "qoder" / "firstmate.md",
-    REPO_ROOT / "templates" / "agents" / "opencode" / "firstmate.md",
+    REPO_ROOT / "templates" / "agents" / "_shared" / "firstmate.body.md",
+    REPO_ROOT / "templates" / "agents" / "_shared" / "firstmate.body.md",
 )
 INTERROGATE_LINE = "收口前按 interrogate 技能做互检（经济档/升档规则）"
 FIRSTMATE_BUDGET = 80

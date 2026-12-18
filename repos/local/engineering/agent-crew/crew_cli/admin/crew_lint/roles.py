@@ -26,8 +26,6 @@ from .core import (
     ROLE_DOC_ALLOWED,
     ROLE_REF_RE,
     ROLE_TOKEN_DOCS,
-    RUNTIME_MARKER_RE,
-    RUNTIME_SECTION_RE,
     SHARED_DIR,
     SHARED_RUNTIME_EXCEPTIONS,
     SHARED_RUNTIME_WORDS,
@@ -118,33 +116,33 @@ def check_role_pointers(root: Path,  # noqa: C901, PLR0912
     agents = root / "templates/agents"
     if not agents.is_dir():
         return
-    for runtime in ("qoder", "claude", "opencode"):
-        directory = agents / runtime
-        if not directory.is_dir():
+    shared = agents / "_shared"
+    if not shared.is_dir():
+        return
+    for path in sorted(shared.glob("*.body.md")):
+        role_name = path.name[:-len(".body.md")]
+        allowed = ROLE_DOC_ALLOWED.get(role_name)
+        if allowed is None:
             continue
-        for path in sorted(directory.glob("*.md")):
-            allowed = ROLE_DOC_ALLOWED.get(path.stem)
-            if allowed is None:
-                continue
-            rel = rel_posix(path, root)
-            try:
-                text = expand_includes(read_text(path), root)
-            except ValueError as exc:
-                issues.append((rel, 1, "role-pointer", f"include 展开失败：{exc}"))
-                continue
-            for lineno, line in enumerate(text.splitlines(), 1):
-                docs = set(ROLE_REF_RE.findall(line))
-                for token, doc in ROLE_TOKEN_DOCS.items():
-                    if token in line:
-                        docs.add(doc)
-                for doc in sorted(docs):
-                    if doc in allowed:
-                        continue
-                    message = f"{path.stem} 引用了矩阵不允许的文档 {doc}"
-                    if path.stem in ROLE_POINTER_STRICT:
-                        issues.append((rel, lineno, "role-pointer", message))
-                    else:
-                        warnings.append((rel, lineno, "role-pointer-pending", message))
+        rel = rel_posix(path, root)
+        try:
+            text = expand_includes(read_text(path), root)
+        except ValueError as exc:
+            issues.append((rel, 1, "role-pointer", f"include 展开失败：{exc}"))
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            docs = set(ROLE_REF_RE.findall(line))
+            for token, doc in ROLE_TOKEN_DOCS.items():
+                if token in line:
+                    docs.add(doc)
+            for doc in sorted(docs):
+                if doc in allowed:
+                    continue
+                message = f"{role_name} 引用了矩阵不允许的文档 {doc}"
+                if role_name in ROLE_POINTER_STRICT:
+                    issues.append((rel, lineno, "role-pointer", message))
+                else:
+                    warnings.append((rel, lineno, "role-pointer-pending", message))
 
 
 def check_links(root: Path, strict: bool,
@@ -221,75 +219,23 @@ def check_landing_pointer(root: Path,
                     break
 
 
-def _role_body(path: Path, root: Path) -> list[str]:
-    """展开 include 后、运行时补充段之前的正文（运行时差异段不参与比对）。"""
-    text = expand_includes(read_text(path), root)
-    if "-->\n" in text:
-        text = text.split("-->\n", 1)[1]
-    lines: list[str] = []
-    for line in text.splitlines():
-        if RUNTIME_SECTION_RE.match(line):
-            break
-        lines.append(RUNTIME_MARKER_RE.sub("", line).rstrip())
-    while lines and not lines[0]:
-        lines.pop(0)
-    while lines and not lines[-1]:
-        lines.pop()
-    return lines
+RETIRED_RUNTIME_DIRS = ("qoder", "claude", "opencode")
 
 
-def check_role_parity(root: Path,  # noqa: C901, PLR0912
+def check_role_parity(root: Path,  # noqa: C901
                       issues: list[tuple[str, int, str, str]]) -> None:
-    """qoder 与 claude 同角色正文一致；opencode 不得含 Qoder/Decline 字样。"""
-    qoder = root / "templates/agents/qoder"
-    claude = root / "templates/agents/claude"
-    if qoder.is_dir() and claude.is_dir():
-        roles = sorted({path.stem for path in qoder.glob("*.md")}
-                       & {path.stem for path in claude.glob("*.md")})
-        diffs: list[str] = []
-        for role in roles:
-            try:
-                left = _role_body(qoder / f"{role}.md", root)
-                right = _role_body(claude / f"{role}.md", root)
-            except ValueError as exc:
-                diffs.append(f"{role}: {exc}")
-                continue
-            if left == right:
-                continue
-            for lineno, (one, other) in enumerate(zip(left, right, strict=False), 1):
-                if one != other:
-                    diffs.append(
-                        f"{role}:{lineno} qoder={one!r} claude={other!r}")
-                    break
-            else:
-                longer = left if len(left) > len(right) else right
-                extra = next(
-                    (line for line in longer[min(len(left), len(right)):] if line),
-                    "")
-                diffs.append(
-                    f"{role}: 行数不同 qoder={len(left)} claude={len(right)}；"
-                    f"首个多出行={extra!r}")
-        if diffs:
-            shown = "；".join(diffs[:5])
-            more = f"；另 {len(diffs) - 5} 个角色" if len(diffs) > 5 else ""
+    """角色正文唯一来源 `_shared/*.body.md`；禁止复活 runtime 角色目录。
+
+    运行差异已由脚本侧单一真源（`crew_cli/dispatch/role_base.py`）生成，
+    原先的 qoder/claude/opencode 三目录按项目红线删除，残留即报错。
+    """
+    for runtime in RETIRED_RUNTIME_DIRS:
+        directory = root / "templates/agents" / runtime
+        if directory.is_dir():
             issues.append((
-                "templates/agents", 1, "role-parity",
-                f"{len(diffs)} 个角色 qoder/claude 不一致：{shown}{more}",
-            ))
-    opencode = root / "templates/agents/opencode"
-    if opencode.is_dir():
-        hits: list[str] = []
-        for path in sorted(opencode.glob("*.md")):
-            text = read_text(path)
-            for word in ("Qoder", "Decline"):
-                if word in text:
-                    hits.append(f"{path.name}:{word}")
-        if hits:
-            shown = "；".join(hits[:5])
-            more = f"；另 {len(hits) - 5} 处" if len(hits) > 5 else ""
-            issues.append((
-                "templates/agents/opencode", 1, "role-parity",
-                f"{len(hits)} 处 opencode 运行时字样：{shown}{more}",
+                f"templates/agents/{runtime}", 1, "role-parity",
+                "runtime 角色目录已废弃（角色正文唯一来源 _shared/<role>.body.md，"
+                "运行时差异由脚本单一真源生成）",
             ))
 
 
@@ -348,12 +294,8 @@ def check_reporting_split(root: Path,
 
 
 WORKER_STATUS_ROLE_FILES = (
-    "templates/agents/claude/helm.md",
-    "templates/agents/qoder/helm.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/claude/firstmate.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 
 
@@ -365,7 +307,7 @@ def check_worker_status_weave(root: Path,  # noqa: C901
     「guard 说没人、总舵说在跑」的分裂（FB-088/FB-089）。最小防线：
     - 唯一实现 `crew_workers.py` 与 CLI `crew-workers.py` 必须存在；
     - init SCRIPT_MANIFEST 必须安装两者（否则项目侧命令缺失）；
-    - orchestration-core G4 与全部 helm/firstmate 动作清单必须提到 CLI。
+    - 全部 helm/firstmate 动作清单必须提到 CLI。
     """
     # 最小夹具（无 guard、无判定模块）不强制；真实技能源两者至少其一存在即校验。
     if not ((root / "scripts/crew_workers.py").is_file()
@@ -383,11 +325,6 @@ def check_worker_status_weave(root: Path,  # noqa: C901
                 issues.append((
                     "scripts/init.py", 1, "worker-status",
                     f"SCRIPT_MANIFEST 未登记 {name}（安装后命令缺失）"))
-    core = root / "references/orchestration-core.md"
-    if core.is_file() and "crew-workers.py" not in read_text(core):
-        issues.append((
-            "references/orchestration-core.md", 1, "worker-status",
-            "G4 在跑口径未指向单一口径命令 crew-workers.py"))
     guard = root / "scripts/crew-guard.py"
     if guard.is_file() and "crew_workers" not in read_text(guard):
         issues.append((

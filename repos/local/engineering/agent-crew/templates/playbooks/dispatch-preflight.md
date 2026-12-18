@@ -1,5 +1,5 @@
 # 剧本：派单前置检查（dispatch-preflight）
-> 用途：派单前置检查｜何时读：排计划/派单/续派/攒批前｜下一跳：`references/dispatch.md` D1/D2/D10
+> 谁可以读：总舵、大副
 > 总舵/副舵每次排计划前逐 Phase 过一遍；跳过按 `README.md`「通用约定与解析契约」留痕；项目层同名剧本可加特有段。
 ## Phases
 ### Phase 0: 原设计意图审查（改既有机制时必做）
@@ -14,7 +14,7 @@
 ### Phase 2: 可自动运行性与派单自检
 - owner: helm/firstmate
 - [ ] 判定能否全自动跑完（无中途人工决策/凭据/窗口依赖）；不能时派前一次性告知 Captain 需什么、找谁、何时要
-- [ ] 派前查目标 worker ctx 并记读数（阈值/门见 `references/dispatch.md`「prompt ctx 安全门」）；达线先 `/compact` 或关闭重建；compact 保真清单写全 plan/progress/findings
+- [ ] 派前查目标 worker ctx 并记读数（阈值/门见 `references/orchestration-core.md`「prompt ctx 安全门」）；达线先 `/compact` 或关闭重建；compact 保真清单写全 plan/progress/findings
 - [ ] 工单要素完整：目标/现状线索（根因由 builder 定位）/边界/验收断言（含改动类型与证据类型/层级）/回执要求/证据要求；任务查看用 `crew ops task show <id> --file`
 - [ ] 派单只写目标+真源指针：执行类无「导出到/复制到/改为/执行以下步骤」等实现式措辞；`ticket_wording` 校验；工单默认端到端（仅行为变更/新授权/轮次到顶才 blocked）
 - [ ] 执行/修复/性能类现状含「当前状态」：是否已实现、开关/配置是否生效（自查命令→回读）、期望值与实测回读；不适用写理由

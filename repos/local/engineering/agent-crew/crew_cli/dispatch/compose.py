@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..core.template_include import IncludeError, expand_includes
+from . import role_base  # noqa: F401  # 对外暴露单一真源模块
 from .base import (
     CORE_ROLES,
     OVERLAY_SEPARATOR,
@@ -24,6 +25,7 @@ from .base import (
     split_frontmatter,
     token_context,
 )
+from .role_base import OPENCODE_MODE, base_role_text  # noqa: F401  # 对外暴露单一真源常量
 from .roles import (
     locate_role,
     parse_project_role,
@@ -66,7 +68,9 @@ class ComposeOutcome:
 
 
 def base_template_path(skill_root: Path, runtime: str, base_role: str) -> Path:
-    return skill_root / "templates" / "agents" / runtime / f"{base_role}.md"
+    """角色基类正文唯一来源：`templates/agents/_shared/<role>.body.md`。"""
+    _ = runtime
+    return skill_root / "templates" / "agents" / "_shared" / f"{base_role}.body.md"
 
 
 
@@ -161,7 +165,10 @@ def _compose_render_base(outcome: ComposeOutcome, config: dict, parsed: dict,  #
         outcome.base_path = base_path
         report["baseSource"] = base_path.relative_to(outcome.skill_root).as_posix()
         report["baseSha256"] = sha256_file(base_path)
-        base_text = base_path.read_text(encoding="utf-8")
+        base_text = base_role_text(
+            resolved_runtime, info["base_role"],
+            CORE_ROLES[info["base_role"]],
+            base_path.read_text(encoding="utf-8"))
         base_fm, base_body = split_frontmatter(base_text)
         if base_fm is None:
             _compose_fail(outcome, f"技能基类缺 frontmatter：{base_path}")

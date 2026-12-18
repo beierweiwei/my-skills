@@ -53,7 +53,7 @@ class RuleIndexTest(unittest.TestCase):
 
 class RuleTextTest(unittest.TestCase):
     def test_heading_and_bullet_sections(self):
-        self.assertTrue(rule_docs.rule_text("F6").startswith("## F6"))
+        self.assertTrue(rule_docs.rule_text("F6").startswith("### F6"))
         self.assertTrue(rule_docs.rule_text("D1").startswith("- **D1"))
         self.assertGreater(rule_docs.rule_line("F6"), 0)
 

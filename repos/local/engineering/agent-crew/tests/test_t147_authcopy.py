@@ -66,9 +66,15 @@ class AuthCopyDescriptionTest(unittest.TestCase):
                 self.assertEqual([], bad, f"同一分句含合并与授权语义：{bad}")
 
     def test_firstmate_description_states_new_policy(self):
+        from crew_cli.dispatch import role_base
         for runtime in ("claude", "qoder"):
-            path = AGENTS / runtime / "firstmate.md"
-            desc = frontmatter_description(path) or ""
+            text = "---\n" + role_base.frontmatter_text(runtime, "firstmate") + "\n---\n"
+            match = FRONTMATTER_RE.match(text)
+            desc = ""
+            if match:
+                for line in match.group(1).splitlines():
+                    if line.startswith("description:"):
+                        desc = line[len("description:"):].strip()
             with self.subTest(runtime=runtime):
                 self.assertIn("合并按评审 PASS 执行", desc)
                 self.assertIn("worktree 清理由总舵/大副按流程执行", desc)

@@ -39,7 +39,7 @@
 - **Status:** pending
 ### Phase 7: 交付与退出
 - owner: firstmate
-- [ ] 交付：方案、报告路径、未决项单列；结论与来源层记入流 plan `## Decisions Made`
+- [ ] 交付：方案、报告路径、未决项单列；结论与来源层用 `crew ops plan decision` 记入流 plan `## Decisions Made`
 - **Status:** pending
 ## 跳过规则
 - 可跳过：Phase 6 实施后验证（方案交付即退出）；不可跳过：基线记录、分节量化、不宜删清单、报告落盘。

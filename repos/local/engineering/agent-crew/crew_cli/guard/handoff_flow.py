@@ -611,7 +611,7 @@ class HandoffFlowMixin:
             )
         body = (f"总舵 {self.helm} ctx 已达 {ctx_k:g}k/1M（{ratio:.0%}）。"
                 f"口径：预警线 {cfg['ctxWarn']:.0%}、强制换舵线 {cfg['ctxHandoff']:.0%}"
-                "（1M 窗口；两线只是极端兜底，按工作单元/主题/班次可主动轮换）。"
+                "（1M 窗口；两线只是极端兜底，按工作单元/主题可主动轮换）。"
                 f"该做什么：立即带文档交接——用 `crew ops handoff "
                 f"write --flow <flow>` 整份写 .planning/<flow>/handoff.md"
                 f"（状态/对话决策/下一步/阻塞/指针，≤2KB），下任只读文档即可接手；"

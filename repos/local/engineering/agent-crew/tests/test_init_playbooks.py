@@ -86,7 +86,7 @@ class InitPlaybooksTest(unittest.TestCase):
         orchestration = (self.root / "docs/crew/AGENTS-orchestration.md").read_text(
             encoding="utf-8")
         for token in ("剧本 `templates/playbooks/`", "templates/playbooks/",
-                      ".planning/playbooks/", "F4/F6", "F11–F12"):
+                      ".planning/playbooks/", "F4/F6"):
             self.assertIn(token, orchestration)
 
     def test_second_init_is_idempotent(self):

@@ -156,7 +156,7 @@ class DoctorBudgetWarnTest(unittest.TestCase):
         self.assertEqual("pass", item["status"], item["detail"])
 
     def test_composed_over_10kb_warns(self):
-        base = self.fx.skill / "templates/agents/qoder/builder.md"
+        base = self.fx.skill / "templates/agents/_shared/builder.body.md"
         for _ in range(2):
             outcome = dispatch_mod.build_compose(self.fx.root, "builder", "qoder")
             self.assertTrue(outcome.ok, outcome.errors)
@@ -172,8 +172,9 @@ class DoctorBudgetWarnTest(unittest.TestCase):
         self.assertIn("role-context-slimming.md", item["next"])
 
     def _pad_role_composed(self, role: str, target: int) -> None:
-        """把夹具内三栈同角色组合正文同步垫/裁到 target（只改 fixture 模板）。"""
+        """把夹具内同角色共享正文垫/裁到 target（只改 fixture _shared body）。"""
         self.fx.write_role("qoder", role)
+        base = self.fx.skill / f"templates/agents/_shared/{role}.body.md"
         for _ in range(4):
             sizes = []
             for runtime in RUNTIMES:
@@ -183,13 +184,11 @@ class DoctorBudgetWarnTest(unittest.TestCase):
             delta = target - max(sizes)
             if delta == 0:
                 return
-            for runtime in RUNTIMES:
-                base = self.fx.skill / f"templates/agents/{runtime}/{role}.md"
-                data = base.read_bytes()
-                if delta > 0:
-                    base.write_bytes(data + b"x" * delta)
-                else:
-                    base.write_bytes(data[:len(data) + delta])
+            data = base.read_bytes()
+            if delta > 0:
+                base.write_bytes(data + b"x" * delta)
+            else:
+                base.write_bytes(data[:len(data) + delta])
         self.fail(f"{role} 组合正文未能对齐到 {target}B")
 
     def _composed_max(self, role: str) -> int:

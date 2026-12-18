@@ -28,21 +28,20 @@ import _support  # noqa: E402
 import template_loader
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rule_docs import rule_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 RULES = "references/crew-rules.md"
 CORE = "references/orchestration-core.md"
 CHEATSHEET = "references/herdr-cheatsheet.md"
-Q_HELM = "templates/agents/qoder/helm.md"
-Q_FIRSTMATE = "templates/agents/qoder/firstmate.md"
-Q_RUNNER = "templates/agents/qoder/runner.md"
-O_HELM = "templates/agents/opencode/helm.md"
-O_FIRSTMATE = "templates/agents/opencode/firstmate.md"
-O_RUNNER = "templates/agents/opencode/runner.md"
-C_HELM = "templates/agents/claude/helm.md"
-C_FIRSTMATE = "templates/agents/claude/firstmate.md"
+Q_HELM = "templates/agents/_shared/helm.body.md"
+Q_FIRSTMATE = "templates/agents/_shared/firstmate.body.md"
+Q_RUNNER = "templates/agents/_shared/runner.body.md"
+O_HELM = "templates/agents/_shared/helm.body.md"
+O_FIRSTMATE = "templates/agents/_shared/firstmate.body.md"
+O_RUNNER = "templates/agents/_shared/runner.body.md"
+C_HELM = "templates/agents/_shared/helm.body.md"
+C_FIRSTMATE = "templates/agents/_shared/firstmate.body.md"
 HELM = (Q_HELM, O_HELM, C_HELM)
 FIRSTMATE = (Q_FIRSTMATE, O_FIRSTMATE, C_FIRSTMATE)
 RUNNER = (Q_RUNNER, O_RUNNER)
@@ -52,10 +51,10 @@ ALL_ROLES = (*HELM, *FIRSTMATE, *RUNNER)
 GUARD_LINE_MARKERS = {
     Q_HELM: "值守：响应 guard 叫醒",
     O_HELM: "值守：响应 guard 叫醒",
-    Q_FIRSTMATE: "值守：guard 为自动触发器",
-    O_FIRSTMATE: "值守：guard 为自动触发器",
+    Q_FIRSTMATE: "值守：响应 guard 叫醒",
+    O_FIRSTMATE: "值守：响应 guard 叫醒",
     C_HELM: "值守：响应 guard 叫醒",
-    C_FIRSTMATE: "值守：guard 为自动触发器",
+    C_FIRSTMATE: "值守：响应 guard 叫醒",
 }
 
 
@@ -102,22 +101,10 @@ class RulesDeliveryAndRunsTest(unittest.TestCase):
         ):
             self.assertIn(phrase, text, f"R1 缺少投递语义：{phrase}")
 
-    def test_g4_running_scope_includes_claude_runs(self):
-        line = rule_text("G4")
-        for phrase in (
-            "Herdr `agent_status=working`",
-            "<crew-dir>/runs/` 存活注册",
-            "死 pid",
-            "坏 JSON",
-            "crew workers --active",
-            "不默认 idle",
-            "idle/done 且无在途才算空闲",
-        ):
-            self.assertIn(phrase, line, f"G4 缺少在跑口径：{phrase}")
-        self.assertNotIn(
-            "只有 working 算在跑", line,
-            "G4 仍是旧口径（未合并 runs 存活注册）",
-        )
+    def test_g4_rule_removed_from_core(self):
+        core = read(CORE)
+        self.assertNotIn("**G4 ", core)
+        self.assertIn("crew workers --active", read("templates/agents/_shared/helm.body.md"))
 
 
 class CheatsheetSyncTest(unittest.TestCase):
@@ -135,12 +122,11 @@ class CheatsheetSyncTest(unittest.TestCase):
             self.assertIn(phrase, line, f"T37 段缺少投递语义：{phrase}")
 
     def test_guard_section_documents_runs_registry(self):
-        line = line_with(read(CHEATSHEET), "guard 值守（G1–G7）", CHEATSHEET)
+        line = line_with(read(CHEATSHEET), "guard 值守（G6–G7）", CHEATSHEET)
         for phrase in (
-            "orchestration-core.md",
-            "G4",
             "crew workers --active",
             "「在跑」三源",
+            "crew guard --help",
         ):
             self.assertIn(phrase, line, f"cheatsheet guard 段缺少：{phrase}")
         # P1-2：速查只指向 G4/命令，不得再复制旧两源口径（避免与 G4 漂移）。
@@ -181,26 +167,30 @@ class CheatsheetSyncTest(unittest.TestCase):
 class GuideSyncTest(unittest.TestCase):
     """规则入口：registry 只存例外 + Herdr 目标直推；守卫段引用 G4。"""
 
-    def test_registry_row_documents_herdr_direct_push(self):
-        line = line_with(read(CORE), "只存 Herdr 不知道的路由", CORE)
-        self.assertIn("默认直推收件方 pane", line, "registry 段未说明 Herdr 目标默认直推")
+    def test_layer_truth_section_removed_from_core(self):
+        core = read(CORE)
+        self.assertNotIn("分层与真源", core)
+        self.assertNotIn("只存 Herdr 不知道的路由", core)
+        msg_cli = (REPO_ROOT / "crew_cli/receipts/msg/cli.py").read_text(
+            encoding="utf-8")
+        self.assertIn("只存 Herdr 不知道的路由", msg_cli)
 
-    def test_guard_section_references_g4_runs_scope(self):
-        line = rule_text("G4")
-        for phrase in ("G4", "runs/` 存活注册", "crew workers --active",
-                       "不默认 idle"):
-            self.assertIn(phrase, line, f"守卫段缺少在跑口径：{phrase}")
+    def test_guide_guard_scope_points_to_workers_cli(self):
+        text = read(CORE)
+        self.assertNotIn("**G4 ", text)
+        self.assertIn("crew workers --active",
+                      read("templates/agents/_shared/helm.body.md"))
 
 
 class RoleTemplateSyncTest(unittest.TestCase):
     """8 角色面（qoder/opencode/claude）：通信行补投递语义；helm/firstmate 值守行补 runs 注册。"""
 
     def test_communication_line_documents_delivery(self):
-        for rel in ALL_ROLES:
-            text = read(rel)
-            with self.subTest(rel=rel):
-                line = line_with(text, "通信：", rel)
-                if "/opencode/" in rel:
+        # T319：通信行是运行时差异，由脚本单一真源 role_base.RUNTIME_COMM 生成。
+        from crew_cli.dispatch import role_base
+        for runtime, line in role_base.RUNTIME_COMM.items():
+            with self.subTest(runtime=runtime):
+                if runtime == "opencode":
                     phrases = (
                         "同项目直推",
                         "聚焦守卫",
@@ -214,7 +204,7 @@ class RoleTemplateSyncTest(unittest.TestCase):
                         "跨项目/不可达只通知",
                     )
                 for phrase in phrases:
-                    self.assertIn(phrase, line, f"{rel} 通信行缺少：{phrase}")
+                    self.assertIn(phrase, line, f"{runtime} 通信行缺少：{phrase}")
 
     def test_guard_line_documents_claude_runs(self):
         for rel, marker in GUARD_LINE_MARKERS.items():
@@ -223,7 +213,6 @@ class RoleTemplateSyncTest(unittest.TestCase):
                 line = line_with(text, marker, rel)
                 for phrase in (
                     "guard 在跑口径",
-                    "G4",
                     "现场跑",
                     "crew workers --active",
                     "禁凭早前采样推断",

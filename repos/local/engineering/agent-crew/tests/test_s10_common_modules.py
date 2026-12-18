@@ -244,7 +244,7 @@ class TemplateResidualTest(unittest.TestCase):
         for path in (SCRIPTS.parent / "templates/agents").glob("*/*.md"):
             self.assertNotIn("three-human-gates", path.read_text(encoding="utf-8"),
                              path)
-        text = (SCRIPTS.parent / "templates/agents/opencode/firstmate.md").read_text(
+        text = (SCRIPTS.parent / "templates/agents/_shared/firstmate.body.md").read_text(
             encoding="utf-8")
         self.assertNotIn("Qoder 跨会话", text)
         numbers = [int(line.split(".", 1)[0]) for line in text.splitlines()
@@ -301,7 +301,7 @@ class InstallCompletenessTest(unittest.TestCase):
     def test_skill_assets_installed_and_cli_smoke(self):
         skill_dir = self.root / ".qoder/skills/agent-crew"
         for rel in ("SKILL.md", "references/crew-rules.md",
-                    "templates/agents/qoder/builder.md"):
+                    "templates/agents/_shared/builder.body.md"):
             self.assertTrue((skill_dir / rel).is_file(), rel)
         self.assertFalse((self.root / "scripts").exists())
         smoke = [

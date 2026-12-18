@@ -6,15 +6,15 @@
 ## Phases
 ### Phase 1: 定位前任足迹
 - owner: firstmate
-- [ ] 按 `references/orchestration-core.md` F11 读交接快照 `.planning/<flow>/handoff-state.md`；多流先读 `{{portfolio_dir}}/portfolio-state.md`（≤2KB，blocked/captain 优先）再读 ≤2 份快照
+- [ ] 读交接快照 `.planning/<flow>/handoff-state.md`；多流先读 `{{portfolio_dir}}/portfolio-state.md`（≤2KB，blocked/captain 优先）再读 ≤2 份快照
 - [ ] 仅快照缺 `history` 时跑 1 次 `crew read history <功能/关键词>`；未查不得断言「没有/未开发」；只读指定回执（前 3）与 guard 状态，不整读 plan/进度
 - **Status:** pending
 ### Phase 2: 重建运行态（首报后增量）
 - owner: firstmate
 - [ ] 首报前命令 ≤2、只回「已收工单/无」+ `handoff_read_bytes=<n>`，不派新活；首报后按序：验证快照 `next_step`（≤25KB 输出）→ `crew workers --summary` → `pending_receipts` 前 3 逐条处理 → 无 blocked/captain 才派新活
-- [ ] 读取预算、degraded 白名单与 fail-closed 条件见 `references/orchestration-core.md` F11；以快照与回执为真源重建 Phase/Status、Next Step、在跑工单、占用与分支
+- [ ] 以快照与回执为真源重建 Phase/Status、Next Step、在跑工单、占用与分支
 - [ ] **必核 guard 存在**：换舵/重建接手跑 `crew doctor --only runtime.guard`——pass 且 detail 带 pid 才算在线；warn/fail 按输出 next 启动 `crew guard` 后再继续
-- [ ] 只读必要文件，长材料交子代理归纳（F11）
+- [ ] 只读必要文件，长材料交子代理归纳
 - **Status:** pending
 ### Phase 3: 对齐已完成与待办
 - owner: firstmate

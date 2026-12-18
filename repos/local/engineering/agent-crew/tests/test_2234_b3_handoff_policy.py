@@ -18,9 +18,9 @@ import template_loader
 ROOT = Path(__file__).resolve().parent.parent
 SHARED = "templates/agents/_shared/helm.body.md"
 RUNTIME_HELM = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/claude/helm.md",
-    "templates/agents/opencode/helm.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/helm.body.md",
 )
 START = ROOT / "crew_cli" / "admin" / "start_helm.py"
 
@@ -36,11 +36,16 @@ POLICY_KEYWORDS = (
 
 class HandoffPolicySingleSourceTest(unittest.TestCase):
     def test_runtime_templates_do_not_restate_policy(self):
-        for rel in RUNTIME_HELM:
-            text = (ROOT / rel).read_text(encoding="utf-8")
-            with self.subTest(rel=rel):
-                self.assertNotIn("首报读取范围", text)
-                self.assertNotIn("读取量预算", text)
+        # T319：无独立 runtime 模板；策略只在共享正文出现，runtime 目录不得存在。
+        for runtime in ("qoder", "claude", "opencode"):
+            self.assertFalse((ROOT / "templates/agents" / runtime).exists())
+        hits = [
+            path.relative_to(ROOT).as_posix()
+            for path in (ROOT / "templates/agents").rglob("*.md")
+            if "首报读取范围" in path.read_text(encoding="utf-8")
+            or "读取量预算" in path.read_text(encoding="utf-8")
+        ]
+        self.assertEqual(["templates/agents/_shared/helm.body.md"], hits)
 
     def test_shared_body_has_single_policy_block(self):
         text = template_loader.read_template(SHARED)

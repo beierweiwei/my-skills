@@ -49,6 +49,9 @@ DEFAULT_LEASE_MINUTES = 45
 # T280：herdr agent start 前等待新 pane shell 就绪的默认上限（毫秒）；
 # dispatch.paneReadyTimeoutMs / CREW_PANE_READY_TIMEOUT_MS 可覆盖（0=跳过等待）。
 PANE_READY_TIMEOUT_MS = 10000
+# 并行派单：是否允许并行 / 最大并行工位数（默认开、4；配置 parallel.enabled / parallel.max）
+PARALLEL_ENABLED_DEFAULT = True
+PARALLEL_MAX_DEFAULT = 4
 
 DEFAULT_CONFIG: dict = {
     # W2 任务协议：默认 on（状态事件 + guard 对账）；回执闸门默认 enforce。
@@ -91,6 +94,7 @@ DEFAULT_CONFIG: dict = {
         "helmMissingRounds": HELM_MISSING_ROUNDS,
     },
     "capacity": {"warn": CAPACITY_WARN_DEFAULT, "hard": CAPACITY_HARD_DEFAULT},
+    "parallel": {"enabled": True, "max": PARALLEL_MAX_DEFAULT},
     # T170 B1：preflight --ticket 任务范围校验模式（warn 只告警 / enforce 拒派）。
     "preflight": {"taskScope": {"mode": "warn"}},
     # T195：接手/新会话首报前历史感知检查（warn 不阻断，可关）。
@@ -142,6 +146,25 @@ def load_config(root: Path, *, defaults: dict | None = None,
 
 
 # --- T241 debugger 调用日志（默认关，fail-soft，不污染输出） ---
+
+def parallel_settings(config: dict) -> tuple[bool, int]:
+    """并行设置：(enabled, max)。默认 (True, 4)；max 非法回默认，最小 1。"""
+    section = config.get("parallel") if isinstance(config, dict) else None
+    if not isinstance(section, dict):
+        return PARALLEL_ENABLED_DEFAULT, PARALLEL_MAX_DEFAULT
+    enabled_raw = section.get("enabled", PARALLEL_ENABLED_DEFAULT)
+    enabled = enabled_raw if isinstance(enabled_raw, bool) else PARALLEL_ENABLED_DEFAULT
+    max_raw = section.get("max", PARALLEL_MAX_DEFAULT)
+    try:
+        if isinstance(max_raw, bool):
+            raise ValueError
+        max_v = int(max_raw)
+    except (TypeError, ValueError):
+        max_v = PARALLEL_MAX_DEFAULT
+    if max_v < 1:
+        max_v = 1
+    return enabled, max_v
+
 
 def debug_enabled(config: dict) -> bool:
     """debug.enabled 为严格 true 才开启；缺省/非法按关闭处理。"""

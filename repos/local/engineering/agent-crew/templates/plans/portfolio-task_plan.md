@@ -1,13 +1,16 @@
 # Task Plan: <项目总览标题>
 
-> 字段定义以 `references/plan-discipline.md` §2 为准，本文件只给形状。
+> 本模板同时是 plan 骨架字段说明（`crew plan status` 解析依赖；字段标题勿改名）。
 
 <!-- agent-crew portfolio plan 骨架。
-     约定（crew plan status 解析依赖，勿改结构）：
-     - 每个 Phase 标题下恰好一行 `**Status:** pending|in_progress|complete`；
-     - Phase 内 `- plan: \`.planning/<流目录>/task_plan.md\`` 行是流 plan 的引用锚点；
-     - Phases 是「活跃流」视图（≤4 条），队列只住 Backlog；同一项只在一处。
-     - 规则与看板写法见技能源 references/plan-discipline.md（项目不复制）。 -->
+     字段说明（crew plan status 解析依赖，勿改结构；写入只走 crew ops 命令，禁手改原始 plan）：
+     - `## Goal` 一句话目标；`## Next Step` 单一动作（含执行者，阶段变化后刷新；≤10 条/单行/≤200 字/禁 ✅[x]；写入走 `crew ops plan next-step`；完成项迁 `## 最近完成` ≤10 条含 commit/测试/证据指针）；
+     - `## Current Phase` 自动推导（首个未完成 Phase），全部完成可写收口说明兜底；
+     - `## Phases`：每个 Phase = `### Phase N: <名>` + `- owner:` + checklist + 恰好一行 `**Status:** pending|in_progress|complete`（写入走 `crew ops plan phase-status`）；Phase 内 `- plan: \`.planning/<流目录>/task_plan.md\`` 行是流 plan 引用锚点；Phases 是「活跃流」视图（≤4 条），未派发项只住 Backlog，同一项只在一处；每个 Phase 标题下恰好一行 `**Status:**`；
+     - `## 业务链`（可选）：表列固定 `| 节点 | 状态 | 说明 |`，状态 `[x]`/`[ ]`/`⏸`；节点状态走 `crew ops plan chain-status`，todo 勾选/待 Captain 标记走 `crew ops plan todo`（`- [x]`/`- [ ]`/`- [ ] ⏸ …（待 Captain）`）；
+     - `## Decisions Made` 表 `| Decision | Rationale |`（写入走 `crew ops plan decision`，代决标注「代决（可覆盖）」）；`## Errors Encountered` 表 `| Error | Resolution |`（当轮写入 `crew ops plan error`，收口空表写「无」`--none`，不得留「待记录」）；
+     - `## Backlog`：`| # | 目标 | P | 依赖 | 阻塞 |`，T*＝agent 可执行、C*＝待 Captain（待 Captain 项只住此处 C 行），T→C 映射见配置 `backlog.captainBlocks`；`## Deviation`：`| 预期 | 实际 | 原因 | 待决策 |`，待决策可引用 C 编号；
+     - 看板/摘要/归档/feedback 规则见技能源 references/orchestration-core.md「任务进度追踪」与 references/receipts.md R5（项目不复制）。 -->
 
 <!-- 可选节「业务链」＝业务主线节点视图（流程图节点级通断＋人话说明）；该表可选，
      启用时参照下方示例新增同名节并填表，看板将其自动置顶渲染。
@@ -71,7 +74,7 @@ Phase 1
 ## Backlog
 
 > 编号约定：T*＝agent 可执行（plan-status 归入「Backlog」节）；C*＝待 Captain（归入「待 Captain」节）。T→C 阻塞映射见 `.crew/orchestration.json` 的 `backlog.captainBlocks`。
-> `[待验]` 前缀＝deferred 验证项（登记/拉取/勾销见 `references/plan-discipline.md` §1）；勾销时末列写 `已验收（YYYY-MM-DD）`。
+> `[待验]` 前缀＝deferred 验证项（登记走 `crew ops backlog defer --flow portfolio --target … --source …`、勾销走 `crew ops backlog accept --flow portfolio --id T<ID>`；禁手改）；勾销时末列写 `已验收（YYYY-MM-DD）`。
 
 | # | 目标 | P | 依赖 | 阻塞 |
 |---|---|---|---|---|

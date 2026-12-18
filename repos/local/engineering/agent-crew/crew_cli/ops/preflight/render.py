@@ -62,7 +62,7 @@ def collect_checks(root: Path, wake_ttl: int,
     items = [*checks, capacity_check, session_check, claim_check,
              check_close_safety(crew, crew_error)]
     if ticket is not None:  # S3：⑪ 并行依赖分析；T170 B1：⑫ 任务范围；T207：⑬ 措辞
-        items.append(check_parallel_analysis(ticket))
+        items.append(check_parallel_analysis(ticket, root))
         items.append(check_task_scope(ticket, _task_scope_mode(root)))
         items.append(check_ticket_wording(ticket, root))
     # T201：plan 写入边界（warn 附项）

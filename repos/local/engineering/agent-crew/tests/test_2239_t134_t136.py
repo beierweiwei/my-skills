@@ -30,12 +30,12 @@ VERIFY = "templates/playbooks/real-action-verification.md"
 ADVERSARIAL = "templates/playbooks/adversarial-review.md"
 TICKET = "templates/_templates/ticket.md"
 ROLE_FACES = (
-    "templates/agents/qoder/helm.md",
-    "templates/agents/qoder/firstmate.md",
-    "templates/agents/claude/helm.md",
-    "templates/agents/claude/firstmate.md",
-    "templates/agents/opencode/helm.md",
-    "templates/agents/opencode/firstmate.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
+    "templates/agents/_shared/helm.body.md",
+    "templates/agents/_shared/firstmate.body.md",
 )
 NEGATIVES = ("汇报文案", "聚焦注入", "页签判定")
 PLAYBOOK_NEGATIVES = ("文案措辞", "聚焦注入", "页签判定")
@@ -97,12 +97,9 @@ class RulesAndPlaybooksTest(unittest.TestCase):
 
     def test_review_md_has_stage_rule(self):
         text = read(REVIEW)
-        self.assertIn("阶段口径", text)
         self.assertIn("定向检查，不跑全量", text)
-        self.assertIn("阶段唯一重点", text)
         core = read("references/orchestration-core.md")
-        self.assertIn("合并点", core)
-        self.assertIn("全量测试与静态检查只在这一步跑一次", core)
+        self.assertNotIn("阶段唯一重点", core)
 
     def test_ticket_template_requires_fixed_commit(self):
         text = read(TICKET)
@@ -125,12 +122,10 @@ class RulesAndPlaybooksTest(unittest.TestCase):
         text = read(VERIFY)
         self.assertIn("验收只做实跑", text)
         self.assertIn("全量测试与静态检查在合并点只跑一次", text)
-        core = read("references/orchestration-core.md")
-        self.assertIn("不跑静态测试", core)
 
     def test_role_faces_carry_phase_and_review_pointer(self):
         core = read("references/orchestration-core.md")
-        self.assertIn("全量测试与静态检查只在这一步跑一次", core)
+        self.assertNotIn("阶段唯一重点", core)
         for rel in ROLE_FACES:
             with self.subTest(rel=rel):
                 text = template_loader.read_template(rel, REPO_ROOT)

@@ -73,13 +73,7 @@ STUB = textwrap.dedent(
     ''')
 
 UNIFIED_ENTRY_FILES = {
-    "templates/agents/qoder/helm.md": "crew claude run",
-    "templates/agents/qoder/firstmate.md": "crew claude run",
-    "templates/agents/qoder/runner.md": "crew claude run",
-    "templates/agents/opencode/helm.md": "crew claude run",
-    "templates/agents/opencode/firstmate.md": "crew claude run",
-    "templates/agents/opencode/runner.md": "crew claude run",
-    "references/dispatch.md": "crew claude run",
+    "references/orchestration-core.md": "crew claude run",
 }
 
 
@@ -353,6 +347,15 @@ class ClaudeWrapperTest(unittest.TestCase):
                     self.assertNotIn("--allowedTools", clause)
                     self.assertNotIn("--model", clause)
                     self.assertNotIn("--timeout", clause)
+
+    def test_runtime_role_supplements_use_unified_entry_only(self):
+        from crew_cli.dispatch import role_base
+        for runtime, text in role_base.RUNTIME_COMM.items():
+            with self.subTest(runtime=runtime):
+                self.assertIn("crew claude run", text)
+                self.assertNotIn("claude -p", text)
+                self.assertNotIn("--allowedTools", text)
+                self.assertNotIn("--timeout", text)
 
     def test_cheatsheet_has_usage_line(self):
         text = (SKILL / "references/herdr-cheatsheet.md").read_text(encoding="utf-8")

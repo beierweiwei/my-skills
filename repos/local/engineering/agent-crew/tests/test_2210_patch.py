@@ -23,8 +23,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CREW_RULES = REPO_ROOT / "references" / "crew-rules.md"
 GUIDE = REPO_ROOT / "SKILL.md"
 TICKET_TPL = REPO_ROOT / "templates" / "_templates" / "ticket.md"
-HELM_QODER = REPO_ROOT / "templates" / "agents" / "qoder" / "helm.md"
-HELM_OPENCODE = REPO_ROOT / "templates" / "agents" / "opencode" / "helm.md"
+HELM_QODER = REPO_ROOT / "templates" / "agents" / "_shared" / "helm.body.md"
+HELM_OPENCODE = REPO_ROOT / "templates" / "agents" / "_shared" / "helm.body.md"
 CREW_GUARD = REPO_ROOT / "scripts" / "crew-guard.py"
 
 
@@ -88,7 +88,7 @@ class RuleNumberRegressionTest(unittest.TestCase):
     def test_guide_points_to_split_docs(self):
         # S3：入口指针收敛到 SKILL.md「读哪里」。
         text = read(GUIDE)
-        for target in ("dispatch.md", "receipts.md", "review.md",
+        for target in ("orchestration-core.md", "receipts.md", "review.md",
                        "orchestration-core.md", "parallel-worktree.md"):
             self.assertIn(target, text)
 

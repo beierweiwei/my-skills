@@ -415,7 +415,6 @@ def token_context(root: Path, config: dict, skill_root: Path | None = None) -> d
         "skill_root": display,
         "crew_rules": f"{display}/references/crew-rules.md",
         "crew_acceptance": f"{display}/references/crew-acceptance.md",
-        "plan_discipline": f"{display}/references/plan-discipline.md",
         "project_name": str(config.get("projectName") or root.name),
         "portfolio_dir": str(config.get("portfolioDir") or ".planning/portfolio"),
         "portfolio_match": str(config.get("portfolioMatch") or "*portfolio*"),

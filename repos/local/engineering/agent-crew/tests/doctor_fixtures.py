@@ -25,8 +25,7 @@ _spec = _support.spec_from_file_location("dispatch_fixture", DISPATCH)
 dispatch_mod = importlib.util.module_from_spec(_spec)
 sys.modules["dispatch_fixture"] = dispatch_mod
 _spec.loader.exec_module(dispatch_mod)
-QODER_TEMPLATES = SKILL_DIR / "templates" / "agents" / "qoder"
-OPENCODE_TEMPLATES = SKILL_DIR / "templates" / "agents" / "opencode"
+SHARED_TEMPLATES = SKILL_DIR / "templates" / "agents" / "_shared"
 
 MARK_START = "<!-- agent-crew:orchestration:start -->"
 MARK_END = "<!-- agent-crew:orchestration:end -->"
@@ -125,29 +124,16 @@ def write_json(path: Path, data: object) -> None:
 
 def make_skill(base: Path) -> Path:
     skill = base / "skill"
-    for src, dst in (
-        (QODER_TEMPLATES, skill / "templates/agents/qoder"),
-        (OPENCODE_TEMPLATES, skill / "templates/agents/opencode"),
-        (SKILL_DIR / "templates" / "agents" / "claude",
-         skill / "templates/agents/claude"),
-        (SKILL_DIR / "templates" / "agents" / "_shared",
-         skill / "templates/agents/_shared"),
-    ):
-        if not src.is_dir():
-            continue  # T57 前技能源无 claude 模板目录；缺目录时 fixture 跳过
-        shutil.copytree(src, dst)
+    shutil.copytree(SHARED_TEMPLATES, skill / "templates/agents/_shared")
     for rel in (
-        "templates/agents/qoder/builder.md",
-        "templates/agents/qoder/firstmate.md",
-        "templates/agents/qoder/reviewer.md",
-        "templates/agents/opencode/firstmate.md",
+        "templates/agents/_shared/builder.body.md",
     ):
         path = skill / rel
         path.write_text(path.read_text(encoding="utf-8") + "\nBASE_ONLY_MARKER\n",
                         encoding="utf-8")
     refs = skill / "references"
     refs.mkdir()
-    for name in ("crew-rules.md", "crew-acceptance.md", "plan-discipline.md"):
+    for name in ("crew-rules.md", "crew-acceptance.md"):
         (refs / name).write_text(f"# {name}\n", encoding="utf-8")
     write_playbook_library(skill)
     (skill / "SKILL.md").write_text(

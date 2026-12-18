@@ -37,26 +37,27 @@ def read(rel: str) -> str:
 
 class YoloDocsStaticTest(unittest.TestCase):
     def test_rules_have_d8(self):
-        rules = read("references/dispatch.md")
+        rules = read("references/orchestration-core.md")
         self.assertIn("**D8 YOLO 派单**", rules)
         self.assertIn("agents.permissionMode", rules)  # 2.2.33/B：配置解析口径
         self.assertIn("yolo-missing", rules)
         self.assertIn("不手传", rules)
 
     def test_firstmate_qoder_template_has_yolo(self):
-        text = read("templates/agents/qoder/firstmate.md")
+        text = read("templates/agents/_shared/firstmate.body.md")
         self.assertIn("D8 YOLO", text)
         self.assertIn("agents.permissionMode", text)
-        rules = read("references/dispatch.md")
+        rules = read("references/orchestration-core.md")
         self.assertIn("**D8 YOLO 派单**", rules)
         self.assertIn("不手传", rules)  # 2.2.33/B：不教手传，配置 agents.permissionMode 解析
         self.assertIn("所有角色无例外", rules)
 
     def test_firstmate_opencode_template_has_yolo(self):
-        text = read("templates/agents/opencode/firstmate.md")
+        from crew_cli.dispatch import role_base
+        text = read("templates/agents/_shared/firstmate.body.md")
         self.assertIn("D8 YOLO", text)
-        self.assertIn("permission:", text)
-        rules = read("references/dispatch.md")
+        self.assertIn("permission:", role_base.frontmatter_text("opencode", "firstmate"))
+        rules = read("references/orchestration-core.md")
         self.assertIn("**D8 YOLO 派单**", rules)
         self.assertIn("角色模板", rules)
         self.assertIn("permission:", rules)

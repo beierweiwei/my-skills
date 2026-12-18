@@ -1,28 +1,28 @@
 """plan 段级归档执行器：流 task_plan/progress 超限段归档（默认 dry-run）。
 
 来源与适配（2.2.30）：CASE_ZHIWAN plan-archive.py 技能化。与 CASE 的口径 diff 及
-取舍（依据 plan-discipline §5.2 正文，非照搬）：
+取舍（依据 orchestration-core.md「任务进度追踪」归档口径，非照搬）：
 - 归档对象：CASE 一次处理 task_plan+progress（CASE 模板段名）；本版 `--task <slug>`
   指定流，处理 `.planning/<task>/{task_plan,progress}.md`；portfolio progress 仍归
-  `crew plan status --rotate`（§5.2：portfolio 由总舵归档，--rotate 已覆盖），两锁并存
+  `crew plan status --rotate`（归档口径：portfolio 由总舵归档，--rotate 已覆盖），两锁并存
   （`.plan-archive.lock` / `.plan-rotate.lock`）互不冲突。
-- progress 阈值：CASE >400 行（HARD_CAP）；本版按 §5.2 保留粒度 ≥40KB 或 ≥100 条目
+- progress 阈值：CASE >400 行（HARD_CAP）；本版按归档口径保留粒度 ≥40KB 或 ≥100 条目
   （与 plan-status PROGRESS_WARN 同口径），400 行口径弃用；保留最近 `--keep` 条
   （默认 10，同 --rotate --keep 口径）。
 - task_plan：Next Step 已完成（`- [x]`）>10 → 最旧迁出归档（未完成全留）；「最近完成」
-  条目 >10 → 最旧迁出（§5.1.1/§5.2）。已完成行**迁入「## 最近完成」**仍由 owner 手工
+  条目 >10 → 最旧迁出（Next Step/最近完成上限口径）。已完成行**迁入「## 最近完成」**仍由 owner 手工
   做（SOP 语义不变），本脚本只做超限裁剪；Decisions/Errors/Backlog/Phase 一律不动；
-  findings 不归档（§5.2）。
+  findings 不归档（归档口径）。
 - CASE 特有逻辑弃用：里程表 markdown 表格行列解析、待 Captain 行清单（CASE 模板段）；
   保留：保护最近 2 个有记录自然日、交接段及之后不归档、整段不可切分（归档后可低于
   目标，note 说明）。
-- 归档落点：`.planning/_archive/<task>-<file>-<YYYYMMDD>.md`（§5.2 禁跨 task 合并）；
+- 归档落点：`.planning/_archive/<task>-<file>-<YYYYMMDD>.md`（禁跨 task 合并）；
   同日多次运行在文件内 `---` 追加分段，不覆盖。
 - 安全（X2/X3 与工单口径）：默认 dry-run 零写入；`--apply` 必须显式 `--task`+`--owner`，
-  `--all --apply` 拒绝；flock 非阻塞占用即拒绝（写者活跃禁止 apply，§5.2）；读入后
+  `--all --apply` 拒绝；flock 非阻塞占用即拒绝（写者活跃禁止 apply）；读入后
   二次 sha256 校验防 TOCTOU，异常 abort 且 live 不改；先写归档 fsync 再原子重写 live
   （tmp+rename）；归档头含来源/日期/截止边界/before-after/源 sha256/操作者；归档文件
-  与 live 改动同一 commit 可 git revert，不提供 restore（§5.2）。
+  与 live 改动同一 commit 可 git revert，不提供 restore。
 
 progress 两种形态（技能流实际存在）：
 - 里程节式：`## 自动驾驶里程` 节内 `- YYYY-MM-DD` 条目块（含缩进续行），遇下一 `## `
@@ -54,10 +54,10 @@ from ..core import util as crew_util
 from .model import load_config, load_plans
 from .streams import stream_rows
 
-# —— 阈值（§5.2 口径；与 plan-status PROGRESS_WARN 一致）——
+# —— 阈值（§4.2 口径；与 plan-status PROGRESS_WARN 一致）——
 PROGRESS_MAX_BYTES = 40960   # progress ≥40KB 触发
 PROGRESS_MAX_ENTRIES = 100   # progress 条目 ≥100 触发
-RECENT_KEEP = 10             # task_plan：Next Step 已完成/最近完成 保留上限（§5.1.1）
+RECENT_KEEP = 10             # task_plan：Next Step 已完成/最近完成 保留上限（§4.1.1）
 DEFAULT_KEEP = 10            # progress 保留最近条目数（同 --rotate --keep）
 
 ARCHIVE_DIRNAME = "_archive"
@@ -319,7 +319,7 @@ def process_file(root: Path, task: str, filename: str, owner: str, now: datetime
         return False, out
     for name, body in plan["move"]:
         out.append(f"  将归档 {Path(rel).name}：{name}（{len(body)} 行）")
-    # 指针行口径（§5.2「live 指针：尾部留一行」）：末行已是指针行时原地更新、不再追加，
+    # 指针行口径（§4.2「live 指针：尾部留一行」）：末行已是指针行时原地更新、不再追加，
     # 否则二次归档对账按 +1 必误报且指针行逐次累积
     tail_is_pointer = bool(plan["keep"]) and plan["keep"][-1].startswith(POINTER_PREFIX)
     after_with_pointer = plan["after"] + (0 if tail_is_pointer else 1)
@@ -377,7 +377,7 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
 
     lock_path = root / LOCK_REL
     if args.apply:
-        # 锁释放采用 unlink（不残留，§5.2）：unlink 与持锁释放间存在竞态窗口
+        # 锁释放采用 unlink（不残留，§4.2）：unlink 与持锁释放间存在竞态窗口
         # （后到者可能对 unlink 后新建的同名 inode 拿锁，而本进程尚在返回路径），
         # 但本脚本所有写盘动作在持锁段内已完成，窗口内无写盘，风险可接受（CASE 版同款口径）。
         try:
@@ -385,17 +385,17 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
             lock_fh = open(lock_path, "w")
             crew_util.flock(lock_fh, blocking=False)
         except OSError as exc:
-            return fail(f"锁 {LOCK_REL} 被占用（写者活跃禁止 apply，§5.2）：{exc}")
+            return fail(f"锁 {LOCK_REL} 被占用（写者活跃禁止 apply，§4.2）：{exc}")
     try:
         targets = [f for f in ("task_plan.md", "progress.md") if (task_dir / f).is_file()]
         if args.task == "portfolio":
-            # §5.2 归属：portfolio progress 归 plan-status --rotate（条目最新在顶部，
+            # §4.2 归属：portfolio progress 归 plan-status --rotate（条目最新在顶部，
             # 与本脚本「最新在底部」裁剪方向不符，防裁错方向不处理）
             targets = [f for f in targets if f != "progress.md"]
             if not targets:
-                return fail("portfolio progress 归 crew plan status --rotate（§5.2），"
+                return fail("portfolio progress 归 crew plan status --rotate（§4.2），"
                             "plan-archive 只处理 portfolio task_plan.md")
-            print("[note] portfolio progress 跳过（归 crew plan status --rotate，§5.2）")
+            print("[note] portfolio progress 跳过（归 crew plan status --rotate，§4.2）")
         if not targets:
             return fail(f"{task_dir} 内无 task_plan.md / progress.md")
         any_moved = False

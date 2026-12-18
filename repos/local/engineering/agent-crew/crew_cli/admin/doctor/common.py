@@ -82,7 +82,7 @@ LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 ORCH_DOC_NAME_RE = re.compile(r"(编排|orchestration|协作|agents)", re.IGNORECASE)
 SKILL_POINTER_MARKERS = (
     "references/crew-rules.md", "references/crew-acceptance.md",
-    "references/plan-discipline.md", "SKILL.md",
+    "SKILL.md",
 )
 DEFAULT_PROJECT_EXT = "docs/crew/project-ext"
 SKILL_ROOT_ANCHORS = ("项目技能目录",)

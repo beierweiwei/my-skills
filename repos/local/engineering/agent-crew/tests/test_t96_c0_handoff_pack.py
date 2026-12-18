@@ -64,14 +64,7 @@ class HandoffPackUnifiedTest(unittest.TestCase):
         self.assertIn("handoff-state.md", text)
         self.assertIn("快照", text)
         self.assertIn("handoff_read_bytes", text)
-        self.assertIn("orchestration-core.md", text)
-        self.assertIn("F11", text)
-        core = (ROOT / "references" / "orchestration-core.md").read_text(
-            encoding="utf-8")
-        f11 = next(line for line in core.splitlines() if "**F11 " in line)
-        for item in ("9.5KB", "8.5KB"):
-            with self.subTest(item=item):
-                self.assertIn(item, f11)
+        self.assertNotIn("F11", text)
 
     def test_budget_lines_do_not_repeat_read_scope_item(self):
         """T107：>20KB 是读取范围条目，不得混进读取预算行。"""
@@ -83,8 +76,7 @@ class HandoffPackUnifiedTest(unittest.TestCase):
         self.assertNotIn(">20KB", start_line)
         self.assertIn("累计 >64KB 停手收口", start_line)
         pickup = PICKUP.read_text(encoding="utf-8")
-        self.assertIn("读取预算", pickup)
-        self.assertIn("F11", pickup)
+        self.assertNotIn("F11", pickup)
         self.assertNotIn(">20KB", pickup)
 
 

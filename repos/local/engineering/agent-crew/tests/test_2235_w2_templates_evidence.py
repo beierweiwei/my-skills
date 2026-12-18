@@ -61,7 +61,7 @@ class TemplateFieldsTest(unittest.TestCase):
             for role in ROLES:
                 with self.subTest(stack=stack, role=role):
                     text = template_include.expand_includes(
-                        read(f"templates/agents/{stack}/{role}.md"), SKILL_ROOT)
+                        read(f"templates/agents/_shared/{role}.body.md"), SKILL_ROOT)
                     for field in RECEIPT_FIELDS:
                         self.assertIn(field, text, f"{stack}/{role} 缺 {field}")
         self.assertIn("## R2 回执字段", read("references/receipts.md"))
@@ -71,14 +71,14 @@ class TemplateFieldsTest(unittest.TestCase):
             for role in ("firstmate", "helm"):
                 with self.subTest(stack=stack, role=role):
                     text = template_include.expand_includes(
-                        read(f"templates/agents/{stack}/{role}.md"), SKILL_ROOT)
+                        read(f"templates/agents/_shared/{role}.body.md"), SKILL_ROOT)
                     self.assertIn("references/receipts.md", text,
                                   f"{stack}/{role} 缺回执字段指针")
 
     def test_builder_points_to_gate_fields(self):
         for stack in STACKS:
             text = template_include.expand_includes(
-                read(f"templates/agents/{stack}/builder.md"), SKILL_ROOT)
+                read(f"templates/agents/_shared/builder.body.md"), SKILL_ROOT)
             self.assertIn("闸门字段 ref/completion/kind", text, stack)
 
     def test_role_parity_clean(self):
@@ -90,7 +90,7 @@ class TemplateFieldsTest(unittest.TestCase):
     def test_worker_does_not_call_accept(self):
         for stack in STACKS:
             text = template_include.expand_includes(
-                read(f"templates/agents/{stack}/builder.md"), SKILL_ROOT)
+                read(f"templates/agents/_shared/builder.body.md"), SKILL_ROOT)
             self.assertNotIn("crew-backlog.py accept", text, stack)
 
 

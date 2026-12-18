@@ -6,7 +6,7 @@
 2. `crew-msg.py` 已读游标：R1 与 helm/firstmate 的 inbox 读取动作改用
    `ls --unread` / `ls --mark-read`（inbox 文件仍是真源，游标不改不删回执）；
 3. `crew-evidence.py`：runner/firstmate 模板与工单模板的证据采集口径；
-4. `plan-status --brief` / `--lint`：plan-discipline 与 helm/firstmate 的看板/汇报动作；
+4. `plan-status --brief` / `--lint`：orchestration-core 与 helm/firstmate 的看板/汇报动作；
 5. `release-check.py`：release 剧本 Phase 5/6/8 的聚合核验门；
 6. `pane-audit --apply`：helm/firstmate 定时自检默认动作；W5 空 pane 自动关与
    总舵 tab 单 pane；
@@ -33,17 +33,17 @@ from rule_docs import rule_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-Q_HELM = "templates/agents/qoder/helm.md"
-Q_FIRSTMATE = "templates/agents/qoder/firstmate.md"
-Q_RUNNER = "templates/agents/qoder/runner.md"
-O_HELM = "templates/agents/opencode/helm.md"
-O_FIRSTMATE = "templates/agents/opencode/firstmate.md"
-O_RUNNER = "templates/agents/opencode/runner.md"
+Q_HELM = "templates/agents/_shared/helm.body.md"
+Q_FIRSTMATE = "templates/agents/_shared/firstmate.body.md"
+Q_RUNNER = "templates/agents/_shared/runner.body.md"
+O_HELM = "templates/agents/_shared/helm.body.md"
+O_FIRSTMATE = "templates/agents/_shared/firstmate.body.md"
+O_RUNNER = "templates/agents/_shared/runner.body.md"
 HELM = (Q_HELM, O_HELM)
 FIRSTMATE = (Q_FIRSTMATE, O_FIRSTMATE)
 RUNNER = (Q_RUNNER, O_RUNNER)
 RULES = "references/crew-rules.md"
-DISCIPLINE = "references/plan-discipline.md"
+CORE = "references/orchestration-core.md"
 RELEASE = "templates/playbooks/release.md"
 MAINTAIN = "templates/playbooks/maintain-verification.md"
 TICKET = "templates/_templates/ticket.md"
@@ -202,14 +202,14 @@ class EvidenceToolIntegrationTest(unittest.TestCase):
 class PlanStatusBriefLintIntegrationTest(unittest.TestCase):
     """T44：--brief 一屏摘要 + --lint 卫生提醒（默认不阻断，--strict 才失败）。"""
 
-    def test_plan_discipline_documents_brief_and_lint(self):
-        text = read(DISCIPLINE)
+    def test_orchestration_core_documents_brief_and_lint(self):
+        text = read(CORE)
         for phrase in ("--brief", "--lint", "--strict", "非零退出", "不阻断", "才升失败"):
-            self.assertIn(phrase, text, f"plan-discipline 缺少：{phrase}")
+            self.assertIn(phrase, text, f"orchestration-core 缺少：{phrase}")
 
     def test_helm_firstmate_use_brief_and_lint(self):
-        # 卫生 lint 正文归 plan-discipline；模板侧 helm 汇报动作带 --lint 提示。
-        self.assertIn("--lint", read(DISCIPLINE), "plan-discipline 未记录看板卫生 lint")
+        # 卫生 lint 正文归 orchestration-core；模板侧 helm 汇报动作带 --lint 提示。
+        self.assertIn("--lint", read(CORE), "orchestration-core 未记录看板卫生 lint")
         for rel in (*HELM, *FIRSTMATE):
             with self.subTest(rel=rel):
                 self.assertIn("--brief", read(rel), f"{rel} 汇报/看板未用一屏摘要")

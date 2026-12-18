@@ -27,10 +27,9 @@ import _support  # noqa: E402
 import template_loader
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-ACCEPTANCE = "references/crew-acceptance.md"
-RUNTIMES = ("qoder", "opencode")
+ACCEPTANCE = "references/reporting.md"
 ROLES = ("helm", "firstmate", "reviewer", "runner", "builder", "planner", "scout")
-ROLE_FILES = tuple(f"templates/agents/{runtime}/{role}.md" for runtime in RUNTIMES for role in ROLES)
+ROLE_FILES = tuple(f"templates/agents/_shared/{role}.body.md" for role in ROLES)
 TECH_DETAIL_TERMS = ("技术明细", "技术细节")
 CONCLUSION_PHRASE = "结论（现在能不能用"
 

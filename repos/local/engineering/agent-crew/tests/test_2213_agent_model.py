@@ -120,7 +120,7 @@ def fake_outcome(root: Path, runtime: str = "qoder") -> "dispatch_mod.ComposeOut
         role_id="builder",
         runtime=runtime,
         skill_root=root / "skill",
-        base_path=root / "skill/templates/agents/qoder/builder.md",
+        base_path=root / "skill/templates/agents/_shared/builder.body.md",
         capabilities=["read"],
         gates=[],
     )
