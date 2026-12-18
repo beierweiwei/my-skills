@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.119 — 2026-12-18
+
+补丁发布（T324）：统一「派完即返回、禁前台等回执」纪律与 `crew ops wait` 暴露面警示。
+
+- 规则单一真源 `references/orchestration-core.md`「派完即返回（禁前台等回执）」：禁止编排会话前台调用 `crew ops wait`、`--wait`、`sleep` 或轮询等待；worker 完成自动回执落 inbox，由 guard 完成边沿/未读回执叫醒核收；`crew ops wait` 仅限脚本/CI/后台/测试。
+- `templates/agents/_shared/{helm,firstmate}.body.md` 与 `references/herdr-cheatsheet.md` 补短指针（不复制正文）。
+- `crew ops` / `crew ops wait --help` 增加「仅脚本/CI/后台/测试用；编排会话禁止前台调用」警示（含 `ops --help` epilog / L0 map），同步 help golden 与新增结构断言。
+
 ## 2.2.118 — 2026-12-18
 
 补丁发布：修复 `crew doctor --only config.schema` 不识别 2.2.117 新增合法顶层配置 `parallel.enabled`/`parallel.max`（`CORE_TOP_KEYS` 缺 `"parallel"`），将其纳入 schema 合法键并补测试。
