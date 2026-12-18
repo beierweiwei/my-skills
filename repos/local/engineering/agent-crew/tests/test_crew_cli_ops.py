@@ -32,7 +32,7 @@ ALLOWED_DOMAINS = {"core", "docmodel", "dispatch", "guard", "reaper",
                    "receipts", "plan"}
 HELP_GOLDEN = {
     "crew-ops.py": (["ops", "--help"],
-                    "58371abba32281e525e55a235c3177532bd9cf2f00893ffc31bb72cb2756c045"),
+                    "5103fc6b85f19065a62557800b4d1ccfef4d27ab58943c0cb284bdc811fec21f"),
     "crew-state.py": (["state", "--help"],
                       "cac65c31749bbde857489c37f2b29f4f870f3c271b4a20abc8e19dca40c4578e"),
     "crew-task.py": (["task", "--help"],
@@ -238,6 +238,27 @@ class OpsCliWiringTest(unittest.TestCase):
         self.assertEqual(
             "863684e3faec488f2485b86b8080621efd51ab55fcb7adad190db28895d31ff6",
             hashlib.sha256(out.encode()).hexdigest())
+
+    def test_wait_help_warns_automation_only(self) -> None:
+        old_cols = os.environ.get("COLUMNS")
+        os.environ["COLUMNS"] = "200"
+        try:
+            for argv in (["ops", "--help"], ["ops", "wait", "--help"]):
+                with self.subTest(argv=argv):
+                    rc, out, err = _capture(argv)
+                    self.assertEqual(0, rc, err)
+                    self.assertIn("仅脚本/CI/后台/测试", out)
+                    self.assertIn("编排会话", out)
+                    self.assertIn("禁止前台", out)
+            rc, out, err = _capture(["ops"])
+        finally:
+            if old_cols is None:
+                os.environ.pop("COLUMNS", None)
+            else:
+                os.environ["COLUMNS"] = old_cols
+        self.assertEqual(0, rc, err)
+        self.assertIn("仅脚本/CI/后台/测试", out)
+        self.assertIn("编排禁前台", out)
 
     def test_state_task_wiring_smoke(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

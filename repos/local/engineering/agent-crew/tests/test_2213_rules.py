@@ -610,5 +610,30 @@ class BudgetTest(unittest.TestCase):
                 self.assertLessEqual(lines, budgets[rel], f"{rel} {lines} 行 > {budgets[rel]}")
 
 
+class WaitDisciplineTest(unittest.TestCase):
+    """T324：等回执禁前台 crew ops wait，由 guard 完成边沿/未读回执叫醒。"""
+
+    def test_core_forbids_foreground_ops_wait(self):
+        text = read(CORE)
+        for phrase in ("派完即返回（禁前台等回执）", "crew ops wait",
+                       "结束回合/返回", "guard 完成边沿/未读回执叫醒核收",
+                       "仅限脚本/CI/后台/测试"):
+            self.assertIn(phrase, text, f"orchestration-core 缺等待纪律：{phrase}")
+
+    def test_role_templates_have_short_pointer(self):
+        for rel in (HELM[0], FIRSTMATE[0]):
+            with self.subTest(rel=rel):
+                text = read(rel)
+                self.assertIn("crew ops wait", text)
+                self.assertIn("派完即返回（禁前台等回执）", text)
+                self.assertIn("guard", text)
+
+    def test_cheatsheet_names_ops_wait_and_pointer(self):
+        text = read("references/herdr-cheatsheet.md")
+        self.assertIn("crew ops wait", text)
+        self.assertIn("仅脚本/CI/后台/测试", text)
+        self.assertIn("派完即返回（禁前台等回执）", text)
+
+
 if __name__ == "__main__":
     unittest.main()

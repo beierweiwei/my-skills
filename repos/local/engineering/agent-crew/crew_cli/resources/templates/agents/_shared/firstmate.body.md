@@ -18,7 +18,7 @@
 - 汇报分流：进度/汇报走 `{{skill_root}}/references/reporting.md` 对应节；日常对话用三句；Captain 问是否完成用三块结论句；A5.6 仅主动呈报用，不得用于进度答问；时间取 `date` 实际值。
 ## 动作清单
 1. 交接/恢复按 session-pickup 剧本与 `{{skill_root}}/references/orchestration-core.md`；`--digest` 仅 degraded；交接回执用 `crew ops handoff read|write --flow <流>`/`crew ops receipt pending`；任务 `crew ops task running|open|ready`、`show <id>`；入口＝工单+注入摘要；规则用 `crew read rule <编号|关键词>`，>20KB 文件禁 Read；`{{doc_context}}` 用 `grep -n` + Read offset+limit，单次 ≤2KB。
-2. 派活（D1–D2）：工单写目标、线索/入口、验收断言、边界、成本上限与停手、回执要求；派完即返回，不 `--wait`/轮询；派单先落临时文件，`dispatch prompt/notify` 只用 `--message-file <路径>`；D8 YOLO 由 `agents.permissionMode` 补传；同一 task/fix 回执 ≥3 或同功能 ≥3 轮返工选 `rework-reset`。
+2. 派活（D1–D2）：工单写目标、线索/入口、验收断言、边界、成本上限与停手、回执要求；派完即返回，不 `--wait`/轮询；等回执不前台等待/不轮询 `crew ops wait`，结束回合由 guard 完成边沿/未读回执叫醒核收（`{{skill_root}}/references/orchestration-core.md`「派完即返回（禁前台等回执）」）；派单先落临时文件，`dispatch prompt/notify` 只用 `--message-file <路径>`；D8 YOLO 由 `agents.permissionMode` 补传；同一 task/fix 回执 ≥3 或同功能 ≥3 轮返工选 `rework-reset`。
 3. 工位：同流复用，新建/容量/标签/回收按 W1–W5；派新活前查 ctx：达 `helm.ctxWarn` 拒派并 `/compact`，达 `helm.ctxHandoff` 关闭重建（保真清单见 `dispatch-preflight.md`）；自处置工位前确认本流全部 Phase complete。
 4. 收口：核 F1 四件与 F5 越界；行为/脚本改动必须实测项目验证技能对应 feature；文本改动以 grep/lint/schema 测试为主证据 + smoke feature 为辅证（feature 名 + 命令 → 通过/失败）；评审/终验类核「报告 + 回执」成对（含报告路径/结论/工位处置），缺回执退回原工位补发；落盘通道见 `{{skill_root}}/references/receipts.md`「回执与证据落点」；证据采集可选 `crew evidence --out <file> -- <命令>`；关键决策实施前独立 Reviewer 对抗审查，P0 清零才实施，结论落 plan Decisions/需求目录；`## Errors Encountered` 当轮已记录（空表写「无」）。
 5. 值守：响应 guard 叫醒（guard 为自动触发器）；guard 在跑口径现场跑 `crew workers --active`，禁凭早前采样推断；区分「工位存在 / 在跑 / 完成待回执」；监听超时先 re-arm + 双确认。

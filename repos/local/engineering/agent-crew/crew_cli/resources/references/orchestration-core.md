@@ -134,7 +134,7 @@
 
 - 并行工位上限与开关取配置 `parallel.enabled`/`parallel.max`（默认 true/4，`crew ops config` 查询）；派发前必须有依赖分析（输入/输出、依赖图、判定），工单固定节 `## 并行依赖分析` 由 `crew preflight --ticket` 校验（模板见工单模板）。
 - 共享同一文件或同一安装根的切片一律串行（单写者 P1）；安装/同步回主仓串行执行，worktree 只改源、不安装。
-- **派完即返回**：不用前台 `--wait` 或轮询；监听走 guard，回执落 inbox 后按 G 叫醒核收。
+- **派完即返回（禁前台等回执）**：派完即结束回合/返回，禁止前台调用 `crew ops wait`、`--wait`、`sleep` 或轮询阻塞等待；worker 完成自动写回执落 `<crew-dir>/inbox/`（跨项目 worker 回执同样落收件方 inbox + 通知），由 guard 完成边沿/未读回执叫醒核收（收到叫醒再核收回执）；`crew ops wait` 仅限脚本/CI/后台/测试使用。
 
 ## 反馈分诊
 

@@ -4,7 +4,7 @@
 ## 1. 基础
 - Herdr 是终端多 Agent 运行时：workspace（项目）→ tab（视角）→ pane（终端格）→ agent；server 后台常驻，断客户端/SSH 后 agent 继续跑。
 - 状态：`working / blocked / idle / done / unknown`；安装 integration 后由 agent 上报，更准。
-- 派活走 `crew dispatch prompt`，读结果用只读 `herdr agent read/get`，等待用后台 `crew guard watch` 或 `agent-watch`，不前台 `--wait`。
+- 派活走 `crew dispatch prompt`，读结果用只读 `herdr agent read/get`，等待用后台 `crew guard watch` 或 `agent-watch`，不前台 `--wait`，禁前台 `crew ops wait`（仅脚本/CI/后台/测试用；派完即返回，结束回合由 guard 叫醒，见 orchestration-core.md「派完即返回（禁前台等回执）」）。
 
 ## 2. 开局与建 tab
 ```bash
@@ -40,7 +40,7 @@ herdr agent get <task>-builder
 - **聚焦且输入区空（`guard.focusedEmptyInject` 默认 true）**：先过审批硬门，再由 `crew_cli.core.prompt_box` 双采样判定输入区为空；异常/`unknown` 回退 inbox + 通知；注入带 `[guard 叫醒]` 前缀。
 - **目标不可达 ≠ 聚焦回退**：①显式 `--target-runtime qoder` 且目标不在本机 agent list 或调用失败 → 不注入，`ok=false` + `rc=3`；②默认 auto 且目标从一开始不在列表 → 只写文件 + 通知，`delivery=notification`、`ok=true`；③默认 auto 已判定同项目、随后检查失败 → 聚焦或不可判定为 `inbox_fallback`（ok=true），二次列表失败或目标消失则 `ok=false` + rc=3。已知限制：focused 判定与注入是两次独立 CLI 调用，只能收窄不能归零。
 - **回执游标（R1）**：`crew msg ls --unread` 按 `<crew-dir>/inbox-read-cursor.json` 扣减未读；标读只记进度，不改回执状态、不删文件；legacy 文件名回执会被 `--mark-read --all` 跳过并 warning（rc=0），显式 `--mark-read <id>` 拒绝（rc=1），确认后重命名为 `<receipt_id>.json` 或确认已处置后删除。
-- 超时不等于没送到，不盲目重投；编排会话内禁前台 `--wait`，用后台 `crew guard watch --interval 15` 或完成通知。
+- 超时不等于没送到，不盲目重投；编排会话内禁前台 `--wait` 与 `crew ops wait`（仅脚本/CI/后台/测试），用后台 `crew guard watch --interval 15` 或完成通知；派完即返回，guard 完成边沿/未读回执叫醒核收。
 
 ## 5. 遇到 blocked
 先 `herdr agent read <task>-builder --source visible --lines 80` 看清是权限确认、选择项还是提问；仅人类恢复时可用 `herdr agent send-keys <task>-builder enter`（默认 Allow once）或 `esc`/`ctrl+c` 取消；`send-keys` 仅人工恢复，不作派活或日常主路径。

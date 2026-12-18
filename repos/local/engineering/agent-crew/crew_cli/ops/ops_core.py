@@ -13,6 +13,7 @@
       [--fields a,b] [--verify]
   crew ops wait --for <unread-receipt|agent-idle|
       agent-done|task-change> [--target X] [--timeout N] [--interval S] [--json]
+      # 仅脚本/CI/后台/测试用；编排会话（helm/firstmate）禁止前台调用
   crew ops plan show --flow F [--query KW] [--section H2] [--full]
   crew ops plan next-step --flow F (--append ENTRY |
       --remove MATCH | --set ENTRY [--set ENTRY ...])
@@ -165,6 +166,7 @@ def _l0_map() -> str:
         "receipt pending|show       未消费回执（--json/--fields/--verify）\n"
         "handoff read|write         整份交接 .planning/<flow>/handoff.md\n"
         "wait    --for unread-receipt|agent-idle|agent-done|task-change\n"
+        "        （仅脚本/CI/后台/测试；编排禁前台）\n"
         "plan show / progress tail  --flow F 计划/进度摘录（≤2KB）\n"
         "plan next-step / phase-status / decision / error / chain-status / todo  写 plan\n"
         "backlog defer|accept / feedback update  待验登记/验收与反馈流转\n"
@@ -555,7 +557,11 @@ def _add_flags(parser: argparse.ArgumentParser, *, file_ok: bool = False) -> Non
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crew-ops.py",
-        description="公共操作工具：只读查询 + handoff 整份读写（L0–L3 分层）")
+        description="公共操作工具：只读查询 + handoff 整份读写（L0–L3 分层）",
+        epilog=(
+            "wait 仅脚本/CI/后台/测试用；编排会话（helm/firstmate）禁止前台调用"
+            "（派完即返回，worker 完成自动回执，由 guard 完成边沿/未读回执叫醒核收）。"
+        ))
     parser.add_argument("--root", help="仓根（默认从 cwd 向上找 .planning）")
     groups = parser.add_subparsers(dest="group")
 
@@ -605,7 +611,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _add_ext_parsers(groups) -> None:
-    wait = groups.add_parser("wait", help="阻塞等待状态变化（超时 rc=124）")
+    wait = groups.add_parser(
+        "wait",
+        help="阻塞等待状态变化（超时 rc=124）［仅脚本/CI/后台/测试；编排禁前台］",
+        description=(
+            "阻塞等待状态变化（超时 rc=124）。仅脚本/CI/后台/测试用；"
+            "编排会话（helm/firstmate）禁止前台调用——派完即返回，worker 完成"
+            "自动写回执，由 guard 完成边沿/未读回执叫醒核收。"
+        ))
     wait.add_argument("--for", dest="for_", required=True,
                       choices=crew_ops_ext.WAIT_TARGETS)
     wait.add_argument("--target", help="agent 名或任务 ID")
