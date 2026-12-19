@@ -7,6 +7,8 @@
 真源指针：<references/... 或项目 AGENTS｜不适用+理由>；禁写实现方式，反例 ic_auth。任务类型：<决策/分析/执行/复核>；事项类别：<cleanup/ops/docs/feature/bugfix/investigation/review>；已查既有流程：<命中|无>；能改：<…>；不能改：<…>。成本上限：<轮次 ≤3/时长/工位数/ctx>；停手：<超限即 blocked>。固定输入：<名单/ID/路径/字段/命令/期望值 + 生效自查：命令→回读值；敏感值用路径>。无人值守禁 shell `rm`/`mv`；用 os.remove/shutil.rmtree/os.rename/shutil.move。推送/删数据须授权。派单自检：五类命中→对抗审查（依据）。
 ## 验收断言
 - <可复现通过条件>；改动类型：<feature 新功能/bugfix/data-migration/other>；证据类型：<unit/integration/e2e>；证据层级：<模拟/单点/全量>；待验断言：无｜backlog:<ID>；不得用推迟措辞。
+## 接续/返工单
+复用同一工位时只写增量（新结论/评审段指针/验收/提交与证据/边界成本）；不重复已读材料与旧结论摘要；已读材料改写「如需核对再看」，不列必读；仅 compact/换新工位/跨会话才补 ≤5 行必要上下文。
 ## 证据落点
 按 references/receipts.md R2 与角色规范；parallel-worktree.md；固定评审对象 commit；progress 写入只走 `crew ops progress append --flow <流> --entry <单行>`（禁直接读/改 progress.md）。
 ## 回执

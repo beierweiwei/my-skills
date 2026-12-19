@@ -635,5 +635,39 @@ class WaitDisciplineTest(unittest.TestCase):
         self.assertIn("派完即返回（禁前台等回执）", text)
 
 
+class ContinuationDispatchTest(unittest.TestCase):
+    """T326：接续/返工派单只写增量，不重复已读材料与旧结论摘要。"""
+
+    def test_core_has_incremental_dispatch_rule(self):
+        text = read(CORE)
+        for phrase in ("接续/返工派单增量", "只写增量", "新证据指针",
+                       "不复述旧结论/评审正文", "不整段摘要",
+                       "不把 worker 已写的 RCA/上一轮产物/已改代码列「必读」",
+                       "如需核对再看", "compact/换新工位/跨会话",
+                       "≤5 行", "不减少安全边界/验收要求"):
+            self.assertIn(phrase, text, f"orchestration-core 缺接续规则：{phrase}")
+
+    def test_ticket_template_has_continuation_section(self):
+        text = read("templates/_templates/ticket.md")
+        for phrase in ("## 接续/返工单", "只写增量", "不重复已读材料",
+                       "旧结论摘要", "如需核对再看", "不列必读", "≤5 行"):
+            self.assertIn(phrase, text, f"ticket 模板缺接续提示：{phrase}")
+
+    def test_preflight_phase2_has_continuation_check(self):
+        preflight = read("templates/playbooks/dispatch-preflight.md")
+        start = preflight.find("### Phase 2")
+        end = preflight.find("\n### Phase ", start + 1)
+        phase2 = preflight[start:end if end >= 0 else len(preflight)]
+        for phrase in ("接续/返工派单只写增量", "不重复已读材料与旧结论摘要",
+                       "不得同时出现", "不误列必读", "≤5 行"):
+            self.assertIn(phrase, phase2, f"Phase 2 缺接续自检：{phrase}")
+
+    def test_role_templates_point_to_d10(self):
+        # firstmate 组合体量受 T182 10140B 硬预算约束，不加模板指针（真源在 D10）。
+        text = read(HELM[0])
+        self.assertIn("接续/返工单只写增量", text)
+        self.assertIn("D10", text)
+
+
 if __name__ == "__main__":
     unittest.main()

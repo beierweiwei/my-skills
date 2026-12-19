@@ -34,6 +34,7 @@
   - **既有流程前置**：调研/评估类工单须写「已查既有流程：<process-index 指针/无命中>」，preflight 缺项 warn、enforce 拒派；已有流程直接派执行，不派调研。
   - **诊断任务**：总舵最多 ≤2 条入口确认（只确认是否/在哪/归谁）；跨 ≥2 系统、多数据源或多表取证一律派 scout/runner 承接「诊断任务」并标分析类，工单写目标/验收断言/证据指针/成本上限/停手；总舵只聚合与上抛，不逐条跑 SQL/日志/跨系统查询；worker 自检项（preflight/guard 告警、编排问题）同转诊断任务，不代查。
   - **同类单工位**：工单「事项类别」=`task_kind`（cleanup/ops/docs/feature/bugfix/investigation/review，`crew task create --task-kind` 同源）；一个意图一个 work item，轮次/目标建 children（`depends_on`），不新开工位；`cleanup/ops/docs` 为简单同类，本仓已有同类 active owner/工位时 `dispatch start` rc=2，先 `reuse --task-kind` 或 `prompt --agent <owner>` 复用；容量 ≥ warn 时同类新建一律先复用。`taskClassGuard.allowParallel` 条目必须带 `expiresAt`（ISO8601），缺失/非法/过期不生效；逃生口 `--force --reason <≥10 字>`（3 次/小时，留痕）。规则类工单 `## 验收断言` 须含边界反例矩阵（输入 → 期望放行/拦截），由 helm 派单前人工核对。
+  - **接续/返工派单增量**：复用同一工位（同 task/同 owner，worker 已有上下文）时工单只写增量——新结论/新证据指针（如评审报告具体段）、验收断言、提交/重打产物与证据要求、边界与成本；不复述旧结论/评审正文（给指针即可，需定位时最多 2–3 条验收断言，不整段摘要）；不把 worker 已写的 RCA/上一轮产物/已改代码列「必读」，改写「如需核对再看（git show <commit> / 指针）」；仅工位已 compact/换新工位/跨会话时补最小必要上下文指针（≤5 行，不整段复制）。意图：降低提示与重复读取 token，不减少安全边界/验收要求。
 - **qoder 内联参数与 pane 就绪**：见 [herdr-cheatsheet.md](herdr-cheatsheet.md) §3。
 - **prompt 随发 claim 提示**：`crew dispatch prompt` 对会写项目文件的切片角色（helm/firstmate/reviewer/scout 除外）在消息尾部追加 O1 占用提示（`crew ticket claim` / `release`），已含则不重复；占用纪律见 [receipts.md](receipts.md) O1–O3。
 ### prompt ctx 安全门（ctx 阈值唯一 owner）
