@@ -6,7 +6,7 @@
 1. **认领占用**：写前 `crew ticket claim --owner <工位> <仓库相对路径...>` 声明占用，未声明不得写入（`.planning/**` 与派生看板不计入）；目标已被占用立即停止写入，回执 `blocked` 并列冲突项；切片结束（完成/中止/失败）立即 `release`。
 2. **执行**：工单要素已明确则直接实施，不等待二次确认；不明确时立即 blocked 回执上报，不原地提问/等待；首报只回「已收工单/无」；不弹框与 blocked 回执唯一上报通道见 [orchestration-core.md](orchestration-core.md)「自主推进（never-block-on-the-human）」。
 3. **提交与落盘**：显式路径 commit（`git add/commit -- <路径>` 或独立 worktree），禁止卷入他人暂存；只写工单指定路径、不写 `.planning/**`；证据落点：计划级/不可复跑证据主仓 `.planning/<task>/evidence/<YYYYMMDD>-<slug>.md`，可复跑证据优先回执指针 `commit:<sha>` + 一行命令结果、不强制落文件；worktree 代码切片放 `docs/evidence/<task>/<YYYYMMDD>-<slug>.md`；证据指针写项目根相对路径、禁绝对路径，跨树只允许主仓 `.planning` 或分支内 `docs/evidence`；命名 `<YYYYMMDD>-<task>-<slug>.md`，同日多份加 `-2`/`-3`。
-4. **写回执**：回执走 `crew msg write`，占用走 `crew ticket claim/release`；禁止直写；按规则 2 的 R2 表一次写全，体积 ≤4096 字节（超限拒收 rc=1），只写结论+指针，长文/原始输出落报告文件并用 `report:<path>`/`commit:<sha>` 指针；首报口径：首注入后的第一条回执＝首报（只回「已收工单/无」），不算交付，复用工位同按首报，报告类 kind 完工回执除外。
+4. **写回执**：回执走 `crew msg write`，占用走 `crew ticket claim/release`；禁止直写；按规则 2 的 R2 表一次写全，体积 ≤4096 字节（超限拒收 rc=1），只写结论+指针，长文/原始输出落报告文件并用 `report:<path>`/`commit:<sha>` 指针；未指定 `--to` 时收件方默认记为 `helm`（供 guard 未读回执叫醒，不触发推送；显式 `--to` 才推送）；首报口径：首注入后的第一条回执＝首报（只回「已收工单/无」），不算交付，复用工位同按首报，报告类 kind 完工回执除外。
 5. **收口上报**：编排/流程问题立即 `crew msg write --kind ops` 报总舵（或 blocked 回执），只报不修；总舵按 P0/P1 汇总，重要项报 Captain。
 
 ### 首报口径

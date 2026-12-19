@@ -261,6 +261,23 @@ class ComposedProductTest(ProjectFixture):
         tools = dispatch_mod.parse_list(
             outcome.base_frontmatter, "disallowedTools")
         self.assertNotIn("AskUserQuestion", tools)
+        self.assertIn("Monitor", tools)
+
+    def test_helm_firstmate_disable_monitor_only(self):
+        for role in ("helm", "firstmate"):
+            self.write_role(role, "claude")
+            with self.subTest(role=role):
+                outcome = self.compose(role, "claude")
+                tools = dispatch_mod.parse_list(
+                    outcome.base_frontmatter, "disallowedTools")
+                self.assertIn("Monitor", tools)
+        for role in ("builder", "planner", "reviewer", "runner", "scout"):
+            self.write_role(role, "claude")
+            with self.subTest(role=role):
+                outcome = self.compose(role, "claude")
+                tools = dispatch_mod.parse_list(
+                    outcome.base_frontmatter, "disallowedTools")
+                self.assertNotIn("Monitor", tools)
 
 
 class DeliverClaudeToolFlagsTest(ProjectFixture):
@@ -315,14 +332,16 @@ class DeliverClaudeToolFlagsTest(ProjectFixture):
         argv = self._start_argv("builder")
         tools = self._tool_values(argv, "--disallowedTools")
         self.assertIn("AskUserQuestion", tools, argv)
-        # 既有 tool 约束不回退
+        # 既有 tool 约束不回退；Monitor 只禁编排角色
         self.assertIn("SendMessage", tools, argv)
+        self.assertNotIn("Monitor", tools, argv)
 
     def test_helm_start_keeps_ask_user_question(self):
         argv = self._start_argv("helm")
         tools = self._tool_values(argv, "--disallowedTools")
         self.assertNotIn("AskUserQuestion", tools, argv)
         self.assertIn("SendMessage", tools, argv)
+        self.assertIn("Monitor", tools, argv)
 
     def test_model_flag_still_last(self):
         argv = self._start_argv("builder")

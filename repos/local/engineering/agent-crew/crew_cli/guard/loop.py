@@ -148,6 +148,22 @@ class LoopMixin:
             self.completion_rearmed.discard(key)
         return result
 
+    def _unobserved_completions(self, working_keys: set[str],
+                                seqs: dict[str, int],
+                                finished: set[str]) -> set[str]:
+        """T332：轮询间隙完成的短任务（从未观测到 working）按 completion_seq 变化补边沿。"""
+        missed: set[str] = set()
+        for key, seq in seqs.items():
+            if key in finished or key in working_keys or key in self.prev_working:
+                continue
+            prev = self.prev_completion_seq.get(key)
+            if not isinstance(prev, int) or isinstance(prev, bool) or seq <= prev:
+                continue
+            if self._worker_task_starts({key}).get(key) is None:
+                continue
+            missed.add(key)
+        return missed
+
     def _suppressed_completions(self, finished: set[str],
                                 finished_seqs: dict[str, int]) -> set[str]:
         """T86 + T278/RC4：同序号已叫过且已消费/已关闭/跨通道已唤醒→不重复叫。"""
@@ -176,6 +192,7 @@ class LoopMixin:
             and isinstance(seq := agent.get("completion_seq"), int)
             and not isinstance(seq, bool)}
         finished = self._confirmed_finished(working_keys)
+        finished |= self._unobserved_completions(working_keys, seqs, finished)
         finished_seqs = self._finished_completion_seqs(finished, seqs, now)
         suppressed = self._suppressed_completions(finished, finished_seqs)
         finished -= suppressed

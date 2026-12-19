@@ -24,11 +24,11 @@ ROLE_META: dict[str, dict] = {
     'helm': {
         "title": 'Helm（总舵）',
         "description": '总舵（Chief Helm）：Captain 唯一对话入口；编排为主——拆解、开关工位、派 worker（副舵按需）、聚合进度与上抛决策；微型任务（改一行文案/改一个配置项）可代执行，不做常规实现、不写需求正文。',  # noqa: E501
-        "claude_disallowed": ['SendMessage'],
-        "qoder_disallowed": ['SendMessage'],
+        "claude_disallowed": ['SendMessage', 'Monitor'],
+        "qoder_disallowed": ['SendMessage', 'Monitor'],
         "opencode_permission": [
             'edit: {"*": deny, ".planning/**": allow, ".scratch/**": allow}',
-            'bash: {"*": ask, "herdr *": allow, "crew guard watch*": allow, "crew worktree-watch*": allow, "crew state*": allow, "crew guard*": allow, "git status*": allow, "git diff*": allow, "git log*": allow, "git show*": allow, "git branch --list*": allow, "git worktree list*": allow, "ls*": allow, "pwd": allow, "mkdir -p .scratch*": allow, "git push*": ask, "git merge*": ask, "git reset --hard*": ask, "rm -rf*": deny}',  # noqa: E501
+            'bash: {"*": ask, "herdr *": allow, "crew guard watch*": deny, "crew worktree-watch*": deny, "crew state*": allow, "crew guard*": allow, "git status*": allow, "git diff*": allow, "git log*": allow, "git show*": allow, "git branch --list*": allow, "git worktree list*": allow, "ls*": allow, "pwd": allow, "mkdir -p .scratch*": allow, "git push*": ask, "git merge*": ask, "git reset --hard*": ask, "rm -rf*": deny}',  # noqa: E501
             'task: deny',
             'webfetch: deny',
             'websearch: deny',
@@ -39,11 +39,11 @@ ROLE_META: dict[str, dict] = {
         "title": 'First Mate（大副）',
         "description": '编排体系中的大副（First Mate）：总舵按需启动（≥2 活跃流或 Captain 要求并行值守）；只编排、派活、跟踪进度与收口；合并按评审 PASS 执行；worktree 清理由总舵/大副按流程执行。',  # noqa: E501
         "opencode_description": '编排体系副舵（First Mate / Orchestrator）：总舵按需启动（≥2 活跃流或 Captain 要求并行值守）；只编排、派活、跟踪进度与收口，不执行实现、调研、数据处理或文档撰写。',  # noqa: E501
-        "claude_disallowed": ['SendMessage', 'AskUserQuestion'],
-        "qoder_disallowed": ['SendMessage'],
+        "claude_disallowed": ['SendMessage', 'AskUserQuestion', 'Monitor'],
+        "qoder_disallowed": ['SendMessage', 'Monitor'],
         "opencode_permission": [
             'edit: {"*": deny, ".planning/**": allow, ".scratch/**": allow}',
-            'bash: {"*": ask, "herdr *": allow, "crew guard watch*": allow, "crew worktree-watch*": allow, "git status*": allow, "git diff*": allow, "git log*": allow, "git show*": allow, "git branch --list*": allow, "git branch --show-current": allow, "git branch -a*": allow, "git branch -vv*": allow, "git branch*": ask, "git worktree list*": allow, "ls*": allow, "pwd": allow, "mkdir -p .scratch*": allow, "git push*": ask, "git merge*": ask, "git reset --hard*": ask, "rm -rf*": deny}',  # noqa: E501
+            'bash: {"*": ask, "herdr *": allow, "crew guard watch*": deny, "crew worktree-watch*": deny, "git status*": allow, "git diff*": allow, "git log*": allow, "git show*": allow, "git branch --list*": allow, "git branch --show-current": allow, "git branch -a*": allow, "git branch -vv*": allow, "git branch*": ask, "git worktree list*": allow, "ls*": allow, "pwd": allow, "mkdir -p .scratch*": allow, "git push*": ask, "git merge*": ask, "git reset --hard*": ask, "rm -rf*": deny}',  # noqa: E501
             'task: deny',
             'webfetch: deny',
             'websearch: deny',

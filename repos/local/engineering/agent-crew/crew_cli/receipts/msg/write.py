@@ -160,7 +160,7 @@ def _cmd_write(args, crew_dir: Path) -> int:  # noqa: C901
         findings=args.finding,
         receipt_id=args.receipt_id,
         handoff_read_bytes=args.handoff_read_bytes,
-        to=args.to or "",
+        to=(args.to or "helm"),
         decisions_needed=args.decisions_needed,
         phase=args.phase or "",
         missing=args.missing,

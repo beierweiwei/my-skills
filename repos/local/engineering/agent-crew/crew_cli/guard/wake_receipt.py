@@ -23,6 +23,7 @@ from .constants import (
     UNCONSUMED_QUEUE_MAX,
     UNCONSUMED_RETRY_MAX,
     UNCONSUMED_WAKE_TEMPLATE,
+    UNMATCHED_RECEIPT_LOG_SECONDS,
     WAKE_DEFER_LOG_MIN_SECONDS,
     WAKE_DIGEST_EVIDENCE_BYTES,
     WAKE_DIGEST_IDS_BYTES,
@@ -659,6 +660,24 @@ class WakeReceiptMixin:
         # 无主未读回执只记日志（宁可漏叫不叫错）
         unmatched = [r for r in unread
                      if f"receipt|{r.get('receipt_id')}" not in matched_keys]
-        if unmatched:
-            self.log(f"未消费唤醒：{len(unmatched)} 条未读回执无在册归属（跳过）")
+        self._log_unmatched_receipts(unmatched, now)
         self._persist_unconsumed()
+
+    def _log_unmatched_receipts(self, unmatched: list[dict],
+                                now: float) -> None:
+        """T332：无在册归属回执日志去重限频（状态变化/标读消失后复位）。"""
+        if not unmatched:
+            self.unmatched_receipts_logged_at = None
+            return
+        last = getattr(self, "unmatched_receipts_logged_at", None)
+        if last is not None and now - last < UNMATCHED_RECEIPT_LOG_SECONDS:
+            return
+        self.unmatched_receipts_logged_at = now
+        sample = "、".join(
+            str(item.get("receipt_id") or "?") for item in unmatched[:3])
+        more = " 等" if len(unmatched) > 3 else ""
+        self.log(
+            f"未消费唤醒：{len(unmatched)} 条未读回执无在册归属"
+            f"（跳过；{sample}{more}；每 "
+            f"{UNMATCHED_RECEIPT_LOG_SECONDS // 60} 分钟至多提示一次，"
+            "标读/归档后消失）")

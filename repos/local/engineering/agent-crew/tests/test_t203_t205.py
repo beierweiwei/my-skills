@@ -161,6 +161,42 @@ class WakeFileSyncTest(WakeSyncFixture):
         guard._sync_helm_wake_file([])
         self.assertTrue((self.crew / "guard.wake").exists())
 
+    def test_generic_helm_receipt_wakes_helm_without_completion_edge(self):
+        """T331：回执到达无 completion edge（仅 helm 在册）也能叫醒 helm。"""
+        (self.root / ".planning").mkdir(parents=True)
+        (self.root / ".planning" / "orchestration.json").write_text(
+            json.dumps({"helm": {"agentName": "helm-1"}}), encoding="utf-8")
+        self.receipt("r-generic-wake", to="helm")
+        guard = self.make_guard()
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=[self.agent()])
+        self.assertIn("r-generic-wake", self.wake_text())
+
+    def test_generic_helm_receipt_wakes_while_worker_still_working(self):
+        """T332：worker 仍在 working 但回执已 done 也能叫醒 helm（不依赖边沿）。"""
+        (self.root / ".planning").mkdir(parents=True)
+        (self.root / ".planning" / "orchestration.json").write_text(
+            json.dumps({"helm": {"agentName": "helm-1"}}), encoding="utf-8")
+        self.receipt("r-worker-working", to="helm", sender="builder-a")
+        worker = {"name": "builder-a", "agent_status": "working",
+                  "pane_id": "pane-2", "cwd": "/home/fixture/proj"}
+        guard = self.make_guard()
+        guard._scan_unconsumed_wake(
+            [worker], self.now[0], all_agents=[self.agent(), worker])
+        self.assertIn("r-worker-working", self.wake_text())
+
+    def test_unmatched_receipt_log_rate_limited(self):
+        """T332：无在册归属回执日志去重限频，不再每轮刷屏。"""
+        self.receipt("r-unattr", to="")
+        guard = self.make_guard()
+        guard._scan_unconsumed_wake([], self.now[0], all_agents=[])
+        guard._scan_unconsumed_wake([], self.now[0] + 60, all_agents=[])
+        lines = [line for line in self.logs if "无在册归属" in line]
+        self.assertEqual(1, len(lines), lines)
+        self.assertIn("r-unattr", lines[0])
+        guard._scan_unconsumed_wake([], self.now[0] + 1800, all_agents=[])
+        lines = [line for line in self.logs if "无在册归属" in line]
+        self.assertEqual(2, len(lines), lines)
+
 
 class PreflightExpiredWakeTest(WakeSyncFixture):
     def test_expired_wake_body_not_exposed(self):

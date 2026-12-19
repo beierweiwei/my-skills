@@ -196,7 +196,9 @@ def _add_write_parser(subparsers, common) -> None:
         "--review-commit", default="",
         help="可选：评审对象固定 commit（kind=review 用；缺失由闸门只记录）")
     _add_work_fields_args(write)
-    write.add_argument("--to", help="推送目标 peer；不填只落文件")
+    write.add_argument(
+        "--to",
+        help="推送目标 peer；不填只落文件（收件方默认记为 helm 供 guard 叫醒，不推送）")
     write.add_argument(
         "--target-runtime",
         choices=("auto",) + SENDER_RUNTIMES + ("herdr",),

@@ -48,7 +48,7 @@ MSG=/tmp/<task>-builder-msg.md
 printf '目标：<一句话>；读 <{{doc_req}}/工单路径>；只改 <文件>；验收：<命令/口径>；完成写 <报告路径>；ctx 达 `helm.ctxWarn` 停止接新切片（先 `/compact`），达 `helm.ctxHandoff` 关闭重建。\n' > "$MSG"
 crew dispatch prompt --agent <task>-builder --message-file "$MSG"
 ```
-- 任何任务都不前台 `--wait`；派活后立即返回，用后台 `crew guard watch` 或 Monitor 监听；超时不等于没送到，不盲目重复提交；prompt 只给路径与验收点。
+- 任何任务都不前台 `--wait`；派活后立即返回并结束回合，不挂 `Monitor`/`crew guard watch`/`agent-watch`/后台监听等回执；worker 完成自动回执，guard 完成边沿/未读回执叫醒核收；超时不等于没送到，不盲目重复提交；prompt 只给路径与验收点。
 ### 3.3 读结果与 blocked
 ```bash
 herdr agent read <task>-builder --source recent-unwrapped --lines 200
@@ -56,12 +56,12 @@ herdr agent get <task>-builder
 herdr agent read <task>-builder --source visible --lines 80   # blocked 排查
 ```
 - 输出太长让船员写 Markdown 文件再按路径读；blocked 先看清是权限确认、选择项还是提问；仅只读且与任务相关时人工按键放行（`herdr agent send-keys <name> enter`）；拿不准交人工，不自动按键。
-## 4. 监听
+## 4. 监听（仅脚本/CI/后台/测试）
 ```bash
 crew guard watch --interval 15
 ```
-- **必须后台运行**；禁止前台 `herdr agent prompt --wait`/`agent wait`，禁止 `sleep` 轮询阻塞派发；等待期间继续派发独立任务或汇报。
-- **监听超时 ≠ 任务仍在运行**：收到超时/停止事件立即 re-arm，或做一次 `herdr agent get` + 关键产物检查；完成以 agent_status + 产物双确认；手工抽查 `crew guard watch --once --no-notify --state-file /tmp/aw-check.state`；worktree 用 `crew worktree-watch --interval 60`（只读）。
+- **编排会话（总舵/大副）禁止挂监听或 `Monitor` 等回执**：派活后结束回合，worker 完成自动回执，guard 完成边沿/未读回执叫醒核收（口径 `references/orchestration-core.md`「派完即返回（禁前台等回执）」）；禁止前台 `--wait`/`crew ops wait`/`sleep` 轮询。
+- 脚本/CI/后台才用 `crew guard watch`/`agent-watch`/`worktree-watch`；**监听超时 ≠ 任务仍在运行**：收到超时/停止事件立即 re-arm，或做一次 `herdr agent get` + 关键产物检查；完成以 agent_status + 产物双确认；手工抽查 `crew guard watch --once --no-notify --state-file /tmp/aw-check.state`；worktree 用 `crew worktree-watch --interval 60`（只读）。
 ## 5. 收口
 - 不采信口头「完成」；核对 diff、测试结果（命令 → 通过/失败）与回执四要素；不可复跑场景看现场或落盘入口。
 - 完成报告必须含：commit（worker 自行提交；+可选 worktree/branch）、执行命令、测试结果、未决问题、下一步。
@@ -93,7 +93,7 @@ crew guard watch --interval 15
 | `agent not found` | `herdr agent list`；检查对应角色文件；重启会话 |
 | opencode 模型不对 | `opencode debug config` 看 `model`；报告 Captain，不擅自改项目配置 |
 | worker 卡在权限 | 读屏；只读且相关才 `send-keys enter`，否则取消 |
-| 长任务把副舵阻塞住 | 改用 agent-watch + `agent read`，不重复提交 |
+| 长任务把副舵阻塞住 | 派完即返回结束回合，等 guard 叫醒核收（不挂 Monitor/后台监听），不重复提交 |
 | 只有「完成」没有依据 | 要 diff/测试命令与结果/回执四要素；没有就退回 |
 | 技能没出现 / 改动不生效 | 确认 `.opencode/skills/<name>/SKILL.md`；`opencode debug skill`；重启会话 |
 ## 9. 汇报模板

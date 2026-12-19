@@ -135,7 +135,7 @@
 
 - 并行工位上限与开关取配置 `parallel.enabled`/`parallel.max`（默认 true/4，`crew ops config` 查询）；派发前必须有依赖分析（输入/输出、依赖图、判定），工单固定节 `## 并行依赖分析` 由 `crew preflight --ticket` 校验（模板见工单模板）。
 - 共享同一文件或同一安装根的切片一律串行（单写者 P1）；安装/同步回主仓串行执行，worktree 只改源、不安装。
-- **派完即返回（禁前台等回执）**：派完即结束回合/返回，禁止前台调用 `crew ops wait`、`--wait`、`sleep` 或轮询阻塞等待；worker 完成自动写回执落 `<crew-dir>/inbox/`（跨项目 worker 回执同样落收件方 inbox + 通知），由 guard 完成边沿/未读回执叫醒核收（收到叫醒再核收回执）；`crew ops wait` 仅限脚本/CI/后台/测试使用。
+- **派完即返回（禁前台等回执）**：派完即结束回合/返回；禁止任何形式的等回执/后台跟踪——`Monitor` 工具、`crew ops wait`、`--wait`、`sleep`/轮询、`agent-watch`/`crew guard watch` 挂起或任何后台监听等待一律禁止（编排会话不挂监听等回执）。worker 完成自动写回执落 `<crew-dir>/inbox/`（跨项目/远程 runner 回执同样落收件方 inbox + 通知；`crew msg write` 未指定 `--to` 时默认记为 `helm` 供 guard 回执叫醒），由 guard 完成边沿/未读回执叫醒核收（即使 worker 未离开 working 或回执先到也会叫醒；收到叫醒再核收回执）；`crew ops wait`/监听仅限脚本/CI/后台/测试使用。
 
 ## 反馈分诊
 

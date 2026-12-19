@@ -260,9 +260,27 @@ class WakeGateMixin:
         except Exception:  # noqa: BLE001, S110
             pass
 
+    def _pending_digest_due(self, now: float, guard_cfg: dict) -> bool:
+        """T332：聚合缓冲非空且窗口已满（无新 reason 时也要补发，不能静默吞掉）。"""
+        window = int(guard_cfg.get(
+            "wakeDigestMinutes", DEFAULT_WAKE_DIGEST_MINUTES))
+        if window <= 0:
+            return False
+        return guard_wake_digest.due(self.crew_dir, now, window * 60)
+
+    def _flush_pending_digest(self, result: dict, ctx: dict, agents: list[dict],
+                              guard_cfg: dict, now: float) -> dict:
+        """T332：本轮无新 reason 时补发已到期聚合缓冲。"""
+        if not self._pending_digest_due(now, guard_cfg):
+            return result
+        return self._wake_or_skip(
+            result, ctx, "guard 叫醒聚合窗口到期", [], guard_cfg,
+            agents, now, digest_due=True)
+
     def _wake_or_skip(self, result: dict, ctx: dict, reason: str,  # noqa: C901, PLR0912, PLR0913
                       ctx_alerts: list[dict], guard_cfg: dict,
-                      agents: list[dict], now: float) -> dict:
+                      agents: list[dict], now: float, *,
+                      digest_due: bool = False) -> dict:
         """T233 M3b-4：决策归引擎；保留全局冷却/心跳/到期门作为传输限流。"""
         blocked = ctx["blocked"]
         cooldown = guard_cfg["wakeCooldownMinutes"] * 60
@@ -282,7 +300,9 @@ class WakeGateMixin:
                 return result
         else:
             due_edges = ctx.get("due_edges") or []
-            if not (ctx["pending_idle"] or ctx["fast_wake"]
+            if digest_due and getattr(self, "round_wake_owner", None):
+                return result  # 本轮已由其它引擎注入，缓冲留到下轮
+            if not (digest_due or ctx["pending_idle"] or ctx["fast_wake"]
                     or due_edges or ctx_alerts):
                 return result
             if self.last_wake_at is not None and now - self.last_wake_at < cooldown:
@@ -290,13 +310,19 @@ class WakeGateMixin:
                     self.log(f"冷却中，跳过叫醒：{reason}")
                 return result
             heartbeat = guard_cfg["pendingHeartbeatMinutes"] * 60
-            if (not (ctx["fast_wake"] or due_edges or ctx_alerts)
+            if (not digest_due and not (ctx["fast_wake"] or due_edges or ctx_alerts)
                     and self.last_pending_wake_at is not None
                     and now - self.last_pending_wake_at < heartbeat):
                 self.log(f"pending 心跳未到间隔，跳过叫醒：{reason}")
                 return result
-        message = self._select_wake_message(
-            ctx, reason, ctx_alerts, guard_cfg, bool(blocked), now)
+        if digest_due:
+            window = int(guard_cfg.get(
+                "wakeDigestMinutes", DEFAULT_WAKE_DIGEST_MINUTES))
+            message = guard_wake_digest.hold(
+                self.crew_dir, [], now, window * 60)
+        else:
+            message = self._select_wake_message(
+                ctx, reason, ctx_alerts, guard_cfg, bool(blocked), now)
         if message is None:
             return result
         state = {"injected": False}
@@ -489,8 +515,10 @@ class WakeGateMixin:
             result["contentFallback"] = True
             return result
         if not reason:
-            self._idle_change_gate(result, ctx, agents, guard_cfg, now)
-            return result
+            if self._idle_change_gate(result, ctx, agents, guard_cfg, now):
+                return result
+            return self._flush_pending_digest(result, ctx, agents,
+                                              guard_cfg, now)
         return self._wake_or_skip(result, ctx, reason, ctx_alerts,
                                   guard_cfg, agents, now)
 

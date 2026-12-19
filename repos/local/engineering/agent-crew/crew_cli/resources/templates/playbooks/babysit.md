@@ -6,7 +6,7 @@
 ## Phases
 ### Phase 1: 声明模式与基线
 - owner: firstmate
-- [ ] 声明模式（盯到底 / 后台巡检 / 只处理回执 / 单次状态检查）；后台监听与检查点按 `autonomous-run.md` Phase 2
+- [ ] 声明模式（盯到底 / guard 叫醒巡检 / 只处理回执 / 单次状态检查）；唤醒与检查点按 `autonomous-run.md` Phase 2（不挂 `Monitor`/后台监听）
 - [ ] 用 `crew plan status --brief` 与 `crew workers --active` 定当前前沿（禁翻 progress/看板）；剧本与来源层记流 plan Decisions
 - **Status:** pending
 ### Phase 2: 只处理当前前沿

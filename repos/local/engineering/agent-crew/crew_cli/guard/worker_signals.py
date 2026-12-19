@@ -69,11 +69,22 @@ class WorkerSignalsMixin:
         return [data for data in self._inbox_receipts()
                 if str(data.get("receipt_id") or "") not in read_ids]
 
+    @staticmethod
+    def _is_task_start_row(row: dict) -> bool:
+        """T141/T332：start 或非队列重投/非 compact 的成功派单行才算任务起点。"""
+        if row.get("action") == "start":
+            return True
+        return (row.get("action") == "prompt"
+                and row.get("result") in ("ok", "queued")
+                and not row.get("queuedFlush")
+                and not row.get("compact"))
+
     def _worker_task_starts(self, names: set[str]) -> dict[str, float]:
         """各 worker 当前任务起点（agent-log 最近一次 start / 成功派单 ts）。
 
         T141 残余：队列重投（`queuedFlush`）不推进任务起点——它只是把首报窗口
         内已派单的同一工单补投，若算新起点会把已完成回执挤到起点之前而误催。
+        T332：`/compact` 投递不是新任务，同样不推进起点（防已完成回执被挤出窗口）。
         新工单的起点仍由入队行（result=queued）或正常派单行给出。
         """
         wanted = {name for name in names if name}
@@ -95,10 +106,7 @@ class WorkerSignalsMixin:
             name = str(row.get("agent") or "")
             if name not in wanted or name in found:
                 continue
-            if not (row.get("action") == "start"
-                    or (row.get("action") == "prompt"
-                        and row.get("result") in ("ok", "queued")
-                        and not row.get("queuedFlush"))):
+            if not self._is_task_start_row(row):
                 continue
             ts = parse_iso_ts(row.get("ts"))
             if ts is not None:
@@ -590,7 +598,8 @@ class WorkerSignalsMixin:
             if ts is not None and ts < since:
                 continue
             if (row.get("action") == "prompt"
-                    and row.get("result") in ("ok", "queued")):
+                    and row.get("result") in ("ok", "queued")
+                    and not row.get("compact")):
                 return True
         return False
 

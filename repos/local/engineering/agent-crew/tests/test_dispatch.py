@@ -662,6 +662,36 @@ class DispatchTest(unittest.TestCase):
                 self.assertIsNotNone(fm)
                 self.assertIn("SendMessage", dispatch_mod.parse_list(fm, "disallowedTools"))
 
+    def test_opencode_helm_firstmate_deny_watch_commands(self):
+        role_base = dispatch_mod.role_base
+        for role in ("helm", "firstmate"):
+            text = role_base.frontmatter_text("opencode", role)
+            with self.subTest(role=role):
+                self.assertIn('"crew guard watch*": deny', text)
+                self.assertIn('"crew worktree-watch*": deny', text)
+                self.assertNotIn("Monitor", text)
+        for role in ("builder", "runner"):
+            self.assertNotIn("crew guard watch*",
+                             role_base.frontmatter_text("opencode", role))
+
+    def test_helm_firstmate_disallow_monitor_claude_and_qoder(self):
+        role_base = dispatch_mod.role_base
+        for runtime in ("claude", "qoder"):
+            for role in ("helm", "firstmate"):
+                with self.subTest(runtime=runtime, role=role):
+                    fm, _ = dispatch_mod.split_frontmatter(
+                        "---\n" + role_base.frontmatter_text(runtime, role)
+                        + "\n---\n")
+                    self.assertIn(
+                        "Monitor", dispatch_mod.parse_list(fm, "disallowedTools"))
+            for role in ("builder", "planner", "reviewer", "runner", "scout"):
+                with self.subTest(runtime=runtime, role=role):
+                    fm, _ = dispatch_mod.split_frontmatter(
+                        "---\n" + role_base.frontmatter_text(runtime, role)
+                        + "\n---\n")
+                    self.assertNotIn(
+                        "Monitor", dispatch_mod.parse_list(fm, "disallowedTools"))
+
     def test_all_bases_document_sendmessage_policy(self):
         role_base = dispatch_mod.role_base
         qoder = role_base.RUNTIME_COMM["qoder"]

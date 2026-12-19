@@ -148,6 +148,25 @@ class GuardWiringTest(unittest.TestCase):
         self.assertTrue(result2["woke"])
         self.assertIn("1 条事件", self.prompt_calls[0][1])
 
+    def test_window_flushes_without_new_reason(self):
+        """T332：聚合缓冲到期后无新 reason 也必须补发，不得静默吞掉。"""
+        guard = self.make_guard()
+        guard.wake_input_verdict = {"verdict": "empty", "reason": "test",
+                                    "evidence": {}}
+        result = {"woke": False}
+        guard._wake_or_skip(result, self.ctx(), "worker ctx 超阈值：w1 40%", [],
+                            self.guard_cfg(), [], self.now[0])
+        self.assertEqual([], self.prompt_calls)
+        self.assertFalse(result["woke"])
+        self.now[0] += 300
+        result2 = {"woke": False}
+        guard._flush_pending_digest(
+            result2, self.ctx(), [], self.guard_cfg(), self.now[0])
+        self.assertEqual(1, len(self.prompt_calls))
+        self.assertTrue(result2["woke"])
+        self.assertIn("1 条事件", self.prompt_calls[0][1])
+        self.assertIn("worker ctx 超阈值", self.prompt_calls[0][1])
+
     def test_urgent_clears_buffer(self):
         guard = self.make_guard()
         guard.wake_mode = "notify"

@@ -132,6 +132,8 @@ class Guard(
     # outbox 通知按 notification_id 文件幂等去重。
     # T140：消费判定「无法判定」日志按边沿去重，避免 blocked 持续时每轮刷日志。
     edge_unknown_logged: set[str] = field(default_factory=set, init=False)
+    # T332：无在册归属回执日志上次记录时间（去重限频）。
+    unmatched_receipts_logged_at: float | None = field(default=None, init=False)
     # T86：完成边沿去重——{worker: {seq, at}}；同一 completion_seq 已叫过且该
     # worker 回执已全部标读时不重复叫（进程内记忆；重启后无 prev_working 边沿）。
     woken_completion: dict[str, dict] = field(default_factory=dict, init=False)

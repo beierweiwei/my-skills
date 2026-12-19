@@ -542,6 +542,9 @@ class CliTest(CrewDirTestBase):
         payload = json.loads(out)
         self.assertTrue(Path(payload["path"]).exists())
         self.assertFalse(payload["duplicate"])
+        data = json.loads(Path(payload["path"]).read_text(encoding="utf-8"))
+        self.assertEqual("helm", data.get("to"))
+        self.assertIsNone(payload.get("push"))
         self.assertFalse(cm.registry_path(self.crew).exists())
 
     def test_write_push_failure_exits_3(self):

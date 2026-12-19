@@ -256,6 +256,9 @@ UNCONSUMED_RETRY_MAX = 3
 
 UNCONSUMED_LOG_WINDOW = 400
 
+# T332：无在册归属未读回执日志去重限频（秒）；避免每轮刷屏。
+UNMATCHED_RECEIPT_LOG_SECONDS = 1800
+
 UNCONSUMED_WAKE_TEMPLATE = (
     "[guard 未消费唤醒] 你名下有 {count} 项未消费回执/被拒派单：\n{items}\n"
     "请运行 `crew msg ls --unread` 消费并处置；"

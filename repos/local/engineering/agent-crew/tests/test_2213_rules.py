@@ -634,6 +634,25 @@ class WaitDisciplineTest(unittest.TestCase):
         self.assertIn("仅脚本/CI/后台/测试", text)
         self.assertIn("派完即返回（禁前台等回执）", text)
 
+    def test_core_and_templates_ban_monitor_and_background_listening(self):
+        core = read(CORE)
+        for phrase in ("`Monitor` 工具", "`agent-watch`/`crew guard watch`",
+                       "任何形式的等回执/后台跟踪", "默认记为 `helm`",
+                       "即使 worker 未离开 working 或回执先到也会叫醒"):
+            self.assertIn(phrase, core, f"orchestration-core 缺禁 Monitor 口径：{phrase}")
+        for rel in (HELM[0], FIRSTMATE[0]):
+            with self.subTest(rel=rel):
+                text = read(rel)
+                self.assertIn("`Monitor`", text)
+                self.assertIn("后台监听", text)
+        for rel in ("templates/skills/firstmate-dispatch/SKILL.md",
+                    "templates/playbooks/autonomous-run.md",
+                    "templates/playbooks/babysit.md"):
+            with self.subTest(rel=rel):
+                text = read(rel)
+                self.assertIn("Monitor", text)
+                self.assertNotIn("用后台 `crew guard watch` 或 Monitor 监听", text)
+
 
 class ContinuationDispatchTest(unittest.TestCase):
     """T326：接续/返工派单只写增量，不重复已读材料与旧结论摘要。"""

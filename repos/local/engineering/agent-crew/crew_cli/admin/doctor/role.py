@@ -252,6 +252,13 @@ class RoleChecks:
                     problems.append(f"{role_id}/{runtime}: basePointersPresent=false")
                 if not report["composedSha256"]:
                     problems.append(f"{role_id}/{runtime}: 缺 composedSha256")
+                if role_id in ("helm", "firstmate") and runtime in ("claude", "qoder"):
+                    tools = dispatch_lib.parse_list(
+                        getattr(outcome, "base_frontmatter", None) or {},
+                        "disallowedTools")
+                    if "Monitor" not in tools:
+                        problems.append(
+                            f"{role_id}/{runtime}: disallowedTools 缺 Monitor")
 
         if problems:
             return Result("role.compose", "fail", "；".join(problems[:20]),

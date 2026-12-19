@@ -122,6 +122,15 @@ def hold(crew_dir: Path, events: list[tuple[str, str]], now: float,
         pass
     return digest
 
+def due(crew_dir: Path, now: float, window_seconds: int) -> bool:
+    """T332：缓冲非空且窗口已满（只读探测；flush 仍由 hold([], ...) 执行）。"""
+    state = load(crew_dir)
+    if not state.get("events"):
+        return False
+    started = _parse(state.get("startedAt"))
+    return started is not None and now - started >= max(0, window_seconds)
+
+
 def merge(messages: list[str]) -> str:
     """T242：同轮多条 wake 合并为一条摘要（去重、不丢关键项）。
 

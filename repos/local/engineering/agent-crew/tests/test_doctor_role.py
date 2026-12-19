@@ -58,6 +58,24 @@ class DoctorRoleTest(unittest.TestCase):
         self.assertEqual(0, rc, report)
         self.assertEqual("pass", self.fx.item(report, "role.compose")["status"])
 
+    def test_role_compose_helm_firstmate_require_monitor_disabled(self):
+        class FakeOutcome:
+            ok = True
+            errors: list[str] = []
+            report = {
+                "unresolvedTokens": [], "residualSkillRootTokens": [],
+                "protectedHeadingConflicts": [], "basePointersPresent": True,
+                "composedSha256": "x" * 64,
+            }
+            base_frontmatter = {"fields": {"disallowedTools": "[SendMessage]"}}
+
+        doctor = doctor_mod.Doctor(self.fx.root, "dev", False)
+        with mock.patch.object(doctor_mod.dispatch_lib, "build_compose",
+                               return_value=FakeOutcome()):
+            result = doctor.check_role_compose()
+        self.assertEqual("fail", result.status)
+        self.assertIn("Monitor", result.detail)
+
     def test_role_compose_protected_heading_fail(self):
         path = self.fx.role_path("qoder", "builder")
         path.write_text(path.read_text(encoding="utf-8") + "\n## 引用\n项目重写引用。\n",

@@ -107,6 +107,14 @@ class StallWatchTest(GuardBase):
         with open(self.crew / "agent-log.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
+    def write_compact_prompt(self, name: str, ts: float) -> None:
+        """T332：/compact 投递行（compact=1；不是新任务起点）。"""
+        row = {"ts": iso(ts), "action": "prompt", "agent": name,
+               "role": "reviewer", "runtime": "claude", "task": None,
+               "result": "ok", "compact": 1, "source": "prompt"}
+        with open(self.crew / "agent-log.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
     def deliver_flush(self, task: str = "T145") -> None:
         """走真实 dispatch._prompt_deliver(queued_flush=True) 落投递行。
 
@@ -843,6 +851,65 @@ class StallWatchTest(GuardBase):
         guard.run_once()
         self.assertTrue(any(name == self.NAME and "继续执行" in message
                             for name, message in self.prompts))
+
+    def test_compact_prompt_does_not_shift_start_or_stall_completed(self):
+        """T332：/compact 不推进任务起点，已完成回执工位不得被 stall 重投。"""
+        self.write_start(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start)
+        self.write_receipt(self.NAME, self.start + 40, rid="r-done-1",
+                           task="T141", summary="done", commit="abc1234",
+                           kind="review", completion="complete",
+                           review_commit="abc1234")
+        self.write_compact_prompt(self.NAME, self.start + 300)
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        self.assertEqual(self.start,
+                         guard._worker_task_starts({self.NAME})[self.NAME],
+                         "/compact 不推进任务起点")
+        for offset in (310, 500, 800):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry,
+                      self.agent(self.NAME, status="idle", seq=840))
+        self.assertEqual(self.prompts, [], "已回执工位 compact 后不得 stall 重投")
+
+    def test_short_task_between_polls_emits_completion_edge(self):
+        """T332：轮询间隙完成（从未观测到 working）按 completion_seq 变化补边沿。"""
+        self.write_fixture([])
+        self.write_start(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start)
+        self.write_registry(self.NAME)
+        guard = self.make_guard()
+        self.agents = [self.agent(self.NAME, status="idle", seq=10)]
+        self.now[0] = self.start
+        guard.run_once()
+        self.assertEqual(self.prompts, [])
+        self.agents = [self.agent(self.NAME, status="idle", seq=11)]
+        self.now[0] = self.start + 120
+        result = guard.run_once()
+        self.assertTrue(result.get("woke"), result)
+        self.assertTrue(any("完成边沿待核收" in message and self.NAME in message
+                            for _name, message in self.prompts), self.prompts)
+
+    def test_short_task_with_unaddressed_review_receipt_emits_edge(self):
+        """T332 现场复现：无 to/work_slot 的 review 回执 + 轮询间隙完成仍叫醒。"""
+        self.write_fixture([])
+        self.write_start(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start)
+        self.write_receipt(self.NAME, self.start + 40, rid="r-review-case",
+                           task="T141", summary="review done",
+                           commit="58589b73", kind="review",
+                           completion="complete", review_commit="58589b73")
+        self.write_registry(self.NAME)
+        guard = self.make_guard()
+        self.agents = [self.agent(self.NAME, status="idle", seq=10)]
+        self.now[0] = self.start
+        guard.run_once()
+        self.agents = [self.agent(self.NAME, status="idle", seq=11)]
+        self.now[0] = self.start + 120
+        result = guard.run_once()
+        self.assertTrue(result.get("woke"), result)
+        self.assertTrue(any("完成边沿待核收" in message and self.NAME in message
+                            for _name, message in self.prompts), self.prompts)
 
     def test_idle_without_receipt_nudged_once_per_window_bounded(self):
         self.write_start(self.NAME, self.start)
