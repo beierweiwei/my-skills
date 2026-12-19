@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.121 — 2026-12-20
+
+本版汇总回执叫醒闭环与 Monitor 禁用（T331）与 guard 漏叫醒/stall 修复（T332）。
+
+- **T331 禁 Monitor/回执叫醒闭环**：helm/firstmate 在 claude/qoder 工具层禁用 `Monitor`（opencode 对 `crew guard watch*`/`crew worktree-watch*` 置 deny），doctor 校验 `disallowedTools` 含 `Monitor` 防回退；`crew msg write` 未指定 `--to` 默认记 `helm`，guard 按泛化 `helm` 归属分级叫醒（旧无 `to` 回执不回溯）；规则/模板/剧本同步「派完即返回、禁后台等回执」。
+- **T332 guard 漏叫醒与 stall 修复**：补轮询间隙短任务完成边沿（未观测到 working 的 seq 增量）；聚合窗口到期无新 reason 也补发 digest；`/compact` 不推进任务起点，防止已完成工位被 stall 误判重投；无归属未读回执日志 30 分钟限频。
+- 证据：项目仓 `.planning/evidence/t331/`、`t332/`。
+
 ## 2.2.120 — 2026-12-19
 
 本版汇总接续/返工增量派单（T326）、worker 未回执修复（T327）与启动首注入最小化（T329）。
