@@ -7,7 +7,7 @@
 ③ --replay 解析为人工放行；
 ④ dispatch close：worker 无 --by-owner --reason → rc=2；带则放行并留痕；
 ⑤ preflight closecheck：worker 自关 warn，helm/dispatch 不报；
-⑥ 首注入模板精简（≤160B，含角色文件指针）且不含重复规则（2.2.108 P0-3/T249）。
+⑥ 首注入模板精简（身份 + `crew read role` 入口 + 工单后续投递）且不含重复规则/启动摘要（2.2.108 P0-3/T249/T329）。
 
 运行：python3 -m unittest discover -s tests -p 'test_t238_p0_worker_close_queue.py'
 """
@@ -190,8 +190,12 @@ class FirstInjectSlimTest(unittest.TestCase):
     def test_template_slim_and_no_duplicate_rules(self):
         template = dispatch_mod.CLAUDE_FIRST_INJECT_TEMPLATE.format(
             name="w1", role="builder")
-        self.assertLessEqual(len(template.encode("utf-8")), 120)
-        self.assertIn(".crew/agents/builder.md", template)
+        self.assertLessEqual(len(template.encode("utf-8")), 220)
+        self.assertIn("crew read role builder", template)
+        self.assertIn("工单随后续消息投递", template)
+        self.assertNotIn(".crew/agents/builder.md", template)
+        self.assertNotIn("启动摘要", template)
+        self.assertNotIn("工单在本次注入消息中", template)
         for phrase in ("首报只回", "首报后必须执行", "禁止使用交互式",
                        "crew-read.py 取段", "{read_entry}", "{dialog_rule}"):
             self.assertNotIn(phrase, template)

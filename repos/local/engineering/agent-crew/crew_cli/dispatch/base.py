@@ -529,30 +529,9 @@ CLAUDE_PERMISSION_MODE_ALIASES = {
 
 
 CLAUDE_FIRST_INJECT_TEMPLATE = (
-    "你是{name}（{role}）。先读角色文件 `.crew/agents/{role}.md`；工单在本次注入消息中。"
+    "你是{name}（{role}）。先跑 `crew read role {role}` 取组合角色"
+    "（基类+项目扩展；按需 `--section`）；工单随后续消息投递，收到后执行。"
 )
-
-
-
-CLAUDE_READ_ENTRY = (
-    "启动摘要注入失败时，跑 `crew read role {role} --json` 只读角色摘要"
-    "（≤2KB），再跑 `crew read task`（fallback）读任务三视图；"
-    "常规任务查询用 `crew ops task running|open|ready`（详情 "
-    "`task show <id>`）；不整读角色文件，摘要不足用 `crew read rule <编号|关键词>` "
-    "或定向读文件片段。"
-)
-
-
-
-CLAUDE_READ_ENTRY_INJECTED = "摘要不足用 crew read 取段。\n"
-
-
-
-FIRST_INJECT_SUMMARY_TIMEOUT = 10.0
-
-
-
-FIRST_INJECT_SUMMARY_MAX_BYTES = 6 * 1024
 
 
 

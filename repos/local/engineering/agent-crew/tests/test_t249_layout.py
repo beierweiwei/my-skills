@@ -184,14 +184,18 @@ class RoleComposeTest(unittest.TestCase):
             self.assertIn(".crew/agents/builder.md", str(ctx.exception))
             self.assertIn(".claude/agents/crew-builder.md", str(ctx.exception))
 
-    def test_first_inject_template_and_summary_point_to_role_file(self):
+    def test_first_inject_template_points_to_role_entry(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             make_project(root)
             write_role(root)
             message = dispatch._build_first_message(root, "b-t249", "builder")
-            self.assertIn(".crew/agents/builder.md", message)
-            self.assertIn("先读角色文件", message)
+            self.assertIn("crew read role builder", message)
+            self.assertIn("工单随后续消息投递，收到后执行", message)
+            self.assertNotIn(".crew/agents/builder.md", message)
+            self.assertNotIn("启动摘要", message)
+            self.assertNotIn("动作清单", message)
+            self.assertNotIn("职责边界", message)
 
 
 class DeliverTest(unittest.TestCase):
@@ -204,9 +208,7 @@ class DeliverTest(unittest.TestCase):
             self.assertTrue(outcome.ok, outcome.errors)
             calls = []
             with mock.patch.object(dispatch, "run_herdr",
-                                            side_effect=lambda argv, **kw: calls.append(argv) or ""), \
-                    mock.patch.object(dispatch, "first_inject_summary",
-                                               return_value="SUMMARY"):
+                                            side_effect=lambda argv, **kw: calls.append(argv) or ""):
                 result = dispatch.deliver_qoder(outcome, "b-1", "pane-1", root,
                                                 "bypass_permissions", "")
             self.assertEqual("inline-role", result["delivery"])
@@ -218,8 +220,10 @@ class DeliverTest(unittest.TestCase):
             start = starts[0]
             self.assertIn("--append-system-prompt", start)
             self.assertNotIn("--agent", start)
-            self.assertIn("先读角色文件", prompts[0][-1])
-            self.assertIn(".crew/agents/builder.md", prompts[0][-1])
+            self.assertEqual(
+                dispatch._build_first_message(root, "b-1", "builder"),
+                prompts[0][-1])
+            self.assertIn("crew read role builder", prompts[0][-1])
             self.assertIn(".crew/agents/builder.md", outcome.role_path.as_posix())
             self.assertFalse((root / ".qoder/agents").exists())
 
@@ -231,17 +235,36 @@ class DeliverTest(unittest.TestCase):
             outcome = dispatch.build_compose(root, "builder", "claude")
             calls = []
             with mock.patch.object(dispatch, "run_herdr",
-                                            side_effect=lambda argv, **kw: calls.append(argv) or ""), \
-                    mock.patch.object(dispatch, "first_inject_summary",
-                                               return_value="SUMMARY"):
+                                            side_effect=lambda argv, **kw: calls.append(argv) or ""):
                 result = dispatch.deliver_claude(outcome, "b-1", "pane-1", root,
                                                  "bypass_permissions", "")
             self.assertEqual("single-role", result["delivery"])
             self.assertEqual(".crew/agents/builder.md", result["roleFile"])
             prompts = [c for c in calls if c[:3] == ["herdr", "agent", "prompt"]]
             self.assertEqual(1, len(prompts), calls)
-            self.assertIn("先读角色文件 `.crew/agents/builder.md`", prompts[0][-1])
+            self.assertEqual(
+                dispatch._build_first_message(root, "b-1", "builder"),
+                prompts[0][-1])
+            self.assertIn("crew read role builder", prompts[0][-1])
             self.assertFalse((root / ".claude/agents").exists())
+
+    def test_deliver_opencode_uses_same_minimal_first_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_project(root)
+            write_role(root)
+            outcome = dispatch.build_compose(root, "builder", "opencode")
+            self.assertTrue(outcome.ok, outcome.errors)
+            calls = []
+            with mock.patch.object(dispatch, "run_herdr",
+                                   side_effect=lambda argv, **kw: calls.append(argv) or ""):
+                dispatch.deliver_opencode(outcome, "b-1", "pane-1", root, None)
+            prompts = [c for c in calls if c[:3] == ["herdr", "agent", "prompt"]]
+            self.assertEqual(1, len(prompts), calls)
+            self.assertEqual(
+                dispatch._build_first_message(root, "b-1", "builder"),
+                prompts[0][-1])
+            self.assertIn("crew read role builder", prompts[0][-1])
 
 
 class ReadRoleTest(unittest.TestCase):

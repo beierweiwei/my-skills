@@ -118,18 +118,19 @@ class RoleCatalogTest(unittest.TestCase):
             self.assertRegex(text, rf"(?m)^- {role}: .+")
         self.assertIn("可调用角色清单", text)
 
-    def test_first_inject_summary_injects_roles_only_for_helm_firstmate(self):
-        for role in ("helm", "firstmate"):
-            summary = dispatch_mod.first_inject_summary(self.root, role, "claude")
+    def test_first_inject_minimal_for_all_roles(self):
+        self.assertFalse(hasattr(dispatch_mod, "first_inject_summary"))
+        for role in ROLES:
             with self.subTest(role=role):
-                self.assertIn("可调用角色清单", summary)
-                for other in ROLES:
-                    self.assertIn(f"- {other}:", summary)
-                self.assertNotIn("未找到根因不得开始修改代码", summary)
-                self.assertLessEqual(len(summary.encode("utf-8")), 6 * 1024)
-        builder = dispatch_mod.first_inject_summary(self.root, "builder", "claude")
-        self.assertNotIn("可调用角色清单", builder)
-        self.assertIn("Builder", builder)
+                message = dispatch_mod._build_first_message(
+                    self.root, f"w-{role}", role)
+                self.assertIn(f"crew read role {role}", message)
+                self.assertIn("工单随后续消息投递，收到后执行", message)
+                self.assertNotIn("可调用角色清单", message)
+                self.assertNotIn("启动摘要", message)
+                self.assertNotIn("任务三视图", message)
+                self.assertNotIn("Builder", message)
+                self.assertLessEqual(len(message.encode("utf-8")), 200)
 
 
 class RotationRuleTest(unittest.TestCase):
@@ -347,7 +348,7 @@ class ComposeSnapshotRemovedTest(unittest.TestCase):
         prompts = [c for c in calls if c[:3] == ["herdr", "agent", "prompt"]]
         self.assertEqual(1, len(starts), calls)
         self.assertIn("--append-system-prompt", starts[0])
-        self.assertIn(".crew/agents/builder.md", prompts[0][-1])
+        self.assertIn("crew read role builder", prompts[0][-1])
 
     def test_start_log_row_has_no_compose_snapshot_fields(self):
         outcome = dispatch_mod.ComposeOutcome(

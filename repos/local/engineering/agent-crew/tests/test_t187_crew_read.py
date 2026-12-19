@@ -274,37 +274,26 @@ class DirectReadTest(unittest.TestCase):
         self.assertIn("/big/report.md", text)
 
 
-class FirstInjectSummaryTest(unittest.TestCase):
+class FirstInjectMinimalTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self.dispatch = _load("dispatch_t187", "dispatch.py")
-        import crew_cli.ops.read as read_cli
-        self.read_cli = read_cli
 
-    def test_missing_script_degrades_empty(self):
-        from unittest import mock
-        with mock.patch.object(self.read_cli, "main",
-                               side_effect=RuntimeError("read unavailable")):
-            self.assertEqual(
-                "", self.dispatch.first_inject_summary(self.root, "builder"))
+    def test_summary_api_removed(self):
+        self.assertFalse(hasattr(self.dispatch, "first_inject_summary"))
 
-    def test_runs_role_and_task_scripts(self):
-        from unittest import mock
-        calls: list[list[str]] = []
-
-        def fake(argv):
-            calls.append(list(argv))
-            print("SUMMARY:" + argv[0])
-            return 0
-
-        with mock.patch.object(self.read_cli, "main", side_effect=fake):
-            summary = self.dispatch.first_inject_summary(self.root, "builder")
-        self.assertIn("SUMMARY:role", summary)
-        self.assertIn("SUMMARY:task", summary)
-        self.assertEqual(["role", "task"], [c[0] for c in calls])
-        self.assertIn("--runtime", calls[0])
+    def test_build_first_message_minimal_entry(self):
+        message = self.dispatch._build_first_message(
+            self.root, "w-1", "builder")
+        self.assertIn("你是w-1（builder）", message)
+        self.assertIn("crew read role builder", message)
+        self.assertIn("工单随后续消息投递，收到后执行", message)
+        self.assertNotIn("启动摘要", message)
+        self.assertNotIn("动作清单", message)
+        self.assertNotIn("职责边界", message)
+        self.assertNotIn("工单在本次注入消息中", message)
 
 
 if __name__ == "__main__":

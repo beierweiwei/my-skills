@@ -8,7 +8,7 @@
     crew read receipt [--since 24h] [--agent NAME]
     crew read evidence <path|task>
     crew read agents
-    crew read task     # 启动摘要失败 fallback（常规任务查询用 crew ops task）
+    crew read task     # 任务三视图（常规任务查询用 crew ops task）
     crew read history <关键词> [--all]
 
 全部子命令支持 --json；输出有硬上限（角色/回执/证据/任务 ≤2KB、规则/agents ≤1KB），
@@ -240,7 +240,7 @@ def _role_summary(lines: list[str]) -> list[str]:
                 count += 1
                 if count >= limits[section]:
                     break
-    out.append("〔角色文件 .crew/agents/<role>.md（技能基类+项目扩展装配）；先读并按它履职；"
+    out.append("〔组合角色：技能基类 + .crew/agents/<role>.md 项目扩展；"
                "按节取：`crew read role <角色> --section <标题>`〕")
     return out
 

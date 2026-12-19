@@ -80,16 +80,17 @@ class SafeAgentArgTest(unittest.TestCase):
         self.assertNotIn("\n", arg)
         self.assertNotIn("\r", arg)
         self.assertNotIn("\t", arg)
-        self.assertIn(".crew/agents/builder.md", arg)
-        self.assertIn("先读", arg)
+        self.assertIn("角色定义", arg)
+        self.assertNotIn(".crew/agents/builder.md", arg)
         self.assertIn("BASE_ONLY_MARKER", arg)
         self.assertIn("PROJECT_ONLY_MARKER", arg)
         self.assertEqual(" ".join(raw.split()), " ".join(arg.split()))
 
-    def test_empty_body_keeps_role_pointer(self):
+    def test_empty_body_keeps_role_heading(self):
         arg = dm._qoder_agent_arg(_outcome(Path("/proj"), ""))
         self.assertTrue(arg.strip())
-        self.assertIn(".crew/agents/builder.md", arg)
+        self.assertIn("角色定义", arg)
+        self.assertNotIn(".crew/agents/builder.md", arg)
         self.assertFalse(_has_cc(arg))
 
     def test_empty_prompt_fails_loud(self):
@@ -115,8 +116,7 @@ class SafeAgentArgTest(unittest.TestCase):
             body = "# Builder\n## 职责边界\n- BASE_ONLY_MARKER\n"
             calls: list[list[str]] = []
             with mock.patch.object(dm, "run_herdr",
-                                   side_effect=lambda argv, **kw: calls.append(argv) or ""), \
-                    mock.patch.object(dm, "first_inject_summary", return_value="SUMMARY"):
+                                   side_effect=lambda argv, **kw: calls.append(argv) or ""):
                 result = dm.deliver_qoder(
                     _outcome(root, body), "b-280", "wX:p1", root, None, None)
             self.assertEqual("inline-role", result["delivery"])
@@ -129,7 +129,8 @@ class SafeAgentArgTest(unittest.TestCase):
             start = calls[start_idx]
             prompt = start[start.index("--append-system-prompt") + 1]
             self.assertFalse(_has_cc(prompt))
-            self.assertIn(".crew/agents/builder.md", prompt)
+            self.assertIn("角色定义", prompt)
+            self.assertNotIn(".crew/agents/builder.md", prompt)
             self.assertIn("BASE_ONLY_MARKER", prompt)
             self.assertFalse(any(_has_cc(part) for part in start))
 
@@ -188,9 +189,7 @@ class SafeAgentArgTest(unittest.TestCase):
                     calls: list[list[str]] = []
                     with mock.patch.object(
                             dm, "run_herdr",
-                            side_effect=lambda argv, **kw: calls.append(argv) or ""), \
-                            mock.patch.object(dm, "first_inject_summary",
-                                              return_value="SUMMARY"):
+                            side_effect=lambda argv, **kw: calls.append(argv) or ""):
                         if runtime == "qoder":
                             dm.deliver_qoder(_outcome(root, "# B\n"), "n-1",
                                              "wX:p2", root, None, None)

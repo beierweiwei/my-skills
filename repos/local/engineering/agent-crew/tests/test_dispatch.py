@@ -487,7 +487,8 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(argv[2], argv[argv.index("--name") + 1])
         self.assertLess(argv.index("--"), argv.index("--name"))
         system_prompt = argv[argv.index("--append-system-prompt") + 1]
-        self.assertIn(".crew/agents/builder.md", system_prompt)
+        self.assertIn("角色定义", system_prompt)
+        self.assertNotIn(".crew/agents/builder.md", system_prompt)
         self.assertIn("BASE_ONLY_MARKER", system_prompt)
         self.assertIn("PROJECT_ONLY_MARKER", system_prompt)
         self.assertIn("## 职责边界", system_prompt)
@@ -518,7 +519,7 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("promptPath", row)
         prompts = [c for c in calls if c[:2] == ["agent", "prompt"]]
         self.assertEqual(1, len(prompts), calls)
-        self.assertIn(".crew/agents/builder.md", prompts[0][3])
+        self.assertIn("crew read role builder", prompts[0][3])
 
     def test_start_explicit_name_used_for_herdr_and_registry(self):
         proc = self.start("builder", "qoder", name="custom-builder")
@@ -715,9 +716,14 @@ class DispatchTest(unittest.TestCase):
         self.assertTrue(text.startswith("---\n"))
         frontmatter = text.split("---\n", 2)[1]
         self.assertIn("mode: primary", frontmatter)
-        self.assertIn(".crew/agents/firstmate.md", text)
+        self.assertIn("crew read role firstmate --runtime opencode", text)
+        self.assertNotIn(".crew/agents/firstmate.md", text)
         self.assertNotIn("BASE_ONLY_MARKER", text)
         self.assertNotIn("PROJECT_ONLY_MARKER", text)
+        prompts = [c for c in calls if c[:2] == ["agent", "prompt"]]
+        self.assertEqual(1, len(prompts), calls)
+        self.assertIn("crew read role firstmate", prompts[0][3])
+        self.assertIn("工单随后续消息投递", prompts[0][3])
         self.assertFalse((self.root / ".opencode/agent").exists())
 
     # ---------- ⑩ 项目零写入 / 不生成第二份 ----------

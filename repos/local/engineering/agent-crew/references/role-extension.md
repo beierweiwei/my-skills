@@ -20,7 +20,7 @@
 3. **append-only 拼接**：`base.rstrip + "\n\n<!-- agent-crew:project-overlay -->\n\n" + overlay.strip("\n") + "\n"`；项目只能追加，不能改写基类正文。
 4. **标题与 token 校验**：基类 `## 引用` 及含规则指针的 H2–H6 属受保护标题，项目同名列 H2 直接拒绝；其他基类重复 H2 只 warn；渲染后基类必须含 `crew_rules`/`crew_acceptance` 实际路径；组合正文不得残留未解析 `{{...}}` 或 `{{skill_root}}`；未解析 token/指针缺失/受保护标题冲突均拒绝（rc=1）。
 5. **产物与校验面**：生成组合正文与 `composedSha256`；`crew dispatch compose --role <role> --runtime <栈> --json` 可 dry-run；运行时完整装配用 `crew read role <role> [--runtime <栈>]`；`crew doctor` 的 `role.compose`/`role.composed`/`role.delivery` 核对组合 hash、体积与交付记录；`crew skill-lint` 校验角色模板/指针/三栈 parity。
-- **运行装配差异**：claude 走 `herdr --kind claude` + 首注入角色文件路径、权限经启动参数下发；qoder 用 `--append-system-prompt` 内联装配正文并注入首消息；opencode 需按名发现时在 `.crew/runtime/opencode/agents/crew-<role>.md` 生成只含指针的注册 shim（不含正文）。worktree/cwd 不复制角色源（`.crew/agents/` 随 checkout）。
+- **运行装配差异**：claude 走 `herdr --kind claude` + 最小首注入（身份 + `crew read role <role>` 入口；工单随后续消息投递）、权限经启动参数下发；qoder 用 `--append-system-prompt` 内联装配正文并注入同一最小首消息；opencode 需按名发现时在 `.crew/runtime/opencode/agents/crew-<role>.md` 生成只含角色入口指针的注册 shim（不含正文）并注入同一最小首消息。worktree/cwd 不复制角色源（`.crew/agents/` 随 checkout）。
 - **组合产物不落盘**（T242 起）：启动不再写 `<crew>/compose/<run-id>/` 快照；`.crew/runtime/compose` 仅用于清理历史残留。
 
 ## 3. 自定义角色

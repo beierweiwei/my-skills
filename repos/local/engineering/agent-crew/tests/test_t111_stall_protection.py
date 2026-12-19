@@ -632,10 +632,13 @@ class RoleTemplateFirstReportRuleTest(unittest.TestCase):
                 self.assertIn("催", text)
 
     def test_claude_first_inject_defers_first_report_rule(self):
-        # 2.2.108/P0：首注入只留身份与入口；首报/明确即执行由角色文件承担。
+        # 2.2.108/P0 + T329：首注入只留身份与入口；首报/明确即执行由角色文件承担。
         self.assertNotRegex(d.CLAUDE_FIRST_INJECT_TEMPLATE,
                             FIRST_REPORT_RULE_RE)
         self.assertNotIn(NO_CONFIRM_RULE, d.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertIn("crew read role {role}", d.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertIn("工单随后续消息投递", d.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertNotIn("启动摘要", d.CLAUDE_FIRST_INJECT_TEMPLATE)
         role_text = (SKILL / "templates/agents/_shared/builder.body.md").read_text(
             encoding="utf-8")
         self.assertRegex(role_text, FIRST_REPORT_RULE_RE)

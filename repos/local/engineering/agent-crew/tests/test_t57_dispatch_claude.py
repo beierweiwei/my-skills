@@ -11,8 +11,8 @@
    `.claude/agents/custom-<role>.md`；
 ⑦ PROJECT_FRONTMATTER_FIELDS["claude"]={name,description}；非法字段拒绝；
 ⑧ discover_roles 发现 .claude/agents 条目；
-⑨ deliver_claude：herdr `--kind claude` + 首条消息注入 `.claude/agents/crew-<role>.md`
-   （沿 helm-9 过渡验证路径）；model 透传 `-- --model <model>`；
+⑨ deliver_claude：herdr `--kind claude` + 最小首注入（身份 + `crew read role` 入口；
+   工单随后续消息投递）；model 透传 `-- --model <model>`；
 ⑩ start --runtime claude：registry 记录 runtime=claude 且不再写 actualRuntime 双轨；
 ⑪ permission-mode 归一化（bypass_permissions → bypassPermissions）；
 ⑫ 组合产物守卫：`.claude/agents/crew-<role>.md` 缺失/过期 → 拒绝且不触 herdr。
@@ -391,7 +391,8 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         prompts = [c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
         self.assertEqual(1, len(prompts),
                          "start 只注入角色装配，不得直投排队工单")
-        self.assertIn("工单在本次注入消息中", prompts[0][3])
+        self.assertIn("工单随后续消息投递", prompts[0][3])
+        self.assertNotIn("工单在本次注入消息中", prompts[0][3])
         self.assertTrue(queue.is_file(), "排队工单必须保留给首报后 flush")
         queued = json.loads(queue.read_text(encoding="utf-8"))["messages"]
         self.assertEqual(["排队工单正文"], [item["message"] for item in queued])
@@ -474,7 +475,8 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertEqual("claude", starts[0][starts[0].index("--kind") + 1])
         prompts = [c for c in calls if c[:2] == ["agent", "prompt"]]
         self.assertEqual(1, len(prompts), calls)
-        self.assertIn("工单在本次注入消息中", prompts[0][3])
+        self.assertIn("工单随后续消息投递", prompts[0][3])
+        self.assertNotIn("工单在本次注入消息中", prompts[0][3])
         # registry 记录：runtime=claude，不再写 actualRuntime 双轨
         registry = json.loads(
             dispatch_mod.registry_path(self.root).read_text(encoding="utf-8"))
@@ -560,7 +562,8 @@ class DispatchClaudeTest(DispatchClaudeHarness):
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         prompts = [c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
         self.assertEqual(1, len(prompts))
-        self.assertIn(".crew/agents/builder.md", prompts[0][3])
+        self.assertIn("crew read role builder", prompts[0][3])
+        self.assertNotIn(".crew/agents/builder.md", prompts[0][3])
         self.assertNotIn("STALE_MARKER", prompts[0][3])
         self.assertEqual(before, legacy.read_text(encoding="utf-8"))
 

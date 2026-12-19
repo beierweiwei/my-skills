@@ -123,7 +123,7 @@
 - **runtime 解析与 fail-closed**：未显式 `--runtime` 时按 `agents.roles.<role>` > `agents.default` > `<crew-dir>/dispatch-agents.json` 同 role 最新 `startedAt` 解析；无记录回落 `qoder`。registry 损坏/歧义直接报错（rc≠0，不回落 default）并提示 `crew doctor --only registry.runtime` 修复或补 `--runtime`。显式 `--runtime` 优先且不读 registry。
 - **透传与切换**：派单把选出的 model 传给 `crew dispatch start --model <model>`，空 model 不传；切换/切回只改 1–2 行 `agents.roles.<role>` 或 `agents.playbooks.<playbook>.roles.<role>` 的 `backend`/`model`，不改剧本与派单命令。
 - **剧本**：只声明 owner 角色，不写模型/后端；实际 backend/model 记录到回执/工位（summary/findings 或工位标签）。
-- **claude 通道（两条通路）**：① 交互工位走 `crew dispatch start --role <role> --runtime claude`——herdr `--kind claude` 启动 + 首注入 `.claude/agents/crew-<role>.md` 角色装配（缺失/过期拒绝 rc=1），模型经 `-- --model <model>` 透传，`disallowedTools` 经 `--disallowedTools` 下发；② headless 只读走 `crew claude run --role <role> --prompt <prompt.md> --out-dir <输出目录>`。两条通路都禁止绕过统一入口直调 claude；权限审批对话框人工处置，不代批；细节见 role-extension.md §2。
+- **claude 通道（两条通路）**：① 交互工位走 `crew dispatch start --role <role> --runtime claude`——herdr `--kind claude` 启动 + 最小首注入（身份 + `crew read role <role>` 取组合角色；工单随后续消息投递；不注入角色规则正文/启动摘要），模型经 `-- --model <model>` 透传，`disallowedTools` 经 `--disallowedTools` 下发；② headless 只读走 `crew claude run --role <role> --prompt <prompt.md> --out-dir <输出目录>`。两条通路都禁止绕过统一入口直调 claude；权限审批对话框人工处置，不代批；细节见 role-extension.md §2。
 - **审计口径**：技能层 `templates/playbooks/*.md`（README 除外）不得出现 `backend`/`model` 赋值或具体模型 ID；项目层 `.planning/playbooks/` 由项目自管；安装命令的 runtime 目标（如 `--agent qoder-cn,claude`）不属角色模型。
 
 ## 剧本路由

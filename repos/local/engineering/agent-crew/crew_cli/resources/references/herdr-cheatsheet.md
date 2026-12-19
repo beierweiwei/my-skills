@@ -26,7 +26,7 @@ crew dispatch --root . status --json
 - **角色与权限**：角色文件组织、frontmatter/权限继承与三栈差异见 [role-extension.md](role-extension.md) §2。
 - **pane 就绪**：启动前 `herdr pane wait-output` 等待 shell（`dispatch.paneReadyTimeoutMs`/`CREW_PANE_READY_TIMEOUT_MS` 可配，`0`=跳过）；要求 herdr ≥0.9.5，细节见 `crew dispatch start --help`。
 - **首报**：首报判定口径见 [receipts.md](receipts.md)「首报口径」；15 分钟首报窗口见 `crew guard --help`（guard 行为口径以命令帮助为准）。
-- **backend=claude 通道**：交互工位走 `--runtime claude`（herdr `--kind claude` + 首注入 `.claude/agents/crew-<role>.md`、`disallowedTools` 下发、模型透传）；headless 只读走 `crew claude run ...`；两条通路见 orchestration-core.md §0 / role-extension.md §2；权限审批对话框 guard 检测不到，注入前人工确认。
+- **backend=claude 通道**：交互工位走 `--runtime claude`（herdr `--kind claude` + 最小首注入：身份 + `crew read role <role>` 入口、工单随后续消息投递；`disallowedTools` 下发、模型透传）；headless 只读走 `crew claude run ...`；两条通路见 orchestration-core.md §0 / role-extension.md §2；权限审批对话框 guard 检测不到，注入前人工确认。
 - **YOLO 模式**：权限模式来源、免确认边界与授权红线见 orchestration-core.md D8。
 - **总舵与 opencode**：总舵用 `crew start-helm`（内部走 dispatch）；agent 名取配置 `helm.agentName`（默认 `helm-<项目名>`）；opencode 改 agent/skill/config 后必须重启会话（不热重载）。
 

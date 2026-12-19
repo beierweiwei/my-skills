@@ -953,9 +953,14 @@ class TemplateWordingTest(unittest.TestCase):
                 self.assertNotIn("一次问清后按工单默认继续", text)
 
     def test_dispatch_first_inject_prompt_strengthened(self):
-        # 2.2.108/P0：首注入只留身份与入口；执行纪律由角色文件承担。
+        # 2.2.108/P0 + T329：首注入只留身份与入口；执行纪律由角色文件承担。
         template = d.CLAUDE_FIRST_INJECT_TEMPLATE
         self.assertNotIn("工单要素已明确则直接实施", template)
+        self.assertIn("crew read role {role}", template)
+        self.assertIn("工单随后续消息投递", template)
+        self.assertNotIn("启动摘要", template)
+        self.assertNotIn("动作清单", template)
+        self.assertNotIn("职责边界", template)
         role_text = (SKILL_ROOT / "templates/agents/_shared/builder.body.md"
                      ).read_text(encoding="utf-8")
         self.assertIn("首报后直接执行已收工单，不等待二次确认", role_text)

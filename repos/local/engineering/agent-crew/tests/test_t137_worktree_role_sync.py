@@ -133,7 +133,7 @@ class WorktreeRoleSyncTest(DispatchClaudeHarness):
         prompts = [call for call in self.herdr_calls()
                    if call[:2] == ["agent", "prompt"]]
         self.assertEqual(1, len(prompts))
-        self.assertIn("工单在本次注入消息中", prompts[0][3])
+        self.assertIn("工单随后续消息投递", prompts[0][3])
 
     def test_sync_composed_agent_reports_in_sync_and_not_needed(self):
         outcome = dispatch_mod.build_compose(self.root, "builder", "claude")

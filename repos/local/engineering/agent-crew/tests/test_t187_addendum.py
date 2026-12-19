@@ -206,13 +206,20 @@ class TemplateAndRoleTest(AddendumTestBase):
             text = (shared / f"{name}.body.md").read_text(encoding="utf-8")
             self.assertIn("orchestration-core.md", text, name)
         dispatch = _load("dispatch_t187a", "dispatch.py")
-        self.assertIn("工单在本次注入消息中",
+        self.assertIn("crew read role {role}",
                       dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertIn("工单随后续消息投递",
+                      dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertNotIn("工单在本次注入消息中",
+                         dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertNotIn("启动摘要", dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
+        self.assertNotIn(".crew/agents/{role}.md",
+                         dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
         # 2.2.108/P0：首注入不再复述读入口/首报；读取纪律由角色文件承担。
         self.assertNotIn("{read_entry}", dispatch.CLAUDE_FIRST_INJECT_TEMPLATE)
-        # T249：首注入模板增加 `.crew/agents/{role}.md` 角色真源指针。
         self.assertLessEqual(
-            len(dispatch.CLAUDE_FIRST_INJECT_TEMPLATE.encode("utf-8")), 160)
+            len(dispatch.CLAUDE_FIRST_INJECT_TEMPLATE.format(
+                name="proj-builder", role="builder").encode("utf-8")), 200)
         role_text = (shared / "builder.body.md").read_text(encoding="utf-8")
         self.assertIn("crew read", role_text)
 

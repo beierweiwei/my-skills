@@ -330,14 +330,20 @@ class DeliverClaudeToolFlagsTest(ProjectFixture):
         self.assertEqual(["--model", "glm-test"], argv[-2:], argv)
 
     def test_builder_first_inject_stays_slim(self):
-        # 2.2.108/P0：首注入不复述角色规则；规则在角色文件。
+        # 2.2.108/P0 + T329：首注入不复述角色规则/启动摘要；只留身份与入口。
         template = dispatch_mod.CLAUDE_FIRST_INJECT_TEMPLATE.format(
             name="w-builder", role="builder")
         self.assertNotIn(HARD_RULE, template)
         self.assertNotIn("--missing", template)
         self.assertNotIn("首报", template)
-        # T249：首注入带 `.crew/agents/<role>.md` 先读指针，预算放宽至 200B。
-        self.assertLessEqual(len(template.encode("utf-8")), 120)
+        self.assertNotIn("启动摘要", template)
+        self.assertNotIn("动作清单", template)
+        self.assertNotIn("职责边界", template)
+        self.assertNotIn(".crew/agents/builder.md", template)
+        self.assertIn("crew read role builder", template)
+        self.assertIn("工单随后续消息投递，收到后执行", template)
+        self.assertNotIn("工单在本次注入消息中", template)
+        self.assertLessEqual(len(template.encode("utf-8")), 200)
         role_text = read("templates/agents/_shared/builder.body.md")
         self.assertIn(HARD_RULE, role_text)
         self.assertIn("--missing", role_text)
@@ -347,7 +353,8 @@ class DeliverClaudeToolFlagsTest(ProjectFixture):
             name="w-helm", role="helm")
         self.assertNotIn("交互式选择框", template)
         self.assertNotIn("一次问清后按工单默认继续", template)
-        self.assertLessEqual(len(template.encode("utf-8")), 120)
+        self.assertNotIn("启动摘要", template)
+        self.assertLessEqual(len(template.encode("utf-8")), 200)
 
 
 if __name__ == "__main__":

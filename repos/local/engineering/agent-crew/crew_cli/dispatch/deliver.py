@@ -1,4 +1,4 @@
-"""组合输出与 runtime 投递（qoder/opencode/claude）及首注入摘要。"""
+"""组合输出与 runtime 投递（qoder/opencode/claude）及最小首注入。"""
 
 from __future__ import annotations
 
@@ -10,10 +10,8 @@ from ..core.paths import CrewPathsError, crew_dir
 from .base import (
     CLAUDE_FIRST_INJECT_TEMPLATE,
     CLAUDE_PERMISSION_MODE_ALIASES,
-    FIRST_INJECT_SUMMARY_MAX_BYTES,
     HERDR_LOCKED_TIMEOUT,
     QODER_INLINE_PROMPT_MAX_BYTES,
-    ROLE_DIR_REL,
     DispatchError,
     append_log,
     composed_agent_rel,
@@ -97,12 +95,8 @@ def _log_first_inject(root: Path, name: str, role_id: str, runtime: str,
 
 
 def _append_system_prompt(outcome: ComposeOutcome) -> str:
-    """qoder/claude 内联角色系统提示：角色文件指针 + 基类/项目装配正文。"""
-    role_rel = f"{ROLE_DIR_REL}/{outcome.role_id}.md"
-    return (
-        f"【角色真源】先读 `{role_rel}` 并按其履职（技能基类 + 项目扩展装配如下）：\n\n"
-        f"{outcome.composed_body}"
-    )
+    """qoder 内联角色提示：已装配的技能基类 + 项目扩展正文（不再指错文件）。"""
+    return f"【角色定义（技能基类+项目扩展装配如下）】\n\n{outcome.composed_body}"
 
 
 
@@ -156,7 +150,7 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR091
                   run_dir: Path, permission_mode: str | None,
                   model: str | None = None) -> dict:
     # T249：不再依赖 `.qoder/agents/crew*` 注册文件；角色基类+项目扩展经
-    # --append-system-prompt 内联注入，首注入给出 `.crew/agents/<role>.md` 指针。
+    # --append-system-prompt 内联注入，首注入给最小入口（crew read role）。
     # T280：AGENT_ARG 安全单行化 + start 前 pane shell 就绪等待（herdr 0.9.5）。
     _ = run_dir
     agent_rel = composed_agent_rel("qoder", outcome.role_id)
@@ -190,7 +184,7 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR091
     except DispatchError as exc:
         raise DispatchError(
             f"{name} 已启动但首注入失败：{exc}；人工补注入：herdr agent prompt {name} "
-            f"'先读 .crew/agents/{outcome.role_id}.md 角色文件并按其履职'") from exc
+            f"'先跑 crew read role {outcome.role_id} 取组合角色并按其履职'") from exc
     _log_first_inject(outcome.root, name, outcome.role_id, "qoder",
                       message_digest(first_message))
     return {
@@ -222,12 +216,12 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
     shim.parent.mkdir(parents=True, exist_ok=True)
     shim_text = (
         "---\n"
-        f"description: {outcome.role_id}（注册 shim；角色正文见 .crew/agents/{outcome.role_id}.md）\n"  # noqa: E501
+        f"description: {outcome.role_id}（注册 shim；角色入口 `crew read role "
+        f"{outcome.role_id} --runtime opencode`）\n"
         "mode: primary\n"
         "---\n"
-        f"先读 `.crew/agents/{outcome.role_id}.md` 并按它履职；"
-        "角色基类与项目扩展装配用 `crew read role "
-        f"{outcome.role_id} --runtime opencode` 取原文。\n"
+        f"先跑 `crew read role {outcome.role_id} --runtime opencode` 取组合角色"
+        "（基类+项目扩展）；工单随后续消息投递，收到后执行。\n"
     )
     shim.write_text(shim_text, encoding="utf-8")
     wait_pane_ready(pane, outcome.root)
@@ -239,7 +233,16 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
         "--agent", f"crew-{outcome.role_id}",
         *(["-m", model] if model else []),
     ], timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
-    _log_first_inject(outcome.root, name, outcome.role_id, "opencode")
+    first_message = _build_first_message(outcome.root, name, outcome.role_id)
+    try:
+        run_herdr(["herdr", "agent", "prompt", name, first_message],
+                  timeout=HERDR_LOCKED_TIMEOUT)
+    except DispatchError as exc:
+        raise DispatchError(
+            f"{name} 已启动但首注入失败：{exc}；人工补注入：herdr agent prompt {name} "
+            f"'先跑 crew read role {outcome.role_id} 取组合角色并按其履职'") from exc
+    _log_first_inject(outcome.root, name, outcome.role_id, "opencode",
+                      message_digest(first_message))
     return {
         "delivery": "single-role",
         "roleFile": agent_rel.as_posix(),
@@ -250,55 +253,18 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
 
 
 
-def first_inject_summary(root: Path, role: str, runtime: str = "claude") -> str:
-    """T187：首注入前生成脚本摘要（角色摘要 + 任务表，≤6KB）；失败返回空串降级。"""
-    import contextlib  # noqa: PLC0415
-    import importlib  # noqa: PLC0415
-    import io  # noqa: PLC0415
-
-    commands: list[tuple[str, ...]] = [
-        ("role", role, "--runtime", runtime)]
-    # T242：主/副舵启动只注入自己的角色内容 + 可调用角色清单（名+一句话），
-    # 不注入/不引导读其他角色文档正文。
-    if role in ("helm", "firstmate"):
-        commands.append(("roles",))
-    commands.append(("task",))
-    parts: list[str] = []
-    try:
-        read_cli = importlib.import_module("crew_cli.ops.read")
-    except ImportError:
-        return ""
-    for args in commands:
-        out, err = io.StringIO(), io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                rc = int(read_cli.main([*args, "--root", str(root)]))
-        except (Exception, SystemExit):
-            rc = -1
-        text = out.getvalue().strip()
-        if rc == 0 and text:
-            parts.append(text)
-    data = "\n\n".join(parts).encode("utf-8")
-    if len(data) > FIRST_INJECT_SUMMARY_MAX_BYTES:
-        data = data[:FIRST_INJECT_SUMMARY_MAX_BYTES]
-    return data.decode("utf-8", errors="ignore")
-
-
-
 def _build_first_message(root: Path, name: str, role: str) -> str:
-    summary = first_inject_summary(root, role)
-    first_message = CLAUDE_FIRST_INJECT_TEMPLATE.format(name=name, role=role)
-    if summary:
-        first_message = f"【启动摘要（脚本生成，≤6KB）】\n{summary}\n\n{first_message}"
-    return first_message
+    """T329：所有 runtime 共用的最小首注入（身份 + 角色入口 + 工单后续投递）。"""
+    _ = root
+    return CLAUDE_FIRST_INJECT_TEMPLATE.format(name=name, role=role)
 
 
 
 def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR0913
                    run_dir: Path, permission_mode: str | None,
                    model: str | None = None) -> dict:
-    """claude 交互工位交付：herdr `--kind claude` 短参数启动 + 首条消息注入
-    `.claude/agents/crew-<role>.md` 角色装配（R5：沿 helm-9 过渡验证路径）。
+    """claude 交互工位交付：herdr `--kind claude` 启动 + 最小首注入
+    （身份 + `crew read role <role>` 入口；工单随后续消息投递）。
 
     首注入不查聚焦/审批守卫：工位为 dispatch 刚创建的新 pane（不聚焦），
     新工位不存在审批对话框；注入失败不回滚启动（agent 已在运行），显式报错
@@ -317,7 +283,7 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR09
     ]
     tail: list[str] = []
     # T154 工具层：把角色 frontmatter 的 disallowedTools 真正下发到交互工位
-    # （首注入只让 agent 读角色文件，frontmatter 本身不生效）。
+    # （首注入只给最小入口，frontmatter 本身不生效）。
     disallowed = parse_list(
         getattr(outcome, "base_frontmatter", None) or {}, "disallowedTools")
     # T154：非总舵角色工具层兜底——自定义角色即使未声明也禁用交互式选择框。
@@ -341,9 +307,9 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR09
                   timeout=HERDR_LOCKED_TIMEOUT)
     except DispatchError:
         raise DispatchError(  # noqa: B904
-            f"{name} 已启动但角色装配未注入（herdr prompt 失败）；人工补注入："
+            f"{name} 已启动但首注入失败（herdr prompt 失败）；人工补注入："
             f"herdr agent prompt {name} '先跑 crew read role "
-            f"{outcome.role_id} --json 读角色摘要，再按其履职'")
+            f"{outcome.role_id} 取组合角色并按其履职'")
     # T135/P2-3：首注入也记 digest，供队列 flush 跨渠道对账（不只认 _prompt_deliver）。
     # T143：kind=first-report 为首报识别标记（新旧判据切换）。
     _log_first_inject(outcome.root, name, outcome.role_id, "claude",

@@ -116,17 +116,18 @@ class SingleSourceTest(unittest.TestCase):
         self.assertNotIn("**F11 ", text)
         self.assertNotIn("公共操作单一入口（crew ops）", text)
 
-    def test_read_task_kept_as_fallback_only(self):
-        # T267：dispatch 实现在 crew_cli/dispatch/ 包，拼接包内模块检查
+    def test_read_task_remains_explicit_query_only(self):
+        # T267/T329：crew read task 保留为显式查询；启动摘要与 fallback 口径移除。
         pkg = SKILL / "crew_cli" / "dispatch"
         dispatch_text = "".join(path.read_text(encoding="utf-8")
                                 for path in sorted(pkg.glob("*.py")))
         pkg = SKILL / "crew_cli" / "ops" / "read"
         read_text = "".join(path.read_text(encoding="utf-8")
                             for path in sorted(pkg.glob("*.py")))
-        self.assertIn("（fallback）", dispatch_text)
-        self.assertIn("常规任务查询用", dispatch_text)
-        self.assertIn("启动摘要失败 fallback", read_text)
+        self.assertNotIn("（fallback）", dispatch_text)
+        self.assertNotIn("启动摘要失败 fallback", read_text)
+        self.assertIn("crew read task", read_text)
+        self.assertIn("常规任务查询用", read_text)
 
 
 if __name__ == "__main__":
