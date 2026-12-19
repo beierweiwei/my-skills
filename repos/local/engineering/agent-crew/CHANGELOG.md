@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.120 — 2026-12-19
+
+本版汇总接续/返工增量派单（T326）、worker 未回执修复（T327）与启动首注入最小化（T329）。
+
+- **T326 接续/返工工位增量派单**：`references/orchestration-core.md` D10 新增「接续/返工派单增量」单一真源（复用同工位只写增量、不复述旧结论/评审正文、不把已写 RCA/上一轮产物列必读、仅 compact/新工位/跨会话补 ≤5 行指针）；`templates/_templates/ticket.md` 新增「接续/返工单」节；`templates/playbooks/dispatch-preflight.md` Phase 2 加自检项；helm 动作 2 加短指针。
+- **T327 worker 干完活未回执修复**：worker 派单默认附 ≤60B 回执提醒（`--no-require-receipt` 可关，helm/firstmate 除外）；guard 停滞/无回执补催由仅 `done` 扩展到 `done|idle`（idle 须有成功派单 prompt，限次 2 次 + 升级一次，保留首报/工作回执/排队/审批/blocked/编排/探针豁免），模板改为「先按 R2 写回执（crew msg write）；缺回执视为未完成」；`references/receipts.md` S4.3 明确先写回执再结束回合、未回执视为未完成。
+- **T329 启动首注入最小化**：删除 `first_inject_summary()` 启动摘要块（角色动作清单/职责边界/任务速览/roles 清单）与 `CLAUDE_READ_ENTRY` 等孤儿；首注入统一为最小消息（身份 + `crew read role <role>` 取组合角色 + 工单随后续消息投递，约 178B vs 旧 2132B），claude/qoder/opencode 三路径共用 `_build_first_message`；修正 `.crew/agents/<role>.md` 只是项目增量 overlay 的误指与「工单在本次注入消息中」的投递误读；`crew read task` 保留为显式查询（移除 fallback 口径）。
+- 证据：项目仓 `.planning/evidence/t326/`、`t327/`、`t329/`。
+
 ## 2.2.119 — 2026-12-18
 
 补丁发布（T324）：统一「派完即返回、禁前台等回执」纪律与 `crew ops wait` 暴露面警示。
