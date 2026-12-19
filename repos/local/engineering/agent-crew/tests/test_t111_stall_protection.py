@@ -145,8 +145,8 @@ class DispatchFirstReportQueueTest(unittest.TestCase):
         self.assertEqual(1, len(payload["messages"]))
         message = payload["messages"][0]["message"]
         self.assertIn("T111 工单正文", message)
-        self.assertNotIn(d.RECEIPT_LINE, message)
-        self.assertFalse(payload["messages"][0]["receipt_required"])
+        self.assertIn(d.RECEIPT_LINE, message)
+        self.assertTrue(payload["messages"][0]["receipt_required"])
         self.assertEqual("queued", self.agent_log()[-1]["result"])
 
     def test_flush_injects_queued_message_after_first_report(self):

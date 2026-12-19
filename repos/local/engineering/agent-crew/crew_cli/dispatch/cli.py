@@ -114,9 +114,9 @@ def _add_start_parser(sub) -> None:
              "review）；新工位/新任务未声明 rc=2（helm 启动豁免）。有 --task "
              "时可从任务协议读取，显式参数优先")
     start_p.add_argument("--require-receipt", action="store_true",
-                         help="配合 --message-file：显式追加 ≤60B 回执提醒")
+                         help="强制追加 ≤60B 回执提醒（worker 派单默认追加；helm/firstmate 除外）")
     start_p.add_argument("--no-require-receipt", action="store_true",
-                         help="兼容旧参数：不追加回执要求行（现为默认）")
+                         help="关闭回执提醒（worker 派单默认追加；兼容旧参数）")
     start_p.add_argument("--with-read-budget", action="store_true",
                          help="显式追加读取预算块（默认不追加）")
     start_p.add_argument("--no-read-budget", action="store_true",
@@ -146,9 +146,9 @@ def _add_prompt_parser(sub) -> None:
         help="投递裸 /compact 压缩命令（T144/FB-092）：worker ctx >40%% 时仍放行"
              "并落 agent-log compact=1；≥60%% 不豁免；与 --message/--message-file 互斥")
     prompt_p.add_argument("--require-receipt", action="store_true",
-                          help="显式追加 ≤60B 回执提醒（默认不追加）")
+                          help="强制追加 ≤60B 回执提醒（worker 派单默认追加；helm/firstmate 除外）")
     prompt_p.add_argument("--no-require-receipt", action="store_true",
-                          help="兼容旧参数：不追加回执要求行（现为默认）")
+                          help="关闭回执提醒（worker 派单默认追加；兼容旧参数）")
     prompt_p.add_argument("--with-read-budget", action="store_true",
                           help="显式追加读取预算块（默认不追加）")
     prompt_p.add_argument("--no-read-budget", action="store_true",
@@ -185,9 +185,9 @@ def _add_notify_parser(sub) -> None:
     notify_p.add_argument("--ack", metavar="ID",
                           help="把收件方 inbox 中的通知标记 processed（终结未处理口径）")
     notify_p.add_argument("--require-receipt", action="store_true",
-                          help="显式追加 ≤60B 回执提醒（默认不追加）")
+                          help="显式追加 ≤60B 回执提醒（notify 默认不追加）")
     notify_p.add_argument("--no-require-receipt", action="store_true",
-                          help="兼容旧参数：不追加回执要求行（现为默认）")
+                          help="兼容旧参数：不追加回执要求行（notify 默认不追加）")
     notify_p.add_argument(
         "--force", action="store_true",
         help="T235：派单查重命中时人工兜底放行，必须同时给 --reason")

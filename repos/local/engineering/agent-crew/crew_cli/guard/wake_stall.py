@@ -15,8 +15,9 @@ from pathlib import Path
 from .wake_engine import PendingView, WakeConfig, decide_wake  # noqa: E402
 
 STALL_REINJECT_TEMPLATE = (
-    "[guard 停滞重投] 你的工位处于 done、本任务尚无回执且输出未变化，"
-    "请直接继续执行工单：工单要素已明确则直接实施，不等待二次确认；"
+    "[guard 未回执提醒] 你的工位已离开 working、本次完成尚无回执且输出未变化："
+    "请先按 R2 写回执（`crew msg write --status done ...`；缺回执视为未完成）；"
+    "如工单未完成则继续执行工单：工单要素已明确则直接实施，不等待二次确认；"
     "禁止使用交互式选择框、提问工具或「请确认后继续」式等待，"
     "遇阻立即停止并按 blocked 回执（--missing 写清事实/授权/数据/环境）上报总舵。")
 

@@ -139,16 +139,31 @@ def read_message_argument(args: argparse.Namespace) -> str:
 
 
 
-def _message_with_receipt(args: argparse.Namespace) -> tuple[str, bool]:
-    """读消息文件；默认不追加回执行（需求9 D1）。
+RECEIPT_REMINDER_SKIP_ROLES = frozenset({"helm", "firstmate"})
 
-    显式 `--require-receipt` 才追加一行 ≤60B；`--no-require-receipt`
-    保留兼容并优先生效。消息体只从文件读（--message-file / --message
-    路径形态），内联文本拒绝（BUG-010 收口）。
+
+def _receipt_reminder_applies(info: dict | None) -> bool:
+    """T327：worker 角色派单默认附短回执提醒；编排角色（helm/firstmate）不附。"""
+    role = str((info or {}).get("role") or "").strip().lower()
+    return bool(role) and role not in RECEIPT_REMINDER_SKIP_ROLES
+
+
+def _message_with_receipt(args: argparse.Namespace,
+                          info: dict | None = None) -> tuple[str, bool]:
+    """读消息文件；worker 默认追加 ≤60B 回执行，`--no-require-receipt` 可关。
+
+    T327：worker 角色默认附一行 ≤60B「完成后按角色规则回执（R2）」；
+    显式 `--require-receipt` 强制追加（notify/无角色路径 opt-in）；
+    `--no-require-receipt` 优先生效关闭。消息体只从文件读（--message-file /
+    --message 路径形态），内联文本拒绝（BUG-010 收口）。
     T235：装饰前的源正文存 `args._source_message`，派单摘要按源正文计算。
     """
-    receipt_required = bool(getattr(args, "require_receipt", False)) and not bool(
-        getattr(args, "no_require_receipt", False))
+    if getattr(args, "no_require_receipt", False):
+        receipt_required = False
+    elif getattr(args, "require_receipt", False):
+        receipt_required = True
+    else:
+        receipt_required = _receipt_reminder_applies(info)
     message = read_message_argument(args)
     args._source_message = message
     if receipt_required and not message.rstrip("\n").endswith(RECEIPT_LINE):
@@ -215,15 +230,16 @@ def _prompt_message(args: argparse.Namespace,
     T144/FB-092：`--compact` 固定投递裸 /compact（补救命令不能带回执行，
     否则会被当成命令参数）；与 --message/--message-file 互斥。
     T98/FB-076：切片角色默认追加 CLAIM_LINE（O1 占用提示）。
-    需求9 D1：读取预算与回执行默认不追加；仅 --with-read-budget /
-    --require-receipt 显式开启，规则以角色文件与 receipts.md 为准。
+    T327：worker 角色默认追加短回执行（≤60B），`--no-require-receipt` 可关；
+    读取预算默认不追加，仅 --with-read-budget 显式开启，规则以角色文件与
+    receipts.md 为准。
     """
     if getattr(args, "compact", False):
         if args.message or getattr(args, "message_file", None):
             raise DispatchError(
                 "--compact 与 --message/--message-file 互斥：compact 投递固定为 /compact", 1)
         return "/compact", False
-    message, receipt_required = _message_with_receipt(args)
+    message, receipt_required = _message_with_receipt(args, info)
     if _claim_reminder_applies(info):
         message = _with_claim_line(message, receipt_required)
     if (root is not None and _read_budget_applies(info)

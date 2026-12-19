@@ -35,7 +35,7 @@ HELP_GOLDEN = {
     "crew-claude.py": (["claude"], "975bf038f0b8eea37cd76062f237955761ddce678059bd8c7d7d21d222833eed"),
     "crew-evidence.py": (["evidence"], "93d1f515f28d01feec2a2297f0b45ecfdd42add2a3587818b484de472fb77638"),
     "crew-guard-watchdog.sh": (["guard", "watchdog"], "63ddcf89c126dcdc091eb93c5093f84ff765d4cdfc06328e310ea23a41dfaf0a"),
-    "crew-guard.py": (["guard"], "d2575d777bd4aa3546d44dc8d57d9a633b2930410321d4c1d01dfe43e8f9c6aa"),
+    "crew-guard.py": (["guard"], "b2b6e7b2f9ab17f150ae500d04ccaad3204cfd65d6aab93c5a58eb595e7ee80a"),
     "crew-handoff.py": (["handoff"], "6110a590e79b90aeda07c78f3d7654a5b5bda16c99a270f16c85bb823be22dc5"),
     "crew-model.py": (["model"], "ff433af3da2c422ffeb8d949d9576e1324f7b89e8250f5209c821596c09491ea"),
     "crew-msg.py": (["msg"], "8b9d3b607d3d38e9e3048ec3f42dc7bcc41d344660271c700c0ee653c5f10259"),

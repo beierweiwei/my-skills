@@ -844,6 +844,80 @@ class StallWatchTest(GuardBase):
         self.assertTrue(any(name == self.NAME and "继续执行" in message
                             for name, message in self.prompts))
 
+    def test_idle_without_receipt_nudged_once_per_window_bounded(self):
+        self.write_start(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start)
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        agent = self.agent(self.NAME, status="idle")
+        self.scan(guard, registry, agent)
+        self.now[0] = self.start + 190
+        self.scan(guard, registry, agent)
+        self.assertEqual(len(self.prompts), 1, "idle 完成无回执必须补发回执提醒")
+        self.assertEqual(self.prompts[0][0], self.NAME)
+        self.assertIn("本次完成尚无回执", self.prompts[0][1])
+        self.assertIn("crew msg write", self.prompts[0][1])
+        self.assertIn("继续执行", self.prompts[0][1])
+        self.now[0] = self.start + 250
+        self.scan(guard, registry, agent)
+        self.assertEqual(len(self.prompts), 1, "窗口内不重复提醒")
+        self.now[0] = self.start + 380
+        self.scan(guard, registry, agent)
+        self.assertEqual(len(self.prompts), 2, "有界重试 2 次")
+        self.now[0] = self.start + 570
+        self.scan(guard, registry, agent)
+        self.assertEqual(len(self.prompts), 2, "到顶不无限提醒")
+        self.assertEqual(len(self.notifies), 1, "仍未响应升级一次")
+
+    def test_idle_without_prompt_not_nudged(self):
+        self.write_start(self.NAME, self.start)
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        agent = self.agent(self.NAME, status="idle")
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, agent)
+        self.assertEqual(self.prompts, [], "刚就位未派单 prompt 的 idle 不误催")
+
+    def test_idle_with_work_receipt_suppressed(self):
+        self.write_start(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start)
+        self.write_receipt(self.NAME, self.start + 60,
+                           changed_files=["scripts/x.py"])
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        agent = self.agent(self.NAME, status="idle")
+        for offset in (0, 190, 380):
+            self.now[0] = self.start + offset
+            self.scan(guard, registry, agent)
+        self.assertEqual(self.prompts, [], "有工作回执不补催")
+
+    def test_idle_first_report_still_nudged(self):
+        self.write_start(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start)
+        self.write_receipt(self.NAME, self.start + 60, task="T141 首报",
+                           summary="首报：已读完角色与工单", kind="ops")
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        agent = self.agent(self.NAME, status="idle")
+        self.scan(guard, registry, agent)
+        self.now[0] = self.start + 190
+        self.scan(guard, registry, agent)
+        self.assertEqual(len(self.prompts), 1, "首报不算交付，idle 停摆仍催")
+
+    def test_idle_working_or_blocked_not_nudged(self):
+        self.write_start(self.NAME, self.start)
+        self.write_prompt(self.NAME, self.start)
+        registry = self.write_registry(self.NAME)
+        guard = self.make_guard()
+        for status in ("working", "blocked"):
+            with self.subTest(status=status):
+                for offset in (0, 190):
+                    self.now[0] = self.start + offset
+                    self.scan(guard, registry, self.agent(
+                        self.NAME, status=status))
+                self.assertEqual(self.prompts, [])
+
 
 class TemplateWordingTest(unittest.TestCase):
     WORKER_ROLES = ("builder", "reviewer", "runner", "scout", "planner")
@@ -855,6 +929,10 @@ class TemplateWordingTest(unittest.TestCase):
         self.assertIn("工单要素已明确则直接实施", receipts)
         self.assertIn("不明确时立即 blocked 回执上报，不原地提问/等待",
                       receipts)
+        for phrase in ("先写回执再结束回合", "未回执视为未完成",
+                       "worker 派单默认随附短回执提醒",
+                       "guard 对离开 working"):
+            self.assertIn(phrase, receipts, f"receipts 缺收口回执硬规则：{phrase}")
         for role in self.WORKER_ROLES:
             with self.subTest(role=role):
                 text = (SKILL_ROOT / "templates" / "agents" / "_shared"

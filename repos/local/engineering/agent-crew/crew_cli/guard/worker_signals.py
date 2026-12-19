@@ -572,36 +572,70 @@ class WorkerSignalsMixin:
             self.log(f"task-protocol 告警：{notice['target']} {notice['message']}")
             herdr_notify("任务协议", notice["message"])
 
+    def _worker_has_prompt_since(self, name: str, since: float) -> bool:
+        """T327：该工位自任务起点以来有成功投递的 prompt（idle 勿误催刚就位工位）。"""
+        try:
+            lines = (self.crew_dir / "agent-log.jsonl").read_text(
+                encoding="utf-8").splitlines()
+        except OSError:
+            return False
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or str(row.get("agent") or "") != name:
+                continue
+            ts = parse_iso_ts(row.get("ts"))
+            if ts is not None and ts < since:
+                continue
+            if (row.get("action") == "prompt"
+                    and row.get("result") in ("ok", "queued")):
+                return True
+        return False
+
+    def _stalled_candidate(self, agent: dict, registry: dict,
+                           queued: set[str]) -> bool:
+        """T141/T327 停滞候选门：done/idle + 本任务无工作回执 + 安全边界豁免。"""
+        name = str(agent.get("name") or "").strip()
+        if not name or name in queued:
+            return False
+        status = str(agent.get("agent_status") or "")
+        if status not in ("done", "idle"):
+            return False
+        info = registry.get(name) if isinstance(registry, dict) else None
+        role = (str(info.get("role") or "").strip().lower()
+                if isinstance(info, dict) else "")
+        if role in ("helm", "firstmate") or is_probe_agent(agent):
+            return False
+        start = self._worker_task_starts({name}).get(name)
+        if start is None:
+            return False
+        # T143：首报不算交付，停住仍要催；工作回执按收紧判据免催。
+        # P2-3：最近回执 blocked/captain 的工位不再收提醒/升级。
+        has_work, receipt_blocked = (
+            self._worker_receipt_state(name, start, agent.get("cwd")))
+        if receipt_blocked or has_work:
+            return False
+        return not (status == "idle"
+                    and not self._worker_has_prompt_since(name, start))
+
     def _scan_stalled_workers(self, workers: list[dict], registry: dict,
                               now: float) -> None:
-        """T141：done 且本任务无工作回执、输出未变 ≥ 阈值 → 限次重投/升级。
+        """T141/T327：done|idle 且本任务无工作回执、输出未变 ≥ 阈值 → 限次提醒/升级。
 
-        判定顺序：done → 非探针、非编排角色 → 有任务起点 → 本任务无工作回执
-        （首报不计）→ completion_seq 连续未变。到点后先复用未消费唤醒的
-        聚焦/审批 defer 门：被延后只审计、不注入、不耗重试。重投间隔同为
-        STALL_MIN_SECONDS，最多 STALL_RETRY_MAX 次；仍未响应 notify 升级一次。
+        判定顺序：done/idle → 非探针、非编排角色 → 有任务起点（idle 另须有成功
+        派单 prompt，避免刚就位工位误催）→ 本任务无工作回执（首报不计）→
+        completion_seq 连续未变。到点后先复用未消费唤醒的聚焦/审批 defer 门：
+        被延后只审计、不注入、不耗重试。重投间隔同为 STALL_MIN_SECONDS，最多
+        STALL_RETRY_MAX 次；仍未响应 notify 升级一次。
         """
         queued = self._queued_prompt_agents()
         for agent in workers:
             name = str(agent.get("name") or "").strip()
             if not name:
                 continue
-            if (str(agent.get("agent_status") or "") != "done"
-                    or name in queued):
-                self.stall_watch.pop(name, None)
-                continue
-            info = registry.get(name) if isinstance(registry, dict) else None
-            role = (str(info.get("role") or "").strip().lower()
-                    if isinstance(info, dict) else "")
-            if role in ("helm", "firstmate") or is_probe_agent(agent):
-                self.stall_watch.pop(name, None)
-                continue
-            start = self._worker_task_starts({name}).get(name)
-            # T143：首报不算交付，停住仍要催；工作回执按收紧判据免催。
-            # P2-3：最近回执 blocked/captain 的工位不再收「继续执行/升级」。
-            has_work, receipt_blocked = (
-                self._worker_receipt_state(name, start, agent.get("cwd")))
-            if start is None or receipt_blocked or has_work:
+            if not self._stalled_candidate(agent, registry, queued):
                 self.stall_watch.pop(name, None)
                 continue
             fingerprint = self._worker_output_fingerprint(agent)

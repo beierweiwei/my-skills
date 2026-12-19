@@ -80,18 +80,34 @@ class Fb057bPromptReceiptLineTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return str(path)
 
-    def test_prompt_default_has_no_budget_or_receipt_line(self):
+    def test_prompt_default_has_receipt_line_but_no_budget(self):
         code = self.dispatch_main(
             "prompt", "--agent", "t33-builder",
             "--message-file", self._write_msg("做 T33 切片"), "--json")
         self.assertEqual(0, code)
         message = self.prompt_message()
-        self.assertEqual("做 T33 切片\n" + dispatch_mod.CLAIM_LINE, message)
+        self.assertEqual(
+            "做 T33 切片\n" + dispatch_mod.CLAIM_LINE + "\n"
+            + dispatch_mod.RECEIPT_LINE, message)
         self.assertNotIn("【读取预算】", message)
-        self.assertNotIn("请完成处置后回执", message)
         row = self.agent_log()[-1]
         self.assertEqual("prompt", row["action"])
-        self.assertFalse(row["receipt_required"])
+        self.assertTrue(row["receipt_required"])
+
+    def test_orchestrator_roles_default_no_receipt_line(self):
+        import argparse
+        path = self._write_msg("接管")
+        args = argparse.Namespace(
+            message_file=path, message=None, require_receipt=False,
+            no_require_receipt=False, compact=False,
+            with_read_budget=False, no_read_budget=False)
+        for role in ("helm", "firstmate"):
+            with self.subTest(role=role):
+                message, required = dispatch_mod._prompt_message(
+                    args, {"role": role}, self.root)
+                self.assertFalse(required)
+                self.assertNotIn(dispatch_mod.RECEIPT_LINE, message)
+                self.assertEqual("接管", message)
 
     def test_prompt_opt_in_receipt_line(self):
         code = self.dispatch_main(

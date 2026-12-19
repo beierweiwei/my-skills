@@ -49,7 +49,10 @@ guard.wakeCooldownMinutes 全局冷却，默认 10 分钟；被吞边沿持久�
 任一叫醒通道仅在正文覆盖时出队，blocked/审批轮未到期边沿留到 nextAt；重复叫醒轮
 不受全局冷却门限制；补发前核对回执已消费则丢弃，无法判定照常补发但保留待再核），
 interrupt 档注入失败按心跳重试、3 次后按通知契约落 helm inbox 兜底）；无回执
-的完成在叫醒正文点名工位（总舵据此读 pane 催办），有回执只报计数；新工位排队
+的完成在叫醒正文点名工位（总舵据此读 pane 催办），有回执只报计数；未回执兜底
+（T327）：离开 working（done/idle）且本任务无工作回执、输出未变 ≥180s 的 worker
+自动补发「先按 R2 写回执（crew msg write）」提醒（最多 2 次，仍未响应升级一次；
+首报不计、有工作回执/有排队派单/blocked·等待人工/编排角色/探针不催）；新工位排队
 派单（<crew-dir>/prompt-queue）在 worker idle 后自动 `crew dispatch prompt --flush`
 重投（失败 10 分钟重试）；中断残留 `.inflight-*` 在下次 flush 恢复并重投
 （at-least-once，损坏转人工）；
