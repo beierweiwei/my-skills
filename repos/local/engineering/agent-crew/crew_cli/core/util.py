@@ -8,6 +8,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -299,6 +300,135 @@ def read_ctx_file(crew_dir, *, pane: str = "", cwd: str = "",  # noqa: C901, PLR
             continue
         buckets.setdefault(priority, []).append((ts, ctx_k, path.name))
     return _pick_ctx_candidate(buckets, stale, bad, cwd_others)
+
+
+def _valid_ctx_k(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if 0 < value <= CTX_FILE_MAX_K else None
+
+
+def _ctx_last_known_from_state(crew: Path, pane: str) -> float | None:
+    if not pane:
+        return None
+    try:
+        state = json.loads(
+            (crew / "guard.state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    section = state.get("ctxRead") if isinstance(state, dict) else None
+    record = section.get(pane) if isinstance(section, dict) else None
+    return _valid_ctx_k(record.get("lastKnownCtx")) if isinstance(record, dict) else None
+
+
+def _snapshot_match_priority(record: dict, pane: str, session: str) -> int | None:
+    rec_pane = str(record.get("pane") or "").strip()
+    rec_session = str(record.get("session_id") or "").strip()
+    if session and rec_session == session:
+        return 0
+    if pane and rec_pane == pane:
+        if session and rec_session and rec_session != session:
+            return None  # 同 pane 旧会话快照，不当作当前最后已知
+        return 1
+    return None
+
+
+def _snapshot_candidate(path: Path, pane: str,
+                        session: str) -> tuple[int, float, float, str] | None:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    ts = parse_iso_epoch(record.get("ts"))
+    if ts is None:
+        return None
+    priority = _snapshot_match_priority(record, pane, session)
+    if priority is None:
+        return None
+    ctx_k = ctx_k_from_file(record)
+    if ctx_k is None or ctx_k <= 0 or ctx_k > CTX_FILE_MAX_K:
+        return None
+    return priority, ts, ctx_k, path.name
+
+
+def _ctx_last_known_from_snapshots(crew: Path, pane: str,
+                                   session: str) -> tuple[float | None, str]:
+    folder = crew / CTX_DIR_NAME
+    buckets: dict[int, list[tuple[float, float, str]]] = {}
+    if folder.is_dir():
+        for path in sorted(folder.glob("*.json")):
+            if not path.is_file():
+                continue
+            item = _snapshot_candidate(path, pane, session)
+            if item is None:
+                continue
+            priority, ts, ctx_k, name = item
+            buckets.setdefault(priority, []).append((ts, ctx_k, name))
+    for priority in (0, 1):
+        items = buckets.get(priority)
+        if items:
+            _ts, ctx_k, name = max(items, key=lambda item: item[0])
+            return ctx_k, f"ctx 快照 {name}"
+    return None, ""
+
+
+def _alert_line_ctx_k(entry) -> float | None:
+    if not isinstance(entry, dict):
+        return None
+    match = re.search(
+        r"最后已知 ctx\s*([0-9]+(?:\.[0-9]+)?)k/1M",
+        str(entry.get("line") or ""))
+    return _valid_ctx_k(float(match.group(1))) if match else None
+
+
+def _ctx_last_known_from_alerts(crew: Path,
+                                pane: str) -> tuple[float | None, str]:
+    if not pane:
+        return None, ""
+    try:
+        doc = json.loads(
+            (crew / "guard.ctxalert.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, ""
+    alerts = doc.get("alerts") if isinstance(doc, dict) else None
+    entries = alerts.get(pane) if isinstance(alerts, dict) else None
+    found: list[tuple[float, float, str]] = []
+    if isinstance(entries, dict):
+        for kind, entry in entries.items():
+            ctx_k = _alert_line_ctx_k(entry)
+            if ctx_k is None:
+                continue
+            epoch = parse_iso_epoch(entry.get("generated_epoch")) or 0.0
+            found.append((epoch, ctx_k, str(kind)))
+    if not found:
+        return None, ""
+    _epoch, ctx_k, kind = max(found, key=lambda item: item[0])
+    return ctx_k, f"guard.ctxalert.json {kind}"
+
+
+def read_ctx_last_known(crew_dir, *, pane: str = "",
+                        session: str = "") -> tuple[float | None, str]:
+    """无新鲜 statusline 时的最后已知 ctx 水位（既有真源，不新建存储）。
+
+    仅做目标 (pane, session) 精确匹配，不采用同 cwd 其它会话：
+    1. `guard.state.json` `ctxRead[pane].lastKnownCtx`（guard 持久化）；
+    2. `<crew>/ctx/*.json` 精确 session/pane 最新快照（含过期文件，旧
+       session 不采用）；
+    3. `guard.ctxalert.json` 告警行「最后已知 ctx Xk/1M」（按时间最新）。
+    返回 (ctx_k|None, 来源说明)；无记录返回 (None, "")。
+    """
+    crew = Path(crew_dir)
+    pane_key = str(pane or "").strip()
+    session_key = str(session or "").strip()
+    known = _ctx_last_known_from_state(crew, pane_key)
+    if known is not None:
+        return known, f"guard.state.json ctxRead[{pane_key}]"
+    known, source = _ctx_last_known_from_snapshots(crew, pane_key, session_key)
+    if known is not None:
+        return known, source
+    return _ctx_last_known_from_alerts(crew, pane_key)
 
 
 def _pick_ctx_candidate(buckets, stale: list[str], bad: list[str],

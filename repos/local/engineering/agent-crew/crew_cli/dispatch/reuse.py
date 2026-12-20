@@ -13,6 +13,7 @@ from ..core import gitops as crew_gitops
 from ..core import identity as crew_identity
 from ..core import taskclass as crew_taskclass
 from ..core import taskstate as crew_taskstate
+from ..core import util as crew_util
 from ..core.paths import crew_dir
 from .base import REUSE_MAX_BYTES, load_config
 from .herdr import herdr_agents
@@ -67,18 +68,11 @@ def _reuse_flow_matches(task: object, flow: str) -> bool:
 
 
 def _reuse_ctx(crew: Path, pane: str) -> float | None:
-    try:
-        state = json.loads((crew / "guard.state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    """复用工位 ctx：复用 dispatch 同一最后已知水位真源（T334）。"""
+    ctx_k, _source = crew_util.read_ctx_last_known(crew, pane=pane)
+    if ctx_k is None:
         return None
-    section = state.get("ctxRead") if isinstance(state, dict) else None
-    record = section.get(pane) if isinstance(section, dict) else None
-    if not isinstance(record, dict):
-        return None
-    try:
-        return float(record.get("lastKnownCtx")) / 1000.0
-    except (TypeError, ValueError):
-        return None
+    return ctx_k / 1000.0
 
 
 
@@ -196,8 +190,8 @@ def _reuse_agent_candidate(agent: dict, *, root: Path, crew: Path,  # noqa: C901
         "flow": _reuse_flow_of(candidate_task),
         "cross_task": cross_task,
         "ctx": "未知" if ratio is None else f"{ratio:.0%}",
-        # T203/T223：ctx 未知不排除，prompt 门默认放行并审计
-        # ctx_unknown_allowed=1，无需再带 --allow-unknown-ctx。
+        # T203/T223/T334：ctx 未知不排除；prompt 门按最后已知水位过阈值门，
+        # 未达线才放行并审计 ctx_unknown_allowed=1。
         "ctx_unknown": ratio is None,
         "suggestion": (f"crew dispatch prompt --agent {name} "
                        f"--message-file <工单文件>{task_arg} --force"),
@@ -264,8 +258,8 @@ def _reuse_text(data: dict) -> str:
                           for item in data["excluded"][:3])
         lines.append(f"- 已排除 {len(data['excluded'])}：{names}")
     if any(item.get("ctx_unknown") for item in candidates):
-        lines.append("- 注意：存在 ctx 未知候选；prompt 门将放行并审计 "
-                     "ctx_unknown_allowed=1（已知超阈仍拒）")
+        lines.append("- 注意：存在 ctx 未知候选；prompt 门按最后已知水位过阈值门，"
+                     "未达线放行并审计 ctx_unknown_allowed=1（已知/最后已知超阈仍拒）")
     lines.append("- 仅提示不自动发送；确认后人工执行建议命令")
     out: list[str] = []
     size = 0

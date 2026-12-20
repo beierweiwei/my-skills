@@ -672,10 +672,11 @@ def _start_handle_first_message(args: argparse.Namespace, root: Path,  # noqa: P
         print(f"首单入队失败（工位已启动）：{exc}\n"
               f"恢复命令：{recovery}", file=sys.stderr)
         return "queue-error"
-    # ctx 未知按 T223 默认放行；未就绪/门拒绝都给出可执行原因。
+    # ctx 未知先按最后已知水位过阈值门（T334），未达线才放行并审计提醒。
     print(f"首单已入队（start-message）：{why}；deadline={deadline}，"
           "agent 就绪（idle）即由 guard flush，不依赖首报；"
-          "ctx 未知将放行并审计 ctx_unknown_allowed=1。", file=sys.stderr)
+          "ctx 未知将按最后已知水位判阈值门（未达线放行并审计 ctx_unknown_allowed=1）。",
+          file=sys.stderr)
     append_log(root, {
         "ts": utc_now(), "action": "prompt", "agent": name,
         "role": args.role, "runtime": runtime, "delivery": "queued",

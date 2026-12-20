@@ -177,11 +177,13 @@ def herdr_agent_names() -> list[str]:
 
 
 def worker_ctx_ratio(name: str, root: Path | None = None) -> tuple[float | None, str]:
-    """目标 agent ctx 读数（statusline 文件唯一源）；None=无法判定（未知）。
+    """目标 agent ctx 读数（statusline 文件唯一源，缺失回退最后已知水位）。
 
     按 session/pane 精确匹配 + TTL，复用 `crew_util.read_ctx_file`；不读屏。
-    T223 起未知统一放行并审计 `ctx_unknown_allowed=1`；环境错误（herdr agent
-    list 不可用）仍 fail-fast rc=3。
+    无新鲜 statusline 时用既有真源回退该 agent/pane 最后已知 ctx
+    （`read_ctx_last_known`：guard.state.json → ctx 快照 → guard.ctxalert.json），
+    note 以「最后已知 ctx」标记供阈值门识别来源；确无记录返回 None（未知）。
+    环境错误（herdr agent list 不可用）仍 fail-fast rc=3。
     """
     try:
         agents = herdr_agents()
@@ -197,12 +199,20 @@ def worker_ctx_ratio(name: str, root: Path | None = None) -> tuple[float | None,
         return None, f"目标 {name} 缺 pane_id/session"
     if root is None:
         return None, f"目标 {name} 缺 root，无法定位 statusline ctx 文件"
+    crew = crew_dir(root)
     ctx_k, note = crew_util.read_ctx_file(
-        crew_dir(root), pane=pane, cwd=cwd, session=session)
-    if ctx_k is None:
-        where = f"pane {pane}" if pane else f"session {session}"
-        return None, f"目标 {name}（{where}）ctx 未知：{note}"
-    return ctx_k / 1000.0, note
+        crew, pane=pane, cwd=cwd, session=session)
+    if ctx_k is not None:
+        return ctx_k / 1000.0, note
+    last_k, last_note = crew_util.read_ctx_last_known(
+        crew, pane=pane, session=session)
+    if last_k is not None:
+        ratio = last_k / 1000.0
+        return ratio, (
+            f"目标 {name}（pane {pane}）ctx 未知：{note}；最后已知 ctx "
+            f"{last_k:g}k/1M（{last_note}）；last_known={ratio:.0%}")
+    where = f"pane {pane}" if pane else f"session {session}"
+    return None, f"目标 {name}（{where}）ctx 未知：{note}；last_known=无"
 
 
 
@@ -367,11 +377,12 @@ def check_worker_ctx(name: str, role: str | None,  # noqa: C901, PLR0912, PLR091
                      warn_threshold: float | None = None,
                      handoff_threshold: float | None = None
                      ) -> tuple[float | None, str]:
-    """T69① worker ctx 阈值门；已知超阈时抛 DispatchError（rc=1）。
+    """T69① worker ctx 阈值门；超阈时抛 DispatchError（rc=1）。
 
-    T223/Captain 2026-12-10 口径：ctx 解析不出（None/`--`）一律放行（含 worker
-    与 firstmate），由调用方审计 `ctx_unknown_allowed=1`；已知数值仍按阈值门
-    判定，不放宽超限场景。`allow_unknown` 保留兼容（未知已默认放行）。
+    T223/Captain 2026-12-10 口径 + T334 修订：ctx 读取成功走 statusline；
+    无新鲜读数时先回退目标 (pane, session) 的最后已知水位并走同一阈值门；
+    确无记录才按未知放行（由调用方审计 `ctx_unknown_allowed=1` + `last_known`），
+    不再让未知绕过已知高水位。`allow_unknown` 保留兼容。
     helm 自身不进本门（交接阈值由 guard 管理）。firstmate 走本门，
     阈值读 helm.ctxWarn/helm.ctxHandoff（T169/FB-106，A 案）：`>=` 预警线拒派
     新切片、`>=` 交接线要求交接/换副舵。firstmate 阈值未显式传入时按 `root`
@@ -398,31 +409,63 @@ def check_worker_ctx(name: str, role: str | None,  # noqa: C901, PLR0912, PLR091
         warn = float(warn_threshold)
         handoff = float(handoff_threshold)
     ratio, reason = worker_ctx_ratio(name, root=root)
+    fallback = "最后已知 ctx" in reason
+    if ratio is None:
+        label = "ctx 未知"
+    elif fallback:
+        label = f"最后已知 ctx {ratio:.0%}"
+    else:
+        label = f"ctx {ratio:.0%}"
     if is_firstmate:
         if ratio is None:
-            return None, (f"ctx 未知（{reason}）——firstmate 编排角色放行+告警"
-                          "（agent-log 留痕，请人工确认目标状态）")
+            return None, (f"ctx 未知（{reason}）——firstmate 编排角色未知放行+告警"
+                          "（agent-log 留痕，请人工确认目标状态；last_known=无）")
         if ratio >= handoff:
             raise DispatchError(
-                f"目标 firstmate {name} ctx {ratio:.0%} ≥{handoff:.0%} 交接线："
+                f"目标 firstmate {name} {label} ≥{handoff:.0%} 交接线："
                 "停止派新切片；请其完成当前切片后按交接通道移交"
                 "（`crew msg write --status done --to <helm> --via herdr`），"
                 "并换副舵（启动新副舵接替）。", 1)
         if ratio >= warn:
             if compact:
-                return ratio, f"ctx {ratio:.0%}（firstmate compact 投递放行）"
+                return ratio, (
+                    f"{label}（firstmate compact 投递放行；{reason}；"
+                    f"last_known={ratio:.0%}）")
             raise DispatchError(
-                f"目标 firstmate {name} ctx {ratio:.0%} ≥{warn:.0%} 预警线："
+                f"目标 firstmate {name} {label} ≥{warn:.0%} 预警线："
                 "停止接新切片；请其完成当前切片后按交接通道移交"
                 "（`crew msg write --status done --to <helm> --via herdr`），"
                 "或先降低上下文再续派。", 1)
+        if fallback:
+            return ratio, (
+                f"{reason}——firstmate 编排角色未知放行+告警（agent-log 留痕，"
+                f"请人工确认目标状态；last_known={ratio:.0%}）")
         return ratio, f"ctx {ratio:.0%}"
     if ratio is None:
-        # T223/Captain 口径：ctx 未知（None/`--`）一律放行，不再 fail-closed；
-        # 调用方落审计 ctx_unknown_allowed=1（含 task/source/pane）。已知数值
-        # 仍走下方阈值门，不放宽超限场景。--allow-unknown-ctx 保留兼容。
+        # T334：未知不再无条件放行；最后已知水位（若可读）已由
+        # worker_ctx_ratio 回退并走下方阈值门。确无记录才放行并审计提醒。
         return None, (f"ctx 未知（{reason}）——未知放行（T223；"
-                      "审计 ctx_unknown_allowed=1）")
+                      "审计 ctx_unknown_allowed=1，last_known=无）")
+    if fallback:
+        if ratio >= WORKER_CTX_REBUILD:
+            raise DispatchError(
+                f"目标 {name} {label} ≥60%：拒绝派活，请关闭该工位并重建"
+                f"（冷启动新工位）后再派（statusline 未知，按最后已知水位判定）。"
+                + COMPACT_CHECKLIST, 1)
+        if ratio > WORKER_CTX_COMPACT:
+            if compact:
+                return ratio, (
+                    f"{label}（compact 投递放行；{reason}；"
+                    f"last_known={ratio:.0%}）")
+            raise DispatchError(
+                f"目标 {name} {label} >40%：拒绝派新切片，先让 worker "
+                f"/compact（用 `crew dispatch prompt --agent {name} --compact` 投递，"
+                "compact 前按保真清单写全 plan/progress/findings），"
+                "compact 后重试（statusline 未知，按最后已知水位判定）。"
+                + COMPACT_CHECKLIST, 1)
+        return ratio, (
+            f"{reason}——未知放行（T223；审计 ctx_unknown_allowed=1，"
+            f"last_known={ratio:.0%}）")
     if ratio >= WORKER_CTX_REBUILD:
         raise DispatchError(
             f"目标 {name} ctx {ratio:.0%} ≥60%：拒绝派活，请关闭该工位并重建"

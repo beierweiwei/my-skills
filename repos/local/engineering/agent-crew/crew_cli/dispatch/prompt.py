@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -466,8 +467,8 @@ def _prompt_flush(args: argparse.Namespace, root: Path, info: dict) -> int:
     details = "；".join(
         f"task={item.get('task')}：{reason}" for item, reason in deferred)
     if deferred:
-        # T223：已知高 ctx 被拒（含混合队列部分被拒）必须非 0 并逐条给原因；
-        # 未知 ctx 已默认放行，不再产生 needs_allow_unknown_ctx。
+        # T223/T334：已知/最后已知高 ctx 被拒（含混合队列部分被拒）必须非 0
+        # 并逐条给原因；仅最后已知 <40% 或确无记录才按未知放行并审计。
         if delivered:
             head = (f"已重投 {delivered} 条，但仍有 {len(deferred)} 条被 ctx "
                     "门拒绝（已保留排队）")
@@ -484,8 +485,8 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,  # no
                          path: Path) -> tuple[int, list[tuple[dict, str]]]:
     """逐条投递认领队列；单项 ctx 被拒保留排队，异常并回。
 
-    T223：返回 (投递数, [(暂缓项, 拒绝原因)])；任何队列项 ctx 未知一律放行并
-    审计 ctx_unknown_allowed=1，已知数值仍按阈值门判定。
+    T223/T334：返回 (投递数, [(暂缓项, 拒绝原因)])；队列项 ctx 无新鲜读数时
+    先按最后已知水位过阈值门，未达线/无记录才放行并审计 ctx_unknown_allowed=1。
     """
     delivered = 0
     handled = 0
@@ -501,8 +502,8 @@ def _flush_deliver_queue(args: argparse.Namespace, info: dict, root: Path,  # no
             item_compact = bool(item.get("compact"))
             # T144/P2-2：ctx 门按队列项逐条判定——compact 项豁免、普通项照常拒，
             # 不再用整批 flush 参数（否则 --flush --compact 会把豁免套给普通消息）。
-            # T223/Captain 口径：任何队列项 ctx 未知一律放行并审计（source 随
-            # 队列项落盘供审计）；已知数值仍走阈值门。
+            # T223/T334 口径：队列项 ctx 无新鲜读数时先按最后已知水位过阈值门，
+            # 未达线/无记录才放行并审计（source 随队列项落盘）；已知数值仍走阈值门。
             item_source = str(item.get("source") or "enqueue")
             try:
                 ctx_note = _prompt_check_ctx(
@@ -571,10 +572,25 @@ def _print_flush_result(args: argparse.Namespace, delivered: int) -> None:
 
 
 
+def _last_known_from_note(ctx_note: str) -> str:
+    """从 ctx note 提取 last_known 标签（`73%` / `无`）。"""
+    match = re.search(r"last_known=([^；;）)\s—（(]+)", str(ctx_note or ""))
+    return match.group(1) if match else "无"
+
+
+def _ctx_unknown_allowed(ctx_note: str) -> bool:
+    return "未知放行" in str(ctx_note or "")
+
+
+def _ctx_unknown_warning(agent: str, ctx_note: str) -> str:
+    return (f"{agent} ctx 未知放行（last_known={_last_known_from_note(ctx_note)}），"
+            "可能高水位，建议开工前确认")
+
+
 def _audit_ctx_unknown_allowed(root: Path, agent: str, info: dict,  # noqa: PLR0913
                                task: str | None, source: str,
                                ctx_note: str) -> None:
-    """T223：ctx 未知放行的审计行（含 task/source/pane），供事后核查。"""
+    """T223/T334：ctx 未知放行的审计行（含 task/source/pane/last_known）。"""
     append_log(root, {
         "ts": utc_now(),
         "action": "prompt",
@@ -589,6 +605,7 @@ def _audit_ctx_unknown_allowed(root: Path, agent: str, info: dict,  # noqa: PLR0
         "pane": info.get("pane") or "—",
         "ctx": "unknown",
         "ctx_unknown_allowed": 1,
+        "last_known": _last_known_from_note(ctx_note),
         "result": "ctx-unknown-allowed",
         "reason": ctx_note[:200],
     })
@@ -602,25 +619,24 @@ def _prompt_check_ctx(args: argparse.Namespace, info: dict, root: Path,  # noqa:
     # T69①：worker ctx 阈值门（已知 >40% 拒新切片、≥60% 拒派关闭重建；helm
     # 豁免；firstmate 读 helm.ctxWarn/ctxHandoff 判定）。
     # 安全门（聚焦/审批）在其后照常。
-    # S-4：已知超阈拒派必须落 agent-log（result=refused-ctx），事后可查。
+    # S-4：超阈拒派必须落 agent-log（result=refused-ctx），事后可查。
     # T144/P2-2：flush 逐条传 compact/task（队列项语义），普通 prompt 缺省取 args。
-    # T223/Captain 口径：ctx 未知一律放行并审计 ctx_unknown_allowed=1；已知
-    # 数值仍走阈值门，不放宽超限场景。
+    # T223/T334 口径：无新鲜 statusline 时先按最后已知水位过阈值门；未达线或
+    # 确无记录才按未知放行并审计 ctx_unknown_allowed=1 + last_known 提醒。
     if compact is None:
         compact = bool(getattr(args, "compact", False))
     if task is None:
         task = getattr(args, "task", None)
-    role_l = str(info.get("role") or "").strip().lower()
     try:
         _ctx_ratio, ctx_note = check_worker_ctx(
             args.agent, info.get("role"),
             bool(getattr(args, "allow_unknown_ctx", False)), compact=compact,
             root=root)
-        if _ctx_ratio is None and "ctx 未知" in ctx_note:
+        if _ctx_unknown_allowed(ctx_note):
             _audit_ctx_unknown_allowed(
                 root, args.agent, info, task, source, ctx_note)
-        if role_l == "firstmate" and "ctx 未知" in ctx_note:
-            print(f"dispatch: warning: {args.agent} {ctx_note}", file=sys.stderr)
+            print(f"dispatch: warning: {_ctx_unknown_warning(args.agent, ctx_note)}",
+                  file=sys.stderr)
     except DispatchError as exc:
         # P2-B：环境错误（如 herdr agent list 不可用，rc=3）不是 ctx 拒绝，
         # 单独留痕，避免误记 refused-ctx。
@@ -875,19 +891,28 @@ def _deliver_with_compact_refresh(args: argparse.Namespace, root: Path,
 
 
 def _emit_prompt_result(args: argparse.Namespace,
-                        compact_refresh: dict | None) -> None:
+                        compact_refresh: dict | None,
+                        ctx_note: str = "") -> None:
     """普通提示/compact 刷新结果输出（JSON 与 human 口径）。"""
     if compact_refresh is not None:
         hint = _compact_refresh_hint(args.agent, compact_refresh)
         if hint:
             compact_refresh["next"] = hint
+    unknown_warning = (_ctx_unknown_warning(args.agent, ctx_note)
+                       if _ctx_unknown_allowed(ctx_note) else "")
     if args.json:
         payload = {"agent": args.agent, "result": "ok", "delivery": "herdr"}
         if compact_refresh is not None:
             payload["compactRefresh"] = compact_refresh
+        if unknown_warning:
+            payload["ctx_unknown_allowed"] = 1
+            payload["last_known"] = _last_known_from_note(ctx_note)
+            payload["ctx_warning"] = unknown_warning
         print(json.dumps(payload, ensure_ascii=False))
     else:
         print(f"已发送提示：{args.agent}")
+        if unknown_warning:
+            print(f"警告：{unknown_warning}")
     if compact_refresh is not None:
         _print_compact_refresh(args.agent, compact_refresh, json_mode=args.json)
 
@@ -955,5 +980,5 @@ def _prompt_deliver(args: argparse.Namespace, info: dict, ctx_note: str,  # noqa
         })
     if quiet:
         return compact_refresh
-    _emit_prompt_result(args, compact_refresh)
+    _emit_prompt_result(args, compact_refresh, ctx_note=ctx_note)
     return compact_refresh

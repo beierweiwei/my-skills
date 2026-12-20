@@ -130,7 +130,9 @@ class DispatchStatuslineGateTest(unittest.TestCase):
             "session_id": "sess-1", "pane": "wX:p1",
             "used_percentage": 90, "ts": _iso(time.time() - 3600)})
         ratio, reason = self.ratio_for()
-        self.assertIsNone(ratio)
+        self.assertAlmostEqual(0.90, ratio,
+                               msg="T334：无新鲜读数时回退精确 pane/session 快照历史")
+        self.assertIn("最后已知", reason)
         self.assertIn("过期", reason)
 
         self.write_ctx("sess-1.json", {

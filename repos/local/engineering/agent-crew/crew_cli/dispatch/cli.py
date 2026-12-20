@@ -140,7 +140,7 @@ def _add_prompt_parser(sub) -> None:
     prompt_p.add_argument("--task", help="任务/工单标识（agent-log 归因用）")
     prompt_p.add_argument(
         "--allow-unknown-ctx", action="store_true",
-        help="保留兼容：ctx 未知已默认放行（T223），无需再指定")
+        help="保留兼容：ctx 未知先按最后已知水位过阈值门（T334），未达线放行并审计")
     prompt_p.add_argument(
         "--compact", action="store_true",
         help="投递裸 /compact 压缩命令（T144/FB-092）：worker ctx >40%% 时仍放行"

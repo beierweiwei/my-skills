@@ -288,12 +288,12 @@ class CtxGateTest(CtxGateHarness):
         self.assertIn("无匹配", rows[0]["reason"])
 
     def test_stale_ctx_file_allowed_without_pane_read(self):
-        """T253：文件过期→未知；逃生门同样有效且不读屏。"""
+        """T253/T334：非目标的过期文件不采用（不当作最后已知）→ 未知放行且不读屏。"""
         self.pane_text = ""
         folder = dispatch_mod.crew_dir(self.root) / "ctx"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "old.json").write_text(json.dumps({
-            "session_id": "old", "pane": "wX:p1", "used_percentage": 80,
+            "session_id": "old", "pane": "wX:p9", "used_percentage": 80,
             "ts": "2020-01-01T00:00:00Z"}), encoding="utf-8")
         code, _, err = self.dispatch_main(
             "prompt", "--agent", "t69-builder", "--message-file", self._write_msg("hi"),
@@ -303,6 +303,7 @@ class CtxGateTest(CtxGateHarness):
                 if row.get("ctx_unknown_allowed") == 1]
         self.assertEqual(1, len(rows))
         self.assertIn("过期", rows[0]["reason"])
+        self.assertEqual("无", rows[0]["last_known"])
 
     def _write_ctx_config(self, warn: float, handoff: float) -> None:
         path = self.root / ".planning" / "orchestration.json"
