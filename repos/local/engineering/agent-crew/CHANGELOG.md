@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.123 — 2026-12-20
+
+本版修复全量门禁超限与 pane 就绪误判（T336 + T337）。
+
+- **T336 门禁超限拆分**：`crew_cli/dispatch/herdr.py` ctx 域拆至 `crew_cli/dispatch/ctx.py`（herdr 重导出 + facade 注册 `ctx` 保持导入/打桩兼容），`check_worker_ctx` 108→35 行（拆 `_ctx_label`/`_firstmate_ctx_gate`/`_worker_ctx_gate`，语义不变）；`dispatch-preflight.md` 裸 `≥40%` 改引 `helm.ctxWarn` 预警线并同步 resources 镜像。
+- **T337 pane 就绪判定与交互提示处理**：`wait_pane_ready` 改轮询 `herdr pane read --source visible` 分类识别真 shell 提示符（zsh/bash 常见样式；oh-my-zsh 更新提示自动回 `n`+Enter 后继续等；`Password:`/确认等交互认证提示 fail-loud 拒绝注入）；超时与三栈 `agent start` 失败统一附 pane 可见输出摘要与下一步；文档/help/测试同步（新增 `test_t337_pane_ready`）。
+- 证据：项目仓 `.planning/evidence/t336/`、`t337/`。
+
 ## 2.2.122 — 2026-12-20
 
 本版修复 ctx 未知放行（T334）。

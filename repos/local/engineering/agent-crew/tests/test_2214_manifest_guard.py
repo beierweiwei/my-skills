@@ -45,7 +45,7 @@ class ManifestGuardCaseTest(unittest.TestCase):
 
     def test_doctor_blocks_version_mismatch_and_upgrade_repairs(self):
         skill_md = self.root / ".qoder/skills/agent-crew/SKILL.md"
-        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("2.2.122", "2.0.0"),
+        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("2.2.123", "2.0.0"),
                             encoding="utf-8")
         doc = self.run_script(SKILL / "scripts/doctor.py", "--only", "skill.source", "--json")
         self.assertEqual(1, doc.returncode, doc.stdout)
