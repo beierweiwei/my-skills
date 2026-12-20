@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.122 — 2026-12-20
+
+本版修复 ctx 未知放行（T334）。
+
+- **T334 ctx 未知不再无条件放行**：无新鲜 statusline 时按目标 pane/session 精确回退既有真源最后已知水位（`guard.state.json` `ctxRead` → `<crew>/ctx/*.json` 快照 → `guard.ctxalert.json` 告警），复用既有阈值门（>40% 要求 compact、≥60% 关闭重建；firstmate 读 `helm.ctxWarn/ctxHandoff`）；最后已知 <40% 或确无记录才未知放行并审计 `ctx_unknown_allowed=1` + `last_known`，stderr/JSON/human 提醒「可能高水位，建议开工前确认」；fresh 精确匹配优先、同 cwd 其它会话不采用、`herdr agent list` 环境错误仍 rc=3；文档/help/测试同步。
+- 证据：项目仓 `.planning/evidence/t334/`。
+
 ## 2.2.121 — 2026-12-20
 
 本版汇总回执叫醒闭环与 Monitor 禁用（T331）与 guard 漏叫醒/stall 修复（T332）。
