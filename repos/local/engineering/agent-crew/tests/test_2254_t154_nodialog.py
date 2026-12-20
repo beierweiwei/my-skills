@@ -293,6 +293,8 @@ class DeliverClaudeToolFlagsTest(ProjectFixture):
 
         def fake_run(argv, timeout=None):
             self.calls.append(list(argv))
+            if argv[:3] == ["herdr", "pane", "read"]:
+                return "user@host:~$ "
 
         dispatch_mod.run_herdr = fake_run
         dispatch_mod._log_first_inject = lambda *a, **k: None

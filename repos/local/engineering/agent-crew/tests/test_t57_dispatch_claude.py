@@ -70,6 +70,8 @@ elif args[:2] == ["pane", "list"] and READY:
         {"pane_id": "wX:pNEW", "focused": False}]}}))
 elif args[:2] == ["pane", "split"]:
     print(json.dumps({"result": {"pane_id": "wX:pNEW"}}))
+elif args[:2] == ["pane", "read"]:
+    print("user@host:~$ ")
 else:
     print(json.dumps({"result": {"ok": True}}))
 """

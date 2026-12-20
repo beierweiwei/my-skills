@@ -115,13 +115,17 @@ class SafeAgentArgTest(unittest.TestCase):
             root = _role_root(tmp)
             body = "# Builder\n## 职责边界\n- BASE_ONLY_MARKER\n"
             calls: list[list[str]] = []
-            with mock.patch.object(dm, "run_herdr",
-                                   side_effect=lambda argv, **kw: calls.append(argv) or ""):
+
+            def fake(argv, **_kw):
+                calls.append(argv)
+                return "user@host:~/proj$ " if argv[:3] == ["herdr", "pane", "read"] else ""
+
+            with mock.patch.object(dm, "run_herdr", side_effect=fake):
                 result = dm.deliver_qoder(
                     _outcome(root, body), "b-280", "wX:p1", root, None, None)
             self.assertEqual("inline-role", result["delivery"])
             wait_idx = next(i for i, c in enumerate(calls)
-                            if c[:3] == ["herdr", "pane", "wait-output"])
+                            if c[:3] == ["herdr", "pane", "read"])
             start_idx = next(i for i, c in enumerate(calls)
                              if c[:3] == ["herdr", "agent", "start"])
             self.assertLess(wait_idx, start_idx)
@@ -144,8 +148,8 @@ class SafeAgentArgTest(unittest.TestCase):
                    '"id":"cli:agent:start"}')
 
             def fake(argv, **_kw):
-                if argv[:3] == ["herdr", "pane", "wait-output"]:
-                    return ""
+                if argv[:3] == ["herdr", "pane", "read"]:
+                    return "user@host:~/proj$ "
                 raise dm.DispatchError(err, 1)
 
             with mock.patch.object(dm, "run_herdr", side_effect=fake):
@@ -167,8 +171,8 @@ class SafeAgentArgTest(unittest.TestCase):
                    'agent startup"},"id":"cli:agent:start"}')
 
             def fake(argv, **_kw):
-                if argv[:3] == ["herdr", "pane", "wait-output"]:
-                    return ""
+                if argv[:3] == ["herdr", "pane", "read"]:
+                    return "user@host:~/proj$ "
                 raise dm.DispatchError(err, 1)
 
             with mock.patch.object(dm, "run_herdr", side_effect=fake):
@@ -187,9 +191,13 @@ class SafeAgentArgTest(unittest.TestCase):
             for runtime in ("qoder", "claude", "opencode"):
                 with self.subTest(runtime=runtime):
                     calls: list[list[str]] = []
-                    with mock.patch.object(
-                            dm, "run_herdr",
-                            side_effect=lambda argv, **kw: calls.append(argv) or ""):
+
+                    def fake(argv, **_kw):
+                        calls.append(argv)
+                        return ("user@host:~/proj$ " if argv[:3] == ["herdr", "pane", "read"]
+                                else "")
+
+                    with mock.patch.object(dm, "run_herdr", side_effect=fake):
                         if runtime == "qoder":
                             dm.deliver_qoder(_outcome(root, "# B\n"), "n-1",
                                              "wX:p2", root, None, None)
@@ -200,11 +208,11 @@ class SafeAgentArgTest(unittest.TestCase):
                             dm.deliver_opencode(_outcome(root, "# B\n"), "n-1",
                                                 "wX:p2", root, None)
                     wait_idx = next(i for i, c in enumerate(calls)
-                                    if c[:3] == ["herdr", "pane", "wait-output"])
+                                    if c[:3] == ["herdr", "pane", "read"])
                     start_idx = next(i for i, c in enumerate(calls)
                                      if c[:3] == ["herdr", "agent", "start"])
                     self.assertLess(wait_idx, start_idx)
-                    self.assertEqual("wX:p2", calls[wait_idx][-1])
+                    self.assertEqual("wX:p2", calls[wait_idx][3])
 
 
 class PaneReadyWaitTest(unittest.TestCase):
@@ -212,13 +220,17 @@ class PaneReadyWaitTest(unittest.TestCase):
 
     def test_wait_pane_ready_success_argv(self):
         calls: list[list[str]] = []
-        with mock.patch.object(dm, "run_herdr",
-                               side_effect=lambda argv, **kw: calls.append(argv) or ""):
-            dm.wait_pane_ready("wX:p1", timeout_ms=2500)
+
+        def fake(argv, **_kw):
+            calls.append(argv)
+            return "user@host:~/proj$ "
+
+        with mock.patch.object(dm, "run_herdr", side_effect=fake):
+            dm.wait_pane_ready("wX:p1", timeout_ms=2500, poll_seconds=0)
         self.assertEqual(1, len(calls))
         self.assertEqual(
-            ["herdr", "pane", "wait-output", "--source", "visible",
-             "--regex", r"\S", "--timeout", "2500", "wX:p1"], calls[0])
+            ["herdr", "pane", "read", "wX:p1", "--source", "visible",
+             "--lines", str(dm.PANE_READY_LINES), "--format", "text"], calls[0])
 
     def test_wait_pane_ready_timeout_fails_loud(self):
         err = ('herdr 命令失败（rc=1）：herdr pane wait-output --source visible '

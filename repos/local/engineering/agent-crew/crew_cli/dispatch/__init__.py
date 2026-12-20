@@ -31,6 +31,7 @@ from . import (  # noqa: F401
     cli,
     close,
     compose,
+    ctx,
     dedupe,
     deliver,
     guards,
@@ -51,7 +52,7 @@ from . import (  # noqa: F401
 from . import list as list_cmd  # noqa: F401
 
 _SUBMODULES = (
-    "base", "roles", "compose", "herdr", "worktree", "state", "deliver",
+    "base", "roles", "compose", "ctx", "herdr", "worktree", "state", "deliver",
     "prompt_queue", "start", "guards", "prompt", "notify", "close", "status",
     "list", "tab", "pane", "reuse", "cli", "dedupe", "claude", "model",
 )

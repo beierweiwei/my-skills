@@ -55,6 +55,8 @@ if args[:2] == ["agent", "list"]:
     print(json.dumps({"result": {"agents": []}}))
 elif args[:2] == ["pane", "split"]:
     print(json.dumps({"result": {"pane_id": "wX:pNEW"}}))
+elif args[:2] == ["pane", "read"]:
+    print("user@host:~$ ")
 else:
     print(json.dumps({"result": {"ok": True}}))
 """

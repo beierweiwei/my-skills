@@ -47,6 +47,8 @@ elif args[:2] == ["agent", "list"]:
                    "pane_id": "wX:p1", "tab_id": "wX:t1",
                    "agent_status": "idle"}]
     print(json.dumps({"result": {"agents": agents}}))
+elif args[:2] == ["pane", "read"]:
+    print("user@host:~$ ")
 elif args[:2] == ["agent", "start"]:
     if marker:
         open(marker, "w", encoding="utf-8").close()

@@ -24,7 +24,7 @@ crew dispatch --root . close --agent <task>-builder
 crew dispatch --root . status --json
 ```
 - **角色与权限**：角色文件组织、frontmatter/权限继承与三栈差异见 [role-extension.md](role-extension.md) §2。
-- **pane 就绪**：启动前 `herdr pane wait-output` 等待 shell（`dispatch.paneReadyTimeoutMs`/`CREW_PANE_READY_TIMEOUT_MS` 可配，`0`=跳过）；要求 herdr ≥0.9.5，细节见 `crew dispatch start --help`。
+- **pane 就绪**：启动前轮询 `herdr pane read --source visible` 识别真正 shell 提示符（zsh/bash 常见样式；`oh-my-zsh` 更新提示自动回 `n`+Enter 后继续等；`Password:`/确认等其它交互/认证提示 fail-loud 拒绝注入，避免命令截字）；`dispatch.paneReadyTimeoutMs`/`CREW_PANE_READY_TIMEOUT_MS` 可配（`0`=跳过）；失败/超时附 pane 可见输出摘要与下一步，细节见 `crew dispatch start --help`。
 - **首报**：首报判定口径见 [receipts.md](receipts.md)「首报口径」；15 分钟首报窗口见 `crew guard --help`（guard 行为口径以命令帮助为准）。
 - **backend=claude 通道**：交互工位走 `--runtime claude`（herdr `--kind claude` + 最小首注入：身份 + `crew read role <role>` 入口、工单随后续消息投递；`disallowedTools` 下发、模型透传）；headless 只读走 `crew claude run ...`；两条通路见 orchestration-core.md §0 / role-extension.md §2；权限审批对话框 guard 检测不到，注入前人工确认。
 - **YOLO 模式**：权限模式来源、免确认边界与授权红线见 orchestration-core.md D8。

@@ -86,6 +86,8 @@ elif args[:2] == ["pane", "split"]:
 elif args[:2] == ["pane", "list"]:
     panes = json.loads(os.environ.get("CREW_TEST_HERDR_PANES", "[]"))
     print(json.dumps({"result": {"panes": panes}}))
+elif args[:2] == ["pane", "read"]:
+    print("user@host:~$ ")
 elif args[:2] == ["tab", "list"]:
     tabs = json.loads(os.environ.get("CREW_TEST_HERDR_TABS", "[]"))
     print(json.dumps({"result": {"tabs": tabs}}))

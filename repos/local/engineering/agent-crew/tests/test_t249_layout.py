@@ -207,8 +207,12 @@ class DeliverTest(unittest.TestCase):
             outcome = dispatch.build_compose(root, "builder", "qoder")
             self.assertTrue(outcome.ok, outcome.errors)
             calls = []
-            with mock.patch.object(dispatch, "run_herdr",
-                                            side_effect=lambda argv, **kw: calls.append(argv) or ""):
+            with mock.patch.object(
+                    dispatch, "run_herdr",
+                    side_effect=lambda argv, **kw: (
+                        calls.append(argv) or (
+                            "user@host:~$ " if argv[:3] == ["herdr", "pane", "read"]
+                            else ""))):
                 result = dispatch.deliver_qoder(outcome, "b-1", "pane-1", root,
                                                 "bypass_permissions", "")
             self.assertEqual("inline-role", result["delivery"])
@@ -234,8 +238,12 @@ class DeliverTest(unittest.TestCase):
             write_role(root)
             outcome = dispatch.build_compose(root, "builder", "claude")
             calls = []
-            with mock.patch.object(dispatch, "run_herdr",
-                                            side_effect=lambda argv, **kw: calls.append(argv) or ""):
+            with mock.patch.object(
+                    dispatch, "run_herdr",
+                    side_effect=lambda argv, **kw: (
+                        calls.append(argv) or (
+                            "user@host:~$ " if argv[:3] == ["herdr", "pane", "read"]
+                            else ""))):
                 result = dispatch.deliver_claude(outcome, "b-1", "pane-1", root,
                                                  "bypass_permissions", "")
             self.assertEqual("single-role", result["delivery"])
@@ -256,8 +264,12 @@ class DeliverTest(unittest.TestCase):
             outcome = dispatch.build_compose(root, "builder", "opencode")
             self.assertTrue(outcome.ok, outcome.errors)
             calls = []
-            with mock.patch.object(dispatch, "run_herdr",
-                                   side_effect=lambda argv, **kw: calls.append(argv) or ""):
+            with mock.patch.object(
+                    dispatch, "run_herdr",
+                    side_effect=lambda argv, **kw: (
+                        calls.append(argv) or (
+                            "user@host:~$ " if argv[:3] == ["herdr", "pane", "read"]
+                            else ""))):
                 dispatch.deliver_opencode(outcome, "b-1", "pane-1", root, None)
             prompts = [c for c in calls if c[:3] == ["herdr", "agent", "prompt"]]
             self.assertEqual(1, len(prompts), calls)

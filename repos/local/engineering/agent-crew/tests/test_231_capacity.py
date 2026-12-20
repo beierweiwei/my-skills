@@ -50,6 +50,10 @@ if [ "$1" = "pane" ] && [ "$2" = "split" ]; then
   echo '{"pane": "wX:pNEW"}'
   exit 0
 fi
+if [ "$1" = "pane" ] && [ "$2" = "read" ]; then
+  echo 'user@host:~$ '
+  exit 0
+fi
 exit 0
 """
 
@@ -303,6 +307,10 @@ if [ "$1" = "agent" ] && [ "$2" = "list" ]; then
   else
     echo '{"result":{"agents":[]}}'
   fi
+  exit 0
+fi
+if [ "$1" = "pane" ] && [ "$2" = "read" ]; then
+  echo 'user@host:~$ '
   exit 0
 fi
 if [ "$1" = "api" ] && [ "$2" = "snapshot" ]; then

@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,17 +17,12 @@ from pathlib import Path
 from ..core import config as crew_config
 from ..core import helm_agent_name, herdr_cli
 from ..core import util as crew_util
-from ..core.paths import CrewPathsError, crew_dir, peer_inbox
+from ..core.paths import crew_dir, peer_inbox
 from .base import (
-    COMPACT_CHECKLIST,
-    COMPACT_REFRESH_POLL_SECONDS,
-    COMPACT_REFRESH_TIMEOUT_SECONDS,
     GENERATION_RE,
     HELM_TAB_GUARD_BY_RESULT,
     HERDR_LOCKED_TIMEOUT,
     NOTIFY_ID_RE,
-    WORKER_CTX_COMPACT,
-    WORKER_CTX_REBUILD,
     DispatchError,
     append_log,
     load_config,
@@ -34,6 +30,17 @@ from .base import (
     print_json,
     utc_now,
     write_json_atomic,
+)
+from .ctx import (  # noqa: F401 - 兼容既有 from .herdr 导入路径
+    _ctx_refreshed,
+    _ctx_snapshot_from_keys,
+    _firstmate_ctx_thresholds,
+    _format_ctx_ratio,
+    check_worker_ctx,
+    compact_refresh_timeout,
+    wait_compact_ctx_refresh,
+    worker_ctx_ratio,
+    worker_ctx_snapshot,
 )
 
 
@@ -65,8 +72,108 @@ def run_herdr(argv: list[str], timeout: int | None = None) -> str:
 
 
 
-PANE_READY_REGEX = r"\S"
+PANE_READY_LINES = 30
+PANE_READY_POLL_SECONDS = 0.25
+_ANSI_SEQUENCE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-_])")
+_OH_MY_ZSH_UPDATE_RE = re.compile(
+    r"oh[- ]my[- ]zsh.*(?:would you like to update|\[y/n\])", re.I)
+_INTERACTIVE_PROMPT_RE = re.compile(
+    r"(?i)(?:\[(?:y/n|yes/no)\]|\((?:y/n)\)|"
+    r"would you like to (?:update|continue|proceed)|are you sure\b|do you want to\b|"
+    r"press (?:any key|enter) to continue|continue\?|"
+    r"(?:\[sudo\]\s*)?password(?:\s+for\s+[^:\n]+)?\s*:|enter passphrase|"
+    r"passphrase\s+for|username\s*:|login\s*:|verification code|"
+    r"one[- ]time (?:code|password)|\botp\b|\b2fa\b|two[- ]factor|"
+    r"type 'yes' to continue)")
+_SHELL_PROMPT_HEAD_RE = re.compile(r"^\s*[➜❯]")
+_SHELL_PROMPT_TAIL_RE = re.compile(r"(?:[➜❯]|[$#%])\s*$")
 
+
+def _pane_clean_text(text: str) -> str:
+    return _ANSI_SEQUENCE_RE.sub("", str(text or "")).replace("\r", "\n")
+
+
+def _pane_tail_lines(text: str) -> list[str]:
+    clean = _pane_clean_text(text)
+    return [line.rstrip() for line in clean.splitlines() if line.strip()]
+
+
+def classify_pane_readiness(text: str) -> tuple[str, str]:
+    """判断 pane 可见输出状态：ready / oh_my_zsh_update / interactive_blocked / waiting。"""
+    lines = _pane_tail_lines(text)
+    if not lines:
+        return "waiting", "可见输出为空"
+    tail = lines[-5:]
+    folded = " ".join(line.strip() for line in tail)
+    if _OH_MY_ZSH_UPDATE_RE.search(folded):
+        return "oh_my_zsh_update", folded[-160:]
+    if _INTERACTIVE_PROMPT_RE.search(folded):
+        return "interactive_blocked", folded[-160:]
+    last = lines[-1].strip()
+    if _SHELL_PROMPT_HEAD_RE.search(last) or _SHELL_PROMPT_TAIL_RE.search(last):
+        return "ready", last[-100:]
+    return "waiting", last[-120:]
+
+
+def _pane_summary(text: str, limit: int = 240) -> str:
+    lines = [line.strip() for line in _pane_clean_text(text).splitlines() if line.strip()]
+    joined = " | ".join(lines[-6:])
+    return joined[-limit:]
+
+
+def _pane_visible_text(pane: str, lines: int = PANE_READY_LINES,
+                       timeout: float = 5.0) -> str:
+    return run_herdr(
+        ["herdr", "pane", "read", pane, "--source", "visible",
+         "--lines", str(lines), "--format", "text"],
+        timeout=timeout) or ""
+
+
+def pane_output_summary(pane: str, lines: int = 10) -> str:
+    """错误信息用：读取 pane 可见输出摘要（失败 fail-soft 返回空串）。"""
+    try:
+        return _pane_summary(_pane_visible_text(pane, lines=lines))
+    except DispatchError:
+        return ""
+
+
+def _decline_pane_prompt(pane: str) -> None:
+    """已知安全交互提示（oh-my-zsh 更新提示）自动回 n + Enter。"""
+    run_herdr(["herdr", "pane", "send-text", pane, "n"], timeout=5.0)
+    run_herdr(["herdr", "pane", "send-keys", pane, "Enter"], timeout=5.0)
+
+
+def _pane_ready_failure(pane: str, limit: int, detail: str,
+                        output: str, code: int) -> DispatchError:
+    summary = _pane_summary(output) or "（空）"
+    if "pane_not_found" in detail:
+        reason = f"目标 pane 不存在或已关闭：{pane}"
+    else:
+        reason = f"目标 pane {pane} 的 shell 未在 {limit}ms 内就绪"
+    tail = detail.rsplit("\n", 1)[-1].strip()[:300]
+    return DispatchError(
+        f"{reason}；可见输出摘要：{summary}；下一步：检查 pane 是否被 shell 交互提示"
+        "（如 oh-my-zsh 更新 [Y/n]）或认证提示阻塞，先人工处理提示（或关闭 oh-my-zsh "
+        "自动更新提示）后重试；可调大 .crew/orchestration.json 的 "
+        "dispatch.paneReadyTimeoutMs（或 CREW_PANE_READY_TIMEOUT_MS，0=跳过等待），"
+        "检查 pane 状态或确认 herdr ≥0.9.5 支持 pane read；不要立即重试 "
+        f"agent start。herdr 返回：{tail}", code)
+
+
+def _pane_blocked_error(pane: str, state: str, detail: str,
+                        output: str) -> DispatchError:
+    summary = _pane_summary(output) or "（空）"
+    if state == "oh_my_zsh_update":
+        reason = "oh-my-zsh 更新提示自动回 n 后仍未消失"
+        next_step = ("请人工在 pane 处理该提示（确认 oh-my-zsh 更新提示已关闭或配置 "
+                     "DISABLE_AUTO_UPDATE=true）后重试")
+    else:
+        reason = f"被交互/认证提示阻塞（{detail}）"
+        next_step = ("请人工在 pane 处理该提示（确认/认证/shell 启动提示）后再重试；"
+                     "已拒绝注入 agent start 以避免命令被提示截字")
+    return DispatchError(
+        f"目标 pane {pane} {reason}；可见输出摘要：{summary}；下一步：{next_step}。", 1)
 
 
 def pane_ready_timeout_ms(root: Path | None = None) -> int:
@@ -86,40 +193,57 @@ def pane_ready_timeout_ms(root: Path | None = None) -> int:
     return crew_config.PANE_READY_TIMEOUT_MS
 
 
+def wait_pane_ready(pane: str, root: Path | None = None,  # noqa: C901
+                    timeout_ms: int | None = None,
+                    poll_seconds: float | None = None) -> None:
+    """T280/T337：agent start 前等待目标 pane 出现真正 shell 提示符。
 
-def wait_pane_ready(pane: str, root: Path | None = None,
-                    timeout_ms: int | None = None) -> None:
-    """T280：herdr agent start 前等待目标 pane shell 就绪（可见输出非空）。
-
-    herdr 0.9.5 新建 tab 的 pane 约 1–2s 才出现 shell 提示符；未就绪即
-    agent start 会等到 herdr 自身 30s timeout。等待有界且可配
-    （CREW_PANE_READY_TIMEOUT_MS > dispatch.paneReadyTimeoutMs > 默认；
-    0=跳过等待），失败/超时 fail-loud 并给可执行提示。"""
+    轮询 `herdr pane read --source visible` 并分类：普通 shell 提示符（zsh/bash
+    常见样式）才就绪；oh-my-zsh 更新提示自动回 n 后继续等待；Password/确认等
+    其它交互认证提示 fail-loud 拒绝注入；超时/失败附可见输出摘要与下一步。
+    等待有界可配（CREW_PANE_READY_TIMEOUT_MS > dispatch.paneReadyTimeoutMs > 默认；
+    0=跳过等待）。
+    """
     limit = (pane_ready_timeout_ms(root) if timeout_ms is None
              else max(0, int(timeout_ms)))
     if limit <= 0:
         return
-    try:
-        run_herdr(
-            ["herdr", "pane", "wait-output", "--source", "visible",
-             "--regex", PANE_READY_REGEX, "--timeout", str(limit), pane],
-            timeout=limit / 1000.0 + 5.0,
-        )
-    except DispatchError as exc:
-        detail = str(exc)
-        if "pane_not_found" in detail:
-            reason = f"目标 pane 不存在或已关闭：{pane}"
-        else:
-            reason = f"目标 pane {pane} 的 shell 未在 {limit}ms 内就绪（可见输出为空）"
-        tail = detail.rsplit("\n", 1)[-1].strip()[:300]
-        raise DispatchError(
-            f"{reason}（herdr pane wait-output 失败）；下一步：新建 tab/pane 后先等 "
-            "shell 提示符再 start；可调大 .crew/orchestration.json 的 "
-            "dispatch.paneReadyTimeoutMs（或 CREW_PANE_READY_TIMEOUT_MS，0=跳过等待），"
-            "检查 pane 状态或确认 herdr ≥0.9.5 支持 pane wait-output；不要立即重试 "
-            f"agent start。herdr 返回：{tail}",
-            exc.code) from exc
-
+    poll = (PANE_READY_POLL_SECONDS if poll_seconds is None
+            else max(0.0, float(poll_seconds)))
+    deadline = time.monotonic() + limit / 1000.0
+    answered_update = False
+    update_grace = 0
+    last_output = ""
+    while True:
+        try:
+            last_output = _pane_visible_text(pane)
+        except DispatchError as exc:
+            raise _pane_ready_failure(pane, limit, str(exc), last_output,
+                                      exc.code) from exc
+        state, detail = classify_pane_readiness(last_output)
+        if state == "ready":
+            return
+        if state == "oh_my_zsh_update":
+            if answered_update:
+                if update_grace >= 2:
+                    raise _pane_blocked_error(pane, state, detail, last_output)
+                update_grace += 1
+            else:
+                answered_update = True
+                try:
+                    _decline_pane_prompt(pane)
+                except DispatchError as exc:
+                    raise _pane_blocked_error(
+                        pane, "interactive_blocked", f"自动回 n 失败：{exc}",
+                        last_output) from exc
+        elif state == "interactive_blocked":
+            raise _pane_blocked_error(pane, state, detail, last_output)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _pane_ready_failure(
+                pane, limit, "pane read 未等到 shell 提示符", last_output, 1)
+        if poll > 0:
+            time.sleep(min(poll, remaining))
 
 
 def herdr_agents_locked() -> list[dict]:
@@ -173,312 +297,6 @@ def herdr_agents_detail() -> list[dict]:
 
 def herdr_agent_names() -> list[str]:
     return [item["name"] for item in herdr_agents_detail()]
-
-
-
-def worker_ctx_ratio(name: str, root: Path | None = None) -> tuple[float | None, str]:
-    """目标 agent ctx 读数（statusline 文件唯一源，缺失回退最后已知水位）。
-
-    按 session/pane 精确匹配 + TTL，复用 `crew_util.read_ctx_file`；不读屏。
-    无新鲜 statusline 时用既有真源回退该 agent/pane 最后已知 ctx
-    （`read_ctx_last_known`：guard.state.json → ctx 快照 → guard.ctxalert.json），
-    note 以「最后已知 ctx」标记供阈值门识别来源；确无记录返回 None（未知）。
-    环境错误（herdr agent list 不可用）仍 fail-fast rc=3。
-    """
-    try:
-        agents = herdr_agents()
-    except DispatchError as exc:
-        raise DispatchError(
-            f"ctx 无法判定：herdr agent list 不可用（{exc}）——环境错误，"
-            "不按 ctx 未知放行", 3) from exc
-    entry = next((a for a in agents if a.get("name") == name), None)
-    if entry is None:
-        return None, f"目标 {name} 不在本机 herdr agent list"
-    pane, cwd, session = crew_util.agent_ctx_keys(entry)
-    if not pane and not session:
-        return None, f"目标 {name} 缺 pane_id/session"
-    if root is None:
-        return None, f"目标 {name} 缺 root，无法定位 statusline ctx 文件"
-    crew = crew_dir(root)
-    ctx_k, note = crew_util.read_ctx_file(
-        crew, pane=pane, cwd=cwd, session=session)
-    if ctx_k is not None:
-        return ctx_k / 1000.0, note
-    last_k, last_note = crew_util.read_ctx_last_known(
-        crew, pane=pane, session=session)
-    if last_k is not None:
-        ratio = last_k / 1000.0
-        return ratio, (
-            f"目标 {name}（pane {pane}）ctx 未知：{note}；最后已知 ctx "
-            f"{last_k:g}k/1M（{last_note}）；last_known={ratio:.0%}")
-    where = f"pane {pane}" if pane else f"session {session}"
-    return None, f"目标 {name}（{where}）ctx 未知：{note}；last_known=无"
-
-
-
-def _format_ctx_ratio(ratio: float | None) -> str:
-    return "未知" if ratio is None else f"{ratio:.0%}"
-
-
-def _ctx_snapshot_from_keys(keys: tuple[str, str, str],
-                            root: Path) -> dict:
-    """按 (pane, cwd, session) 读一次 statusline ctx 快照（不读屏）。"""
-    pane, cwd, session = keys
-    snapshot: dict = {"ratio": None, "ts": None, "file": None, "note": ""}
-    if not pane and not session:
-        snapshot["note"] = "缺 pane_id/session"
-        return snapshot
-    try:
-        crew = crew_dir(root)
-    except CrewPathsError as exc:
-        snapshot["note"] = f"运行时目录不可用：{exc}"
-        return snapshot
-    ctx_k, note = crew_util.read_ctx_file(
-        crew, pane=pane, cwd=cwd, session=session)
-    snapshot["note"] = note
-    if note.startswith("statusline 文件 "):
-        name = note[len("statusline 文件 "):].strip()
-        snapshot["file"] = name
-        try:
-            record = json.loads(
-                (crew / crew_util.CTX_DIR_NAME / name).read_text(
-                    encoding="utf-8"))
-            snapshot["ts"] = crew_util.parse_iso_epoch(record.get("ts"))
-        except (OSError, ValueError, AttributeError):
-            snapshot["ts"] = None
-    if ctx_k is not None:
-        snapshot["ratio"] = ctx_k / 1000.0
-    return snapshot
-
-
-def worker_ctx_snapshot(name: str, root: Path) -> dict:
-    """目标 agent 的 statusline ctx 快照（ratio/file/ts/keys）；不读屏。
-
-    compact 投递前捕获基线、投递后按同一 keys 轮询刷新。herdr agent list
-    不可用/目标缺失时返回 ratio=None 与 note（等待侧按未刷新处理）。
-    """
-    try:
-        agents = herdr_agents()
-    except DispatchError as exc:
-        return {"ratio": None, "ts": None, "file": None, "keys": None,
-                "note": f"herdr agent list 不可用：{exc}"}
-    entry = next((a for a in agents if a.get("name") == name), None)
-    if entry is None:
-        return {"ratio": None, "ts": None, "file": None, "keys": None,
-                "note": f"目标 {name} 不在本机 herdr agent list"}
-    keys = crew_util.agent_ctx_keys(entry)
-    snapshot = _ctx_snapshot_from_keys(keys, root)
-    snapshot["keys"] = keys
-    return snapshot
-
-
-def compact_refresh_timeout() -> float:
-    """compact 刷新等待上限（秒）：env 覆盖 > 默认常量；0=跳过等待。"""
-    raw = os.environ.get("CREW_COMPACT_REFRESH_TIMEOUT")
-    if raw is not None and str(raw).strip():
-        try:
-            return max(0.0, float(raw))
-        except ValueError:
-            pass
-    return COMPACT_REFRESH_TIMEOUT_SECONDS
-
-
-def _ctx_refreshed(baseline: dict, current: dict) -> bool:
-    """statusline 是否已刷新：未知→已知，或 used_percentage 相对基线变化。"""
-    ratio = current.get("ratio")
-    if ratio is None:
-        return False
-    base_ratio = baseline.get("ratio")
-    if base_ratio is None:
-        return True
-    return ratio != base_ratio
-
-
-def wait_compact_ctx_refresh(agent: str, root: Path, baseline: dict,
-                             timeout: float | None = None,
-                             poll: float | None = None) -> dict:
-    """compact 投递后有界等待 statusline ctx 刷新（T275/FB-157）。
-
-    返回 {status: refreshed|timeout|skipped, before, after, waitedSeconds,
-    timeoutSeconds, reason}；超时不无限挂，也不改变投递成功语义。
-    """
-    _ = agent
-    limit = compact_refresh_timeout() if timeout is None else max(
-        0.0, float(timeout))
-    interval = (COMPACT_REFRESH_POLL_SECONDS if poll is None
-                else max(0.01, float(poll)))
-    before = baseline.get("ratio")
-    started = time.monotonic()
-    result = {
-        "status": "skipped",
-        "before": before,
-        "beforeCtx": _format_ctx_ratio(before),
-        "after": None,
-        "afterCtx": None,
-        "waitedSeconds": 0.0,
-        "timeoutSeconds": limit,
-    }
-    if limit <= 0:
-        result["reason"] = "compact 刷新等待已关闭（CREW_COMPACT_REFRESH_TIMEOUT=0）"
-        return result
-    keys = baseline.get("keys")
-    if not isinstance(keys, tuple) or (not keys[0] and not keys[2]):
-        result.update(status="timeout",
-                      reason=baseline.get("note") or "缺 pane/session，无法匹配状态行")
-        return result
-    deadline = started + limit
-    current = _ctx_snapshot_from_keys(keys, root)
-    while True:
-        if _ctx_refreshed(baseline, current):
-            result.update(
-                status="refreshed", after=current.get("ratio"),
-                afterCtx=_format_ctx_ratio(current.get("ratio")),
-                waitedSeconds=round(time.monotonic() - started, 3),
-                file=current.get("file"))
-            return result
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        time.sleep(min(interval, remaining))
-        current = _ctx_snapshot_from_keys(keys, root)
-    result.update(
-        status="timeout", after=current.get("ratio"),
-        afterCtx=_format_ctx_ratio(current.get("ratio")),
-        waitedSeconds=round(time.monotonic() - started, 3),
-        file=current.get("file"),
-        reason=current.get("note") or "状态行未刷新")
-    return result
-
-
-
-def _firstmate_ctx_thresholds(root: Path) -> tuple[float, float]:
-    """firstmate ctx 阈值（A 案）：读 helm.ctxWarn/ctxHandoff。
-
-    与 guard `_config_helm` 同口径校验（0 < v <= 1），非法/缺失回落
-    crew_config 默认（0.40/0.60）；不用 dispatch.load_config 裸读原始 JSON。
-    """
-    helm = crew_config.load_config(root).get("helm")
-    helm = helm if isinstance(helm, dict) else {}
-    defaults = crew_config.DEFAULT_CONFIG["helm"]
-    values: list[float] = []
-    for key in ("ctxWarn", "ctxHandoff"):
-        value = helm.get(key)
-        if not (isinstance(value, (int, float)) and not isinstance(value, bool)
-                and 0 < value <= 1):
-            value = defaults[key]
-        values.append(float(value))
-    return values[0], values[1]
-
-
-
-def check_worker_ctx(name: str, role: str | None,  # noqa: C901, PLR0912, PLR0913
-                     allow_unknown: bool, compact: bool = False,
-                     *, root: Path | None = None,
-                     warn_threshold: float | None = None,
-                     handoff_threshold: float | None = None
-                     ) -> tuple[float | None, str]:
-    """T69① worker ctx 阈值门；超阈时抛 DispatchError（rc=1）。
-
-    T223/Captain 2026-12-10 口径 + T334 修订：ctx 读取成功走 statusline；
-    无新鲜读数时先回退目标 (pane, session) 的最后已知水位并走同一阈值门；
-    确无记录才按未知放行（由调用方审计 `ctx_unknown_allowed=1` + `last_known`），
-    不再让未知绕过已知高水位。`allow_unknown` 保留兼容。
-    helm 自身不进本门（交接阈值由 guard 管理）。firstmate 走本门，
-    阈值读 helm.ctxWarn/helm.ctxHandoff（T169/FB-106，A 案）：`>=` 预警线拒派
-    新切片、`>=` 交接线要求交接/换副舵。firstmate 阈值未显式传入时按 `root`
-    直读配置（A 案），不静默回落 worker 40/60。通过时返回 (ratio, reason)
-    供 log 记录。T144/FB-092：compact=True 表示这次投递的内容就是 /compact
-    补救本身——超过预警线放行（否则硬性限制连补救命令也拒，压缩无入口），
-    达交接线不豁免、仍拒派。
-    """
-    role_l = str(role or "").strip().lower()
-    if role_l == "helm":
-        return None, ("编排角色（helm）非切片 worker：ctx 归总舵交接机制，"
-                      "跳过 worker 门")
-    is_firstmate = role_l == "firstmate"
-    warn = handoff = None
-    if is_firstmate:
-        # 阈值解析前移到读 ctx 之前：配置缺失/未给 root 直接显式拒绝，
-        # 不触发 herdr 调用，也不静默回落 worker 40/60（P2-2/P2-1）。
-        if warn_threshold is None or handoff_threshold is None:
-            if root is None:
-                raise DispatchError(
-                    "firstmate ctx 阈值缺失且未提供 root：拒绝静默回落 worker "
-                    "40/60（传 root 读 helm.ctxWarn/ctxHandoff）", 1)
-            warn_threshold, handoff_threshold = _firstmate_ctx_thresholds(root)
-        warn = float(warn_threshold)
-        handoff = float(handoff_threshold)
-    ratio, reason = worker_ctx_ratio(name, root=root)
-    fallback = "最后已知 ctx" in reason
-    if ratio is None:
-        label = "ctx 未知"
-    elif fallback:
-        label = f"最后已知 ctx {ratio:.0%}"
-    else:
-        label = f"ctx {ratio:.0%}"
-    if is_firstmate:
-        if ratio is None:
-            return None, (f"ctx 未知（{reason}）——firstmate 编排角色未知放行+告警"
-                          "（agent-log 留痕，请人工确认目标状态；last_known=无）")
-        if ratio >= handoff:
-            raise DispatchError(
-                f"目标 firstmate {name} {label} ≥{handoff:.0%} 交接线："
-                "停止派新切片；请其完成当前切片后按交接通道移交"
-                "（`crew msg write --status done --to <helm> --via herdr`），"
-                "并换副舵（启动新副舵接替）。", 1)
-        if ratio >= warn:
-            if compact:
-                return ratio, (
-                    f"{label}（firstmate compact 投递放行；{reason}；"
-                    f"last_known={ratio:.0%}）")
-            raise DispatchError(
-                f"目标 firstmate {name} {label} ≥{warn:.0%} 预警线："
-                "停止接新切片；请其完成当前切片后按交接通道移交"
-                "（`crew msg write --status done --to <helm> --via herdr`），"
-                "或先降低上下文再续派。", 1)
-        if fallback:
-            return ratio, (
-                f"{reason}——firstmate 编排角色未知放行+告警（agent-log 留痕，"
-                f"请人工确认目标状态；last_known={ratio:.0%}）")
-        return ratio, f"ctx {ratio:.0%}"
-    if ratio is None:
-        # T334：未知不再无条件放行；最后已知水位（若可读）已由
-        # worker_ctx_ratio 回退并走下方阈值门。确无记录才放行并审计提醒。
-        return None, (f"ctx 未知（{reason}）——未知放行（T223；"
-                      "审计 ctx_unknown_allowed=1，last_known=无）")
-    if fallback:
-        if ratio >= WORKER_CTX_REBUILD:
-            raise DispatchError(
-                f"目标 {name} {label} ≥60%：拒绝派活，请关闭该工位并重建"
-                f"（冷启动新工位）后再派（statusline 未知，按最后已知水位判定）。"
-                + COMPACT_CHECKLIST, 1)
-        if ratio > WORKER_CTX_COMPACT:
-            if compact:
-                return ratio, (
-                    f"{label}（compact 投递放行；{reason}；"
-                    f"last_known={ratio:.0%}）")
-            raise DispatchError(
-                f"目标 {name} {label} >40%：拒绝派新切片，先让 worker "
-                f"/compact（用 `crew dispatch prompt --agent {name} --compact` 投递，"
-                "compact 前按保真清单写全 plan/progress/findings），"
-                "compact 后重试（statusline 未知，按最后已知水位判定）。"
-                + COMPACT_CHECKLIST, 1)
-        return ratio, (
-            f"{reason}——未知放行（T223；审计 ctx_unknown_allowed=1，"
-            f"last_known={ratio:.0%}）")
-    if ratio >= WORKER_CTX_REBUILD:
-        raise DispatchError(
-            f"目标 {name} ctx {ratio:.0%} ≥60%：拒绝派活，请关闭该工位并重建"
-            f"（冷启动新工位）后再派。" + COMPACT_CHECKLIST, 1)
-    if ratio > WORKER_CTX_COMPACT:
-        if compact:
-            return ratio, f"ctx {ratio:.0%}（compact 投递放行）"
-        raise DispatchError(
-            f"目标 {name} ctx {ratio:.0%} >40%：拒绝派新切片，先让 worker "
-            f"/compact（用 `crew dispatch prompt --agent {name} --compact` 投递，"
-            "compact 前按保真清单写全 plan/progress/findings），"
-            "compact 后重试。" + COMPACT_CHECKLIST, 1)
-    return ratio, f"ctx {ratio:.0%}"
 
 
 

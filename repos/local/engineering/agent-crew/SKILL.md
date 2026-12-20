@@ -67,7 +67,7 @@ version: 2.2.122
 | 异常/边界 | 检测 | 提示与下一步 |
 |---|---|---|
 | herdr 未安装 / server 未运行 | `command -v herdr` 失败 / `herdr status` 非 running | 先安装（见 herdr-cheatsheet）；init 不阻断、start 阻断；打开 `herdr` TUI 后重试 |
-| herdr 版本或 pane 就绪异常 | `dispatch start` rc=1 `invalid_agent_argument` 或 `pane wait-output` 失败 | 升级 herdr；dispatch 已自动单行化并等 pane 可见输出（`dispatch.paneReadyTimeoutMs`），勿立即重复 start |
+| herdr 版本或 pane 就绪异常 | `dispatch start` rc=1 `invalid_agent_argument` 或 `pane read`/交互提示阻塞 | 升级 herdr；dispatch 已自动单行化并轮询 pane 可见输出，识别真正 shell 提示符（oh-my-zsh 更新提示自动回 n；其它交互/认证提示 fail-loud 拒绝注入），`dispatch.paneReadyTimeoutMs` 可配，勿立即重复 start |
 | agent 名撞名 | dispatch 启动前 `herdr agent list` 预检 | 关闭旧 agent / 改 `projectId` / 改 alias；不自动改名 |
 | qodercli 缺失 / opencode 角色未加载 | `command -v qodercli` 失败 / `opencode agent list` 无该角色 | 确认安装与 PATH 或先用另一栈；角色改动重启会话（不热重载） |
 | 非 git / python3 < 3.10 / Windows | 平台与版本检测 | `git init` 后重跑 init；升级 python3；Windows 为 beta，建议 Linux/macOS |

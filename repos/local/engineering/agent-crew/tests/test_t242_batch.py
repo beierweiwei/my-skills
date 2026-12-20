@@ -335,8 +335,12 @@ class ComposeSnapshotRemovedTest(unittest.TestCase):
             composed_body="body\n", disallowed_tools=[])
         run_dir = self.base / "crew/compose/20260101T000000Z-x"
         calls = []
-        with mock.patch.object(dispatch_mod, "run_herdr",
-                               side_effect=lambda argv, **kw: calls.append(argv) or ""):
+        with mock.patch.object(
+                dispatch_mod, "run_herdr",
+                side_effect=lambda argv, **kw: (
+                    calls.append(argv) or (
+                        "user@host:~$ " if argv[:3] == ["herdr", "pane", "read"]
+                        else ""))):
             result = dispatch_mod.deliver_qoder(
                 outcome, "b-1", "wQ:p1", run_dir, None, None)
         self.assertFalse(run_dir.exists())

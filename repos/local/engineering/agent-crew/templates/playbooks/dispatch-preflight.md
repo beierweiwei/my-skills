@@ -14,7 +14,7 @@
 ### Phase 2: 可自动运行性与派单自检
 - owner: helm/firstmate
 - [ ] 判定能否全自动跑完（无中途人工决策/凭据/窗口依赖）；不能时派前一次性告知 Captain 需什么、找谁、何时要
-- [ ] 派前查目标 worker ctx 并记读数（阈值/门见 `references/orchestration-core.md`「prompt ctx 安全门」）；达线先 `/compact` 或关闭重建；ctx 未知时看最后已知水位（≥40% 同样先 compact/重建），未知放行仅当最后已知 <40% 或无记录且输出/审计有提醒；compact 保真清单写全 plan/progress/findings
+- [ ] 派前查目标 worker ctx 并记读数（阈值/门见 `references/orchestration-core.md`「prompt ctx 安全门」）；达线先 `/compact` 或关闭重建；ctx 未知时看最后已知水位（达 `helm.ctxWarn` 预警线同样先 compact/重建），未知放行仅当最后已知低于预警线或无记录且输出/审计有提醒；compact 保真清单写全 plan/progress/findings
 - [ ] 工单要素完整：目标/现状线索（根因由 builder 定位）/边界/验收断言（含改动类型与证据类型/层级）/回执要求/证据要求；任务查看用 `crew ops task show <id> --file`
 - [ ] 派单只写目标+真源指针：执行类无「导出到/复制到/改为/执行以下步骤」等实现式措辞；`ticket_wording` 校验；工单默认端到端（仅行为变更/新授权/轮次到顶才 blocked）
 - [ ] 接续/返工派单只写增量：不重复已读材料与旧结论摘要（「必读材料」与其摘要不得同时出现），已读材料改写「如需核对再看」、不误列必读；仅 compact/新工位/跨会话才补 ≤5 行必要上下文

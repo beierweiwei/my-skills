@@ -726,7 +726,9 @@ class PromptDigestChannelsTest(unittest.TestCase):
         outcome = SimpleNamespace(root=self.root, role_id="reviewer",
                                   composed_body="body\n")
         run_dir = self.crew / "compose" / "run1"
-        with mock.patch.object(d, "run_herdr") as run:
+        with mock.patch.object(
+                d, "run_herdr",
+                return_value="user@host:~$ ") as run:
             d.deliver_claude(outcome, "w-2", "pane", run_dir,
                              "bypass_permissions")
         self.assertTrue(run.called)

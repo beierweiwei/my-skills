@@ -20,7 +20,12 @@ from .base import (
     utc_now,
 )
 from .compose import ComposeOutcome, build_compose
-from .herdr import run_herdr, sender_agent_name, wait_pane_ready
+from .herdr import (
+    pane_output_summary,
+    run_herdr,
+    sender_agent_name,
+    wait_pane_ready,
+)
 from .prompt_queue import message_digest
 
 
@@ -125,8 +130,32 @@ def _qoder_agent_arg(outcome: ComposeOutcome) -> str:
 
 
 
-def _qoder_start_error(name: str, exc: DispatchError) -> DispatchError:
-    """T280：herdr agent start 编码拒绝/启动超时 fail-loud 可执行提示。"""
+def _pane_start_hint(pane: str) -> str:
+    summary = pane_output_summary(pane)
+    return (
+        f"；pane 可见输出摘要：{summary or '（空/不可读）'}"
+        "；下一步：若摘要为 shell 交互提示（如 oh-my-zsh 更新 [Y/n]）或认证提示，"
+        "先人工处理提示/关闭 oh-my-zsh 自动更新，确认 shell 提示符就绪后重试；"
+        "可调大 dispatch.paneReadyTimeoutMs 或 CREW_PANE_READY_TIMEOUT_MS；"
+        "不要立即重复 start")
+
+
+def _start_failure_error(name: str, pane: str, exc: DispatchError) -> DispatchError:
+    """T337：agent start 超时/失败附 pane 可见输出摘要与可执行下一步。"""
+    detail = str(exc)
+    tail = detail.rsplit("\n", 1)[-1].strip()[:300]
+    if ('"code":"timeout"' in detail
+            or "timed out waiting for agent startup" in detail):
+        head = f"{name} 启动超时（herdr agent start timeout）：pane shell/session 可能未就绪"
+    else:
+        head = f"{name} 启动失败（herdr agent start）"
+    return DispatchError(
+        f"{head}{_pane_start_hint(pane)}；herdr 返回：{tail}", exc.code)
+
+
+def _qoder_start_error(name: str, exc: DispatchError,
+                       pane: str = "") -> DispatchError:
+    """T280/T337：herdr agent start 编码拒绝/启动超时 fail-loud 可执行提示。"""
     detail = str(exc)
     tail = detail.rsplit("\n", 1)[-1].strip()[:300]
     if "invalid_agent_argument" in detail:
@@ -134,15 +163,14 @@ def _qoder_start_error(name: str, exc: DispatchError) -> DispatchError:
             f"{name} 启动被 herdr 拒绝内联角色参数（invalid_agent_argument）："
             "已做控制字符单行化仍失败；下一步：核对 `herdr --version`（需 ≥0.9.5），"
             "检查参数是否含新增不可编码字符或超长，记录 herdr 返回后反馈。"
-            f"herdr 返回：{tail}", exc.code)
+            f"{_pane_start_hint(pane)}；herdr 返回：{tail}", exc.code)
     if ('"code":"timeout"' in detail
             or "timed out waiting for agent startup" in detail):
         return DispatchError(
             f"{name} 启动超时（herdr agent start timeout）：pane shell/session 可能未就绪；"
-            "下一步：确认 pane 可见 shell 已就绪，调大 dispatch.paneReadyTimeoutMs 或 "
-            f"CREW_PANE_READY_TIMEOUT_MS 后重试，不要立即重复 start。herdr 返回：{tail}",
-            exc.code)
-    return exc
+            f"下一步：确认 pane 可见 shell 已就绪{_pane_start_hint(pane)}；"
+            f"herdr 返回：{tail}", exc.code)
+    return _start_failure_error(name, pane, exc)
 
 
 
@@ -176,7 +204,7 @@ def deliver_qoder(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR091
     try:
         run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)
     except DispatchError as exc:
-        raise _qoder_start_error(name, exc) from exc
+        raise _qoder_start_error(name, exc, pane) from exc
     first_message = _build_first_message(outcome.root, name, outcome.role_id)
     try:
         run_herdr(["herdr", "agent", "prompt", name, first_message],
@@ -225,14 +253,17 @@ def deliver_opencode(outcome: ComposeOutcome, name: str, pane: str, run_dir: Pat
     )
     shim.write_text(shim_text, encoding="utf-8")
     wait_pane_ready(pane, outcome.root)
-    run_herdr([
-        "herdr", "agent", "start", name,
-        "--kind", "opencode",
-        "--pane", pane,
-        "--",
-        "--agent", f"crew-{outcome.role_id}",
-        *(["-m", model] if model else []),
-    ], timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
+    try:
+        run_herdr([
+            "herdr", "agent", "start", name,
+            "--kind", "opencode",
+            "--pane", pane,
+            "--",
+            "--agent", f"crew-{outcome.role_id}",
+            *(["-m", model] if model else []),
+        ], timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
+    except DispatchError as exc:
+        raise _start_failure_error(name, pane, exc) from exc
     first_message = _build_first_message(outcome.root, name, outcome.role_id)
     try:
         run_herdr(["herdr", "agent", "prompt", name, first_message],
@@ -300,7 +331,10 @@ def deliver_claude(outcome: ComposeOutcome, name: str, pane: str,  # noqa: PLR09
     if tail:
         argv.extend(["--"] + tail)
     wait_pane_ready(pane, outcome.root)
-    run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
+    try:
+        run_herdr(argv, timeout=HERDR_LOCKED_TIMEOUT)  # 工单 08 建议 4：持锁上界
+    except DispatchError as exc:
+        raise _start_failure_error(name, pane, exc) from exc
     first_message = _build_first_message(outcome.root, name, outcome.role_id)
     try:
         run_herdr(["herdr", "agent", "prompt", name, first_message],

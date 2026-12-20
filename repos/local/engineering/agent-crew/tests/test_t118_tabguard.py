@@ -59,7 +59,7 @@ elif args[:2] == ["pane", "list"]:
 elif args[:2] == ["tab", "list"]:
     print(json.dumps({"result": {"tabs": state.get("tabs", [])}}))
 elif args[:2] == ["pane", "read"]:
-    print("")
+    print("user@host:~$ ")
 else:
     print(json.dumps({"result": {"ok": True}}))
 """

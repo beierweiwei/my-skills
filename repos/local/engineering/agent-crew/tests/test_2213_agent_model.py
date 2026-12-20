@@ -148,7 +148,10 @@ class DeliverModelTest(unittest.TestCase):
         # timeout 关键字：工单 08 建议 4 给 deliver 链路 run_herdr 加持锁上界
         with mock.patch.object(
                 dispatch_mod, "run_herdr",
-                side_effect=lambda argv, timeout=None: calls.append(argv) or ""):
+                side_effect=lambda argv, timeout=None: (
+                    calls.append(argv) or (
+                        "user@host:~$ " if argv[:3] == ["herdr", "pane", "read"]
+                        else ""))):
             if runtime == "qoder":
                 dispatch_mod.deliver_qoder(
                     fake_outcome(root), "proj-builder", "wX:p1",
