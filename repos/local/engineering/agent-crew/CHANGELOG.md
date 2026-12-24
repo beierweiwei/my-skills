@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.124 — 2026-12-24
+
+本版新增收口发现分诊硬项与结构化回执字段（T340），以及 guard 每小时无进度任务巡检与延期能力（T341）。
+
+- **T340 发现分诊与结构化回执字段**：`references/orchestration-core.md` 收口新增「发现分诊（收口硬项）」、`receipts.md` R2 补字段表（helm/firstmate 提示与 ticket/preflight 暴露同步）；`crew_cli/core/triage.py` 为识别单一真源，`crew msg write --out-of-scope/--needs-triage` 结构化字段（计入 4096B 上限校验）；`crew msg digest/ls/read` 增 `triage_count`/`triage_hint` 与待分诊统计（guard wake digest 加短标记仍 ≤2KB）；`crew msg compliance` 增 `triage` 段（含待分诊回执/发现数与承接证据，warn 不阻断）。
+- **T341 guard 无进度巡检与逾期汇报 + 延期**：`crew_cli/guard/progress_patrol.py` 按配置（`progressPatrolMinutes`/`progressPatrolStaleMinutes`/`progressPatrolNearDueHours`）每小时扫描活跃流无进度任务，按 `- 在途:` ETA 逾期优先排序经既有通知通道交付 Captain；`crew guard patrol [--json]` 只读查看；`crew ops plan extend --flow <流> --phase <阶段> --eta MM-DD[ HH:MM] [--reason]` 更新 ETA + Decisions 延期记录并刷新看板；`references/orchestration-core.md`、`SKILL.md`、`templates/project.config.json`、`templates/plans/stream-task_plan.md`、`templates/playbooks/babysit.md` 同步。
+- 证据：项目仓 `.planning/evidence/t340/`、`t341/`。
+
 ## 2.2.123 — 2026-12-20
 
 本版修复全量门禁超限与 pane 就绪误判（T336 + T337）。
