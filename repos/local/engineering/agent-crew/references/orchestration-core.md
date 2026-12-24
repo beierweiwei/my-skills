@@ -93,6 +93,12 @@
 - **G6 口头决策落盘**：Captain 口头/会话决策（改口径、范围、验收、优先级、授权、方案选择等；闲聊与普通确认不记）由该 plan 的 owner 当轮落盘（落点与命令见本文件「任务进度追踪」），并回显已落盘条目；未落盘不得当作已决执行；交接 digest 列「未落盘决策」（无则写「无」）。
 - **G7 guard 自动交接口径**：`crew guard` 自动完成换舵交接，并调用相关命令做残留回收与巡检；关闭判定由脚本按安全条件执行，舵手无需关注条件或手工操作，只需响应 guard 叫醒。
 
+### 交接快照与首报后最小读取（硬，T343）
+
+- **快照完整新鲜**：`crew handoff write`/guard 自动交接从真源现场派生快照（task_plan Next Step/Phase + 活跃工位/任务/占用 + 近期待处置回执与通知摘要 + 聚合计数），`runtime.checked_at`/`sources`/`source_digest` 标明时间、数据来源与指纹；`crew handoff read --strict` 发现指纹与真源不一致时自动重生成快照，非 strict 标 `snapshot-stale:source-drift`（旧快照不被盲信）。补查固定短命令 `crew ops handoff status --json`（活跃工位/待处置回执与通知/快照新鲜度），不要让 helm 自行扫 inbox/herdr/git。
+- **首报后最小读取**：首报后直接按快照行动；禁全量勘探——禁读技能源码/references/cheatsheet/脚本实现、禁 `crew --help`/子命令 help 探索、禁全量 grep inbox/dispatch-ledger/plan、禁 `git show`/diff 历史、禁重复 cat 快照/handoff.md、禁 `herdr agent list`/`pane list`/`tab list`/`agent read` 全量；需要补充只用定点查询（`crew ops handoff status --json`/`crew ops receipt pending`/`crew plan status --brief`/`grep -n`+Read ≤2KB）；首轮新增读取 ≤24KB，超限先按快照行动再定点补查。
+- **herdr 读取口径**：总舵/大副日常与交接后**不需要读 herdr**——状态一律用交接快照 + `crew` 命令（`crew ops`/`crew workers --active`/`crew plan status --brief`/`crew msg`/`crew guard patrol`）；`herdr` 仅允许作为**排障证据**在 `crew` 查询无法判定且已有明确排查目标时定向只读单 pane（`herdr agent read <pane> --lines N` 小窗口），禁止 `herdr agent list`/`pane list`/`tab list` 全量扫描重建状态、禁止首轮/交接后默认调用。
+
 ## 会话按工作单元轮换
 
 - **何时换会话**：以下任一时机起新会话或交由新舵接手，不把一个长会话混用于多个主题（不新增固定 token 阈值，由流程判断）：①一次交接或换舵完成时；② Captain 开启新主题或独立工作单元时。调查/多源核实交给子工位，只带回 ≤2KB 摘要。

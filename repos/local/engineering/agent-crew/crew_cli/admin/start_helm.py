@@ -35,6 +35,7 @@ HANDOFF_MESSAGE = "\n".join([
     "读取预算（硬）：单流 ≤8.5KB（快照 5 + 回执 3 + ctx 0.5）；多流 ≤9.5KB（portfolio 2 + 快照 2×2 + 回执 3 + ctx 0.5）；输出 ≤1KB；累计 >64KB 停手收口。"  # noqa: E501
     "degraded：快照缺失/过期按白名单 guard.handoff 2 + Next Step 1 + process-index 1 + 回执 3 + ctx 0.5 ≤8KB、命令 ≤3；连续 2 次接班仍无效（fail_closed=true）停止派活并报 Captain 重生成快照。"  # noqa: E501
     "ctx 门限：首报 50k 仅告警；helm.ctxWarn 0.4 停新活、ctxHandoff 0.6 交接。"  # noqa: E501
+    "首报后最小读取（硬）：直接按快照行动；禁全量勘探——禁读技能源码/references/cheatsheet/脚本实现、禁 `crew --help`/子命令 help 探索、禁全量 grep inbox/dispatch-ledger/plan、禁 `git show`/diff 历史、禁重复 cat 快照/handoff.md、禁 `herdr agent list|pane list|tab list|agent read` 全量；补查只用 `crew ops handoff status --json`/`crew plan status --brief`/`grep -n`+Read ≤2KB；首轮新增读取 ≤24KB，超限先按快照行动；herdr 仅排障证据：crew 查询无法判定且有明确目标时定向只读单 pane（`herdr agent read <pane> --lines N` 小窗），日常/交接后不读 herdr。"  # noqa: E501
 ]) + "\n"
 
 def build_parser() -> argparse.ArgumentParser:

@@ -39,7 +39,7 @@ HELP_GOLDEN = {
     "crew-handoff.py": (["handoff"], "6110a590e79b90aeda07c78f3d7654a5b5bda16c99a270f16c85bb823be22dc5"),
     "crew-model.py": (["model"], "ff433af3da2c422ffeb8d949d9576e1324f7b89e8250f5209c821596c09491ea"),
     "crew-msg.py": (["msg"], "612326e57960c5756ee60aa7f9afc5bc9634ae8e94eb1bc561687ae2d84cbd53"),
-    "crew-ops.py": (["ops"], "5103fc6b85f19065a62557800b4d1ccfef4d27ab58943c0cb284bdc811fec21f"),
+    "crew-ops.py": (["ops"], "025941f2d7a0ee0140362e9a86936c25da172e953e46e49190092257d0140133"),
     "crew-preflight.py": (["preflight"], "4d64c9d2b1a791e86fc927185e80b3ecc98e732a5684aabccc5d3fe67c8dfa95"),
     "crew-read.py": (["read"], "1aeaf72d1e1d2bc2108fa86b8c2a54e0010dad35615227242346e85133d09734"),
     "crew-reaper.py": (["reaper"], "615577af5a28a9b7bb627b61f5884f4b43ff6a0c9d83be64f8928e673dbdefa3"),

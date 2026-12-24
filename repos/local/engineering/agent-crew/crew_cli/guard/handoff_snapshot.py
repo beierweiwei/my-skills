@@ -25,6 +25,7 @@ LIST_LIMITS = {
     "decisions": 8,
     "deviation": 5,
     "pending_receipts": 10,
+    "pending_notifications": 5,
     "evidence": 8,
     "occupancy": 8,
     "acceptance": 5,
@@ -107,6 +108,18 @@ def validate_fields(fields: dict) -> None:  # noqa: C901, PLR0912
             raise HandoffStateError("pending_receipts 项须含 id/status")
         if not isinstance(row.get("required"), bool):
             raise HandoffStateError("pending_receipts.required 须为布尔")
+    for row in fields.get("pending_notifications", []):
+        if not isinstance(row, dict) or not row.get("id"):
+            raise HandoffStateError("pending_notifications 项须含 id")
+    runtime = fields.get("runtime")
+    if runtime is not None:
+        if not isinstance(runtime, dict):
+            raise HandoffStateError("runtime 必须是对象")
+        for key in ("checked_at", "source_digest", "sources"):
+            if not isinstance(runtime.get(key), str) or not runtime.get(key):
+                raise HandoffStateError(f"runtime.{key} 须为非空字符串")
+        if parse_iso(runtime.get("checked_at")) is None:
+            raise HandoffStateError("runtime.checked_at 须为 ISO-8601 UTC")
 
 
 def _body(fields: dict, recent: list[str], captain: list[str]) -> str:
@@ -120,7 +133,8 @@ def _body(fields: dict, recent: list[str], captain: list[str]) -> str:
               for row in pending[:3]] or ["- 无"]
     lines += [f"- {clip(line, 200)}" for line in captain[:2]] or ["- 无"]
     lines.append("## 指针")
-    lines.append("- next_step / evidence / acceptance 见 frontmatter（body 不重复）。")
+    lines.append("- next_step / evidence / acceptance / runtime（来源与指纹）见 frontmatter；"
+                 "补查仅用 `crew ops handoff status --json`。")
     return "\n".join(lines)
 
 
@@ -153,11 +167,84 @@ def compact_fields(fields: dict) -> dict:
     compact["acceptance"] = [clip(item, 60) for item in
                              (fields.get("acceptance") or [])[:1]]
     compact["occupancy"] = []
-    compact["running_agents"] = []
+    compact["running_agents"] = [
+        clip(item, 80) for item in (fields.get("running_agents") or [])[:3]]
     compact["risks"] = []
-    compact["pending_receipts"] = list(fields.get("pending_receipts") or [])[:3]
+    compact["pending_receipts"] = [
+        {"id": clip(row.get("id"), 48), "status": clip(row.get("status"), 16),
+         "required": bool(row.get("required")),
+         "task": clip(row.get("task"), 40), "age_min": row.get("age_min")}
+        for row in (fields.get("pending_receipts") or [])[:3]
+        if isinstance(row, dict)]
+    compact["pending_notifications"] = [
+        {"id": clip(row.get("id"), 48), "from": clip(row.get("from"), 24),
+         "age_min": row.get("age_min")}
+        for row in (fields.get("pending_notifications") or [])[:2]
+        if isinstance(row, dict)]
     validate_fields(compact)
     return compact
+
+
+def shrink_fields(fields: dict, level: int) -> dict:
+    """分层截断：先砍大列表，再压短字段（预算内保住必填与指纹）。"""
+    out = dict(fields)
+    steps = (
+        (5, 5, 2, 4, 4, 3, 3),
+        (3, 3, 1, 2, 2, 1, 1),
+        (1, 1, 0, 1, 1, 0, 0),
+        (0, 0, 0, 0, 1, 0, 0),
+        (0, 0, 0, 0, 0, 0, 0),
+    )
+    w, r, n, d, e, a, v = steps[min(level - 1, len(steps) - 1)]
+    out["running_agents"] = list(out.get("running_agents") or [])[:w]
+    out["pending_receipts"] = list(out.get("pending_receipts") or [])[:r]
+    out["pending_notifications"] = list(out.get("pending_notifications") or [])[:n]
+    out["decisions"] = list(out.get("decisions") or [])[:d]
+    out["evidence"] = list(out.get("evidence") or [])[:e]
+    out["acceptance"] = list(out.get("acceptance") or [])[:a]
+    out["deviation"] = list(out.get("deviation") or [])[:v]
+    out["risks"] = list(out.get("risks") or [])[:min(v, 2)]
+    out["occupancy"] = list(out.get("occupancy") or [])[:min(v, 2)]
+    if level >= 4:
+        out["next_step"] = clip(out.get("next_step"), 160)
+        out["goal"] = clip(out.get("goal"), 100)
+        out["phase"] = clip(out.get("phase"), 60)
+        out["history"] = clip(out.get("history"), 120)
+        out["process_index"] = clip(out.get("process_index"), 100)
+    return out
+
+
+def render_fitted(fields: dict, *, max_bytes: int, recent: list[str],
+                   captain: list[str]) -> tuple[dict, str]:
+    current = dict(fields)
+    for level in range(6):
+        if level:
+            current = shrink_fields(current, level)
+        try:
+            text = render_snapshot(current, recent=recent, captain=captain,
+                                   max_bytes=max_bytes)
+            validate_fields(current)
+            return current, text
+        except HandoffStateError:
+            continue
+    raise HandoffStateError(f"快照无法压入 {max_bytes}B")
+
+
+def render_for_flow(fields: dict, *, recent: list[str], captain: list[str],
+                     multi: bool, render_cap: int) -> tuple[dict, str]:
+    if not multi:
+        return render_fitted(fields, max_bytes=render_cap, recent=recent,
+                              captain=captain)
+    try:
+        text = render_snapshot(fields, recent=recent, captain=captain,
+                               max_bytes=render_cap)
+        validate_fields(fields)
+        return fields, text
+    except HandoffStateError:
+        compact = compact_fields(fields)
+        return render_fitted(compact, max_bytes=render_cap, recent=[],
+                              captain=[])
+
 
 
 def parse_snapshot(text: str) -> tuple[dict | None, str]:

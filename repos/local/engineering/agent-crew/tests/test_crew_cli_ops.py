@@ -32,7 +32,7 @@ ALLOWED_DOMAINS = {"core", "docmodel", "dispatch", "guard", "reaper",
                    "receipts", "plan"}
 HELP_GOLDEN = {
     "crew-ops.py": (["ops", "--help"],
-                    "5103fc6b85f19065a62557800b4d1ccfef4d27ab58943c0cb284bdc811fec21f"),
+                    "025941f2d7a0ee0140362e9a86936c25da172e953e46e49190092257d0140133"),
     "crew-state.py": (["state", "--help"],
                       "cac65c31749bbde857489c37f2b29f4f870f3c271b4a20abc8e19dca40c4578e"),
     "crew-task.py": (["task", "--help"],

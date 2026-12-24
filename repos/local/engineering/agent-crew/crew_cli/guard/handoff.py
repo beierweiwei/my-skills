@@ -445,6 +445,8 @@ class HandoffMixin:
             "单文件 >20KB 禁 Read；Next Step 取快照字段。\n"
             "读取预算（硬）：单流 ≤8.5KB、多流 ≤9.5KB、输出 ≤1KB；累计 >64KB 停手收口；"
             "首报前 ≤2 命令且不派新活。\n"
+            "首报后最小读取（硬）：直接按快照行动；禁全量勘探——禁读技能源码/references/cheatsheet/脚本实现、禁 `crew --help`/子命令 help 探索、禁全量 grep inbox/dispatch-ledger/plan、禁 `git show`/diff 历史、禁重复 cat 快照/handoff.md、禁 `herdr agent list|pane list|tab list|agent read` 全量；"  # noqa: E501
+            "补查只用 `crew ops handoff status --json`/`crew plan status --brief`/`grep -n`+Read ≤2KB；首轮新增读取 ≤24KB，超限先按快照行动；herdr 仅排障证据：crew 查询无法判定且有明确目标时定向只读单 pane（`herdr agent read <pane> --lines N` 小窗），日常/交接后不读 herdr。\n"  # noqa: E501
             "degraded 白名单 ≤8KB（guard.handoff/Next Step/process-index/回执/ctx），命令 ≤3；"
             "连续 2 次接班仍无效 fail-closed：停止派活并报 Captain 重生成快照。\n"
             "完成接手首报：只回「已收工单/无」+ handoff_read_bytes=<n>"

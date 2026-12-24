@@ -22,6 +22,7 @@ from pathlib import Path
 
 from ..core import paths as crew_paths
 from ..core import util as crew_util
+from . import handoff_truth as truth
 from .handoff_snapshot import (
     FIELD_LIMITS,
     LIST_ITEM_MAX,
@@ -30,17 +31,24 @@ from .handoff_snapshot import (
     SNAPSHOT_MAX_BYTES,
     SNAPSHOT_NAME,
     SNAPSHOT_RENDER_MAX,
-    HandoffStateError,
     clip,
-    compact_fields,
     iso,
     parse_iso,
     parse_snapshot,
-    render_snapshot,
+    render_for_flow,
     text_bytes,
     utc_now,
     validate_fields,
     validate_snapshot,
+)
+from .handoff_snapshot import (
+    HandoffStateError as HandoffStateError,
+)
+from .handoff_snapshot import (
+    compact_fields as compact_fields,
+)
+from .handoff_snapshot import (
+    render_snapshot as render_snapshot,
 )
 
 PORTFOLIO_INDEX_NAME = "handoff-state.md"
@@ -150,38 +158,14 @@ def load_context(root: Path) -> tuple[list, object | None, dict]:
 
 
 def _receipt_rows(root: Path, limit: int = 10) -> list[dict]:
-    """按 §4.3 排序的可处置回执（未读或 blocked/captain；只内部扫描，不输出全量）。"""
-    crew_dir = resolve_crew_dir(root)
+    """近期待处置回执摘要（复用真源扫描；旧噪声只进聚合计数，不占列表）。"""
     try:
-        cm = _crew_msg()
-        read_map, _warning = cm.load_read_cursor(crew_dir)
-        receipts = cm.list_receipts(crew_dir)
+        inbox = truth.scan_inbox(root, utc_now())
     except Exception:  # noqa: BLE001 - 交接读取降级
         return []
-    rows: list[dict] = []
-    for receipt in receipts:
-        rid = str(receipt.get("receipt_id") or "")
-        status = str(receipt.get("status") or "")
-        if not rid:
-            continue
-        actionable = (rid not in read_map or status in BLOCKING_STATUSES
-                      or bool(receipt.get("required")
-                              or receipt.get("receipt_required")))
-        if not actionable:
-            continue
-        rows.append({
-            "id": rid,
-            "status": status,
-            "required": bool(receipt.get("required")
-                             or receipt.get("receipt_required")
-                             or status in BLOCKING_STATUSES),
-            "ts": str(receipt.get("ts") or ""),
-            "task": str(receipt.get("task") or ""),
-        })
-    rows.sort(key=lambda row: (
-        0 if row["status"] in BLOCKING_STATUSES or row["required"] else 1,
-        row["ts"], row["id"]))
-    return rows[:limit]
+    return truth.select_receipts(
+        inbox["receipts"], flow="", active_flows=[], include_global=True,
+        limit=limit)
 
 
 def receipt_belongs(row: dict, flow: str, plan_rel: str = "") -> bool:
@@ -229,12 +213,17 @@ def _history_conclusion(root: Path, plan, flow: str) -> str:
     return clip("最近：" + ("；".join(parts) if parts else "无进展记录") + tail, 200)
 
 
-def _last_business_at(plan, now: datetime) -> datetime:
+def _last_business_at(plan, now: datetime, extra: datetime | None = None) -> datetime:
+    stamps = []
     try:
-        stamp = datetime.fromtimestamp(plan.path.stat().st_mtime, tz=UTC)
+        stamps.append(datetime.fromtimestamp(plan.path.stat().st_mtime, tz=UTC))
     except OSError:
+        pass
+    if extra is not None:
+        stamps.append(extra)
+    if not stamps:
         return now
-    return min(stamp, now)
+    return min(max(stamps), now)
 
 
 def _plan_status_name(plan) -> str:
@@ -246,13 +235,21 @@ def _plan_status_name(plan) -> str:
 
 def build_snapshot(root: Path, flow: str, plan, portfolio, cfg: dict,  # noqa: PLR0913
                    *, now: datetime | None = None,
-                   receipts: list[dict] | None = None,
-                   history: str | None = None) -> dict:
-    """从既有 plan/portfolio/inbox 聚合快照字段（不读大文件、不复制正文）。"""
+                   history: str | None = None,
+                   inbox: dict | None = None,
+                   workers: dict | None = None,
+                   occupancy: list[str] | None = None,
+                   active_flows: list[str] | None = None,
+                   include_global: bool = False,
+                   collector=None) -> dict:
+    """从真源现场聚合快照字段（plan/workers/占用/inbox；不复制业务正文）。"""
     ps = _plan_status()
     now = now or utc_now()
-    receipts = receipts if receipts is not None else _receipt_rows(root, limit=100)
-    scoped = [row for row in receipts if receipt_belongs(row, flow, plan.rel)]
+    inbox = inbox if inbox is not None else truth.scan_inbox(root, now)
+    workers = workers if workers is not None else truth.collect_active_workers(
+        root, collector=collector)
+    occupancy = occupancy if occupancy is not None else truth.occupancy_rows(root)
+    flows = active_flows or [flow]
     phase = clip(ps.current_phase(plan) if hasattr(ps, "current_phase") else
                  next((name for name, status in reversed(plan.phases)
                        if status != "complete"), ""), FIELD_LIMITS["phase"])
@@ -265,8 +262,26 @@ def build_snapshot(root: Path, flow: str, plan, portfolio, cfg: dict,  # noqa: P
     acceptance = _section_lines(plan, ("验收断言", "验收", "Acceptance"),
                                 LIST_LIMITS["acceptance"]) or ["全量测试绿（工单验收）"]
     risks = _section_lines(plan, ("风险", "Risks"), LIST_LIMITS["risks"])
-    last_business = _last_business_at(plan, now)
-    next_check = now + timedelta(minutes=DEFAULT_NEXT_CHECK_MINUTES)
+    scoped = truth.select_receipts(
+        inbox["receipts"], flow=flow, plan_rel=plan.rel, active_flows=flows,
+        include_global=include_global, limit=LIST_LIMITS["pending_receipts"])
+    notes = truth.select_notifications(
+        inbox["notifications"], include=include_global,
+        limit=LIST_LIMITS["pending_notifications"])
+    payload = truth.truth_payload(
+        flow=flow, phase=phase or "—", next_step=next_step,
+        workers=workers["rows"], receipts=scoped, notifications=notes)
+    runtime = {
+        "checked_at": iso(now),
+        "sources": truth.SOURCES_NOTE,
+        "source_digest": truth.source_digest(payload),
+        "active_workers": int(workers["active_count"]),
+        "actionable_receipts": int(inbox["counts"]["actionable"]),
+        "older_actionable": int(inbox["counts"]["older_actionable"]),
+        "pending_notifications": int(inbox["counts"]["pending_notifications"]),
+        "workers_unknown": bool(workers.get("unknown")),
+    }
+    last_business = _last_business_at(plan, now, truth.latest_activity(inbox))
     fields = {
         "flow": flow,
         "goal": goal,
@@ -277,21 +292,22 @@ def build_snapshot(root: Path, flow: str, plan, portfolio, cfg: dict,  # noqa: P
         "timestamps": {
             "last_business_at": iso(last_business),
             "snapshot_at": iso(now),
-            "next_check_at": iso(next_check),
+            "next_check_at": iso(now + timedelta(minutes=DEFAULT_NEXT_CHECK_MINUTES)),
         },
-        "pending_receipts": scoped[:LIST_LIMITS["pending_receipts"]],
+        "pending_receipts": scoped,
+        "pending_notifications": notes,
         "evidence": evidence,
-        "occupancy": [],
+        "occupancy": list(occupancy)[:LIST_LIMITS["occupancy"]],
         "acceptance": acceptance,
-        "running_agents": [],
+        "running_agents": list(workers["rows"])[:LIST_LIMITS["running_agents"]],
         "risks": risks,
         "history": clip(history or _history_conclusion(root, plan, flow),
                         FIELD_LIMITS["history"]),
         "process_index": _process_index_conclusion(root, flow),
+        "runtime": runtime,
     }
     validate_fields(fields)
     return fields
-
 
 
 def write_snapshot(root: Path, flow: str, fields: dict, text: str) -> Path:
@@ -372,7 +388,11 @@ def write_all(root: Path, *, now: datetime | None = None,  # noqa: C901, PLR0912
     multi = len(all_streams) > 1
     render_cap = READ_SNAPSHOT_MULTI if multi else SNAPSHOT_RENDER_MAX
     ps = _plan_status()
-    receipts = _receipt_rows(root, limit=100)
+    inbox = truth.scan_inbox(root, now)
+    workers = truth.collect_active_workers(root)
+    occupancy = truth.occupancy_rows(root)
+    active_names = [plan.path.parent.name for _name, plan in all_streams]
+    primary = active_names[0] if active_names else ""
     captain_by_rel: dict[str, list[str]] = {}
     if portfolio is not None:
         names = {plan.rel: name for name, plan in streams}
@@ -393,17 +413,14 @@ def write_all(root: Path, *, now: datetime | None = None,  # noqa: C901, PLR0912
             recent = ps._recent_progress(ps._progress_path(root, cfg), count=2,
                                          by_time=True)
             fields = build_snapshot(
-                root, flow, plan, portfolio, cfg, now=now, receipts=receipts,
-                history=(history_map or {}).get(flow))
-            try:
-                text = render_snapshot(fields, recent=recent,
-                                       captain=captain_by_rel.get(plan.rel, []),
-                                       max_bytes=render_cap)
-            except HandoffStateError:
-                if not multi:
-                    raise
-                fields = compact_fields(fields)
-                text = render_snapshot(fields, max_bytes=render_cap)
+                root, flow, plan, portfolio, cfg, now=now,
+                history=(history_map or {}).get(flow), inbox=inbox,
+                workers=workers, occupancy=occupancy, active_flows=active_names,
+                include_global=(flow == primary))
+            fields, text = render_for_flow(
+                fields, recent=recent,
+                captain=captain_by_rel.get(plan.rel, []), multi=multi,
+                render_cap=render_cap)
             write_snapshot(root, flow, fields, text)
             written.append(snapshot_path(root, flow).relative_to(root).as_posix())
         except Exception as exc:  # noqa: BLE001 - 单流失败继续其余
@@ -800,27 +817,66 @@ def _degraded_state(root: Path, sel: dict, *, ctx: int | None,
     return rows, fail_closed, primary, blocks, extra_bytes
 
 
+def _snapshot_receipt_ids(root: Path, snapshots: list[dict]) -> list[str]:
+    ids: list[str] = []
+    for item in snapshots:
+        for row in item["fields"].get("pending_receipts") or []:
+            rid = str(row.get("id") or "")
+            if rid and rid not in ids:
+                ids.append(rid)
+    if not ids and not snapshots:
+        ids = [row["id"] for row in _receipt_rows(root, limit=3)]
+    return ids
+
+
+def _pickup_summary(sel: dict, *, read_ids: list[str], receipt_bytes: int,  # noqa: PLR0913
+                    receipt_count: int, read_total: int, budget: int,
+                    degraded: bool, fail_closed: bool, blocks: dict,
+                    degraded_rows: dict, gate: dict, strict: bool,
+                    refreshed: list[str]) -> dict:
+    snapshots = sel["snapshots"]
+    reasons = sel["reasons"]
+    first = ("已收工单（degraded）" if degraded else "已收工单") \
+        if snapshots and sel["valid_flows"] else "无"
+    return {
+        "kind": "handoff-pickup",
+        "first_report": first,
+        "flows": [item["flow"] for item in snapshots],
+        "snapshot_paths": [item["path"] for item in snapshots if item["path"]],
+        "next_step": (snapshots[0]["fields"].get("next_step", "")
+                      if snapshots else ""),
+        "pending_receipts": read_ids,
+        "portfolio_read": sel["portfolio_read"],
+        "single_stream": not sel["multi"],
+        "commands": 3 if degraded else 2,
+        "handoff_read_bytes": read_total,
+        "budget": {"limit": budget, "multi": sel["multi"],
+                   "portfolio": sel["portfolio_bytes"],
+                   "snapshots": sel["snapshot_bytes"],
+                   "receipts": receipt_bytes},
+        "degraded": {"active": degraded, "reasons": reasons,
+                     "rows": degraded_rows, "fail_closed": fail_closed,
+                     "block": bool(fail_closed and strict), "strict": strict,
+                     "blocks": sorted(blocks),
+                     "received_receipts": receipt_count},
+        "deferred_read": sel["deferred"],
+        "ctx_gate": gate,
+        "refreshed": refreshed,
+    }
+
+
 def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
                 now: datetime | None = None, strict: bool = False) -> dict:
     """首报最小读取：单流不读 portfolio；多流 portfolio + ≤2 快照；回执 ≤3。"""
     root = Path(root).resolve()
     now = now or utc_now()
     sel = _pickup_selection(root, now)
+    sel, refreshed = truth.apply_drift(root, sel, now=now, strict=strict)
     reasons, multi = sel["reasons"], sel["multi"]
-    portfolio_bytes = sel["portfolio_bytes"]
-    portfolio_read = sel["portfolio_read"]
-    snapshots, snapshot_bytes = sel["snapshots"], sel["snapshot_bytes"]
-    valid_flows, deferred = sel["valid_flows"], sel["deferred"]
-    receipt_ids: list[str] = []
-    for item in snapshots:
-        for row in (item["fields"].get("pending_receipts") or []):
-            rid = str(row.get("id") or "")
-            if rid and rid not in receipt_ids:
-                receipt_ids.append(rid)
-    if not receipt_ids and not snapshots:
-        receipt_ids = [row["id"] for row in _receipt_rows(root, limit=3)]
+    snapshots = sel["snapshots"]
+    receipt_ids = _snapshot_receipt_ids(root, snapshots)
     # 无活跃流时 valid_flows 为空属正常（没有待交接状态），不据此判 degraded（T282）。
-    degraded = bool(reasons) or (sel["expect_snapshots"] and not valid_flows)
+    degraded = bool(reasons) or (sel["expect_snapshots"] and not sel["valid_flows"])
     read_ids, receipt_bytes, receipt_count = _read_receipts(
         root, receipt_ids, degraded=degraded, reasons=reasons)
     degraded = degraded or bool(reasons)
@@ -831,7 +887,8 @@ def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
     if degraded:
         degraded_rows, fail_closed, _primary, blocks, extra_bytes = \
             _degraded_state(root, sel, ctx=ctx, now=now, reasons=reasons)
-    read_total = portfolio_bytes + snapshot_bytes + receipt_bytes + extra_bytes
+    read_total = (sel["portfolio_bytes"] + sel["snapshot_bytes"]
+                  + receipt_bytes + extra_bytes)
     try:
         cfg = _plan_status().load_config(root)
     except Exception:  # noqa: BLE001 - 配置缺失按默认
@@ -843,35 +900,13 @@ def read_pickup(root: Path, *, runtime: str = "claude", ctx: int | None = None,
     if read_total > budget:
         reasons.append(f"over-budget:{read_total}>{budget}")
         degraded = True
-    block = bool(fail_closed and strict)
     gate = evaluate_ctx_gate(cfg, runtime, ctx)
-    if snapshots and valid_flows:
-        first = "已收工单（degraded）" if degraded else "已收工单"
-    else:
-        first = "无"
-    summary = {
-        "kind": "handoff-pickup",
-        "first_report": first,
-        "flows": [item["flow"] for item in snapshots],
-        "snapshot_paths": [item["path"] for item in snapshots if item["path"]],
-        "next_step": (snapshots[0]["fields"].get("next_step", "")
-                      if snapshots else ""),
-        "pending_receipts": read_ids,
-        "portfolio_read": portfolio_read,
-        "single_stream": not multi,
-        "commands": 3 if degraded else 2,
-        "handoff_read_bytes": read_total,
-        "budget": {"limit": budget, "multi": multi,
-                   "portfolio": portfolio_bytes, "snapshots": snapshot_bytes,
-                   "receipts": receipt_bytes},
-        "degraded": {"active": degraded, "reasons": reasons,
-                     "rows": degraded_rows, "fail_closed": fail_closed,
-                     "block": block, "strict": strict,
-                     "blocks": sorted(blocks),
-                     "received_receipts": receipt_count},
-        "deferred_read": deferred,
-        "ctx_gate": gate,
-    }
+    summary = _pickup_summary(
+        sel, read_ids=read_ids, receipt_bytes=receipt_bytes,
+        receipt_count=receipt_count, read_total=read_total, budget=budget,
+        degraded=degraded, fail_closed=fail_closed, blocks=blocks,
+        degraded_rows=degraded_rows, gate=gate, strict=strict,
+        refreshed=refreshed)
     summary["output_bytes"] = text_bytes(render_pickup_text(summary))
     _observe_first_report(root, runtime, ctx, read_total, summary,
                           degraded, fail_closed, gate)
@@ -904,6 +939,8 @@ def render_pickup_text(summary: dict) -> str:
     ]
     if deg.get("reasons"):
         lines.append(f"reason={clip(';'.join(deg['reasons']), 240)}")
+    if summary.get("refreshed"):
+        lines.append(f"refreshed={','.join(summary['refreshed'])}")
     text = "\n".join(lines) + "\n"
     if text_bytes(text) > 1024:
         suffix = "\n…（首报输出截断）\n"
@@ -922,6 +959,7 @@ def check_snapshots(root: Path, *, now: datetime | None = None) -> dict:
         multi = False
     render_cap = READ_SNAPSHOT_MULTI if multi else SNAPSHOT_RENDER_MAX
     rows: dict[str, list[str]] = {}
+    snaps: list[dict] = []
     for flow in list_snapshot_flows(root):
         path = snapshot_path(root, flow)
         text, _size, _truncated = _read_capped(path, SNAPSHOT_MAX_BYTES)
@@ -936,4 +974,7 @@ def check_snapshots(root: Path, *, now: datetime | None = None) -> dict:
         elif size > render_cap:
             issues.append(f"snapshot-over-read-cap:{size}>{render_cap}")
         rows[flow] = issues
+        snaps.append({"flow": flow, "fields": fields})
+    for flow in truth.drift_flows(root, snaps, now):
+        rows.setdefault(flow, []).append("snapshot-stale:source-drift")
     return {"ok": not any(rows.values()), "flows": rows}

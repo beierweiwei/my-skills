@@ -24,6 +24,7 @@
   crew ops progress tail --flow F [--lines N]
   crew ops handoff read [--flow F] [--all] [--file]
   crew ops handoff write --flow F [--file PATH]  # stdin 亦可
+  crew ops handoff status [--flow F] [--json]  # 运行态短摘要
 
 分层：L0 地图 ≤1KB；L1 列表/摘要 ≤2KB；L2 单条详情 ≤2KB；L3 只回 path。
 默认 = 本仓 + active + 字节帽；--all 全状态、--cross-repo 跨仓、--full 解帽
@@ -44,6 +45,7 @@ from ..core import config as crew_config
 from ..core import paths as crew_paths
 from ..core import protocol as crew_protocol
 from ..core import util as crew_util
+from ..guard import handoff_truth as crew_handoff_truth
 from ..guard import workers as crew_workers
 from . import ops_ext as crew_ops_ext  # T243：扩展子命令（wait/plan/progress/receipt verify）
 from . import plan_write as crew_plan_write  # T314：plan/backlog/feedback 统一写命令
@@ -165,6 +167,7 @@ def _l0_map() -> str:
         "task    running|open|ready|show  任务\n"
         "receipt pending|show       未消费回执（--json/--fields/--verify）\n"
         "handoff read|write         整份交接 .planning/<flow>/handoff.md\n"
+        "handoff status [--json]    运行态短摘要（活跃工位/待处置回执/通知）\n"
         "wait    --for unread-receipt|agent-idle|agent-done|task-change\n"
         "        （仅脚本/CI/后台/测试；编排禁前台）\n"
         "plan show / progress tail  --flow F 计划/进度摘录（≤2KB）\n"
@@ -500,7 +503,47 @@ def _handoff_overview(states: dict[str, dict], groups: dict[str, dict],
     return "\n".join(lines)
 
 
+def _handoff_status_text(data: dict) -> str:
+    counts = data.get("receipts_counts") or {}
+    lines = [
+        f"handoff status（{data.get('checked_at')}）：活跃工位 "
+        f"{data.get('active_worker_count', 0)} / 待处置回执 "
+        f"{counts.get('actionable', 0)}（近期 {len(data.get('pending_receipts') or [])}，"
+        f"较早 {counts.get('older_actionable', 0)} 聚合）/ 待处置通知 "
+        f"{data.get('notifications_total', 0)}（列 "
+        f"{len(data.get('pending_notifications') or [])}）",
+    ]
+    lines.append("## 活跃工位")
+    lines += [f"- {row}" for row in data.get("active_workers") or []] or ["- 无"]
+    lines.append("## 近期待处置回执")
+    lines += [f"- {row.get('id')} {row.get('status')} task={row.get('task') or '—'} "
+              f"age={row.get('age_min')}m"
+              for row in data.get("pending_receipts") or []] or ["- 无"]
+    lines.append("## 近期待处置通知")
+    lines += [f"- {row.get('id')} from={row.get('from') or '?'} "
+              f"age={row.get('age_min')}m {row.get('preview') or ''}"
+              for row in data.get("pending_notifications") or []] or ["- 无"]
+    lines.append("## 快照")
+    lines += [f"- {row.get('flow')} snapshot_at={row.get('snapshot_at')} "
+              f"valid={'yes' if row.get('valid') else 'no'}"
+              + (f" issues={','.join(row.get('issues') or [])}" if row.get("issues") else "")
+              for row in data.get("snapshots") or []] or ["- 无"]
+    lines.append("下一跳：crew handoff read --json --strict；补查只用本命令/receipt pending")
+    return "\n".join(lines)
+
+
+def _handoff_status(root: Path, args) -> int:
+    data = crew_handoff_truth.status_summary(root, flow=args.flow)
+    if args.json:
+        sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        return 0
+    return _emit(_handoff_status_text(data), CAP_L1, "handoff-status", root,
+                 full=args.full)
+
+
 def _cmd_handoff(name: str, args, root: Path) -> int:  # noqa: C901, PLR0912
+    if name == "status":
+        return _handoff_status(root, args)
     if name == "write":
         return _handoff_write(args, root)
     if args.flow:
@@ -598,7 +641,7 @@ def build_parser() -> argparse.ArgumentParser:
     receipt_show.add_argument("--verify", action="store_true",
                               help="校验文件名/JSON/体积/必填字段")
 
-    handoff = groups.add_parser("handoff", help="交接整份读写")
+    handoff = groups.add_parser("handoff", help="交接整份读写/运行态短命令")
     handoff_sub = handoff.add_subparsers(dest="action", required=True)
     handoff_read = handoff_sub.add_parser("read")
     handoff_read.add_argument("--flow")
@@ -606,6 +649,11 @@ def build_parser() -> argparse.ArgumentParser:
     handoff_write = handoff_sub.add_parser("write")
     handoff_write.add_argument("--flow", required=True)
     handoff_write.add_argument("--file", help="从文件读入（默认 stdin）")
+    handoff_status = handoff_sub.add_parser(
+        "status", help="运行态短摘要（活跃工位/待处置回执通知/快照新鲜度）")
+    handoff_status.add_argument("--flow")
+    handoff_status.add_argument("--json", action="store_true", help="JSON 输出")
+    handoff_status.add_argument("--full", action="store_true", help="解除字节帽")
     _add_ext_parsers(groups)
     return parser
 
