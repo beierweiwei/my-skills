@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.125 — 2026-12-24
+
+本版修复「交接后首轮探索爆上下文」：交接快照从真源现场派生并校验新鲜，首报后明确最小读取与 herdr 口径（T343）。
+
+- **T343 交接快照真源派生与新鲜度校验**：新增 `crew_cli/guard/handoff_truth.py`，`crew handoff write`/guard 交接现场派生最新 Next Step/Phase、活跃工位/任务/占用（复用 `workers.collect`，排除 idle）、近期待处置回执（id/task/status/age）与待处置通知，历史噪声只进聚合计数；快照 `runtime` 载 `checked_at/sources/source_digest` 与计数；`crew handoff read --strict` 发现指纹漂移自动重生成，非 strict 标 `snapshot-stale:source-drift`；`check_snapshots` 报漂移；旧快照向后兼容；单流 ≤5KB / 多流 ≤2KB 分层截断。
+- **固定短命令与首报后最小读取 / herdr 口径**：`crew ops handoff status [--flow F] [--json]` 输出活跃工位/近期待处置回执与通知/快照新鲜度（≤2KB）；guard 交接 brief、`start_helm` 消息、`references/orchestration-core.md`、`templates/agents/_shared/helm.body.md`、`templates/playbooks/session-pickup.md` 明确禁全量勘探清单、首轮新增读取 ≤24KB、补查固定命令，以及「日常/交接后不需要读 herdr；herdr 仅排障证据定向只读单 pane，禁全量扫描重建状态」。
+- 证据：项目仓 `.planning/evidence/t343/`。
+
 ## 2.2.124 — 2026-12-24
 
 本版新增收口发现分诊硬项与结构化回执字段（T340），以及 guard 每小时无进度任务巡检与延期能力（T341）。
