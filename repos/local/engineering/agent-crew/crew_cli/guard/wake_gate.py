@@ -484,6 +484,7 @@ class WakeGateMixin:
         ctx = self._collect_round(agents, guard_cfg, now)
         ctx["agents"] = agents
         ctx["guard_cfg"] = guard_cfg
+        ctx["progress_patrol"] = self._progress_patrol_step(guard_cfg, now)
         # T117：先归档过期/失联 pane 的告警，再进入本轮交接/扫描（本轮的活跃
         # pane 不会被误清；旧单文件在此迁移到结构化文件）。
         self._prune_ctx_alerts({

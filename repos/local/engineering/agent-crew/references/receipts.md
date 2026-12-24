@@ -28,7 +28,7 @@
 - **D3 单写者入界**：工单边界写明单写者约束；归属不确定先取占用再开工。
 - **D4 最小改动**：只做验收断言要求的事；不顺手重构、不校正范围外问题、不新增未要求功能。
 - **D5 扩围先 AMEND**：扩围先提交 AMEND（原因/文件/风险）并获确认，禁止静默扩围。
-- **D6 发现清单**：范围外问题只报不修；`findings[]` 必须写，无发现写「无」。
+- **D6 发现清单**：范围外问题只报不修；`findings[]` 必须写，无发现写「无」；范围外发现/待分诊项用结构化 `--out-of-scope` / `--needs-triage` 上报（旧回执自然语言关键词仍兼容识别）。
 
 ### R2 回执字段（一次性写全｜规则 2）
 | 类别 | 字段 |
@@ -37,12 +37,14 @@
 | 状态 | `status`（`done\|blocked\|captain`） |
 | 改动与证据 | `commit`（worker 自行提交，必填定位）、`evidence[]`；可选 `worktree`、`branch` |
 | 工位与内容 | `work_slot`、`findings[]`、`summary`；blocked 必填 `missing[]` |
+| 待分诊 | `out_of_scope[]`、`needs_triage[]`（可选，`crew msg write --out-of-scope <TEXT>` / `--needs-triage <TEXT>` 可重复；仅非空写入，受 4096B 上限；旧回执无字段兼容；总舵收口当轮分诊） |
 | 闸门/派生 | `task_refs`（`backlog:<ID>` / `plan:<path>#<Phase>[#<item>]` / `cross:<项目>:<ID>`）、`completion`（`complete\|partial\|none`）、`remaining[]`、`kind`（`work\|investigation\|ops\|design\|review\|scout\|audit`，默认 work）、`review_commit`（kind=review 必填，评审对象 commit）、`decisions_needed[]`、`phase`、`to`、`handoff_read_bytes`、`gate`（只观测） |
 
 - **改动/证据类型**：`change_type`/`evidence_type`/`evidence_level` 取值与中文映射见 `crew msg write --help`；`kind=work` 必填，脚本校验。
 - **待验断言（仅交付类回执）**：`kind=work` 且交付含 defer 时 `summary` 固定写 `待验断言：无` 或 `待验断言：backlog:<ID>[；backlog:<ID>]`（不写进 `task_refs`）。
 - **证据指针**：`evidence[]` 由 `crew msg write` 校验，非法/空值/公式化拒收。
 - **返工闭环**：返工/修复/升级类 `findings[]` 首条写「根因：成立」或「根因：修正为…」形成闭环；一次性写全，已发回执不改写，发现错误另发更正并说明作废。
+- **待分诊识别**：结构化 `out_of_scope[]`/`needs_triage[]` 优先，旧回执/自然语言 `findings[]`/`remaining[]` 中的「范围外发现/只报不修/待分诊/需后续切片/后续补」等关键词兼容识别（`crew msg digest`/`ls`/`read --json`/guard 叫醒摘要高亮；`crew msg compliance` 统计并提示未承接）；总舵/大副收口必须在当轮逐条分诊（正文见 `orchestration-core.md`「发现分诊（收口硬项）」），不得静置到 Captain 发现。
 
 ### F6 运行证据与复跑入口（规则 3｜S4.3 不假完成）
 - 结论只认真实运行证据：测试、复现、真实数据回放、可执行命令输出；diff、接口 200、自述完成只作旁证。
@@ -50,6 +52,7 @@
 - **S4.3 不假完成**：`status=done` 必须带可复验 `evidence[]`；工作/交付类回执须带自行提交的 `commit`（可选 `worktree`/`branch`）；缺证据不得报完成。**先写回执再结束回合**：完成或遇阻先按 R2 写回执再结束回合，未回执视为未完成；worker 派单默认随附短回执提醒（`--no-require-receipt` 可关），guard 对离开 working 且本任务无工作回执的工位限次补发回执提醒并升级（口径见 `crew guard --help`）。
 
 ### 收口（F4、W4）
+- **发现分诊（收口硬项）**：总舵/大副核收回执当轮逐条分诊 `findings[]`/`remaining[]` 中范围外发现/待分诊及结构化 `out_of_scope[]`/`needs_triage[]`，处置口径见 `orchestration-core.md`「发现分诊（收口硬项）」；不得静置到 Captain 发现。
 - **F4 工位处置**：每段收口回执必须写「工位处置建议：关 / 留至 HH:MM（由总舵/大副执行，worker 不自行关闭）」；不填视为未收口。
 - **W4 回收窗**：one-shot 工位收口只写「工位处置建议：关/留至 HH:MM」，由 helm/firstmate 执行关闭；worker 不自行关闭。builder 仅在「同资产下一件」时保留，窗口 2 小时，标签标「·保留至 HH:MM」；blocked 工位不适用保留窗，按 R6 当轮处置。
 

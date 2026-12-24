@@ -698,6 +698,15 @@ def _add_plan_write_parsers(plan_sub) -> None:
     plan_todo.add_argument("--item", required=True, help="todo 匹配文本（唯一）")
     plan_todo.add_argument("--state", required=True,
                            help="todo|done|captain（captain 标待 Captain）")
+    plan_extend = plan_sub.add_parser(
+        "extend", help="延期：更新 Phase `- 在途:` 预计结束 + Decisions 延期留痕 + 刷新看板")
+    plan_extend.add_argument("--flow", required=True)
+    plan_extend.add_argument("--phase", required=True,
+                             help="Phase 序号（如 1）或完整名称")
+    plan_extend.add_argument("--eta", required=True,
+                             help="新预计结束 MM-DD 或 MM-DD HH:MM")
+    plan_extend.add_argument("--reason", default="Captain 决策延期",
+                             help="延期原因（单行，默认 Captain 决策延期）")
 
 
 def _add_ledger_parsers(groups) -> None:

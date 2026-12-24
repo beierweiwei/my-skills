@@ -12,6 +12,6 @@
 ## 证据落点
 按 references/receipts.md R2 与角色规范；parallel-worktree.md；固定评审对象 commit；progress 写入只走 `crew ops progress append --flow <流> --entry <单行>`（禁直接读/改 progress.md）。
 ## 回执
-按你的角色回执规范回执（references/receipts.md R2 + 角色文档）；完成后自行 commit，回执只写 commit + 可选 worktree/branch；工单要素已明确则直接实施，不等待二次确认；不明确时立即 blocked 回执上报，不原地提问/等待；复评只做定向检查、不跑全量。
+按你的角色回执规范回执（references/receipts.md R2 + 角色文档）；完成后自行 commit，回执只写 commit + 可选 worktree/branch；范围外发现用 `--out-of-scope`、待分诊项用 `--needs-triage` 结构化上报（只报不修，自然语言 findings 兼容；总舵收口当轮分诊）；工单要素已明确则直接实施，不等待二次确认；不明确时立即 blocked 回执上报，不原地提问/等待；复评只做定向检查、不跑全量。
 ## 并行依赖分析（≤6 行）
 - 切片与输入输出：<A 读…写…>；<B 读…写…>；依赖：<A→B｜无>；判定：<parallel/serial/interface-first>；并行上限：<N/parallel.max>；冲突点：<无｜文件/安装根>

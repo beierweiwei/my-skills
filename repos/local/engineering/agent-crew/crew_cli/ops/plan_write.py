@@ -776,6 +776,118 @@ def cmd_plan_todo(args, root: Path) -> int:
     return 0
 
 
+ETA_ARG_RE = re.compile(r"^(\d{2})-(\d{2})(?:\s+(\d{1,2}):(\d{2}))?$")
+
+
+def _valid_eta_arg(raw) -> str:
+    text = _one_line(raw, "eta")
+    match = ETA_ARG_RE.match(text)
+    if not match:
+        _fail("--eta 格式应为 MM-DD 或 MM-DD HH:MM（例 12-30 / 12-30 18:00）；下一步：修正后重试")
+    month, day = int(match.group(1)), int(match.group(2))
+    try:
+        date(2024, month, day)
+    except ValueError:
+        _fail(f"--eta 日期非法: {text}；下一步：按 MM-DD 填写有效日期")
+    if match.group(3) is not None:
+        hour, minute = int(match.group(3)), int(match.group(4))
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            _fail(f"--eta 时刻非法: {text}；下一步：HH:MM 范围 00:00–23:59")
+        return f"{month:02d}-{day:02d} {hour:02d}:{minute:02d}"
+    return f"{month:02d}-{day:02d}"
+
+
+def _apply_eta_to_phase(lines: list[str], start: int, end: int,
+                        eta: str) -> tuple[int, str]:
+    """更新 Phase 内 `- 在途:` 的预计结束（无该行则插到 Status 前）；返回 (end, 原值)。"""
+    ongoing_idx = None
+    for idx in range(start + 1, end):
+        if plan_doc.STRUCT_ONGOING_RE.match(lines[idx].strip()):
+            ongoing_idx = idx
+            break
+    old_eta = ""
+    if ongoing_idx is not None:
+        line = lines[ongoing_idx]
+        match = plan_doc.ETA_FULL_RE.search(line)
+        if match:
+            old_eta = match.group(1).strip()
+            line = line[:match.start()] + f"预计结束 {eta}" + line[match.end():]
+        else:
+            line = line.rstrip() + f"，预计结束 {eta}"
+        lines[ongoing_idx] = line
+        return end, old_eta
+    status_idx = next((idx for idx in range(start + 1, end)
+                       if plan_doc.STATUS_MARK_RE.search(lines[idx])), None)
+    if status_idx is not None:
+        indent = lines[status_idx][:len(lines[status_idx]) - len(lines[status_idx].lstrip())]
+        insert_at = status_idx
+    else:
+        insert_at = end
+        while insert_at > start + 1 and not lines[insert_at - 1].strip():
+            insert_at -= 1
+        indent = ""
+    lines.insert(insert_at, f"{indent}- 在途: 预计结束 {eta}")
+    return end + 1, old_eta
+
+
+def _next_extension_no(lines: list[str], phase_name: str) -> int:
+    pattern = re.compile(rf"延期记录【{re.escape(phase_name)}】#(\d+)")
+    numbers = [int(match.group(1)) for line in lines
+               if (match := pattern.search(line))]
+    return max(numbers, default=0) + 1
+
+
+def _refresh_board(root: Path) -> str:
+    """写后刷新派生看板；失败返回错误摘要（不吞、不阻断已完成写入）。"""
+    import contextlib
+    import io
+
+    try:
+        from ..plan import status as plan_status_cli
+    except Exception as exc:  # noqa: BLE001
+        return f"{type(exc).__name__}: {exc}"
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = int(plan_status_cli.main(["--root", str(root), "--write"]))
+    except SystemExit as exc:
+        rc = int(exc.code or 0)
+    except Exception as exc:  # noqa: BLE001
+        return f"{type(exc).__name__}: {exc}"
+    if rc != 0:
+        return (err.getvalue() or out.getvalue()).strip()[:200] or f"rc={rc}"
+    return ""
+
+
+def cmd_plan_extend(args, root: Path) -> int:
+    flow = str(getattr(args, "flow", "") or "")
+    selector = _one_line(getattr(args, "phase", None), "phase")
+    eta = _valid_eta_arg(getattr(args, "eta", None))
+    reason = _one_line(getattr(args, "reason", None) or "Captain 决策延期", "reason")
+    path = _plan_path(root, flow)
+    original = _read_text(path, "plan")
+    lines = original.splitlines()
+    name, start, end = _select_phase(lines, selector)
+    end, old_eta = _apply_eta_to_phase(lines, start, end, eta)
+    number = _next_extension_no(lines, name)
+    decision = _cell(
+        f"延期记录【{name}】#{number}：预计结束 {eta}（原 {old_eta or '无'}）")
+    rationale = _cell(f"Captain 决策：{reason}")
+    span = _section_or_fail(
+        lines, DECISIONS_SECTION,
+        "按 templates/plans/ 补 `## Decisions Made` 表（| Decision | Rationale |）")
+    lines = _append_table_row(lines, span, f"| {decision} | {rationale} |",
+                              DECISIONS_SECTION)
+    _update_file(path, original, lines, "plan extend")
+    board_error = _refresh_board(root)
+    if board_error:
+        print(f"warning: 看板刷新失败：{board_error}", file=sys.stderr)
+    sys.stdout.write(
+        f"plan extend: {path}\n{name}: 预计结束 {eta}"
+        f"（第 {number} 次延期；原 {old_eta or '无'}）\n")
+    return 0
+
+
 def cmd_plan_write(args, root: Path) -> int:
     action = getattr(args, "action", None)
     handlers = {
@@ -784,6 +896,7 @@ def cmd_plan_write(args, root: Path) -> int:
         "error": cmd_plan_error,
         "chain-status": cmd_plan_chain_status,
         "todo": cmd_plan_todo,
+        "extend": cmd_plan_extend,
     }
     handler = handlers.get(action)
     if handler is None:

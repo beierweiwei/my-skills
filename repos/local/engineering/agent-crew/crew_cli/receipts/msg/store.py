@@ -56,6 +56,16 @@ def _optional_report_fields(
     return missing_items
 
 
+def _validate_triage_list(flag: str, values: list[str] | None) -> list[str]:
+    """T340：--out-of-scope/--needs-triage 非空字符串数组；非法拒绝不落文件。"""
+    if values is None:
+        return []
+    if not isinstance(values, list) or any(
+            not isinstance(item, str) or not item.strip() for item in values):
+        raise CrewMsgError(f"--{flag} 须为非空字符串数组，收到: {values!r}")
+    return [item.strip() for item in values]
+
+
 def build_receipt(  # noqa: PLR0913
     *,
     from_: str,
@@ -85,6 +95,8 @@ def build_receipt(  # noqa: PLR0913
     change_type: str = "",
     evidence_type: str = "",
     evidence_level: str = "",
+    out_of_scope: list[str] | None = None,
+    needs_triage: list[str] | None = None,
 ) -> dict:
     if runtime not in SENDER_RUNTIMES:
         raise CrewMsgError(f"未知 runtime: {runtime!r}（可选: {', '.join(SENDER_RUNTIMES)}）")
@@ -97,6 +109,9 @@ def build_receipt(  # noqa: PLR0913
     rid = receipt_id or make_receipt_id(from_)
     validate_receipt_id(rid)
     missing_items = _optional_report_fields(decisions_needed, phase, missing, status)
+    triage_fields = {
+        "out_of_scope": _validate_triage_list("out-of-scope", out_of_scope),
+        "needs_triage": _validate_triage_list("needs-triage", needs_triage)}
     receipt = {
         "receipt_id": rid,
         "from": from_,
@@ -115,7 +130,8 @@ def build_receipt(  # noqa: PLR0913
         "changed_files": changed_files, "to": to,
         "handoff_read_bytes": handoff_read_bytes,
         "decisions_needed": decisions_needed, "phase": phase,
-        "missing_items": missing_items, "review_commit": review_commit})
+        "missing_items": missing_items, "review_commit": review_commit,
+        **triage_fields})
     _attach_gate_fields(receipt, task_refs, completion, remaining, kind,
                         change_type, evidence_type, evidence_level)
     return receipt
@@ -144,6 +160,9 @@ def _attach_optional_receipt_fields(receipt: dict, fields: dict) -> None:
         receipt["decisions_needed"] = list(fields["decisions_needed"])
     if fields.get("missing_items"):
         receipt["missing"] = fields["missing_items"]
+    for key in ("out_of_scope", "needs_triage"):
+        if fields.get(key):
+            receipt[key] = list(fields[key])
 
 
 def _attach_gate_fields(receipt: dict, task_refs, completion, remaining,  # noqa: PLR0913
@@ -241,7 +260,7 @@ def _receipt_field_bytes(receipt: dict) -> str:
     """超限提示用：列出主要字段（含闸门 gate）的 JSON 字节占用。"""
     parts = []
     for key in ("summary", "findings", "evidence",
-                "missing", "remaining", "gate"):
+                "missing", "remaining", "out_of_scope", "needs_triage", "gate"):
         value = receipt.get(key)
         if value is None:
             continue

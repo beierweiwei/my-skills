@@ -28,6 +28,9 @@
     "guard.wakeDigest": "叫醒注入附 ≤2KB 回执摘要（from/task/status/summary/证据/receipt_id；默认 true，false 只回计数）",
     "guard.focusedEmptyInject": "目标 pane 聚焦且输入区为空时允许注入（所有注入入口；默认 true；非法值按关闭处理；需 herdr explain manifest 2026.10.11.1）",
     "guard.helmMissingRounds": "连续 N 轮找不到总舵即退出（默认 3，夹取 1–60；换舵窗口豁免）",
+    "guard.progressPatrolMinutes": "无进度任务巡检间隔分钟（默认 60 每小时；0=关闭；夹取 0–1440）",
+    "guard.progressPatrolStaleMinutes": "无进度阈值分钟（最后进展距现在超过即列入巡检；默认 120=2h；夹取 5–10080）",
+    "guard.progressPatrolNearDueHours": "临近预计结束窗口小时（默认 24；夹取 1–168；逾期优先排序）",
     "topic": "{{topic}}（工单主题 slug 模板；未配置时渲染为字面 <topic>）",
     "parallel.enabled": "是否允许并行派单（默认 true；false 时工单不得判 parallel，串行派）",
     "parallel.max": "最大并行工位数（默认 4；preflight 校验工单并行上限不超过该值）"
@@ -85,7 +88,10 @@
     "wakeMode": "interrupt",
     "wakeDigest": true,
     "focusedEmptyInject": true,
-    "helmMissingRounds": 3
+    "helmMissingRounds": 3,
+    "progressPatrolMinutes": 60,
+    "progressPatrolStaleMinutes": 120,
+    "progressPatrolNearDueHours": 24
   },
   "parallel": {
     "enabled": true,

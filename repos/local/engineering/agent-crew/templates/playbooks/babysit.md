@@ -21,6 +21,7 @@
 ### Phase 4: 去抖与升级判断
 - owner: firstmate
 - [ ] 失败先归类：环境/依赖重试一次；相同失败第二次按真问题处理；同一阻塞连续两轮未动按三段式升级
+- [ ] 收到 guard 任务进度巡检（每小时，逾期优先）时按编号/流/阶段核现状，转述 Captain 等其决定延期/关闭；延期走 `crew ops plan extend`（新 ETA+原因+延期记录），不要手改 plan
 - **Status:** pending
 ### Phase 5: 停在人工线并收口
 - owner: firstmate

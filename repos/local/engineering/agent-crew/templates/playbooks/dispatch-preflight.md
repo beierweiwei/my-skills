@@ -27,6 +27,7 @@
 - [ ] 同源/同文件问题合批，批次标识 `batch:<日期>-<主题>` 或「不适用」（D10）
 - [ ] 复核/复评类写固定评审对象 commit 与定向检查范围，不写「复跑全量 gate」；需验证 gate 本身时改标分析类并给 timebox（`references/review.md`）
 - [ ] 执行类固定输入列全（名单/ID/路径/字段/命令/期望值）含「生效自查」（命令→期望回读值）；未生效→blocked 不得开跑；done 回执带命令与回读
+- [ ] 工单回执要求暴露待分诊字段：范围外发现用 `--out-of-scope`、待分诊项用 `--needs-triage` 结构化上报（只报不修）；收口时总舵/大副当轮逐条分诊（`references/orchestration-core.md` 收口「发现分诊（收口硬项）」）
 - [ ] 成本上限（轮次 ≤3/时长/工位数/token）与停手条件；同一问题修复满 3 轮直接放弃
 - [ ] 证据可执行：可复跑写「命令 → 结果」；证据文件按 `templates/evidence-template.md`；证据类型/层级按 `references/verification-redlines.md` VR5
 - **Status:** pending

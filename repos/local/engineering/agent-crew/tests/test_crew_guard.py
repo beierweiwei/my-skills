@@ -888,7 +888,10 @@ class BlockedSlaTest(GuardTestBase):
              "forceInjectAfterSeconds": 3600,
              "degradedBackoffSeconds": 480,
              "logMaxMB": 50, "logKeepMB": 10,
-             "stateTtlHours": 24, "ctxAlertArchiveMaxLines": 2000},
+             "stateTtlHours": 24, "ctxAlertArchiveMaxLines": 2000,
+             "progressPatrolMinutes": 60,
+             "progressPatrolStaleMinutes": 120,
+             "progressPatrolNearDueHours": 24},
             cg.load_config(self.root)["guard"],
         )
         cases = (

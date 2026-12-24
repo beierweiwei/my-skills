@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ...core import identity as crew_identity
+from ...core import triage as crew_triage
 from .common import (
     DIGEST_MAX_BYTES,
     DIGEST_MAX_LINES,
@@ -139,6 +140,10 @@ def _short_receipt(receipt: dict) -> dict:
         for key, limit in LS_FIELD_CLIPS.items()
     }
     data["summary"] = _clip_text(str(receipt.get("summary") or ""), LS_SUMMARY_CLIP)
+    triage = crew_triage.receipt_triage(receipt)
+    if triage["count"]:
+        data["triage_count"] = triage["count"]
+        data["triage_hint"] = crew_triage.triage_hint(triage["count"])
     return data
 
 
@@ -178,8 +183,22 @@ def _clip_text(text: str, limit: int) -> str:
 
 def _short_line(receipt: dict) -> str:
     data = _short_receipt(receipt)
-    return (f"{data['receipt_id']}\t{data['status']}\t{data['from']}\t"
+    line = (f"{data['receipt_id']}\t{data['status']}\t{data['from']}\t"
             f"{data['task']}\t{data['summary']}")
+    if data.get("triage_count"):
+        line += f" ｜{data['triage_hint']}"
+    return line
+
+
+def _digest_line(receipt: dict) -> str:
+    """digest 行：正文按 48 字符截断，待分诊提示保留在截断之外。"""
+    data = _short_receipt(receipt)
+    base = (f"{data['receipt_id']} {data['status']} {data['from']} "
+            f"{data['task']} {data['summary']}")
+    line = _clip_text(base, 48)
+    if data.get("triage_count"):
+        line += f" ｜{data['triage_hint']}"
+    return line
 
 
 def _cap_lines(lines: list[str], max_bytes: int, max_lines: int,
@@ -367,26 +386,35 @@ def _cmd_digest(args, crew_dir: Path) -> int:
     actionable.sort(key=lambda item: str(item.get("ts", "")), reverse=True)
     counts: dict[str, int] = {}
     kinds: dict[str, int] = {}
+    triage_receipts = triage_findings = 0
     for item in actionable:
         counts[str(item.get("status"))] = counts.get(str(item.get("status")), 0) + 1
         kind = str(item.get("kind") or "work")
         kinds[kind] = kinds.get(kind, 0) + 1
+        triage = crew_triage.receipt_triage(item)
+        if triage["count"]:
+            triage_receipts += 1
+            triage_findings += triage["count"]
     if args.json:
         _emit_json({
             "count": len(actionable),
             "processed": len(processed),
             "status_counts": counts,
             "kind_counts": kinds,
+            "triage_receipts": triage_receipts,
+            "triage_findings": triage_findings,
             "receipts": [_short_receipt(item) for item in actionable[:DIGEST_MAX_LINES]],
             "truncated": len(actionable) > DIGEST_MAX_LINES,
         }, DIGEST_MAX_BYTES, pointer="完整列表：crew msg ls --unread --json")
         return EXIT_OK
     head = (f"# 回执汇总（待处置 {len(actionable)} 条；已核收 {len(processed)} 条；"
             + " ".join(f"{key}={value}" for key, value in sorted(counts.items()))
+            + (f"；含待分诊回执 {triage_receipts} 条（发现 {triage_findings} 条）"
+               if triage_receipts else "")
             + "）")
     pointer = f"…另有 {max(0, len(actionable) - DIGEST_MAX_LINES)} 条（crew msg ls --unread --json）"  # noqa: E501
     lines, _truncated = _cap_lines(
-        [_clip_text(_short_line(item), 48) for item in actionable],
+        [_digest_line(item) for item in actionable],
         DIGEST_MAX_BYTES, DIGEST_MAX_LINES, pointer)
     print("\n".join([head, *lines]))
     if processed:
@@ -397,7 +425,12 @@ def _cmd_digest(args, crew_dir: Path) -> int:
 
 def _cmd_read(args, crew_dir: Path) -> int:
     receipt = read_receipt(crew_dir, args.receipt_id)
-    print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    payload = dict(receipt)
+    triage = crew_triage.receipt_triage(receipt)
+    if triage["count"]:
+        payload["triage_count"] = triage["count"]
+        payload["triage_hint"] = crew_triage.triage_hint(triage["count"])
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
     if args.mark_read:
         # T84/FB-067：读→判→标读一步完成；标读失败按错误返回，绝不静默。
         result = mark_receipts_read(crew_dir, [args.receipt_id])

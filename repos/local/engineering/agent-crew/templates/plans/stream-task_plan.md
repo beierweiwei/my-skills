@@ -6,7 +6,7 @@
      字段说明（crew plan status 解析依赖，勿改结构；写入只走 crew ops 命令，禁手改原始 plan）：
      - `## Goal` 一句话目标；`## Next Step` 单一动作（含执行者，阶段变化后刷新；≤10 条/单行/≤200 字/禁 ✅[x]；写入走 `crew ops plan next-step`；完成项迁 `## 最近完成` ≤10 条含 commit/测试/证据指针）；
      - `## Current Phase` 自动推导（首个未完成 Phase），全部完成可写收口说明兜底；
-     - `## Phases`：每个 Phase = `### Phase N: <名>` + `- owner:` + checklist + 恰好一行 `**Status:** pending|in_progress|complete`（写入走 `crew ops plan phase-status`；阶段完成只改 Status 并刷新 Next Step）；Backlog/Deviation 收敛在 portfolio plan，流 plan 不建这两节；
+     - `## Phases`：每个 Phase = `### Phase N: <名>` + `- owner:` + checklist + 恰好一行 `**Status:** pending|in_progress|complete`（写入走 `crew ops plan phase-status`；阶段完成只改 Status 并刷新 Next Step）；`- 在途: 开始 MM-DD，更新 MM-DD，预计结束 MM-DD[ HH:MM]` 提供 guard 无进度巡检的 ETA（延期走 `crew ops plan extend --flow <流> --phase <阶段> --eta MM-DD --reason <原因>`，勿手改）；Backlog/Deviation 收敛在 portfolio plan，流 plan 不建这两节；
      - `## 业务链`（可选）：表列固定 `| 节点 | 状态 | 说明 |`，状态 `[x]`/`[ ]`/`⏸`；节点状态走 `crew ops plan chain-status`，todo 勾选/待 Captain 标记走 `crew ops plan todo`；
      - `## Decisions Made` 表 `| Decision | Rationale |`（写入走 `crew ops plan decision`，代决标注「代决（可覆盖）」）；`## Errors Encountered` 表 `| Error | Resolution |`（当轮写入 `crew ops plan error`，收口空表写「无」`--none`，不得留「待记录」）；
      - 看板/摘要/归档规则见技能源 references/orchestration-core.md「任务进度追踪」与 references/receipts.md R5（项目不复制）。 -->

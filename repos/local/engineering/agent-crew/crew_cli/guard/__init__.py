@@ -18,7 +18,7 @@ _SUBMODULES = (
     "rules", "wake_digest", "workers", "watch", "nightguard", "events",
     "watchdog", "cli", "wake_engine", "wake_content", "wake_main",
     "wake_edge", "wake_unconsumed", "wake_stall", "wake_nightguard",
-    "wake_crewmsg",
+    "wake_crewmsg", "progress_patrol",
 )
 _loaded: list[types.ModuleType] = []
 for _mod_name in _SUBMODULES:

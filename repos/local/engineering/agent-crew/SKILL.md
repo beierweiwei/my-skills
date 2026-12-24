@@ -30,9 +30,9 @@ version: 2.2.123
 |---|---|
 | `crew dispatch compose/start/prompt/close/status/list/tab/pane/worktree` | **唯一** Agent 生命周期、工位与 worktree 创建入口；`crew start-agent`/`crew start-helm` 只是薄包装 |
 | `crew init` / `crew upgrade` / `crew doctor --root . --profile release --strict --json` | 安装 / 重物化与升级 / 只读体检（manifest/AGENTS/指针/角色/发现/运行时） |
-| `crew state` / `crew msg` / `crew ticket` / `crew guard` | 状态机 / 回执 / 占用与收口 / 值守叫醒 |
+| `crew state` / `crew msg` / `crew ticket` / `crew guard` | 状态机 / 回执 / 占用与收口 / 值守叫醒（`crew guard patrol [--json]` 只读查看无进度任务巡检；每小时按逾期优先上报 Captain，延期走 `crew ops plan extend`） |
 | `crew plan status --write/--check-fresh/--selftest/--lint/--digest/--reports/--decisions/--promises/--rotate-scope` | 派生看板 / 结构校验 / 交接摘要 / 回执与承诺视图 / 台账轮转 |
-| `crew ops plan next-step/phase-status/decision/error/chain-status/todo` / `progress tail/append` | 计划 `Next Step`/Phase/决策/错误/业务链节点与 todo/待 Captain 标记及自动化里程的统一读写入口（原子写、格式校验） |
+| `crew ops plan next-step/phase-status/decision/error/chain-status/todo/extend` / `progress tail/append` | 计划 `Next Step`/Phase/决策/错误/业务链节点与 todo/待 Captain 标记/延期 ETA 及自动化里程的统一读写入口（原子写、格式校验；`extend` 更新 `- 在途:` 预计结束 + Decisions 延期记录并刷新看板） |
 | `crew ops backlog defer/accept` / `feedback update` | Backlog `[待验]` 登记/验收与 feedback 状态/去向流转（原子写、枚举校验） |
 | `crew ops config` | 编排设置一键查询（`parallel.enabled`/`parallel.max`，支持 `--json`） |
 | `crew pane-audit` / `crew worktree-watch` / `crew skill-lint --root <技能仓>` | 工位巡检 / worktree 告警与合并三验 / 技能资产自检 |

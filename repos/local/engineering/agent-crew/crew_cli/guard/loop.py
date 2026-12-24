@@ -498,6 +498,7 @@ class LoopMixin:
                          "status": str(agent.get("agent_status") or "")}
                         for agent in ctx["workers"]],
             "claudeRuns": ctx["claude_runs"],
+            "progressPatrol": ctx.get("progress_patrol") or {},
         }
 
     def _handoff_gate(self, result: dict, ctx: dict, agents: list[dict],

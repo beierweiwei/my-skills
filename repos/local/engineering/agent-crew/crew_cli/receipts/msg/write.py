@@ -172,6 +172,8 @@ def _cmd_write(args, crew_dir: Path) -> int:  # noqa: C901
         change_type=getattr(args, "change_type", ""),
         evidence_type=getattr(args, "evidence_type", ""),
         evidence_level=getattr(args, "evidence_level", ""),
+        out_of_scope=getattr(args, "out_of_scope", None),
+        needs_triage=getattr(args, "needs_triage", None),
     )
     # 默认合规：显式参数优先，缺省字段按工单/角色/证据自动派生（不静默编造）。
     crew_protocol.derive_receipt_fields(
@@ -196,6 +198,10 @@ def _cmd_write(args, crew_dir: Path) -> int:  # noqa: C901
         print(f"error: 回执已写入但推送路由无效：{exc}", file=sys.stderr)
         return EXIT_ERROR
 
+    return _finish_write(args, result)
+
+
+def _finish_write(args, result: dict) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:

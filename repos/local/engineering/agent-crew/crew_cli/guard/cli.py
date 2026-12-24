@@ -19,10 +19,13 @@ from .runtime import (
     run_plan_status,
 )
 
-_SUBCOMMANDS = ("night", "watch", "events", "watchdog")
+_SUBCOMMANDS = ("patrol", "night", "watch", "events", "watchdog")
 
 
 def _run_subcommand(name: str, rest: list[str]) -> int:
+    if name == "patrol":
+        from . import progress_patrol
+        return int(progress_patrol.main(rest))
     if name == "night":
         from . import nightguard
         return int(nightguard.main(rest))
@@ -158,6 +161,21 @@ fail-safe 到 3 并记日志）轮找不到 --helm agent 时，guard.log 记「�
 warn/started（换舵窗口）不累计、不退出，phase 缺失/done 正常累计。退出走正常
 返回流程，guard.lock 由 main 的 finally 释放。
 
+任务进度巡检（T341；`crew guard patrol [--json]` 可随时只读查看同口径报告）：
+每 `guard.progressPatrolMinutes`（默认 60，0=关闭，夹取 0–1440）检查活跃流
+plan（Phase 非 complete，排除 portfolio/_archive/暂停⏸）的最后进展（流
+progress.md 最新日期条目、plan/progress 文件 mtime 取最大）；超过
+`guard.progressPatrolStaleMinutes`（默认 120=2h，两轮巡检窗，避开新建任务噪声，
+夹取 5–10080）无进度列入报告；按 Phase `- 在途:` 的 `预计结束 MM-DD[ HH:MM]`
+排序（逾期 → 临近逾期 `guard.progressPatrolNearDueHours` 默认 24h → 未来 → 无 ETA
+最后），每条给流/阶段/最后进度/停滞时长/建议动作。到期每轮最多上报一次
+（状态 `guard.progress-patrol.json` 持久化 lastRunAt/签名，重启不重复；有任务
+才通知）：herdr 通知 + 按通知契约落 helm inbox（receipt_required），不注入、
+不改变既有叫醒语义；Captain 决定延期用 `crew ops plan extend --flow <流>
+--phase <阶段> --eta MM-DD [--reason ...]`（更新 `- 在途:` 预计结束 + Decisions
+延期记录 #N + 刷新看板），完成/关闭用既有 `crew ops plan phase-status`/`crew ops
+task cancel`。
+
 兜底建议：30–60 分钟 cron 只检查 guard 进程存活（如 pgrep -f crew guard），
 本脚本不自动创建 cron。
 """
@@ -233,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                     "handoff": result.get("handoff", {}),
                     "rework": result.get("rework", []),
                     "promiseDrifts": result.get("promises", []),
+                    "progressPatrol": result.get("progressPatrol", {}),
                 }
                 print(json.dumps(payload, ensure_ascii=False))
             return 0

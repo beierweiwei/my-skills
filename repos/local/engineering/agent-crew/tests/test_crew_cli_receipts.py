@@ -30,7 +30,7 @@ SCRIPTS = ROOT / "scripts"
 ALLOWED_DOMAINS = {"core", "docmodel", "guard", "reaper", "receipts"}
 HELP_GOLDEN = {
     "crew-msg.py": (["msg", "--help"],
-                    "8b9d3b607d3d38e9e3048ec3f42dc7bcc41d344660271c700c0ee653c5f10259"),
+                    "612326e57960c5756ee60aa7f9afc5bc9634ae8e94eb1bc561687ae2d84cbd53"),
     "crew-bug.py": (["bug", "--help"],
                     "e219a1e8a647a2a3431941a040d93e6662e5b7b6c36a6df60c7569447845bcff"),
     "crew-write.py": (["write", "--help"],

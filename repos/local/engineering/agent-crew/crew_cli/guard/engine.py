@@ -16,6 +16,7 @@ from .handoff_flow import HandoffFlowMixin
 from .loop import LoopMixin
 from .maintenance import MaintenanceMixin
 from .observe import ObserveMixin
+from .progress_patrol import ProgressPatrolMixin
 from .runtime import (
     herdr_agents,
     herdr_notify,
@@ -36,7 +37,8 @@ from .worker_signals import WorkerSignalsMixin
 
 @dataclass
 class Guard(
-    ObserveMixin, WorkerSignalsMixin, WakeReceiptMixin, HandoffMixin,
+    ObserveMixin, WorkerSignalsMixin, WakeReceiptMixin, ProgressPatrolMixin,
+    HandoffMixin,
     CtxStateMixin, HandoffFlowMixin, SelfCleanMixin, SignalsMixin,
     MaintenanceMixin, ContentGateMixin, LoopMixin, WakeGateMixin,
 ):

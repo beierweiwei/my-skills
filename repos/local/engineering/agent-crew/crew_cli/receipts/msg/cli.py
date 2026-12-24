@@ -138,6 +138,17 @@ def _add_work_fields_args(write) -> None:
         help="T171：证据层级（VR1 三档：模拟/单点/全量用户路径；kind=work 必填）")
 
 
+def _add_triage_args(write) -> None:
+    """T340：范围外发现/待分诊结构化字段（可选，可重复；旧回执兼容）。"""
+    write.add_argument(
+        "--out-of-scope", action="append", default=None, metavar="TEXT",
+        help="可选：范围外发现（只报不修，可重复；落盘 out_of_scope[]；"
+             "总舵收口当轮分诊）")
+    write.add_argument(
+        "--needs-triage", action="append", default=None, metavar="TEXT",
+        help="可选：待分诊项（可重复；落盘 needs_triage[]；总舵收口当轮分诊）")
+
+
 def _add_write_parser(subparsers, common) -> None:
     write = subparsers.add_parser(
         "write", parents=[common], help="原子写回执，并按需推送（同 id 幂等）"
@@ -157,6 +168,7 @@ def _add_write_parser(subparsers, common) -> None:
     write.add_argument(
         "--finding", action="append", default=[], metavar="TEXT", help="发现清单（可重复；无则留空）"  # noqa: E501
     )
+    _add_triage_args(write)
     write.add_argument(
         "--missing", action="append", default=None, metavar="TEXT",
         help="缺什么（可重复；status=blocked 必填：事实/授权/数据/环境）",
@@ -219,7 +231,7 @@ def _add_write_parser(subparsers, common) -> None:
 def _add_compliance_parser(subparsers, common) -> None:
     compliance = subparsers.add_parser(
         "compliance", parents=[common],
-        help="回执字段合规率报告（--gate 达标 rc=0，否则 1）")
+        help="回执字段合规率报告（--gate 达标 rc=0，否则 1）；含待分诊发现统计与未承接提醒")
     compliance.add_argument(
         "--days", type=float, default=None, metavar="N",
         help="只统计最近 N 天（缺省按 protocolStart 起）")

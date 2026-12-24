@@ -7,6 +7,7 @@ import re
 
 from ..core import identity as crew_identity
 from ..core import prompt_box as crew_prompt_box
+from ..core import triage as crew_triage
 from . import wake_unconsumed as crew_wake_unconsumed
 from .config import (
     _config_defaults,
@@ -397,6 +398,26 @@ class WakeReceiptMixin:
             return data.decode("utf-8", "ignore")
         return data[:limit].decode("utf-8", "ignore").rstrip() + "…"
 
+    def _wake_digest_line(self, receipt: dict) -> str:
+        """T209/T340：单条回执摘要行（含证据短指针与待分诊标记）。"""
+        status = self._clip_digest(receipt.get("status"), 12) or "?"
+        sender = self._clip_digest(receipt.get("from"), 40) or "?"
+        task = self._clip_digest(receipt.get("task"), 40) or "—"
+        summary = self._clip_digest(
+            receipt.get("summary"), WAKE_DIGEST_SUMMARY_BYTES) or "—"
+        evidence = receipt.get("evidence")
+        evidence = evidence if isinstance(evidence, list) else []
+        ev_text = self._clip_digest(
+            "; ".join(str(item) for item in evidence[:2]),
+            WAKE_DIGEST_EVIDENCE_BYTES)
+        line = f"- [{status}] {sender} | task={task} | {summary}"
+        triage_count = crew_triage.receipt_triage(receipt)["count"]
+        if triage_count:
+            line += f" | 待分诊{triage_count}条"
+        if ev_text:
+            line += f" | 证据={ev_text}"
+        return line + "\n"
+
     def _helm_wake_digest(self, receipts: list[dict], budget: int) -> str:
         """T209：≤budget 字节的回执摘要（时间倒序、receipt_id 去重）。"""
         seen: set[str] = set()
@@ -417,20 +438,7 @@ class WakeReceiptMixin:
         lines: list[str] = []
         omitted = 0
         for index, (rid, receipt) in enumerate(ordered):  # noqa: B007
-            status = self._clip_digest(receipt.get("status"), 12) or "?"
-            sender = self._clip_digest(receipt.get("from"), 40) or "?"
-            task = self._clip_digest(receipt.get("task"), 40) or "—"
-            summary = self._clip_digest(
-                receipt.get("summary"), WAKE_DIGEST_SUMMARY_BYTES) or "—"
-            evidence = receipt.get("evidence")
-            evidence = evidence if isinstance(evidence, list) else []
-            ev_text = self._clip_digest(
-                "; ".join(str(item) for item in evidence[:2]),
-                WAKE_DIGEST_EVIDENCE_BYTES)
-            line = f"- [{status}] {sender} | task={task} | {summary}"
-            if ev_text:
-                line += f" | 证据={ev_text}"
-            line += "\n"
+            line = self._wake_digest_line(receipt)
             if used + len(line.encode("utf-8")) > budget:
                 omitted = len(ordered) - index
                 break

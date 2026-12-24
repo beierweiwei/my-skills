@@ -41,6 +41,9 @@ from .constants import (
     DEFAULT_IDLE_WAKE_ROUNDS,
     DEFAULT_PENDING_HEARTBEAT_MINUTES,
     DEFAULT_PRE_EDIT_CTX_WARN,
+    DEFAULT_PROGRESS_PATROL_MINUTES,
+    DEFAULT_PROGRESS_PATROL_NEAR_DUE_HOURS,
+    DEFAULT_PROGRESS_PATROL_STALE_MINUTES,
     DEFAULT_RETRO_PERIOD_DAYS,
     DEFAULT_STATE_TTL_HOURS,
     DEFAULT_TAB_LABEL,
@@ -64,6 +67,12 @@ from .constants import (
     LEGACY_HELM_SUFFIX_RE,
     PRE_EDIT_CTX_WARN_MAX,
     PRE_EDIT_CTX_WARN_MIN,
+    PROGRESS_PATROL_MINUTES_MAX,
+    PROGRESS_PATROL_MINUTES_MIN,
+    PROGRESS_PATROL_NEAR_DUE_HOURS_MAX,
+    PROGRESS_PATROL_NEAR_DUE_HOURS_MIN,
+    PROGRESS_PATROL_STALE_MINUTES_MAX,
+    PROGRESS_PATROL_STALE_MINUTES_MIN,
     STATE_TTL_HOURS_MAX,
     STATE_TTL_HOURS_MIN,
     WAKE_DIGEST_MINUTES_MAX,
@@ -111,6 +120,9 @@ def _config_defaults() -> dict:
             "logKeepMB": DEFAULT_GUARD_LOG_KEEP_MB,
             "stateTtlHours": DEFAULT_STATE_TTL_HOURS,
             "ctxAlertArchiveMaxLines": DEFAULT_CTX_ALERT_ARCHIVE_LINES,
+            "progressPatrolMinutes": DEFAULT_PROGRESS_PATROL_MINUTES,
+            "progressPatrolStaleMinutes": DEFAULT_PROGRESS_PATROL_STALE_MINUTES,
+            "progressPatrolNearDueHours": DEFAULT_PROGRESS_PATROL_NEAR_DUE_HOURS,
         },
     }
 
@@ -190,6 +202,12 @@ def _config_guard(config: dict, guard: dict) -> None:  # noqa: C901
         ("stateTtlHours", STATE_TTL_HOURS_MIN, STATE_TTL_HOURS_MAX),
         ("ctxAlertArchiveMaxLines", CTX_ALERT_ARCHIVE_LINES_MIN,
          CTX_ALERT_ARCHIVE_LINES_MAX),
+        ("progressPatrolMinutes", PROGRESS_PATROL_MINUTES_MIN,
+         PROGRESS_PATROL_MINUTES_MAX),
+        ("progressPatrolStaleMinutes", PROGRESS_PATROL_STALE_MINUTES_MIN,
+         PROGRESS_PATROL_STALE_MINUTES_MAX),
+        ("progressPatrolNearDueHours", PROGRESS_PATROL_NEAR_DUE_HOURS_MIN,
+         PROGRESS_PATROL_NEAR_DUE_HOURS_MAX),
     ):
         value = guard.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
