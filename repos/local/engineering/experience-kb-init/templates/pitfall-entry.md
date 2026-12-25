@@ -1,4 +1,6 @@
 ---
+date: YYYY-MM-DD
+module: <module>
 status: 有效
 updated: YYYY-MM-DD
 ---
